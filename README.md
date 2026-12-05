@@ -1,0 +1,44 @@
+# ORGClusterLOD
+
+Cluster level-of-detail geometry for OpenRenderGraph hosts. This repository holds, so far, the part that needs no GPU:
+
+- `CLodCacheFormat`: the `.clodmeta`/`.clodbin`/`.clodomm` cache format, its page decoder, the cache pack, and the cache
+  root (`CLod/CachePaths.h`).
+- `CLodBuildCore`: the hierarchy generator (clustering, simplification, merge hierarchies, page packing, skinning
+  sidecars), the voxelizer, the mesh-ingest input (`clod::MeshIngest`) and the cache store.
+- `CLodEval` (`tools/CLodEval`): CPU-only measurement of CLod hierarchies. It runs the host's cache builder as a child
+  process.
+
+The runtime (streaming, culling, rasterization, ray tracing, virtual shadow maps) still lives in BasicRenderer and moves
+here in later steps.
+
+Public headers are `include/CLod/`. What the libraries ask of their host is `CLod/CLodBuildHost.h`: a task runner for the
+generator's parallel loops and a check of cached skeleton references, both optional. `CLodModuleBoundaryAudit` (ctest)
+fails if anything here includes a host header.
+
+`CLod/clodPageFormat.h` holds the meshlet and page sizes as plain macros, so C++ and HLSL read the same text. A host whose
+shaders need them keeps a copy and checks it against this file (BasicRenderer: `CLodPageFormatSync`).
+
+## Building
+
+As a subdirectory of a host (BasicRenderer adds it), or on its own:
+
+```powershell
+cmake -S . -B build -DORGCLUSTERLOD_BASIC_TELEMETRY_DIR=<BasicTelemetry> -DORGCLUSTERLOD_MESHOPTIMIZER_DIR=<meshoptimizer>
+```
+
+The defaults are `external/BasicTelemetry` and `external/meshoptimizer`; without a meshoptimizer tree, the meshoptimizer
+package is used. The libraries also need Boost (container_hash), DirectX-Headers, DirectXTex, KTX, Tracy, Embree, lz4,
+nlohmann_json, spdlog and oneTBB, from vcpkg or another package source.
+
+A host may set, before adding this directory:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CLOD_CACHE_ROOT_ENVIRONMENT_VARIABLE` | `CLOD_CACHE_ROOT` | the environment variable that names the cache root |
+| `CLOD_SPDLOG_TARGET` | `spdlog::spdlog_header_only` | the spdlog target to link |
+| `CLOD_TBB_LINK_LIBRARY` | (none) | an extra oneTBB import library |
+| `CLOD_EVAL_PROVENANCE_DIR` | this directory | the git checkout CLodEval records as provenance |
+| `CLOD_EVAL_RUNTIME_DIR` | the build root | where `CLodEval.exe` goes (beside the host's cache builder) |
+
+The evaluation workflow is documented in BasicRenderer's `docs/clod-evaluation.md`.
