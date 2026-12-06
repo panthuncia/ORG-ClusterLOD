@@ -18,8 +18,15 @@ BasicRenderer and moves here in steps. Moved so far:
   (BasicRenderer: `Extensions/VirtualGeometry/`, which forwards the moved headers);
 - the runtime passes' root-constant layouts (`include/CLod/RootConstants/`), plain macros shared by the passes (C++) and the
   shaders;
-- the shaders' headers (`shaders/include/`: geometry fetch, skinning, Reyes patches, visibility packing). They still include
-  the host's shader headers from its shader root, as the entry shaders, still in the host, do;
+- the shaders (`shaders/`: the entry shaders, and in `shaders/include/` geometry fetch, skinning, Reyes patches, visibility
+  packing, the raster and cluster types, occlusion culling). They take the module ABI from ORGModuleServices
+  (`ORGModuleServices/Modules/orgModuleAbi.hlsli`, plus its loading, wave and RTAS-argument helpers), their own types from
+  `clodRasterTypes.hlsli` and `clodClusterTypes.hlsli`, the virtual shadow map's writer contract from `VsmShaders/`, and the
+  host's scene, materials, deformation and debug output through the `host/` interfaces. The host's scene rows have
+  CLod names (`ClodDrawRecord`, `ClodMeshTemplate`, `ClodInstanceTransform`, `ClodCamera`, `ClodFrameConstants`, ...), which
+  `host/clod_scene.hlsli` defines. Still in the host: the `clod*.hlsli` headers under BasicRenderer's `shaders/Include/` (page
+  access, resolve, the virtual shadow map's clipmap and depth helpers), and the transparent output's shading, which
+  reaches BasicRenderer's lighting until the transparency module owns it. `CLodShaderBoundaryAudit` counts the includes left;
 - the host services (`CLod/Runtime/CLodHost.h`, `src/Runtime/CLodHost.cpp`): what the runtime asks of its host, in one
   `clod::CLodHostServices` the host installs before CLod runs (`InstallCLodHostServices`): an ORGModuleServices module host
   (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional), a frame source, a task

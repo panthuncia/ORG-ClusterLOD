@@ -6,7 +6,8 @@
 // (clod/clodFetch.hlsli) can include it without the host's displacement (reyesPatchCommon.hlsli) and terrain dependencies.
 // The camera-derivative estimates are in clodReyesPatchCamera.hlsli and clodReyesPatchScreenDerivatives.hlsli.
 
-#include "include/structs.hlsli"
+#include "CLodShaders/include/clodRasterTypes.hlsli"
+#include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "host/clod_scene.hlsli"
 
 static const uint REYES_PATCH_BARYCENTRIC_COORD_MAX = (1u << 15u);

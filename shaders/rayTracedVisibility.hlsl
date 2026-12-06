@@ -1,12 +1,13 @@
 // Primary visibility by ray. Writes the same keys as the rasterizers, merged by depth, so material evaluation can't
 // tell the difference and anything outside the BVH keeps rasterizing into the same buffer.
-#include "include/cbuffers.hlsli"
-#include "include/structs.hlsli"
+#include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
+#include "CLodShaders/include/clodRasterTypes.hlsli"
+#include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "host/clod_scene.hlsli"
 #include "include/clodStructs.hlsli"
 #include "include/clodPageAccess.hlsli"
-#include "include/visibleClusterPacking.hlsli"
-#include "include/visibilityPacking.hlsli"
+#include "CLodShaders/include/visibleClusterPacking.hlsli"
+#include "CLodShaders/include/visibilityPacking.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRayTracingSetupRootConstants.h"
 #define CLOD_RT_INSTANCE_ROWS_SRV CLOD_RT_VIS_INSTANCE_ROWS_SRV
 #include "include/clodRayTracingHits.hlsli"

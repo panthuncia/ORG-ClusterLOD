@@ -1,24 +1,15 @@
-#include "include/cbuffers.hlsli"
+#include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "include/clodVirtualShadowClipmap.hlsli"
-#include "include/structs.hlsli"
+#include "CLodShaders/include/clodRasterTypes.hlsli"
+#include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "host/clod_scene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "include/clodStructs.hlsli"
 #include "include/clodPageAccess.hlsli"
 #include "include/clodPageVertexDecode.hlsli"
-#include "include/visibleClusterPacking.hlsli"
+#include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodVirtualShadowBlockExpandRootConstants.h"
 #include "CLodShaders/CLod/RootConstants/clodVirtualShadowBuildArgsRootConstants.h"
-
-struct RasterizeClustersCommand
-{
-    uint baseClusterOffset;
-    uint xDim;
-    uint rasterBucketID;
-    uint dispatchX;
-    uint dispatchY;
-    uint dispatchZ;
-};
 
 static const uint kVsmBlockTrackedCapacity = kCLodVirtualShadowMaxBlocksPerClipmap;
 

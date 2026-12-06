@@ -119,4 +119,14 @@ struct CLodDeepVisibilityStats
     uint pad2;
 };
 
+// One raster bucket's indirect raster command: the bucket's first entry in the compacted cluster list, the dispatch's x extent
+// and the dispatch (clodUtil.hlsl's bucket compaction, virtualShadowBlockExpansion.hlsl's VSM raster arguments).
+struct RasterizeClustersCommand
+{
+    uint baseClusterOffset;
+    uint xDim;
+    uint rasterBucketID;
+    uint dispatchX, dispatchY, dispatchZ;
+};
+
 #endif // CLOD_RASTER_TYPES_HLSLI

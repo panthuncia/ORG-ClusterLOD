@@ -421,7 +421,7 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
     const ClodCamera camera = cameras[CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX];
 
     float coarseBoundsScale = 1.0f;
-    const BoundingSphere coarseBounds =
+    const ClodBoundingSphere coarseBounds =
         ClodHostLoadCoarseCullBounds(drawRecord, instanceData, coarseBoundsScale);
     const float3 objectSpaceCenter = coarseBounds.sphere.xyz;
     const float3 viewSpaceCenter = ToViewSpace(objectSpaceCenter, objectModelMatrix, camera.view);
@@ -686,7 +686,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     const float objectUniformScale = MaxAxisScale_RowVector(objectModelMatrix);
     const float cullUniformScale = objectUniformScale;
     const float lodUniformScale = objectUniformScale;
-    BoundingSphere nodeCullBounds = { node.metric.cullCenterAndRadius };
+    ClodBoundingSphere nodeCullBounds = { node.metric.cullCenterAndRadius };
     const uint nodeCullClassification = deformForTraversal
         ? CLodResolveAnimatedNodeCullSphere(
             nodeLocalId, node.metric.cullCenterAndRadius, clodMeshMetadata,
@@ -1065,7 +1065,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         // than evaluating every animated child twice. Static bind bounds remain
         // cheap enough to prefilter here.
         if (!deformForTraversal) {
-            BoundingSphere childCullBounds = { child.metric.cullCenterAndRadius };
+            ClodBoundingSphere childCullBounds = { child.metric.cullCenterAndRadius };
             const uint childCullClassification = CLOD_NODE_CULL_STATIC_BIND_POSE;
             CLodTelemetryNodeCullClassification(childCullClassification);
             const float3 childCullCenterOS = childCullBounds.sphere.xyz;

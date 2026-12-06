@@ -1,13 +1,14 @@
-#include "include/cbuffers.hlsli"
-#include "include/structs.hlsli"
+#include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
+#include "CLodShaders/include/clodRasterTypes.hlsli"
+#include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "host/clod_scene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
-#include "include/vertex.hlsli"
+#include "CLodShaders/include/vertex.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 #include "include/clodStructs.hlsli"
 #include "include/clodPageAccess.hlsli"
 #include "include/clodPageVertexDecode.hlsli"
-#include "include/visibleClusterPacking.hlsli"
+#include "CLodShaders/include/visibleClusterPacking.hlsli"
 
 #define SW_CLUSTER_RASTER_THREADS 32
 #define DW_SKIN_CACHE_INVALID 0xFFFFFFFFu

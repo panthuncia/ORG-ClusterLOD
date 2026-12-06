@@ -1,9 +1,9 @@
 #ifndef __VERTEX_HLSL__
 #define __VERTEX_HLSL__
 
-#include "include/vertexFlags.hlsli"
-#include "include/loadingUtils.hlsli"
-#include "include/vertexLayout.hlsli"
+#include "CLodShaders/include/vertexFlags.hlsli"
+#include "ORGModuleServices/Modules/orgLoadingUtils.hlsli"
+#include "CLodShaders/include/vertexLayout.hlsli"
 
 // Manually assembled from ByteAddressBuffer
 struct SkinningInfluences

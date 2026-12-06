@@ -1,9 +1,9 @@
-#include "include/cbuffers.hlsli"
-#include "include/structs.hlsli"
-#include "include/utilities.hlsli"
+#include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
+#include "CLodShaders/include/clodRasterTypes.hlsli"
+#include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "host/clod_material_raster.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
-#include "include/visibilityPacking.hlsli"
+#include "CLodShaders/include/visibilityPacking.hlsli"
 
 [shader("pixel")]
 void DeepVisibilityBufferPSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFace, uint primID : SV_PrimitiveID)

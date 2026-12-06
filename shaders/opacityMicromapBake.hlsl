@@ -16,8 +16,9 @@
 // these kernels call uses one. The DXIL's only constant buffer is b0.
 #define ResourceDescriptorIndex(name) 0xFFFFFFFFu
 #define OptionalResourceDescriptorIndex(name) 0xFFFFFFFFu
-#include "include/cbuffers.hlsli"
-#include "include/structs.hlsli"
+#include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
+#include "CLodShaders/include/clodRasterTypes.hlsli"
+#include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "host/clod_scene.hlsli"
 #include "include/clodStructs.hlsli"
 #include "include/clodPageAccess.hlsli"

@@ -1,5 +1,6 @@
-#include "include/cbuffers.hlsli"
-#include "include/structs.hlsli"
+#include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
+#include "CLodShaders/include/clodRasterTypes.hlsli"
+#include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodShaders/include/clodReyesPatch.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodReyesDiceRootConstants.h"
 

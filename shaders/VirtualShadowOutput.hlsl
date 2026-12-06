@@ -1,12 +1,12 @@
-#include "include/cbuffers.hlsli"
+#include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "include/clodVirtualShadowClipmap.hlsli"
-#include "include/visibleClusterPacking.hlsli"
-#include "include/structs.hlsli"
+#include "CLodShaders/include/visibleClusterPacking.hlsli"
+#include "CLodShaders/include/clodRasterTypes.hlsli"
+#include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "include/clodVirtualShadowDepth.hlsli"
-#include "include/virtualShadowCaster.hlsli"
-#include "include/utilities.hlsli"
+#include "VsmShaders/vsmWriter.v1.hlsli"
 #include "host/clod_material_raster.hlsli"
-#include "include/waveIntrinsicsHelpers.hlsli"
+#include "ORGModuleServices/Modules/orgWaveIntrinsics.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 
 static const uint CLOD_TELEMETRY_DISABLED_DESCRIPTOR = 0xFFFFFFFFu;
@@ -160,7 +160,7 @@ void VirtualShadowBufferPSMain(VisBufferPSInput input, bool isFrontFace : SV_IsF
 
     const bool dynamicLayer =
         CLodVisibleClusterUsesDynamicShadowLayerFromPayload(shadowVsmPayload);
-    if (!VirtualShadowCasterWriteDepth(
+    if (!VsmWriterWriteDepth(
             shadowUv,
             input.linearDepth,
             clipmapInfo,

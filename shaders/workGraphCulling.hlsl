@@ -1,9 +1,10 @@
 // Compile with DXC target: lib_6_8 (Shader Model 6.8)
-#include "include/cbuffers.hlsli"
-#include "include/structs.hlsli"
+#include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
+#include "CLodShaders/include/clodRasterTypes.hlsli"
+#include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "host/clod_scene.hlsli"
-#include "include/waveIntrinsicsHelpers.hlsli"
-#include "include/occlusionCulling.hlsli"
+#include "ORGModuleServices/Modules/orgWaveIntrinsics.hlsli"
+#include "CLodShaders/include/clodOcclusionCulling.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodWorkGraphRootConstants.h"
 #ifdef CLOD_COMPUTE_INCLUDE_ONLY
 #include "CLodShaders/CLod/RootConstants/clodPureComputeCullingRootConstants.h"
@@ -11,8 +12,8 @@
 #include "include/clodVirtualShadowClipmap.hlsli"
 #include "include/clodStructs.hlsli"
 #include "include/clodPageAccess.hlsli"
-#include "include/visibleClusterPacking.hlsli"
-#include "include/vertex.hlsli"
+#include "CLodShaders/include/visibleClusterPacking.hlsli"
+#include "CLodShaders/include/vertex.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "include/clodReyesTransition.hlsli"
 #include "host/clod_material_displacement.hlsli"
@@ -134,7 +135,7 @@ uint CLodResolveAnimatedNodeCullSphereForPose(
     uint sourceSkinningInstanceSlot,
     uint assemblyTransformIndex,
     bool previousPose,
-    out BoundingSphere resolvedBounds)
+    out ClodBoundingSphere resolvedBounds)
 {
     resolvedBounds.sphere = bindSphere;
     if (nodeLocalId >= metadata.nodeSkinningInfoCount || metadata.nodeSkinningInfoCount == 0u)
@@ -273,7 +274,7 @@ uint CLodResolveAnimatedNodeCullSphere(
     uint drawRecordIndex,
     uint sourceSkinningInstanceSlot,
     uint assemblyTransformIndex,
-    out BoundingSphere resolvedBounds)
+    out ClodBoundingSphere resolvedBounds)
 {
     return CLodResolveAnimatedNodeCullSphereForPose(
         nodeLocalId,
@@ -292,9 +293,9 @@ bool CLodNodeBoundsSupportOcclusion(uint classification)
         classification == CLOD_NODE_CULL_EXPLICIT_LIVE_BOUNDS;
 }
 
-BoundingSphere CLodNodeOcclusionSphere(
+ClodBoundingSphere CLodNodeOcclusionSphere(
     float4 bindSphere,
-    BoundingSphere resolvedBounds,
+    ClodBoundingSphere resolvedBounds,
     uint classification)
 {
     if (classification == CLOD_NODE_CULL_EXPLICIT_LIVE_BOUNDS)
@@ -1754,7 +1755,7 @@ bool CLodTryLoadDynamicWindMeshletBounds(
     uint pageSlabByteOffset,
     uint localMeshletIndex,
     uint skinningInstanceSlot,
-    out BoundingSphere bounds)
+    out ClodBoundingSphere bounds)
 {
     bounds.sphere = 0.0f.xxxx;
     const uint entryCount = CLOD_WG_DYNAMIC_WIND_BOUNDS_CACHE_ENTRY_COUNT;
@@ -1791,7 +1792,7 @@ bool CLodTryInsertDynamicWindMeshletBounds(
     uint pageSlabByteOffset,
     uint localMeshletIndex,
     uint skinningInstanceSlot,
-    BoundingSphere bounds)
+    ClodBoundingSphere bounds)
 {
     const uint entryCount = CLOD_WG_DYNAMIC_WIND_BOUNDS_CACHE_ENTRY_COUNT;
     if (entryCount == 0u || CLOD_WG_DYNAMIC_WIND_BOUNDS_CACHE_DESCRIPTOR_INDEX == 0u)
@@ -1961,7 +1962,7 @@ void CLodAppendVoxelRasterClusterWork(
         const bool clusterBoneOverflow =
             (clusterCullFlags & CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW) != 0u;
         bool hasConservativeClusterBounds = !clusterUsesSkinnedCubes;
-        BoundingSphere evaluatedClusterBounds = { clusterCullHeader.bounds };
+        ClodBoundingSphere evaluatedClusterBounds = { clusterCullHeader.bounds };
         if (clusterUsesSkinnedCubes && !clusterBoneOverflow && clusterBoneCount != 0u &&
             ClodHostIsValidSkinningSlot(voxelSkinningInstanceSlot))
         {
@@ -1971,7 +1972,7 @@ void CLodAppendVoxelRasterClusterWork(
             boundsDescriptor.boneCount = clusterCullHeader.kindFlagsAndBoneCount;
             CLodPageHeader boundsPageHeader = (CLodPageHeader)0;
             boundsPageHeader.boneIndexStreamOffset = voxelPageHeader.boneIndexStreamOffset;
-            const BoundingSphere liveBounds = CLodComputeSkinnedMeshletBounds(
+            const ClodBoundingSphere liveBounds = CLodComputeSkinnedMeshletBounds(
                 boundsDescriptor,
                 boundsPageHeader,
                 voxelPageEntry.slabDescriptorIndex,
@@ -2431,14 +2432,14 @@ float MaxAxisScale_RowVector(float4x4 M)
     return max(length(ax), max(length(ay), length(az)));
 }
 
-BoundingSphere ComputeSkinnedMeshletBounds(
+ClodBoundingSphere ComputeSkinnedMeshletBounds(
     CLodMeshletDescriptor desc,
     CLodPageHeader pageHeader,
     uint pageSlabDescriptorIndex,
     uint pageSlabByteOffset,
     uint skinningInstanceSlot)
 {
-    BoundingSphere staticBounds = { desc.bounds };
+    ClodBoundingSphere staticBounds = { desc.bounds };
     if (!ClodHostIsValidSkinningSlot(skinningInstanceSlot) || CLodDescBoneCount(desc) == 0u)
     {
         return staticBounds;
@@ -2491,7 +2492,7 @@ BoundingSphere ComputeSkinnedMeshletBounds(
         return staticBounds;
     }
 
-    BoundingSphere result = { float4(mergedCenter, mergedRadius * (1.0f + 1e-5f)) };
+    ClodBoundingSphere result = { float4(mergedCenter, mergedRadius * (1.0f + 1e-5f)) };
     return result;
 }
 
@@ -2535,7 +2536,7 @@ bool CLodReplayRootOccluded(
     }
 
     float coarseBoundsScale = 1.0f;
-    const BoundingSphere coarseBounds =
+    const ClodBoundingSphere coarseBounds =
         ClodHostLoadCoarseCullBounds(drawRecord, instanceData, coarseBoundsScale);
     const row_major matrix modelMatrix = instanceTransform.model;
     const float3 viewSpaceCenter =
@@ -2583,7 +2584,7 @@ bool SphereOutsideFrustumViewSpace(float3 viewSpaceCenter, float radius, ClodCam
 bool CLodNodeBoundsOutsideFrustum(
     uint classification,
     float4 bindSphere,
-    BoundingSphere resolvedSphere,
+    ClodBoundingSphere resolvedSphere,
     row_major matrix objectModelMatrix,
     float uniformScale,
     ClodCamera camera)
@@ -3506,7 +3507,7 @@ void WG_ObjectCull(
         const ClodCamera camera = cameras[hdr.viewDataIndex];
 
         float coarseBoundsScale = 1.0f;
-        const BoundingSphere coarseBounds =
+        const ClodBoundingSphere coarseBounds =
             ClodHostLoadCoarseCullBounds(drawRecord, instanceData, coarseBoundsScale);
         const float3 objectSpaceCenter = coarseBounds.sphere.xyz;
         const float3 viewSpaceCenter = ToViewSpace(objectSpaceCenter, objectModelMatrix, camera.view);
@@ -3753,7 +3754,7 @@ void WG_TraverseNodes(
         const float objectUniformScale = MaxAxisScale_RowVector(objectModelMatrix);
         const float cullUniformScale = objectUniformScale;
         const float lodUniformScale = objectUniformScale;
-        BoundingSphere nodeCullBounds = { node.metric.cullCenterAndRadius };
+        ClodBoundingSphere nodeCullBounds = { node.metric.cullCenterAndRadius };
         const uint nodeCullClassification = isSkinned
             ? CLodResolveAnimatedNodeCullSphere(
                 nodeLocalId, node.metric.cullCenterAndRadius, clodMeshMetadata,
@@ -3867,7 +3868,7 @@ void WG_TraverseNodes(
                         viewDepthSRVIndices[cullViewId].linearDepthSRVIndex;
                     if (depthMapDescriptorIndex != 0u)
                     {
-                        BoundingSphere leafOcclusionBounds = nodeCullBounds;
+                        ClodBoundingSphere leafOcclusionBounds = nodeCullBounds;
                         row_major matrix leafOcclusionModel = objectModelMatrix;
                         row_major matrix leafOcclusionView = cullCamera.view;
                         row_major matrix leafOcclusionProjection = cullCamera.projection;
@@ -4080,7 +4081,7 @@ void WG_TraverseNodes(
                                 // animated child twice. Static bind bounds remain
                                 // cheap enough to prefilter here.
                                 if (!isSkinned) {
-                                    BoundingSphere childCullBounds = { child.metric.cullCenterAndRadius };
+                                    ClodBoundingSphere childCullBounds = { child.metric.cullCenterAndRadius };
                                     const uint childCullClassification = CLOD_NODE_CULL_STATIC_BIND_POSE;
                                     CLodTelemetryNodeCullClassification(childCullClassification);
                                     const float3 childCullCenterOS = childCullBounds.sphere.xyz;
@@ -4311,7 +4312,7 @@ void WG_LeafNodes(
         const float objectUniformScale = MaxAxisScale_RowVector(objectModelMatrix);
         const float cullUniformScale = objectUniformScale;
         const float lodUniformScale = objectUniformScale;
-        BoundingSphere nodeCullBounds = { node.metric.cullCenterAndRadius };
+        ClodBoundingSphere nodeCullBounds = { node.metric.cullCenterAndRadius };
         const uint nodeCullClassification = isSkinned
             ? CLodResolveAnimatedNodeCullSphere(
                 nodeLocalId, node.metric.cullCenterAndRadius, clodMeshMetadata,
@@ -4845,7 +4846,7 @@ void ClusterCullBody(
                         LoadMeshletCullHeader(pageSlabDesc, pageSlabOff, pageDescriptorOffset, localMeshlet);
                 }
                 uint meshletBoundsClassification = CLOD_MESHLET_BOUNDS_STATIC;
-                BoundingSphere meshletBounds;
+                ClodBoundingSphere meshletBounds;
                 const uint clusterCullFlags = CLodClusterCullFlags(clusterCullHeader);
                 const bool animatedCluster =
                     deformedSkinnedMesh &&
@@ -5053,7 +5054,7 @@ void ClusterCullBody(
                     } else {
                         // Phase 1: HZB is from previous frame's depth,
                         // so use both the previous object transform and previous bone pose.
-                        BoundingSphere previousMeshletBounds;
+                        ClodBoundingSphere previousMeshletBounds;
                         if (skinnedMesh)
                         {
                             previousMeshletBounds = CLodComputePreviousMeshletBounds(

@@ -8,9 +8,13 @@
 // Virtual shadow variants add a step ahead of SetMeshOutputCounts: project the vertices into
 // groupshared memory and keep only the triangles that touch a page needing render.
 
-#include "include/cbuffers.hlsli"
-#include "include/structs.hlsli"
-#include "Common/defines.h"
+#include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
+#include "CLodShaders/include/clodRasterTypes.hlsli"
+#include "CLodShaders/include/clodClusterTypes.hlsli"
+#include "CLodShaders/CLod/clodPageFormat.h"
+
+// The mesh shader's group: one wave.
+#define CLOD_MESH_SHADER_GROUP_SIZE 32
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 
 #ifndef CLOD_RASTER_OUTPUT_VIRTUAL_SHADOW
@@ -299,7 +303,7 @@ uint MSFilterVirtualShadowTriangles(
     }
     GroupMemoryBarrierWithGroupSync();
 
-    for (uint vertexIndex = laneIndex; vertexIndex < cluster.vertexCount; vertexIndex += MS_THREAD_GROUP_SIZE)
+    for (uint vertexIndex = laneIndex; vertexIndex < cluster.vertexCount; vertexIndex += CLOD_MESH_SHADER_GROUP_SIZE)
     {
         const VisBufferPSInput vertex = MSBuildVertex(cluster, context, slab, vertexIndex);
         gs_positions[vertexIndex] = vertex.position;
@@ -324,7 +328,7 @@ uint MSFilterVirtualShadowTriangles(
 
     RWTexture2DArray<uint> pageTable = ResourceDescriptorHeap[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_DESCRIPTOR_INDEX];
     const uint triangleStreamAddress = CLodRasterTriangleStreamAddress(cluster);
-    for (uint triangleIndex = laneIndex; triangleIndex < cluster.triangleCount; triangleIndex += MS_THREAD_GROUP_SIZE)
+    for (uint triangleIndex = laneIndex; triangleIndex < cluster.triangleCount; triangleIndex += CLOD_MESH_SHADER_GROUP_SIZE)
     {
         gs_triangleOutputIndex[triangleIndex] = kMSInvalidTriangleOutputIndex;
 
@@ -361,7 +365,7 @@ uint MSFilterVirtualShadowTriangles(
 
 [shader("mesh")]
 [outputtopology("triangle")]
-[numthreads(MS_THREAD_GROUP_SIZE, 1, 1)]
+[numthreads(CLOD_MESH_SHADER_GROUP_SIZE, 1, 1)]
 void ClusterLODBucketMSMain(
     const uint laneIndex : SV_GroupThreadID,
     const uint3 groupID : SV_GroupID,
@@ -465,13 +469,13 @@ void ClusterLODBucketMSMain(
         MSRecordOutputTelemetry(outputTriangleCount);
     }
 
-    for (uint vertexIndex = laneIndex; vertexIndex < outputVertexCount; vertexIndex += MS_THREAD_GROUP_SIZE)
+    for (uint vertexIndex = laneIndex; vertexIndex < outputVertexCount; vertexIndex += CLOD_MESH_SHADER_GROUP_SIZE)
     {
         outputVertices[vertexIndex] = MSVirtualShadowOutputVertex(cluster, context, vertexIndex);
     }
     if (draw)
     {
-        for (uint triangleIndex = laneIndex; triangleIndex < cluster.triangleCount; triangleIndex += MS_THREAD_GROUP_SIZE)
+        for (uint triangleIndex = laneIndex; triangleIndex < cluster.triangleCount; triangleIndex += CLOD_MESH_SHADER_GROUP_SIZE)
         {
             const uint outputIndex = gs_triangleOutputIndex[triangleIndex];
             if (outputIndex != kMSInvalidTriangleOutputIndex)
@@ -491,11 +495,11 @@ void ClusterLODBucketMSMain(
         MSRecordOutputTelemetry(outputTriangleCount);
     }
 
-    for (uint vertexIndex = laneIndex; vertexIndex < outputVertexCount; vertexIndex += MS_THREAD_GROUP_SIZE)
+    for (uint vertexIndex = laneIndex; vertexIndex < outputVertexCount; vertexIndex += CLOD_MESH_SHADER_GROUP_SIZE)
     {
         outputVertices[vertexIndex] = MSBuildVertex(cluster, context, slab, vertexIndex);
     }
-    for (uint triangleIndex = laneIndex; triangleIndex < outputTriangleCount; triangleIndex += MS_THREAD_GROUP_SIZE)
+    for (uint triangleIndex = laneIndex; triangleIndex < outputTriangleCount; triangleIndex += CLOD_MESH_SHADER_GROUP_SIZE)
     {
         const uint3 vertices = CLodDecodeTriangle(slab, triangleStreamAddress, triangleIndex);
         outputTriangles[triangleIndex] = reverseWinding ? vertices.xzy : vertices;

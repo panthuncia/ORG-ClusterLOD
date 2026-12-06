@@ -2,15 +2,16 @@
 //   CLodRtCache*CS: the CLAS cache, which builds what culling asked for (below)
 //   Count -> Allocate -> AllocateFinish -> Place: groups the unordered cluster list by instance, one CLAS address array per BLAS
 //   CLodRtWriteInstancesCS: TLAS instances, once the BLAS addresses are known
-#include "Common/defines.h"
-#include "include/cbuffers.hlsli"
-#include "include/structs.hlsli"
+#include "CLodShaders/CLod/clodPageFormat.h"
+#include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
+#include "CLodShaders/include/clodRasterTypes.hlsli"
+#include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "host/clod_scene.hlsli"
 #include "host/clod_material.hlsli"
 #include "include/clodStructs.hlsli"
 #include "include/clodPageAccess.hlsli"
-#include "include/visibleClusterPacking.hlsli"
-#include "include/rhiRtasArgs.hlsli"
+#include "CLodShaders/include/visibleClusterPacking.hlsli"
+#include "ORGModuleServices/Modules/orgRtasArgs.hlsli"
 #include "include/clodRayTracingScene.hlsli"
 #include "include/clodRayTracingCache.hlsli"
 #include "host/clod_material_raster.hlsli"

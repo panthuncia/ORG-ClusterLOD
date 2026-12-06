@@ -1,8 +1,9 @@
-#include "include/cbuffers.hlsli"
-#include "include/structs.hlsli"
+#include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
+#include "CLodShaders/include/clodRasterTypes.hlsli"
+#include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "host/clod_scene.hlsli"
-#include "include/vertexFlags.hlsli"
-#include "include/visibleClusterPacking.hlsli"
+#include "CLodShaders/include/vertexFlags.hlsli"
+#include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "include/clodPageAccess.hlsli"
 #include "include/clodReyesTransition.hlsli"
 #include "include/clodStructs.hlsli"
@@ -97,7 +98,7 @@ void ReyesClassifyCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         const CLodPageHeader pageHeader = LoadPageHeader(pageSlabDescriptorIndex, pageSlabByteOffset);
         const CLodMeshletDescriptor meshletDesc =
             LoadMeshletDescriptor(pageSlabDescriptorIndex, pageSlabByteOffset, pageHeader.descriptorOffset, localMeshletIndex);
-        const BoundingSphere meshletBounds = CLodComputeMeshletBounds(
+        const ClodBoundingSphere meshletBounds = CLodComputeMeshletBounds(
             meshletDesc,
             pageHeader,
             pageSlabDescriptorIndex,

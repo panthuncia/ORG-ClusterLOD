@@ -5,7 +5,7 @@
 //
 // Every cluster names a part-local material slot in its page descriptor (word 15). A cluster reached through a portal
 // adds that portal occurrence's material base (CLod::AssemblyMaterialBases, one per assembly transform), and
-// the drawing root's palette (PerMeshInstanceBuffer::materialSlotBase/Count) maps the sum to a material. Culling
+// the drawing root's palette (ClodMeshTemplate::materialSlotBase/Count) maps the sum to a material. Culling
 // writes the sum into the visible cluster's side band (.y), so later passes never touch the page for it.
 //
 // A template with no palette (count 0 or 1) is an ordinary mesh: its material is the PerMeshBuffer's, and every
@@ -20,7 +20,7 @@
 static const uint CLOD_PALETTE_INDEX_FROM_PAGE = 0xFFFFFFFFu;
 static const uint CLOD_MESHLET_DESCRIPTOR_MATERIAL_SLOT_BYTE = 60u; // word 15 of the 64-byte descriptor (materialSlot)
 
-bool CLodTemplateHasPalette(PerMeshInstanceBuffer meshTemplate)
+bool CLodTemplateHasPalette(ClodMeshTemplate meshTemplate)
 {
     return meshTemplate.materialSlotCount > 1u;
 }
@@ -55,7 +55,7 @@ bool CLodGroupPartHasMaterialSlots(uint globalGroupIndex)
 
 // A cluster's palette index from its descriptor word 15 (CLodDescriptorMaterialSlot), for passes without culling's
 // side band. The word is only taken as a slot when the group's part has material slots.
-uint CLodPaletteIndexFromDescriptor(PerMeshInstanceBuffer meshTemplate, uint globalGroupIndex, uint assemblyTransformIndex, uint descriptorWord15)
+uint CLodPaletteIndexFromDescriptor(ClodMeshTemplate meshTemplate, uint globalGroupIndex, uint assemblyTransformIndex, uint descriptorWord15)
 {
     if (!CLodTemplateHasPalette(meshTemplate))
     {
@@ -80,7 +80,7 @@ uint CLodClusterGeometryMetadataIndex(uint drawMetadataIndex, uint globalGroupIn
 
 // The material slot a cluster of meshTemplate draws with: its palette row for paletteIndex, or the template's one slot
 // (meshTemplate.materialSlotBase, the drawing root's) without a palette.
-uint CLodResolveMaterialSlot(PerMeshInstanceBuffer meshTemplate, uint paletteIndex)
+uint CLodResolveMaterialSlot(ClodMeshTemplate meshTemplate, uint paletteIndex)
 {
     if (CLodTemplateHasPalette(meshTemplate))
     {

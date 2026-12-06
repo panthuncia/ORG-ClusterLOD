@@ -8,8 +8,8 @@
 //
 // Part of clod/clodAssembly.hlsli. The host's scene implementation includes it (once those three names are defined and its
 // draw record helpers are declared), so CLod code reaches it through host/clod_scene.hlsli. Until the host's scene typedefs
-// can come first without moving text, the bodies name BasicRenderer's types (PerObjectBuffer for ClodInstanceTransform,
-// InstanceDrawRecordBuffer for ClodDrawRecord).
+// can come first without moving text, the bodies name BasicRenderer's types (ClodInstanceTransform for ClodInstanceTransform,
+// ClodDrawRecord for ClodDrawRecord).
 
 row_major float4x4 CLodAssemblyTransformToMatrix(ClusterLODAssemblyTransform transform)
 {
@@ -51,9 +51,9 @@ ClusterLODAssemblyTransform CLodInvertAssemblyTransform(ClusterLODAssemblyTransf
     return inverseTransform;
 }
 
-PerObjectBuffer ComposeAssemblyTransformForDrawRecord(InstanceDrawRecordBuffer record, uint assemblyTransformIndex)
+ClodInstanceTransform ComposeAssemblyTransformForDrawRecord(ClodDrawRecord record, uint assemblyTransformIndex)
 {
-    PerObjectBuffer objectData = ClodHostLoadInstanceTransform(record);
+    ClodInstanceTransform objectData = ClodHostLoadInstanceTransform(record);
     if (assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
     {
         return objectData;
@@ -74,7 +74,7 @@ PerObjectBuffer ComposeAssemblyTransformForDrawRecord(InstanceDrawRecordBuffer r
 // each where it uses it rather than holding all three and their inputs at once.
 row_major float4x4 ComposeAssemblyModel(uint instanceTransformIndex, uint assemblyTransformIndex)
 {
-    StructuredBuffer<PerObjectBuffer> instanceTransforms = ClodHostInstanceTransforms();
+    StructuredBuffer<ClodInstanceTransform> instanceTransforms = ClodHostInstanceTransforms();
     const row_major float4x4 model = instanceTransforms[instanceTransformIndex].model;
     if (assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
     {
@@ -87,7 +87,7 @@ row_major float4x4 ComposeAssemblyModel(uint instanceTransformIndex, uint assemb
 // ComposeAssemblyModel for the previous frame's model.
 row_major float4x4 ComposeAssemblyPrevModel(uint instanceTransformIndex, uint assemblyTransformIndex)
 {
-    StructuredBuffer<PerObjectBuffer> instanceTransforms = ClodHostInstanceTransforms();
+    StructuredBuffer<ClodInstanceTransform> instanceTransforms = ClodHostInstanceTransforms();
     const row_major float4x4 prevModel = instanceTransforms[instanceTransformIndex].prevModel;
     if (assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
     {
@@ -117,7 +117,7 @@ ClusterLODAssemblyTransform LoadAssemblyTransformOrIdentity(uint assemblyTransfo
 // branch, cost material evaluation ~35 registers on Zorah (129 against 94 without).
 float3 AssemblyPrevWorldPosition(uint instanceTransformIndex, ClusterLODAssemblyTransform assembly, float3 positionLocal)
 {
-    StructuredBuffer<PerObjectBuffer> instanceTransforms = ClodHostInstanceTransforms();
+    StructuredBuffer<ClodInstanceTransform> instanceTransforms = ClodHostInstanceTransforms();
     const float4 p = float4(positionLocal, 1.0f);
     const float3 positionObject = float3(dot(assembly.row0, p), dot(assembly.row1, p), dot(assembly.row2, p));
     return mul(float4(positionObject, 1.0f), instanceTransforms[instanceTransformIndex].prevModel).xyz;
@@ -125,7 +125,7 @@ float3 AssemblyPrevWorldPosition(uint instanceTransformIndex, ClusterLODAssembly
 
 row_major float4x4 ComposeAssemblyModelInverse(uint instanceTransformIndex, uint assemblyTransformIndex)
 {
-    StructuredBuffer<PerObjectBuffer> instanceTransforms = ClodHostInstanceTransforms();
+    StructuredBuffer<ClodInstanceTransform> instanceTransforms = ClodHostInstanceTransforms();
     const row_major float4x4 modelInverse = instanceTransforms[instanceTransformIndex].modelInverse;
     if (assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
     {
@@ -135,19 +135,19 @@ row_major float4x4 ComposeAssemblyModelInverse(uint instanceTransformIndex, uint
     return mul(modelInverse, CLodAssemblyTransformToMatrix(CLodInvertAssemblyTransform(assemblyTransforms[assemblyTransformIndex])));
 }
 
-PerObjectBuffer LoadInstanceTransformForDrawRecordWithAssemblyTransform(InstanceDrawRecordBuffer record, uint assemblyTransformIndex)
+ClodInstanceTransform LoadInstanceTransformForDrawRecordWithAssemblyTransform(ClodDrawRecord record, uint assemblyTransformIndex)
 {
     return ComposeAssemblyTransformForDrawRecord(record, assemblyTransformIndex);
 }
 
 void LoadClodRasterTransformForDrawRecord(
-    InstanceDrawRecordBuffer record,
+    ClodDrawRecord record,
     uint assemblyTransformIndex,
     out row_major float4x4 model,
     out uint objectFlags)
 {
-    StructuredBuffer<PerObjectBuffer> instanceTransforms = ClodHostInstanceTransforms();
-    const PerObjectBuffer objectData = instanceTransforms[record.instanceTransformIndex];
+    StructuredBuffer<ClodInstanceTransform> instanceTransforms = ClodHostInstanceTransforms();
+    const ClodInstanceTransform objectData = instanceTransforms[record.instanceTransformIndex];
     model = objectData.model;
     objectFlags = objectData.objectFlags;
 
@@ -167,7 +167,7 @@ void LoadClodRasterTransformForDrawRecord(
     }
 }
 
-PerObjectBuffer LoadInstanceTransformForDrawWithAssemblyTransform(uint drawRecordIndex, uint assemblyTransformIndex)
+ClodInstanceTransform LoadInstanceTransformForDrawWithAssemblyTransform(uint drawRecordIndex, uint assemblyTransformIndex)
 {
     return LoadInstanceTransformForDrawRecordWithAssemblyTransform(ClodHostLoadDrawRecord(drawRecordIndex), assemblyTransformIndex);
 }

@@ -1,13 +1,13 @@
 // Transparent fragments lie anywhere in front of the opaque surface: read the light grid's forward runs (lightGrid.hlsli).
 #define LIGHT_GRID_FORWARD 1
-#include "include/cbuffers.hlsli"
-#include "include/structs.hlsli"
+#include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
+#include "CLodShaders/include/clodRasterTypes.hlsli"
+#include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "include/lighting.hlsli"
-#include "include/clodResolveCommon.hlsli"
 #include "host/clod_scene.hlsli"
 #include "include/utilities.hlsli"
 #include "host/clod_material_raster.hlsli"
-#include "include/visibilityPacking.hlsli"
+#include "CLodShaders/include/visibilityPacking.hlsli"
 #include "include/oit/oitFragment.hlsli"
 #include "CLodShaders/include/clodTransparentSurface.hlsli"
 #include "host/oit_shading.hlsli"

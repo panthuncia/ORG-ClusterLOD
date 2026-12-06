@@ -8,21 +8,21 @@
 // Entry points: SWRasterIndirectCSMain (compute, the default path) and WG_SWRaster (work graph
 // node, embedded in workGraphCulling.hlsl). They only differ in how they find their cluster.
 
-#include "include/cbuffers.hlsli"
+#include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "include/clodVirtualShadowClipmap.hlsli"
-#include "include/structs.hlsli"
+#include "CLodShaders/include/clodRasterTypes.hlsli"
+#include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "include/clodVirtualShadowDepth.hlsli"
 #include "host/clod_scene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
-#include "include/vertex.hlsli"
-#include "include/materialTextureBinding.hlsli"
+#include "CLodShaders/include/vertex.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodWorkGraphRootConstants.h"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 #include "include/clodStructs.hlsli"
 #include "include/clodPageAccess.hlsli"
 #include "include/clodClusterFormat.hlsli"
-#include "include/visibleClusterPacking.hlsli"
-#include "include/visibilityPacking.hlsli"
+#include "CLodShaders/include/visibleClusterPacking.hlsli"
+#include "CLodShaders/include/visibilityPacking.hlsli"
 #include "host/clod_debug.hlsli"
 
 #ifndef CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW

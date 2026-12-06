@@ -4,9 +4,10 @@
 // The voxel half of the CLod geometry fetch: re-tracing a voxel cube the voxel rasterizer wrote, and sampling a normal
 // from its SGGX distribution. ClodFetchVoxel (clodFetch.hlsli) builds the voxel's geometry sample from these.
 
-#include "include/structs.hlsli"
+#include "CLodShaders/include/clodRasterTypes.hlsli"
+#include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "host/clod_scene.hlsli"
-#include "include/sggxCommon.hlsli"
+#include "CLodShaders/include/sggxCommon.hlsli"
 
 uint3 CLodDecodeVoxelCubeCoord(uint packedCoord)
 {
