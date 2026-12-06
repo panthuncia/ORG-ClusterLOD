@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -18,6 +19,8 @@ namespace org::modules {
 	class IShaderInterfaceService;
 	struct PipelineShaderDefine;
 }
+namespace org::runtime { class IDescriptorService; }
+namespace org { class RenderPass; }
 
 // What CLod's runtime asks of its host, in one object the host installs before CLod runs (CLodHostServices), and the accessors
 // CLod's code reads it through. Nothing here falls back to a particular host: a host that installed nothing gets an exception
@@ -27,6 +30,20 @@ namespace clod {
 	class ICLodFrameSource;
 	class ICLodInstanceChanges;
 	class ICLodPublishedState;
+
+	// What a host's measurement asks of streaming, as bits (CLodHostServices::streamingHold).
+	enum CLodStreamingHold : uint32_t {
+		CLodStreamingHoldNone = 0,
+		CLodStreamingHoldService = 1u << 0,    // Streaming's service (loads, evictions) pauses.
+		CLodStreamingHoldReadbacks = 1u << 1,  // No new feedback readbacks start, so sampled frames repeat exactly.
+	};
+
+	// What a CLod pass that runs the host's shading (the AVBOIT shading in hardware raster, the deep visibility resolve) knows
+	// of the lighting its frame wants; the host writes it into its own root constant slots (CLodHostServices::writeShadingConstants).
+	struct CLodShadingState {
+		bool shadows = false;         // shadowed lights (the virtual shadow map)
+		bool punctualLights = false;  // point and spot lights
+	};
 
 	struct CLodHostServices {
 		// Required. The module host CLod reaches its services through (ORGModuleServices/Modules/):
@@ -55,6 +72,23 @@ namespace clod {
 		// The instance changes the shadow writer reads when its build gave none (CLodBuildContext::Inputs::movedShadowCasters): the
 		// host's own query over this frame's moved shadow casters, made on the host's render thread. Empty: none.
 		std::function<std::shared_ptr<const ICLodInstanceChanges>()> movedShadowCasters;
+		// The descriptor service CLod allocates its own exact views from (ray tracing's TLAS view): the one the host's graphs
+		// bind, so the views index the heap its shaders read. Required for ray tracing.
+		std::shared_ptr<org::runtime::IDescriptorService> descriptors;
+		// Required. Makes the pass that builds a view's linear depth pyramid from its linear depth (the pyramid two-phase
+		// occlusion culling reads). CLod schedules a new one after each raster phase; it runs on the compute queue.
+		std::function<std::shared_ptr<org::RenderPass>()> makeLinearDepthDownsamplePass;
+		// Debug defines the host adds to one of CLod's pipelines, by the pipeline's name ("CLod.ReyesPatchRaster.PSO"): telemetry
+		// blocks in the host's implementations of CLod's shader interfaces, or CLod's own debug blocks the host reads back. Read
+		// each time the pipeline is declared, so a debug setting takes effect at the next graph build. Empty: none.
+		std::function<std::vector<org::modules::PipelineShaderDefine>(std::string_view pipelineName)> pipelineDebugDefines;
+		// Read by streaming each frame: what of it the host's measurement (a GPU counter capture, deterministic sampling) holds,
+		// as CLodStreamingHold bits. Empty: nothing.
+		std::function<uint32_t()> streamingHold;
+		// Writes the host's lighting constants for its shading interfaces (the AVBOIT shading pass's oit.shading and the deep
+		// visibility resolve's lighting) into a pass's UintRootConstant block, before CLod writes its own slots. The host's slots
+		// must not be ones CLod's passes use. Empty: none.
+		std::function<void(std::span<uint32_t> miscConstants, const CLodShadingState& state)> writeShadingConstants;
 	};
 
 	// Installs the services CLod uses from now on. Throws std::invalid_argument when a required one is missing. Install before
@@ -74,6 +108,16 @@ namespace clod {
 	org::modules::IDebugPanelService& CLodDebugPanelService();
 	const ICLodFrameSource& CLodFrameSource();
 	const ICLodPublishedState& CLodPublishedState();
+	// CLodHostServices::descriptors. Throws std::logic_error when none is installed.
+	org::runtime::IDescriptorService& CLodDescriptorService();
+	// CLodHostServices::makeLinearDepthDownsamplePass's pass. Throws std::logic_error when none is installed.
+	std::shared_ptr<org::RenderPass> CLodMakeLinearDepthDownsamplePass();
+	// CLodHostServices::pipelineDebugDefines for the pipeline; empty without a provider.
+	std::vector<org::modules::PipelineShaderDefine> CLodHostPipelineDebugDefines(std::string_view pipelineName);
+	// CLodHostServices::streamingHold's bits; none without a provider.
+	uint32_t CLodHostStreamingHold();
+	// CLodHostServices::writeShadingConstants; nothing without a provider.
+	void CLodWriteHostShadingConstants(std::span<uint32_t> miscConstants, const CLodShadingState& state);
 	// CLodHostServices::shadingDefines for the flags; empty without a provider.
 	std::vector<org::modules::PipelineShaderDefine> CLodHostShadingDefines(uint32_t hostPipelineFlags);
 	// CLodHostServices::movedShadowCasters; null without a provider.

@@ -273,6 +273,7 @@ set(CLOD_SHADER_ROOT_CONSTANT_HEADERS
     "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodDeepVisibilityResolveRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodFetchRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodHistogramRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodMaterialResolveRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodPrefixOffsetsRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodPrefixScanRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodPureComputeCullingRootConstants.h"

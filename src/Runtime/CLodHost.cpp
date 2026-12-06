@@ -113,6 +113,7 @@ namespace clod {
 		if (!services.moduleHost) missing += " moduleHost";
 		if (!services.frameSource) missing += " frameSource";
 		if (!services.taskRunner) missing += " taskRunner";
+		if (!services.makeLinearDepthDownsamplePass) missing += " makeLinearDepthDownsamplePass";
 		if (!services.device) missing += " device";
 		if (!services.publishedState) missing += " publishedState";
 		if (services.moduleHost) {
@@ -153,6 +154,31 @@ namespace clod {
 	const ICLodFrameSource& CLodFrameSource() { return *Required().services.frameSource; }
 
 	const ICLodPublishedState& CLodPublishedState() { return *Required().services.publishedState; }
+
+	org::runtime::IDescriptorService& CLodDescriptorService() {
+		const auto& descriptors = Required().services.descriptors;
+		if (!descriptors) throw std::logic_error("CLod's host services have no descriptor service (CLodHostServices::descriptors)");
+		return *descriptors;
+	}
+
+	std::shared_ptr<org::RenderPass> CLodMakeLinearDepthDownsamplePass() {
+		return Required().services.makeLinearDepthDownsamplePass();
+	}
+
+	std::vector<org::modules::PipelineShaderDefine> CLodHostPipelineDebugDefines(std::string_view pipelineName) {
+		const auto& provider = Required().services.pipelineDebugDefines;
+		return provider ? provider(pipelineName) : std::vector<org::modules::PipelineShaderDefine>{};
+	}
+
+	uint32_t CLodHostStreamingHold() {
+		const auto& provider = Required().services.streamingHold;
+		return provider ? provider() : CLodStreamingHoldNone;
+	}
+
+	void CLodWriteHostShadingConstants(std::span<uint32_t> miscConstants, const CLodShadingState& state) {
+		const auto& provider = Required().services.writeShadingConstants;
+		if (provider) provider(miscConstants, state);
+	}
 
 	std::vector<org::modules::PipelineShaderDefine> CLodHostShadingDefines(uint32_t hostPipelineFlags) {
 		const auto& provider = Required().services.shadingDefines;

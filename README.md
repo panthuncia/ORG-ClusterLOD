@@ -24,8 +24,10 @@ BasicRenderer and moves here in steps. Moved so far:
   `clod::CLodHostServices` the host installs before CLod runs (`InstallCLodHostServices`): an ORGModuleServices module host
   (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional), a frame source, a task
   runner, a device, its published state (`CLod/Runtime/CLodPublishedState.h`: how streaming's residency bitset reaches frames,
-  and the host's published buffers a culling pass declares), and optionally the host's shading defines and moved shadow caster
-  query. The accessors read only what was
+  and the host's published buffers a culling pass declares), the pass that builds a view's linear depth pyramid, and
+  optionally: the host's shading defines and lighting constants (`writeShadingConstants`), its moved shadow caster query, the
+  descriptor service CLod's own views come from (required for ray tracing), per-pipeline debug defines and what a measurement
+  holds of streaming (`streamingHold`). The accessors read only what was
   installed; there is no fallback to a particular host. Until the runtime is a target of its own, the host compiles these
   sources into its renderer library (`CLOD_RUNTIME_SOURCES`);
 - the runtime's own contract types:
@@ -34,7 +36,10 @@ BasicRenderer and moves here in steps. Moved so far:
     `CullingCameraInfo`);
   - the camera, which is ORGModuleServices' scene contract `Camera`;
   - the strides and offsets at which it reads the host's instance transform and frame constant rows;
-  - the phase key its draw lists are found by (`CLod/Runtime/CLodPhase.h`, a phase name).
+  - the phase key its draw lists are found by (`CLod/Runtime/CLodPhase.h`, a phase name, with CLod's own phases);
+  - the raster bucket key, opaque to CLod: the host turns it into traits and defines (`CLod/Runtime/CLodRasterBucketTraits.h`);
+  - the material resolve options it passes to the host's resolve (`CLod/RootConstants/clodMaterialResolveRootConstants.h`);
+  - small utilities (`CLod/Util/`: a bounded single-producer queue, a proportional budget allocator).
 
   Its pipelines are ORGModuleServices pipeline descriptions declared through the module host. The root-constant headers
   bring the module ABI's slot names into scope in C++ (`clodRootConstantSlots.h`), so each stands alone.

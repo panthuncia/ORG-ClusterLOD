@@ -153,26 +153,4 @@ namespace clod {
 	CLodMaterialResolveDescription DescribeCLodMaterialResolve(std::uint32_t paletteBase, std::uint32_t paletteCount,
 		std::uint32_t drawMaterialDataIndex, const CLodVisKeyDescription& key, const CLodVisKeyTables& tables);
 
-	// CLod's debug panels, registered with the debug panel service CLod uses (br::render::CLodDebugPanelService: the module
-	// host's, or CLod's own without one). A host opens a container titled with the panel's name and calls its draw inside, on
-	// its UI thread between ImGui's NewFrame and Render. BasicRenderer's menu draws each where it always sat:
-	inline constexpr std::string_view kCLodTelemetryPanelName = "CLod Work Graph Telemetry";        // its own window
-	inline constexpr std::string_view kCLodCullingPanelName = "CLod Culling and Streaming";         // inside "Geometry and Culling"
-	inline constexpr std::string_view kCLodRasterizationPanelName = "CLod Rasterization and Reyes"; // a collapsing section
-	inline constexpr std::string_view kCLodVirtualShadowsPanelName = "Virtual Shadows";             // a collapsing section
-
-	// Registers the panels with the service CLod uses now, unless they already are (again after the host changed). Any
-	// thread. The panels' state is process-wide: it outlives graphs, extensions and registrations.
-	void EnsureCLodDebugPanelsRegistered();
-	// Draws CLod's panel of that name inside the caller's open container, through the panel service (br::render::
-	// CLodDrawDebugPanels). False when it drew nothing: no such panel, or a host that draws its panels itself. UI thread.
-	bool DrawCLodDebugPanel(std::string_view name);
-	// Whether the telemetry panel waits for a work graph telemetry capture (which needs CLod's telemetry requested).
-	bool IsCLodDebugCapturePending();
-	// Whether a render graph exists: the telemetry panel offers captures only then. The menu reports it as it sets its graph.
-	void SetCLodDebugPanelGraphAvailable(bool available);
-	// Drops the panels' setting subscriptions and buffer lookups (before the renderer that holds CLod's directory goes). A
-	// later draw starts them again.
-	void ResetCLodDebugPanels();
-
 } // namespace clod
