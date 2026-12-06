@@ -1,6 +1,6 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
-#include "CLodShaders/include/clodVirtualShadowClipmap.hlsli"
-#include "CLodShaders/include/clodVirtualShadowDepth.hlsli"
+#include "VsmShaders/vsmClipmap.hlsli"
+#include "VsmShaders/vsmDepth.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
@@ -73,7 +73,7 @@ void ClearUintStructuredBufferCSMain(uint3 dtid : SV_DispatchThreadID)
     outBuffer[dtid.x] = CLOD_CLEAR_UINT_BUFFER_VALUE;
 }
 
-bool CLodProjectWorldToShadowUv(float3 positionWS, CLodVirtualShadowCompactShadowCameraInfo shadowCamera, out float2 shadowUv);
+bool CLodProjectWorldToShadowUv(float3 positionWS, VsmSliceCamera shadowCamera, out float2 shadowUv);
 
 bool CLodProjectWorldToShadowUv(float3 positionWS, row_major matrix shadowViewProjection, out float2 shadowUv);
 
@@ -108,7 +108,7 @@ float3 CLodRayPlaneIntersection(float3 rayDirection, float3 rayOrigin, float3 pl
     return rayOrigin + t * rayDirection;
 }
 
-bool CLodProjectWorldToShadowUv(float3 positionWS, CLodVirtualShadowCompactShadowCameraInfo shadowCamera, out float2 shadowUv)
+bool CLodProjectWorldToShadowUv(float3 positionWS, VsmSliceCamera shadowCamera, out float2 shadowUv)
 {
     const float4 shadowClip = mul(float4(positionWS, 1.0f), shadowCamera.viewProjection);
     const float safeW = max(abs(shadowClip.w), 1.0e-6f);
@@ -144,13 +144,6 @@ bool CLodProjectWorldToShadowUv(float3 positionWS, row_major matrix shadowViewPr
     shadowUv = projected.xy * 0.5f + 0.5f;
     shadowUv.y = 1.0f - shadowUv.y;
     return true;
-}
-
-uint CLodDirectionalShadowPageViewInfoIndex(uint2 wrappedPageCoords, uint clipmapIndex, uint pageTableResolution)
-{
-    return clipmapIndex * (pageTableResolution * pageTableResolution) +
-        wrappedPageCoords.y * pageTableResolution +
-        wrappedPageCoords.x;
 }
 
 bool CLodTrySetPredictedPageBit(RWStructuredBuffer<uint> bitsetWords, uint key)

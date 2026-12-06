@@ -31,7 +31,7 @@ struct CullingSettings {
     bool frustumCulling = true;
     uint32_t softwareRasterThreshold = 0u;
     uint32_t forcedTraversalDepth = 0u;
-    uint32_t receiverSubpageMode = CLodVirtualShadowReceiverSubpageModeOff;
+    uint32_t receiverSubpageMode = VsmReceiverSubpageModeOff;
     bool operator==(const CullingSettings&) const = default;
 };
 
@@ -43,10 +43,10 @@ struct CullingSettingReaders {
     std::function<bool()> frustumCulling;
     std::function<int64_t()> softwareRasterThreshold;
     std::function<int64_t()> forcedTraversalDepth;
-    std::function<int64_t()> receiverSubpageMode;
 };
 
-CullingSettings ReadCullingSettings(const CullingSettingReaders& readers, bool hasReceiverSubpageMask);
+// maskReceiverSubpageMode: the mode of the receiver subpage mask the pass reads (VsmReceiverSubpageModeOff without one).
+CullingSettings ReadCullingSettings(const CullingSettingReaders& readers, uint32_t maskReceiverSubpageMode);
 // The CLOD_WG_FLAGS word: feature toggles, the software raster threshold and the phase.
 uint32_t BuildCullingFlags(const CullingPassConfig& config, const CullingSettings& settings);
 

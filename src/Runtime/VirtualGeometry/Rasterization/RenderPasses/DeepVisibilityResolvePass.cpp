@@ -75,13 +75,12 @@ DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilde
     bindings.stats = builder->UnorderedAccess(m_deepVisibilityStatsBuffer);
 
     if (shadowsEnabled) {
+        builder->ConstantBuffer(Vsm::Frame);
         builder->ShaderResource(
             Vsm::ClipmapInfo,
-            Vsm::DirectionalPageViewInfo,
-            Vsm::PageMetadata,
+            Vsm::PhysicalPageInfo,
             Vsm::PhysicalPages,
-		    Vsm::CompactMainCamera,
-            Vsm::CompactShadowCameras);
+            Vsm::SliceCameras);
         builder->ShaderResource(Vsm::PageTable,
             org::SrvView{static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)});
     }

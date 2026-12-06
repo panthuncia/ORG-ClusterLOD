@@ -24,7 +24,7 @@ ReyesSplitPass::ReyesSplitPass(
     std::shared_ptr<org::Buffer> tessTableConfigsBuffer,
     std::shared_ptr<org::Buffer> tessTableVerticesBuffer,
     std::shared_ptr<org::Buffer> tessTableTrianglesBuffer,
-    std::shared_ptr<org::Buffer> shadowClipmapInfoBuffer,
+    bool shadowSlices,
     std::shared_ptr<org::PixelBuffer> shadowDirtyHierarchyTexture,
     std::shared_ptr<org::Buffer> indirectArgsBuffer,
     std::shared_ptr<org::Buffer> telemetryBuffer,
@@ -48,7 +48,7 @@ ReyesSplitPass::ReyesSplitPass(
     , m_tessTableConfigsBuffer(std::move(tessTableConfigsBuffer))
     , m_tessTableVerticesBuffer(std::move(tessTableVerticesBuffer))
     , m_tessTableTrianglesBuffer(std::move(tessTableTrianglesBuffer))
-    , m_shadowClipmapInfoBuffer(std::move(shadowClipmapInfoBuffer))
+    , m_shadowSlices(shadowSlices)
     , m_shadowDirtyHierarchyTexture(std::move(shadowDirtyHierarchyTexture))
     , m_indirectArgsBuffer(std::move(indirectArgsBuffer))
     , m_telemetryBuffer(std::move(telemetryBuffer))
@@ -110,10 +110,9 @@ ReyesSplitBindings ReyesSplitPass::Declare(org::PassBuilder& declaration)
     if (m_replaySplitQueueOverflowBuffer) {
         bindings.replayOverflow = builder->UnorderedAccess(m_replaySplitQueueOverflowBuffer).View(); bindings.hasReplayOverflow = true;
     }
-    if (m_shadowClipmapInfoBuffer) {
-        bindings.shadowClipmap = builder->ShaderResource(m_shadowClipmapInfoBuffer).View();
-        builder->ShaderResource(Vsm::CompactShadowCameras);
-        bindings.hasShadowClipmap = true;
+    if (m_shadowSlices) {
+        builder->ShaderResource(Vsm::ClipmapInfo, Vsm::SliceCameras, Vsm::ViewSlices);
+        bindings.hasShadowSlices = true;
     }
     if (m_shadowDirtyHierarchyTexture) {
         bindings.shadowDirty = builder->ShaderResource(m_shadowDirtyHierarchyTexture, org::SrvView{static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)}).View(); bindings.hasShadowDirty = true;
@@ -174,7 +173,7 @@ void ReyesSplitPass::Record(const ReyesSplitBindings& bindings, const ReyesSplit
     c[CLOD_REYES_SPLIT_TESS_TABLE_TRIANGLES_DESCRIPTOR_INDEX] = srv(bindings.tessTriangles);
     c[CLOD_REYES_SPLIT_QUEUE_CAPACITY] = bindings.capacity;
     c[CLOD_REYES_SPLIT_TELEMETRY_DESCRIPTOR_INDEX] = uav(bindings.telemetry);
-    c[CLOD_REYES_SPLIT_SHADOW_CLIPMAP_INFO_DESCRIPTOR_INDEX] = bindings.hasShadowClipmap ? srv(bindings.shadowClipmap) : 0xFFFFFFFFu;
+    c[CLOD_REYES_SPLIT_SHADOW_SLICES_ENABLED] = bindings.hasShadowSlices ? 1u : 0u;
     c[CLOD_REYES_SPLIT_SHADOW_DIRTY_HIERARCHY_DESCRIPTOR_INDEX] = bindings.hasShadowDirty ? srv(bindings.shadowDirty) : 0xFFFFFFFFu;
     c[CLOD_REYES_SPLIT_VIEW_DEPTH_SRV_INDICES_DESCRIPTOR_INDEX] = data.viewDepthTableIndex;
     c[CLOD_REYES_SPLIT_REPLAY_SPLIT_QUEUE_DESCRIPTOR_INDEX] = bindings.hasReplayQueue ? uav(bindings.replayQueue) : 0xFFFFFFFFu;

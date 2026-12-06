@@ -62,7 +62,7 @@ constexpr uint32_t CLodDiagnosticBufferBitsOf()
     else if constexpr (std::is_same_v<Tag, CLodDeepVisibilityOverflowCounterTag>) return CLodDiagnosticBufferBit(CLodDiagnosticBuffer::DeepVisibilityOverflowCounter);
     else if constexpr (std::is_same_v<Tag, CLodDeepVisibilityStatsTag>) return CLodDiagnosticBufferBit(CLodDiagnosticBuffer::DeepVisibilityStats);
     else if constexpr (std::is_same_v<Tag, CLodVirtualShadowStatsTag>) return CLodDiagnosticBufferBit(CLodDiagnosticBuffer::VirtualShadowStats);
-    else if constexpr (std::is_same_v<Tag, CLodVirtualShadowRuntimeStateTag>) return CLodDiagnosticBufferBit(CLodDiagnosticBuffer::VirtualShadowRuntimeState);
+    else if constexpr (std::is_same_v<Tag, CLodVirtualShadowFrameTag>) return CLodDiagnosticBufferBit(CLodDiagnosticBuffer::VirtualShadowFrame);
     else return 0u;
 }
 

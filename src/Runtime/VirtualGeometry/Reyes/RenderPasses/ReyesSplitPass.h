@@ -28,12 +28,12 @@ struct ReyesSplitBindings {
     org::modules::ModuleCommandSignature commandSignature;
     org::DeclaredViewToken visible, inputQueue, inputCounter, outputQueue, outputCounter, outputOverflow;
     org::DeclaredViewToken diceQueue, diceCounter, diceOverflow, tessConfigs, tessVertices, tessTriangles;
-    org::DeclaredViewToken shadowClipmap, shadowDirty, telemetry;
+    org::DeclaredViewToken shadowDirty, telemetry;
     org::ResourceBindingToken indirectArgs;
     org::DeclaredViewToken replayQueue, replayCounter, replayOverflow;
     org::DeclaredTableLayout<CLodViewDepthSRVIndex> viewDepthLayout;
     uint32_t capacity = 0, maxPassCount = 0, phase = 0;
-    bool hasShadowClipmap = false, hasShadowDirty = false;
+    bool hasShadowSlices = false, hasShadowDirty = false;
     bool hasViewDepth = false, hasReplayQueue = false, hasReplayCounter = false, hasReplayOverflow = false;
     bool useAabbOcclusion = false;
 };
@@ -54,7 +54,7 @@ public:
         std::shared_ptr<org::Buffer> tessTableConfigsBuffer,
         std::shared_ptr<org::Buffer> tessTableVerticesBuffer,
         std::shared_ptr<org::Buffer> tessTableTrianglesBuffer,
-        std::shared_ptr<org::Buffer> shadowClipmapInfoBuffer,
+        bool shadowSlices, // a shadow variant: reads the VSM slices
         std::shared_ptr<org::PixelBuffer> shadowDirtyHierarchyTexture,
         std::shared_ptr<org::Buffer> indirectArgsBuffer,
         std::shared_ptr<org::Buffer> telemetryBuffer,
@@ -96,7 +96,7 @@ private:
     std::shared_ptr<org::Buffer> m_tessTableConfigsBuffer;
     std::shared_ptr<org::Buffer> m_tessTableVerticesBuffer;
     std::shared_ptr<org::Buffer> m_tessTableTrianglesBuffer;
-    std::shared_ptr<org::Buffer> m_shadowClipmapInfoBuffer;
+    bool m_shadowSlices = false;
     std::shared_ptr<org::PixelBuffer> m_shadowDirtyHierarchyTexture;
     std::shared_ptr<org::Buffer> m_telemetryBuffer;
     bool m_enableViewDepthOcclusion = false;

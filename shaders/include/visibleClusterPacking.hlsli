@@ -1,7 +1,7 @@
 #ifndef CLOD_VISIBLE_CLUSTER_PACKING_HLSLI
 #define CLOD_VISIBLE_CLUSTER_PACKING_HLSLI
 
-#include "CLodShaders/include/clodVirtualShadowClipmap.hlsli"
+#include "VsmShaders/vsmClipmap.hlsli"
 
 static const uint CLOD_PACKED_VISIBLE_CLUSTER_STRIDE = 16u;
 // Word 0: view ID (camera buffer index) in the low 10 bits, draw record index in the high 22.
@@ -191,7 +191,7 @@ uint CLodBuildVisibleClusterVsmPayloadFromClipmapIndex(uint shadowClipmapIndex)
 {
     // Only a sun clip's slice fits the field; a local face's record names its mip (CLodVisibleClusterVsmFieldForLocalMip).
     const uint encodedClipmapIndex =
-        shadowClipmapIndex < kCLodVirtualShadowClipmapCount
+        shadowClipmapIndex < kVsmClipmapCount
             ? shadowClipmapIndex
             : CLOD_PACKED_VISIBLE_CLUSTER_VSM_INVALID_CLIPMAP_BITS;
     return encodedClipmapIndex << CLOD_PACKED_VISIBLE_CLUSTER_VSM_CLIPMAP_SHIFT;
@@ -239,51 +239,41 @@ uint CLodVisibleClusterVsmFieldForLocalMip(uint mip)
     return CLOD_PACKED_VISIBLE_CLUSTER_VSM_LOCAL_MIP_BASE + mip;
 }
 
-// The mip a local face's payload renders, or kCLodVirtualShadowLocalMipCount for a sun clip's or an invalid payload.
+// The mip a local face's payload renders, or kVsmLocalMipCount for a sun clip's or an invalid payload.
 uint CLodVisibleClusterVsmLocalMipFromPayload(uint vsmPayload)
 {
     const uint field = CLodVisibleClusterShadowClipmapIndexFromPayload(vsmPayload);
     return field >= CLOD_PACKED_VISIBLE_CLUSTER_VSM_LOCAL_MIP_BASE &&
-            field < CLOD_PACKED_VISIBLE_CLUSTER_VSM_LOCAL_MIP_BASE + kCLodVirtualShadowLocalMipCount
+            field < CLOD_PACKED_VISIBLE_CLUSTER_VSM_LOCAL_MIP_BASE + kVsmLocalMipCount
         ? field - CLOD_PACKED_VISIBLE_CLUSTER_VSM_LOCAL_MIP_BASE
-        : kCLodVirtualShadowLocalMipCount;
+        : kVsmLocalMipCount;
 }
 
 uint CLodVisibleClusterVsmSliceFromField(uint field, uint viewSlice)
 {
-    if (field < kCLodVirtualShadowClipmapCount)
+    if (field < kVsmClipmapCount)
     {
         return field;
     }
     if (field < CLOD_PACKED_VISIBLE_CLUSTER_VSM_LOCAL_MIP_BASE ||
-        field >= CLOD_PACKED_VISIBLE_CLUSTER_VSM_LOCAL_MIP_BASE + kCLodVirtualShadowLocalMipCount ||
-        viewSlice < kCLodVirtualShadowFirstLocalSlice || viewSlice >= kCLodVirtualShadowMaxSliceCount)
+        field >= CLOD_PACKED_VISIBLE_CLUSTER_VSM_LOCAL_MIP_BASE + kVsmLocalMipCount ||
+        viewSlice < kVsmFirstLocalSlice || viewSlice >= kVsmMaxSliceCount)
     {
-        return kCLodVirtualShadowInvalidSlice;
+        return kVsmInvalidSlice;
     }
-    return viewSlice + CLodVirtualShadowLocalMipSliceOffset(field - CLOD_PACKED_VISIBLE_CLUSTER_VSM_LOCAL_MIP_BASE);
+    return viewSlice + VsmLocalMipSliceOffset(field - CLOD_PACKED_VISIBLE_CLUSTER_VSM_LOCAL_MIP_BASE);
 }
 
-// The slice a visible cluster's VSM payload renders into, or kCLodVirtualShadowInvalidSlice. A sun clip's payload names
-// its slice; a local face's names a mip, so its slice comes from the view's row.
-uint CLodVisibleClusterVsmSliceFromPayload(uint vsmPayload, uint viewID, StructuredBuffer<CLodVirtualShadowClipmapInfo> clipmapInfos)
+// The slice a visible cluster's VSM payload renders into, or kVsmInvalidSlice. A sun clip's payload names
+// its slice; a local face's names a mip, so its slice comes from the view's (Vsm::ViewSlices).
+uint CLodVisibleClusterVsmSliceFromPayload(uint vsmPayload, uint viewID, StructuredBuffer<uint> viewSlices)
 {
     const uint field = CLodVisibleClusterShadowClipmapIndexFromPayload(vsmPayload);
-    if (field < kCLodVirtualShadowClipmapCount)
+    if (field < kVsmClipmapCount)
     {
         return field;
     }
-    return CLodVisibleClusterVsmSliceFromField(field, CLodVirtualShadowFindClipmapIndexForView(viewID, clipmapInfos));
-}
-
-uint CLodVisibleClusterVsmSliceFromPayload(uint vsmPayload, uint viewID, RWStructuredBuffer<CLodVirtualShadowClipmapInfo> clipmapInfos)
-{
-    const uint field = CLodVisibleClusterShadowClipmapIndexFromPayload(vsmPayload);
-    if (field < kCLodVirtualShadowClipmapCount)
-    {
-        return field;
-    }
-    return CLodVisibleClusterVsmSliceFromField(field, CLodVirtualShadowFindClipmapIndexForView(viewID, clipmapInfos));
+    return CLodVisibleClusterVsmSliceFromField(field, VsmFindClipmapIndexForView(viewID, viewSlices));
 }
 
 bool CLodVisibleClusterHasVsmBlockDataFromPayload(uint vsmPayload)
@@ -300,12 +290,12 @@ uint2 CLodVisibleClusterVsmBlockCoordFromPayload(uint vsmPayload)
 
 uint2 CLodVisibleClusterVsmBlockOriginPageCoordFromPayload(uint vsmPayload)
 {
-    return CLodVirtualShadowBlockOriginFromBlockCoord(CLodVisibleClusterVsmBlockCoordFromPayload(vsmPayload));
+    return VsmBlockOriginFromBlockCoord(CLodVisibleClusterVsmBlockCoordFromPayload(vsmPayload));
 }
 
 uint CLodVisibleClusterVsmActiveRectFromPayload(uint vsmPayload)
 {
-    return CLodVirtualShadowPackBlockActiveRect(
+    return VsmPackBlockActiveRect(
         uint2(
             (vsmPayload >> CLOD_PACKED_VISIBLE_CLUSTER_VSM_RECT_MIN_X_SHIFT) & 0x3u,
             (vsmPayload >> CLOD_PACKED_VISIBLE_CLUSTER_VSM_RECT_MIN_Y_SHIFT) & 0x3u),

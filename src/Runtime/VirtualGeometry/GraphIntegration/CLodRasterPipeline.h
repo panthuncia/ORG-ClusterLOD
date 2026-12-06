@@ -158,12 +158,12 @@ struct CLodVirtualShadowTargets {
     std::shared_ptr<org::PixelBuffer> physicalPages;
     std::shared_ptr<org::PixelBuffer> staticPhysicalPages;
     std::shared_ptr<org::PixelBuffer> dirtyPageHierarchy;
-    std::shared_ptr<org::Buffer> clipmapInfo;
     std::shared_ptr<org::Buffer> stats;
     std::shared_ptr<org::Buffer> activeBlockMetadata;
     std::shared_ptr<org::Buffer> dynamicActiveBlockMetadata;
     std::shared_ptr<org::Buffer> blockClusterCoverage;
     std::shared_ptr<org::Buffer> receiverSubpageMask;
+    uint32_t receiverSubpageMode = 0u; // the mode receiverSubpageMask was made for (VsmReceiverSubpageMode*; 0 is off)
     std::shared_ptr<org::Buffer> predictiveInvalidationCandidates;
     std::shared_ptr<org::Buffer> predictiveInvalidationCandidateCount;
     std::shared_ptr<org::Buffer> invalidationCount;

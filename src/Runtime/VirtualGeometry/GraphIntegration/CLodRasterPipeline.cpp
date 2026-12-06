@@ -498,7 +498,7 @@ void CLodRasterPipeline::AppendPhaseReyesStructuralPasses(
                     m_reyesTessTableConfigsBuffer,
                     m_reyesTessTableVerticesBuffer,
                     m_reyesTessTableTrianglesBuffer,
-                    traits.type == CLodExtensionType::Shadow ? m_vsm.clipmapInfo : nullptr,
+                    traits.type == CLodExtensionType::Shadow,
                     traits.type == CLodExtensionType::Shadow ? m_vsm.dirtyPageHierarchy : nullptr,
                     splitIndirectArgsBuffer,
                     telemetryBuffer,
@@ -1306,6 +1306,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                 .staticPhysicalPages = m_vsm.staticPhysicalPages,
                 .activeBlockMetadata = m_vsm.activeBlockMetadata,
                 .receiverSubpageMask = m_vsm.receiverSubpageMask,
+                .receiverSubpageMode = m_vsm.receiverSubpageMode,
                 .dynamicPhysicalPages = m_vsm.physicalPages,
                 .dynamicActiveBlockMetadata = m_vsm.dynamicActiveBlockMetadata,
             };
@@ -1455,7 +1456,6 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
             traits.rasterOutputKind == CLodRasterOutputKind::VirtualShadow ? m_vsm.staticPhysicalPages : nullptr;
         const auto shadowDynamicPhysicalPages =
             traits.rasterOutputKind == CLodRasterOutputKind::VirtualShadow ? m_vsm.physicalPages : nullptr;
-        const auto shadowClipmapInfo = traits.rasterOutputKind == CLodRasterOutputKind::VirtualShadow ? m_vsm.clipmapInfo : nullptr;
         const std::shared_ptr<org::Buffer> rasterHistogramBuffer =
             isPhase1 ? m_rasterBucketsHistogramBuffer : m_rasterBucketsHistogramBufferPhase2;
         const std::shared_ptr<org::Buffer> rasterIndirectArgsBuffer =
@@ -1478,7 +1478,6 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                 slabGroup,
                 shadowPageTable,
                 shadowStaticPhysicalPages,
-                shadowClipmapInfo,
                 m_workGraphTelemetryBuffer,
                 streamingMismatchCounter,
                 streamingMismatchDetails,
@@ -1635,7 +1634,6 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                         nullptr,
                         nullptr,
                         nullptr,
-                        m_vsm.clipmapInfo,
                         m_vsm.activeBlockMetadata,
                         m_vsm.dynamicActiveBlockMetadata,
                         m_vsm.blockClusterCoverage,
@@ -1677,7 +1675,6 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                         blockWriteCursorBuffer,
                         m_vsm.expandedVisibleClustersSw,
                         m_vsm.expandedVisibleClusterTransformIndicesSw,
-                        m_vsm.clipmapInfo,
                         m_vsm.activeBlockMetadata,
                         m_vsm.dynamicActiveBlockMetadata,
                         m_vsm.blockClusterCoverage,
@@ -1715,7 +1712,6 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                     m_vsm.pageTable,
                     m_vsm.staticPhysicalPages,
                     m_vsm.physicalPages,
-                    m_vsm.clipmapInfo,
                     m_workGraphTelemetryBuffer,
                     slabGroup,
                     true));
@@ -1795,7 +1791,6 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                     m_vsm.pageTable,
                     m_vsm.staticPhysicalPages,
                     m_vsm.physicalPages,
-                    m_vsm.clipmapInfo,
                     slabGroup,
                     m_voxelRasterWorkCapacity));
         if (phaseFeedsPrimaryVisibility(phaseIndex)) {

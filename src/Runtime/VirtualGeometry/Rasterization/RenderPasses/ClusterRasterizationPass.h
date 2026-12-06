@@ -39,7 +39,7 @@ struct ClusterRasterBindings {
     org::DeclaredViewToken histogram, visible, transforms, mapping;
     org::ResourceBindingToken indirectArgs;
     org::DeclaredViewToken telemetry, mismatchCounter, mismatchDetails;
-    org::DeclaredViewToken pageTable, clipmapInfo, physicalPages, dynamicPages;
+    org::DeclaredViewToken pageTable, physicalPages, dynamicPages;
     org::DeclaredViewToken deepNodes, deepCounter, deepOverflow;
     org::DeclaredViewToken avboitConfig, visibleResolve;
     std::array<org::DeclaredViewToken, 3> colors{};
@@ -92,7 +92,6 @@ public:
         std::shared_ptr<org::ResourceGroup> slabResourceGroup = nullptr,
           std::shared_ptr<org::PixelBuffer> virtualShadowPageTableTexture = nullptr,
           std::shared_ptr<org::PixelBuffer> virtualShadowPhysicalPagesTexture = nullptr,
-          std::shared_ptr<org::Buffer> virtualShadowClipmapInfoBuffer = nullptr,
           std::shared_ptr<org::Buffer> telemetryBuffer = nullptr,
           std::shared_ptr<org::Buffer> sourceGroupMismatchCounterBuffer = nullptr,
           std::shared_ptr<org::Buffer> sourceGroupMismatchDetailsBuffer = nullptr,
@@ -144,7 +143,6 @@ private:
     std::shared_ptr<org::PixelBuffer> m_virtualShadowPageTableTexture;
     std::shared_ptr<org::PixelBuffer> m_virtualShadowPhysicalPagesTexture;
     std::shared_ptr<org::PixelBuffer> m_virtualShadowDynamicPagesTexture;
-    std::shared_ptr<org::Buffer> m_virtualShadowClipmapInfoBuffer;
     std::shared_ptr<org::Buffer> m_telemetryBuffer;
     std::shared_ptr<org::Buffer> m_sourceGroupMismatchCounterBuffer;
     std::shared_ptr<org::Buffer> m_sourceGroupMismatchDetailsBuffer;

@@ -50,7 +50,7 @@ bool CLodReyesSphereFullyBeyondCutoff(
     return distance(centerWorld, camera.positionWorldSpace.xyz) - max(radiusWorld, 0.0f) >= CLodReyesFadeEndDistance(fadeEndDistance);
 }
 
-float CLodMaxAxisScale_RowVector(row_major matrix m)
+float VsmMaxAxisScale_RowVector(row_major matrix m)
 {
     const float3 row0 = float3(m._11, m._12, m._13);
     const float3 row1 = float3(m._21, m._22, m._23);

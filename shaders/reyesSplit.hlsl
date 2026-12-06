@@ -3,6 +3,7 @@
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
+#include "VsmShaders/vsmWriter.v1.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodFetch.hlsli"
@@ -240,7 +241,7 @@ void ReyesReplayOrDropOccludedSplitPatch(
 bool CLodVirtualShadowComputeSphereAabbUvBounds(
     float3 worldCenter,
     float radiusWorld,
-    CLodVirtualShadowCompactShadowCameraInfo shadowCamera,
+    VsmSliceCamera shadowCamera,
     out float2 uvMin,
     out float2 uvMax,
     out bool queryClipped)
@@ -259,7 +260,7 @@ bool CLodVirtualShadowComputeSphereAabbUvBounds(
         const float4 clipCorner = mul(float4(worldCenter + cornerOffset, 1.0f), shadowCamera.viewProjection);
 
         float3 ndcCorner = 0.0f.xxx;
-        if (CLodVirtualShadowCompactCameraIsOrtho(shadowCamera))
+        if (VsmSliceCameraIsOrtho(shadowCamera))
         {
             ndcCorner = clipCorner.xyz;
         }
@@ -371,22 +372,20 @@ bool ReyesPatchBuildShadowHierarchyQuery(
     uvMin = 0.0f.xx;
     uvMax = 0.0f.xx;
 
-    if (CLOD_REYES_SPLIT_SHADOW_CLIPMAP_INFO_DESCRIPTOR_INDEX == 0xFFFFFFFFu ||
-        clipmapIndex >= kCLodVirtualShadowClipmapCount)
+    if (CLOD_REYES_SPLIT_SHADOW_SLICES_ENABLED == 0u ||
+        clipmapIndex >= kVsmClipmapCount)
     {
         return false;
     }
 
-    StructuredBuffer<CLodVirtualShadowClipmapInfo> clipmapInfos =
-        ResourceDescriptorHeap[CLOD_REYES_SPLIT_SHADOW_CLIPMAP_INFO_DESCRIPTOR_INDEX];
-    const CLodVirtualShadowClipmapInfo clipmapInfo = clipmapInfos[clipmapIndex];
-    if (!CLodVirtualShadowClipmapIsValid(clipmapInfo) || clipmapInfo.shadowCameraBufferIndex != viewID)
+    StructuredBuffer<uint> viewSlices = VsmViewSlicesBuffer();
+    const VsmClipmapInfo clipmapInfo = VsmWriterLoadSlice(clipmapIndex);
+    if (!VsmClipmapIsValid(clipmapInfo) || !VsmViewRendersSlice(viewID, clipmapIndex, clipmapInfo, viewSlices))
     {
         return false;
     }
 
-    StructuredBuffer<CLodVirtualShadowCompactShadowCameraInfo> shadowCameras =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(Vsm::CompactShadowCameras)];
+    StructuredBuffer<VsmSliceCamera> shadowCameras = VsmSliceCamerasBuffer();
 
     bool queryClipped = false;
     const bool queryValid = CLodVirtualShadowComputeSphereAabbUvBounds(
@@ -402,7 +401,7 @@ bool ReyesPatchBuildShadowHierarchyQuery(
     }
 
     arrayLayer = clipmapInfo.pageTableLayer;
-    baseResolution = uint2(clipmapInfo.pageTableResolution, clipmapInfo.pageTableResolution);
+    baseResolution = uint2(kVsmMaxPageTableResolution, kVsmMaxPageTableResolution);
     return true;
 }
 
@@ -434,7 +433,7 @@ bool ReyesPatchTouchesShadowDirtyPages(
         baseResolution,
         uvMin,
         uvMax,
-        kCLodVirtualShadowHierarchyStaticMask);
+        kVsmHierarchyStaticMask);
 }
 
 bool ReyesPatchShouldCull(
@@ -496,7 +495,7 @@ float3 ComputeReyesShadowEdgeTessFactors(
     float3 worldPosition0,
     float3 worldPosition1,
     float3 worldPosition2,
-    CLodVirtualShadowClipmapInfo clipmapInfo,
+    VsmClipmapInfo clipmapInfo,
     float targetTexelsPerTriangle)
 {
     const float edge01 = length(worldPosition0 - worldPosition1);
@@ -654,13 +653,11 @@ void ReyesSplitCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     float3 edgeFactors = ReyesComputeVisibilityEdgeTessFactors(currentPosition0WS, currentPosition1WS, currentPosition2WS, camera);
     if (routeKind == CLOD_REYES_ROUTE_FINE_MICROPOLY_VSM)
     {
-        if (CLOD_REYES_SPLIT_SHADOW_CLIPMAP_INFO_DESCRIPTOR_INDEX != 0xFFFFFFFFu &&
-            clipmapIndex < kCLodVirtualShadowClipmapCount)
+        if (CLOD_REYES_SPLIT_SHADOW_SLICES_ENABLED != 0u &&
+            clipmapIndex < kVsmClipmapCount)
         {
-            StructuredBuffer<CLodVirtualShadowClipmapInfo> shadowClipmapInfos =
-                ResourceDescriptorHeap[CLOD_REYES_SPLIT_SHADOW_CLIPMAP_INFO_DESCRIPTOR_INDEX];
-            const CLodVirtualShadowClipmapInfo clipmapInfo = shadowClipmapInfos[clipmapIndex];
-            if (CLodVirtualShadowClipmapIsValid(clipmapInfo))
+            const VsmClipmapInfo clipmapInfo = VsmWriterLoadSlice(clipmapIndex);
+            if (VsmClipmapIsValid(clipmapInfo))
             {
                 edgeFactors = ComputeReyesShadowEdgeTessFactors(
                     currentPosition0WS,

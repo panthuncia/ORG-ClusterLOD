@@ -22,7 +22,7 @@ struct ReyesVirtualShadowRasterBindings {
     org::DeclaredViewToken tessConfigs, tessVertices, tessTriangles;
     org::ResourceBindingToken indirectArgs;
     org::DeclaredViewToken telemetry, viewInfo;
-    org::DeclaredViewToken pageTable, physicalPages, dynamicPages, clipmapInfo;
+    org::DeclaredViewToken pageTable, physicalPages, dynamicPages;
     uint32_t phase = 0;
 };
 struct ReyesVirtualShadowRasterFrame {
@@ -47,7 +47,6 @@ public:
         std::shared_ptr<org::PixelBuffer> virtualShadowPageTableTexture,
         std::shared_ptr<org::PixelBuffer> virtualShadowPhysicalPagesTexture,
         std::shared_ptr<org::PixelBuffer> virtualShadowDynamicPagesTexture,
-        std::shared_ptr<org::Buffer> virtualShadowClipmapInfoBuffer,
         std::shared_ptr<org::ResourceGroup> slabResourceGroup,
         std::string_view resourceName,
         uint32_t phaseIndex);
@@ -75,12 +74,11 @@ private:
     std::shared_ptr<org::PixelBuffer> m_virtualShadowPageTableTexture;
     std::shared_ptr<org::PixelBuffer> m_virtualShadowPhysicalPagesTexture;
     std::shared_ptr<org::PixelBuffer> m_virtualShadowDynamicPagesTexture;
-    std::shared_ptr<org::Buffer> m_virtualShadowClipmapInfoBuffer;
     std::shared_ptr<org::ResourceGroup> m_slabResourceGroup;
     std::shared_ptr<org::Buffer> m_viewRasterInfoBuffer;
 
     uint32_t m_phaseIndex = 0u;
     std::vector<CLodViewRasterInfo> m_viewRasterInfos;
     bool m_declaredResourcesChanged = true;
-    CLodVirtualShadowResolutionConfig m_shadowConfig{};
+    VsmResolutionConfig m_shadowConfig{};
 };

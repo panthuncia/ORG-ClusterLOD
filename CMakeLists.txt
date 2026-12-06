@@ -303,8 +303,6 @@ set(CLOD_SHADER_INCLUDE_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSwRasterVirtualShadow.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodTransparentSurface.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodUvRemap.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodVirtualShadowClipmap.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodVirtualShadowDepth.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodVisKeySpace.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/sggxCommon.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/vertex.hlsli"

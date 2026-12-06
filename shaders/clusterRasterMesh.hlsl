@@ -74,7 +74,7 @@ void MSRecordClusterTelemetry(uint loadResult)
     MSTelemetryAdd(WG_COUNTER_RASTER_MESH_SHADER_INIT_FAILED, 1u);
 #if CLOD_RASTER_OUTPUT_VIRTUAL_SHADOW
     // The cluster's pages are not complete this frame: none may be taken as empty.
-    RWStructuredBuffer<CLodVirtualShadowStats> vsmStats =
+    RWStructuredBuffer<VsmStats> vsmStats =
         ResourceDescriptorHeap[ResourceDescriptorIndex(Vsm::Stats)];
     InterlockedAdd(vsmStats[0].rasterWorkDroppedCount, 1u);
 #endif
@@ -115,7 +115,7 @@ struct MSVertexContext
     uint shadowVsmPayload;
     float2 viewportScale;
     // Where the view's [-1, 1] lands in the target, in units of its width: a local light face's mip is a
-    // rectangle of its slice's 16K canvas (CLodVirtualShadowLocalMipPageOrigin).
+    // rectangle of its slice's 16K canvas (VsmLocalMipPageOrigin).
     float2 viewportOffset;
 #if defined(PSO_ALPHA_TEST) || defined(CLOD_AVBOIT_FORWARD_TRANSPARENT)
     CLodUvStream uvStream0;
@@ -231,11 +231,11 @@ MSVertexContext MSLoadVertexContext(
     context.viewportScale = float2(viewRasterInfo.viewportScaleX, viewRasterInfo.viewportScaleY);
 #if CLOD_RASTER_OUTPUT_VIRTUAL_SHADOW
     const uint localMip = CLodVisibleClusterVsmLocalMipFromPayload(context.shadowVsmPayload);
-    if (localMip < kCLodVirtualShadowLocalMipCount)
+    if (localMip < kVsmLocalMipCount)
     {
-        const float canvasPages = (float)kCLodVirtualShadowMaxPageTableResolution;
-        context.viewportScale = ((float)CLodVirtualShadowLocalMipPagesPerAxis(localMip) / canvasPages).xx;
-        context.viewportOffset = (float2)CLodVirtualShadowLocalMipPageOrigin(localMip) / canvasPages;
+        const float canvasPages = (float)kVsmMaxPageTableResolution;
+        context.viewportScale = ((float)VsmLocalMipPagesPerAxis(localMip) / canvasPages).xx;
+        context.viewportOffset = (float2)VsmLocalMipPageOrigin(localMip) / canvasPages;
     }
 #endif
 #if defined(PSO_ALPHA_TEST) || defined(CLOD_AVBOIT_FORWARD_TRANSPARENT)
@@ -312,16 +312,17 @@ uint MSFilterVirtualShadowTriangles(
     }
     GroupMemoryBarrierWithGroupSync();
 
-    CLodVirtualShadowClipmapInfo clipmapInfo = (CLodVirtualShadowClipmapInfo)0;
+    VsmClipmapInfo clipmapInfo = (VsmClipmapInfo)0;
     bool hasClipmapInfo = false;
-    StructuredBuffer<CLodVirtualShadowClipmapInfo> clipmapInfos =
-        ResourceDescriptorHeap[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_INFO_DESCRIPTOR_INDEX];
+    StructuredBuffer<VsmClipmapInfo> clipmapInfos =
+        VsmSlicesBuffer();
+    StructuredBuffer<uint> viewSlices = VsmViewSlicesBuffer();
     const uint clipmapIndex = CLodVisibleClusterVsmSliceFromPayload(
-        CLodVisibleClusterVsmPayload(packedCluster), cluster.viewID, clipmapInfos);
-    if (clipmapIndex < kCLodVirtualShadowMaxSliceCount)
+        CLodVisibleClusterVsmPayload(packedCluster), cluster.viewID, viewSlices);
+    if (clipmapIndex < kVsmMaxSliceCount)
     {
         clipmapInfo = clipmapInfos[clipmapIndex];
-        hasClipmapInfo = CLodVirtualShadowClipmapIsValid(clipmapInfo) && clipmapInfo.shadowCameraBufferIndex == cluster.viewID;
+        hasClipmapInfo = VsmClipmapIsValid(clipmapInfo) && VsmViewRendersSlice(cluster.viewID, clipmapIndex, clipmapInfo, viewSlices);
     }
 
     RWTexture2DArray<uint> pageTable = ResourceDescriptorHeap[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_DESCRIPTOR_INDEX];

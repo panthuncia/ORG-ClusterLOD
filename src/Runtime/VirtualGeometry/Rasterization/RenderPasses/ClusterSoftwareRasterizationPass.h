@@ -23,7 +23,7 @@ struct ClusterSoftwareRasterBindings {
     org::modules::ModulePipeline cacheClear, cacheBuild, cacheFinalize, cacheSkin, cacheResolve;
     org::DeclaredViewToken histogram, visible, transforms, mapping;
     org::ResourceBindingToken indirectArgs;
-    org::DeclaredViewToken pageTable, clipmapInfo, physicalPages, dynamicPages, telemetry;
+    org::DeclaredViewToken pageTable, physicalPages, dynamicPages, telemetry;
     org::DeclaredViewToken skinMapping, skinHash, skinPositions, skinAllocator, skinWork, skinArgs, skinMembership;
     CLodViewRasterDeclaration viewRasterInfoLayout;
     uint32_t skinCacheHashEntries = 0, skinCachePositionCapacity = 0;
@@ -65,7 +65,6 @@ public:
         std::shared_ptr<org::PixelBuffer> virtualShadowPageTableTexture,
         std::shared_ptr<org::PixelBuffer> virtualShadowPhysicalPagesTexture,
         std::shared_ptr<org::PixelBuffer> virtualShadowDynamicPagesTexture,
-        std::shared_ptr<org::Buffer> virtualShadowClipmapInfoBuffer,
         std::shared_ptr<org::Buffer> telemetryBuffer,
         std::shared_ptr<org::ResourceGroup> slabResourceGroup = nullptr,
         bool runWhenComputeSWRasterEnabledOnly = false);
@@ -98,7 +97,6 @@ private:
     std::shared_ptr<org::PixelBuffer> m_virtualShadowPageTableTexture;
     std::shared_ptr<org::PixelBuffer> m_virtualShadowPhysicalPagesTexture;
     std::shared_ptr<org::PixelBuffer> m_virtualShadowDynamicPagesTexture;
-    std::shared_ptr<org::Buffer> m_virtualShadowClipmapInfoBuffer;
     std::shared_ptr<org::Buffer> m_telemetryBuffer;
     std::shared_ptr<org::Buffer> m_dynamicWindSkinCacheMappingBuffer;
     std::shared_ptr<org::Buffer> m_dynamicWindSkinCacheHashBuffer;

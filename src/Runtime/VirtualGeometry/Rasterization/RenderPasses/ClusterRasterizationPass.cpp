@@ -46,7 +46,6 @@ ClusterRasterizationPass::ClusterRasterizationPass(
     std::shared_ptr<org::ResourceGroup> slabResourceGroup,
     std::shared_ptr<org::PixelBuffer> virtualShadowPageTableTexture,
     std::shared_ptr<org::PixelBuffer> virtualShadowPhysicalPagesTexture,
-    std::shared_ptr<org::Buffer> virtualShadowClipmapInfoBuffer,
     std::shared_ptr<org::Buffer> telemetryBuffer,
     std::shared_ptr<org::Buffer> sourceGroupMismatchCounterBuffer,
     std::shared_ptr<org::Buffer> sourceGroupMismatchDetailsBuffer,
@@ -63,7 +62,6 @@ ClusterRasterizationPass::ClusterRasterizationPass(
     , m_virtualShadowPageTableTexture(std::move(virtualShadowPageTableTexture))
     , m_virtualShadowPhysicalPagesTexture(std::move(virtualShadowPhysicalPagesTexture))
     , m_virtualShadowDynamicPagesTexture(std::move(virtualShadowDynamicPagesTexture))
-    , m_virtualShadowClipmapInfoBuffer(std::move(virtualShadowClipmapInfoBuffer))
     , m_telemetryBuffer(std::move(telemetryBuffer))
     , m_sourceGroupMismatchCounterBuffer(std::move(sourceGroupMismatchCounterBuffer))
     , m_sourceGroupMismatchDetailsBuffer(std::move(sourceGroupMismatchDetailsBuffer))
@@ -166,9 +164,8 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
         bindings.colors = {target(oit::res::Accumulation), target(oit::res::Normalization), target(oit::res::ShadingExtinction)};
         bindings.hasColors = true;
         if (m_declaredShadowsEnabled) {
-            builder.ShaderResource(Vsm::ClipmapInfo, Vsm::DirectionalPageViewInfo,
-                Vsm::PageMetadata, Vsm::PhysicalPages,
-                Vsm::CompactMainCamera, Vsm::CompactShadowCameras);
+            builder.ConstantBuffer(Vsm::Frame);
+            builder.ShaderResource(Vsm::ClipmapInfo, Vsm::PhysicalPageInfo, Vsm::PhysicalPages, Vsm::SliceCameras);
             builder.ShaderResource(Vsm::PageTable, {static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)});
         }
         bindings.depth = builder.DepthRead(oit::res::EarlyDepth).View();
@@ -176,10 +173,9 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
     } else if (m_outputKind == CLodRasterOutputKind::VirtualShadow) {
         bindings.virtualShadow = true;
         bindings.pageTable = builder.UnorderedAccess(m_virtualShadowPageTableTexture, {static_cast<uint32_t>(org::UAVViewType::Texture2DArrayFull)});
-        bindings.clipmapInfo = builder.ShaderResource(m_virtualShadowClipmapInfoBuffer);
         bindings.physicalPages = builder.UnorderedAccess(m_virtualShadowPhysicalPagesTexture);
         bindings.dynamicPages = builder.UnorderedAccess(m_virtualShadowDynamicPagesTexture);
-        builder.ShaderResource(Vsm::DirectionalPageViewInfo);
+        builder.ShaderResource(Vsm::ClipmapInfo, Vsm::PhysicalPageInfo, Vsm::ViewSlices);
         builder.UnorderedAccess(Vsm::Stats);
     }
     if (m_slabResourceGroup) builder.ShaderResource(static_cast<const org::IResourceResolver&>(org::modules::ResourceGroupResolver(m_slabResourceGroup)));
@@ -197,7 +193,7 @@ void ClusterRasterizationPass::Update(const org::UpdateExecutionContext& executi
 }
 
 bool ClusterRasterizationPass::UpdateViews(const clod::CLodFrame& frame) {
-    const CLodVirtualShadowResolutionConfig virtualShadowConfig = CLodVirtualShadowBuildRuntimeResolutionConfig();
+    const VsmResolutionConfig virtualShadowConfig = CLodVirtualShadowBuildRuntimeResolutionConfig();
 
     auto numViews = frame.viewCameraBufferSize;
     const auto& views = frame.views;
@@ -559,11 +555,10 @@ void ClusterRasterizationPass::Record(const ClusterRasterBindings& bindings, con
     }
     if (bindings.virtualShadow) {
         misc[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_DESCRIPTOR_INDEX] = context.Index(bindings.pageTable);
-        misc[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_INFO_DESCRIPTOR_INDEX] = context.Index(bindings.clipmapInfo);
         misc[CLOD_RASTER_VIRTUAL_SHADOW_PHYSICAL_PAGES_DESCRIPTOR_INDEX] = context.Index(bindings.physicalPages);
         misc[CLOD_RASTER_VIRTUAL_SHADOW_DYNAMIC_PAGES_DESCRIPTOR_INDEX] = context.Index(bindings.dynamicPages);
         misc[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_RESOLUTION] = frame.virtualShadowPageTableResolution;
-        misc[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_COUNT] = CLodVirtualShadowMaxSupportedClipmapCount;
+        misc[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_COUNT] = VsmMaxSupportedClipmapCount;
         misc[CLOD_RASTER_VIRTUAL_SHADOW_VIRTUAL_RESOLUTION] = frame.virtualShadowVirtualResolution;
     }
     if (bindings.deepVisibility) {

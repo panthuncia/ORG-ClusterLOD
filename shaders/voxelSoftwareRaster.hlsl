@@ -1,8 +1,8 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
-#include "CLodShaders/include/clodVirtualShadowClipmap.hlsli"
+#include "VsmShaders/vsmClipmap.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "CLodShaders/include/clodVirtualShadowDepth.hlsli"
+#include "VsmShaders/vsmDepth.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/visibilityPacking.hlsli"
@@ -145,7 +145,7 @@ groupshared uint gs_voxelRasterBatchMaxPixelCount;
 #endif
 
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
-#define VOXEL_RASTER_OUTPUT_TARGET_PARAMS , CLodVirtualShadowClipmapInfo clipmapInfo, RWTexture2DArray<uint> pageTable, RWTexture2D<uint> physicalPages
+#define VOXEL_RASTER_OUTPUT_TARGET_PARAMS , VsmClipmapInfo clipmapInfo, RWTexture2DArray<uint> pageTable, RWTexture2D<uint> physicalPages
 #define VOXEL_RASTER_OUTPUT_TARGET_ARGS , clipmapInfo, pageTable, physicalPages
 #else
 #define VOXEL_RASTER_OUTPUT_TARGET_PARAMS , RWTexture2D<uint64_t> visibilityBuffer
@@ -337,51 +337,50 @@ void VoxelRasterLoadCubeHeader(
 
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
 // Where the mip being rasterized starts on its slice's canvas, in virtual texels: a local light face's mips 1-7 share one
-// slice (CLodVirtualShadowLocalMipPageOrigin). Zero for the sun's clips and mip 0.
+// slice (VsmLocalMipPageOrigin). Zero for the sun's clips and mip 0.
 static uint2 g_voxelRasterVirtualShadowPixelOffset = uint2(0u, 0u);
 
 bool VoxelRasterWriteVirtualShadow(
     uint2 pixel,
     float linearDepth,
-    CLodVirtualShadowClipmapInfo clipmapInfo,
+    VsmClipmapInfo clipmapInfo,
     RWTexture2DArray<uint> pageTable,
     RWTexture2D<uint> physicalPages)
 {
     pixel += g_voxelRasterVirtualShadowPixelOffset;
-    const float2 shadowUv = saturate((float2(pixel) + 0.5f) / max((float)clipmapInfo.virtualResolution, 1.0f));
-    const uint2 virtualPageCoords = CLodVirtualShadowVirtualPageCoordsFromUv(shadowUv, clipmapInfo);
-    const uint2 wrappedPageCoords = CLodVirtualShadowWrappedPageCoords(virtualPageCoords, clipmapInfo);
+    const float2 shadowUv = saturate((float2(pixel) + 0.5f) / max((float)kVsmFixedVirtualResolution, 1.0f));
+    const uint2 virtualPageCoords = VsmVirtualPageCoordsFromUv(shadowUv, clipmapInfo);
+    const uint2 wrappedPageCoords = VsmWrappedPageCoords(virtualPageCoords, clipmapInfo);
 
     const uint3 pageCoords = uint3(wrappedPageCoords, clipmapInfo.pageTableLayer);
     const uint pageEntry = pageTable[pageCoords];
-    if (!CLodVirtualShadowPageEntryCanRasterLayer(
+    if (!VsmPageEntryCanRasterLayer(
             pageEntry, PSO_SKINNED != 0))
     {
         return false;
     }
 
-    const uint physicalPageIndex = pageEntry & kCLodVirtualShadowPhysicalPageIndexMask;
-    const uint2 virtualTexelCoords = CLodVirtualShadowVirtualTexelCoordsFromUv(shadowUv, clipmapInfo);
-    const uint2 atlasPixel = CLodVirtualShadowPhysicalAtlasPixel(physicalPageIndex, virtualTexelCoords, clipmapInfo);
+    const uint physicalPageIndex = pageEntry & kVsmPhysicalPageIndexMask;
+    const uint2 virtualTexelCoords = VsmVirtualTexelCoordsFromUv(shadowUv, clipmapInfo);
+    const uint2 atlasPixel = VsmPhysicalAtlasPixel(physicalPageIndex, virtualTexelCoords, physicalPages);
 
     const float pageSpaceLinearDepth = PSO_SKINNED != 0
-        ? CLodVirtualShadowDepthToCachedPageSpace(
+        ? VsmDepthToCachedPageSpace(
             linearDepth,
-            physicalPageIndex,
-            clipmapInfo.shadowCameraBufferIndex)
+            physicalPageIndex)
         : linearDepth;
     InterlockedMin(
         physicalPages[atlasPixel],
-        CLodVirtualShadowEncodeDepth(
+        VsmEncodeDepth(
             pageSpaceLinearDepth,
             clipmapInfo));
     uint ignored = 0u;
     InterlockedOr(
         pageTable[pageCoords],
         PSO_SKINNED != 0
-            ? kCLodVirtualShadowDynamicContentMask
-            : kCLodVirtualShadowContentValidMask |
-                kCLodVirtualShadowRerenderedThisFrameMask,
+            ? kVsmDynamicContentMask
+            : kVsmContentValidMask |
+                kVsmRerenderedThisFrameMask,
         ignored);
     return true;
 }
@@ -1218,7 +1217,7 @@ void VoxelRasterWriteDebug(uint2 pixel, bool debugMode, RWTexture2D<uint2> debug
 void VoxelRasterWriteHit(
     uint2 pixel,
     float linearDepth,
-    CLodVirtualShadowClipmapInfo clipmapInfo,
+    VsmClipmapInfo clipmapInfo,
     RWTexture2DArray<uint> pageTable,
     RWTexture2D<uint> physicalPages)
 {
@@ -1360,7 +1359,7 @@ void VoxelRasterRasterizeClusterDirect(
     RWTexture2D<uint2> debugVisTex,
 #endif
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
-    CLodVirtualShadowClipmapInfo clipmapInfo,
+    VsmClipmapInfo clipmapInfo,
     RWTexture2DArray<uint> pageTable,
     RWTexture2D<uint> physicalPages
 #else
@@ -2277,10 +2276,11 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
 
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
     uint2 targetDims = uint2(rasterInfo.scissorMaxX, rasterInfo.scissorMaxY);
-    StructuredBuffer<CLodVirtualShadowClipmapInfo> clipmapInfos =
-        ResourceDescriptorHeap[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_INFO_DESCRIPTOR_INDEX];
-    CLodVirtualShadowClipmapInfo clipmapInfo = (CLodVirtualShadowClipmapInfo)0;
-    if (!CLodVirtualShadowTryGetClipmapInfoForView(work.viewId, clipmapInfos, clipmapInfo))
+    StructuredBuffer<VsmClipmapInfo> clipmapInfos =
+        VsmSlicesBuffer();
+    VsmClipmapInfo clipmapInfo = (VsmClipmapInfo)0;
+    StructuredBuffer<uint> viewSlices = VsmViewSlicesBuffer();
+    if (!VsmTryGetClipmapInfoForView(work.viewId, viewSlices, clipmapInfos, clipmapInfo))
     {
         return;
     }
@@ -2318,16 +2318,16 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
     // A local light face renders into each of its mips: each pass rasterizes the face at the mip's resolution and writes
     // where the mip sits on its slice's canvas. The sun's clips are one pass.
-    const bool localFace = CLodVirtualShadowClipmapIsLocal(clipmapInfo);
+    const bool localFace = VsmClipmapIsLocal(clipmapInfo);
     const uint firstSlice = clipmapInfo.pageTableLayer;
-    const uint mipCount = localFace ? kCLodVirtualShadowLocalMipCount : 1u;
+    const uint mipCount = localFace ? kVsmLocalMipCount : 1u;
     [loop]
     for (uint mip = 0u; mip < mipCount; ++mip)
     {
     if (localFace)
     {
-        clipmapInfo = clipmapInfos[firstSlice + CLodVirtualShadowLocalMipSliceOffset(mip)];
-        targetDims = (kCLodVirtualShadowFixedVirtualResolution >> mip).xx;
+        clipmapInfo = clipmapInfos[firstSlice + VsmLocalMipSliceOffset(mip)];
+        targetDims = (kVsmFixedVirtualResolution >> mip).xx;
         // Cubes project to pixels through the scissor and pixels back to rays through targetDims: both are the mip's.
         // With the view's mip 0 scissor, coarser mips' cubes covered the wrong pixels and wrote nothing.
         rasterInfo.scissorMinX = 0u;
@@ -2335,7 +2335,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
         rasterInfo.scissorMaxX = targetDims.x;
         rasterInfo.scissorMaxY = targetDims.y;
         g_voxelRasterVirtualShadowPixelOffset =
-            CLodVirtualShadowLocalMipPageOrigin(mip) * kCLodVirtualShadowPhysicalPageSize;
+            VsmLocalMipPageOrigin(mip) * kVsmPhysicalPageSize;
     }
     const float2 targetDimsInv = rcp(max(float2(targetDims), float2(1.0f, 1.0f)));
 #endif

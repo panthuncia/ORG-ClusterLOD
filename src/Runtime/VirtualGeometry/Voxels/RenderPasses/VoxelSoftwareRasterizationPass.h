@@ -26,7 +26,7 @@ struct VoxelRasterBindings {
     org::modules::ModuleCommandSignature commandSignature;
     org::DeclaredViewToken visible, transforms, telemetry;
     std::array<org::DeclaredViewToken, 2> workRecords, workCounters, indirectArgs;
-    org::DeclaredViewToken pageTable, clipmapInfo, physicalPages, dynamicPages;
+    org::DeclaredViewToken pageTable, physicalPages, dynamicPages;
     CLodViewRasterDeclaration viewRasterInfoLayout;
     uint32_t voxelWorkCapacity = 0;
     bool hasTelemetry = false, virtualShadow = false;
@@ -56,7 +56,6 @@ public:
         std::shared_ptr<org::PixelBuffer> virtualShadowPageTableTexture,
         std::shared_ptr<org::PixelBuffer> virtualShadowPhysicalPagesTexture,
         std::shared_ptr<org::PixelBuffer> virtualShadowDynamicPagesTexture,
-        std::shared_ptr<org::Buffer> virtualShadowClipmapInfoBuffer,
         std::shared_ptr<org::ResourceGroup> slabResourceGroup,
         uint32_t voxelWorkCapacity);
     ~VoxelSoftwareRasterizationPass() override;
@@ -87,7 +86,6 @@ private:
     std::shared_ptr<org::PixelBuffer> m_virtualShadowPageTableTexture;
     std::shared_ptr<org::PixelBuffer> m_virtualShadowPhysicalPagesTexture;
     std::shared_ptr<org::PixelBuffer> m_virtualShadowDynamicPagesTexture;
-    std::shared_ptr<org::Buffer> m_virtualShadowClipmapInfoBuffer;
     std::shared_ptr<org::ResourceGroup> m_slabResourceGroup;
     CLodRasterOutputKind m_outputKind = CLodRasterOutputKind::VisibilityBuffer;
     uint32_t m_voxelWorkCapacity = 0u;

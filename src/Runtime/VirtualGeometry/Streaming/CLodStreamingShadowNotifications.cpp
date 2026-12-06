@@ -16,16 +16,16 @@
 void CLodStreamingSystem::QueueVirtualShadowReadyDependency(
     const VirtualShadowDependency& dependency) {
     const uint32_t physicalPageIndex = dependency.page.physicalPageIndex;
-    if (physicalPageIndex >= CLodVirtualShadowMaxPhysicalPageCount) {
+    if (physicalPageIndex >= VsmMaxPhysicalPageCount) {
         ++m_virtualShadowUpgradeStats.staleEvents;
         return;
     }
     if (m_virtualShadowReadyByPhysicalPage.size() <
-        CLodVirtualShadowMaxPhysicalPageCount) {
+        VsmMaxPhysicalPageCount) {
         m_virtualShadowReadyByPhysicalPage.resize(
-            CLodVirtualShadowMaxPhysicalPageCount);
+            VsmMaxPhysicalPageCount);
         m_virtualShadowReadyFlagsByPhysicalPage.resize(
-            CLodVirtualShadowMaxPhysicalPageCount,
+            VsmMaxPhysicalPageCount,
             0u);
     }
     if (m_virtualShadowReadyFlagsByPhysicalPage[physicalPageIndex] == 0u) {
@@ -174,13 +174,13 @@ CLodStreamingSystem::RemoveVirtualShadowDependencyBucket(uint32_t groupIndex) {
 }
 
 void CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies(
-    std::span<const CLodVirtualShadowPredictedPage> requests) {
+    std::span<const VsmPredictedPage> requests) {
     if (requests.empty()) {
         return;
     }
     // Read by name at each batch, as before; a missing setting throws, as the renderer's getter did.
     if (!clod::CLodTryGetBoolSetting(
-             CLodDirectionalVirtualShadowPredictiveLodInvalidationSettingName).value()) {
+             VsmDirectionalPredictiveLodInvalidationSettingName).value()) {
         return;
     }
     ZoneScopedN("CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies");
@@ -201,7 +201,7 @@ void CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies(
          inputIndex < requests.size();
          ++inputIndex) {
         const auto& request = requests[inputIndex];
-        const uint32_t sourceGroup = request.sourceGroupGlobalIndex;
+        const uint32_t sourceGroup = request.dependencyKey; // CLod's dependency key is the source group
         if (sourceGroup >= m_virtualShadowResidencyGenerationByGroup.size()) {
             m_virtualShadowResidencyGenerationByGroup.resize(
                 static_cast<size_t>(sourceGroup) + 1u,
@@ -211,7 +211,7 @@ void CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies(
             // Readback trails promotion. Queue the exact latest token directly
             // when the source group is already resident.
             QueueVirtualShadowReadyDependency(VirtualShadowDependency{
-                CLodVirtualShadowPageToken{
+                VsmPageToken{
                     request.PhysicalPageIndex(),
                     request.allocationGeneration,
                     request.contentGeneration,
@@ -285,7 +285,7 @@ void CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies(
         const uint32_t chainCount =
             m_virtualShadowBatchSourceChainCountByGroup[sourceGroup];
         VirtualShadowDependency dependency{
-            CLodVirtualShadowPageToken{
+            VsmPageToken{
                 request.PhysicalPageIndex(),
                 request.allocationGeneration,
                 request.contentGeneration,
@@ -441,7 +441,7 @@ void CLodStreamingSystem::PublishVirtualShadowUpgradeUpload() {
     }
 
     auto* outputs =
-        static_cast<CLodVirtualShadowUpgradeInvalidationInput*>(slot.mapped);
+        static_cast<VsmUpgradeInvalidationInput*>(slot.mapped);
     uint32_t outputCount = 0u;
     const size_t readyPageCount =
         m_virtualShadowReadyTouchedPhysicalPages.size();
@@ -449,9 +449,9 @@ void CLodStreamingSystem::PublishVirtualShadowUpgradeUpload() {
          m_virtualShadowReadyTouchedPhysicalPages) {
         const auto& dependency =
             m_virtualShadowReadyByPhysicalPage[physicalPageIndex];
-        CLodVirtualShadowUpgradeInvalidationInput input{};
+        VsmUpgradeInvalidationInput input{};
         input.page = dependency.page;
-        input.sourceGroupGlobalIndex = 0u;
+        input.dependencyKey = 0u;
         input.residencyGeneration = dependency.residencyGeneration;
         outputs[outputCount++] = input;
         m_virtualShadowReadyFlagsByPhysicalPage[physicalPageIndex] = 0u;
@@ -483,7 +483,7 @@ void CLodStreamingSystem::PublishVirtualShadowUpgradeUpload() {
         "CLodStreaming.VSMUpgrade.PublishBytes",
         static_cast<int64_t>(
             outputCount *
-            sizeof(CLodVirtualShadowUpgradeInvalidationInput)));
+            sizeof(VsmUpgradeInvalidationInput)));
 }
 
 void CLodStreamingSystem::SetVirtualShadowUpgradeUploadBuffers(

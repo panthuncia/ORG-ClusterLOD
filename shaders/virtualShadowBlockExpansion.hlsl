@@ -1,5 +1,5 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
-#include "CLodShaders/include/clodVirtualShadowClipmap.hlsli"
+#include "VsmShaders/vsmWriter.v1.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
@@ -11,7 +11,7 @@
 #include "CLodShaders/CLod/RootConstants/clodVirtualShadowBlockExpandRootConstants.h"
 #include "CLodShaders/CLod/RootConstants/clodVirtualShadowBuildArgsRootConstants.h"
 
-static const uint kVsmBlockTrackedCapacity = kCLodVirtualShadowMaxBlocksPerClipmap;
+static const uint kVsmBlockTrackedCapacity = kVsmMaxBlocksPerClipmap;
 
 groupshared float2 gs_screenPos[SW_RASTER_MAX_VERTS];
 groupshared float2 gs_coverageMin;
@@ -39,7 +39,7 @@ void VsmComputeScreenBounds(float2 screenPositions[SW_RASTER_MAX_VERTS], uint ve
     }
 }
 
-void VsmStoreTrackedBlockMeta(uint slot, CLodVirtualShadowBlockMeta blockMeta)
+void VsmStoreTrackedBlockMeta(uint slot, VsmBlockMeta blockMeta)
 {
     gs_emitPackedVirtualBlockOrigins[slot] = blockMeta.packedVirtualBlockOrigin;
     gs_emitPackedActiveRects[slot] = blockMeta.packedActiveRectAndFlags;
@@ -48,11 +48,11 @@ void VsmStoreTrackedBlockMeta(uint slot, CLodVirtualShadowBlockMeta blockMeta)
 bool VsmComputeBlockCoverage(
     float2 ssMin,
     float2 ssMax,
-    CLodVirtualShadowClipmapInfo clipmapInfo,
+    VsmClipmapInfo clipmapInfo,
     out uint2 minBlockCoord,
     out uint2 blockCount)
 {
-    const float virtualResolution = (float)max(clipmapInfo.virtualResolution, 1u);
+    const float virtualResolution = (float)max(kVsmFixedVirtualResolution, 1u);
     if (ssMax.x < 0.0f || ssMax.y < 0.0f || ssMin.x >= virtualResolution || ssMin.y >= virtualResolution)
     {
         minBlockCoord = uint2(0u, 0u);
@@ -62,10 +62,10 @@ bool VsmComputeBlockCoverage(
 
     const float2 clampedMin = clamp(ssMin, float2(0.0f, 0.0f), float2(virtualResolution - 1.0f, virtualResolution - 1.0f));
     const float2 clampedMax = clamp(ssMax, float2(0.0f, 0.0f), float2(virtualResolution - 1.0f, virtualResolution - 1.0f));
-    const uint2 minPageCoord = CLodVirtualShadowVirtualPageCoordsFromPixel(uint2(clampedMin), clipmapInfo);
-    const uint2 maxPageCoord = CLodVirtualShadowVirtualPageCoordsFromPixel(uint2(clampedMax), clipmapInfo);
-    minBlockCoord = CLodVirtualShadowBlockCoordFromPageCoord(minPageCoord);
-    const uint2 maxBlockCoord = CLodVirtualShadowBlockCoordFromPageCoord(maxPageCoord);
+    const uint2 minPageCoord = VsmVirtualPageCoordsFromPixel(uint2(clampedMin), clipmapInfo);
+    const uint2 maxPageCoord = VsmVirtualPageCoordsFromPixel(uint2(clampedMax), clipmapInfo);
+    minBlockCoord = VsmBlockCoordFromPageCoord(minPageCoord);
+    const uint2 maxBlockCoord = VsmBlockCoordFromPageCoord(maxPageCoord);
     blockCount = maxBlockCoord - minBlockCoord + 1u;
     return all(blockCount > uint2(0u, 0u));
 }
@@ -74,19 +74,19 @@ bool VsmLoadActiveBlockMeta(
     uint2 blockCoord,
     uint shadowClipmapIndex,
     StructuredBuffer<uint> activeBlockMetadata,
-    out CLodVirtualShadowBlockMeta blockMeta)
+    out VsmBlockMeta blockMeta)
 {
-    blockMeta = (CLodVirtualShadowBlockMeta)0;
+    blockMeta = (VsmBlockMeta)0;
     const uint blockLinearIndex =
-        CLodVirtualShadowBlockLinearIndex(blockCoord, shadowClipmapIndex);
+        VsmBlockLinearIndex(blockCoord, shadowClipmapIndex);
     const uint packedActiveRect = activeBlockMetadata[blockLinearIndex];
     if (packedActiveRect == 0xFFFFFFFFu)
     {
         return false;
     }
     blockMeta.packedVirtualBlockOrigin =
-        CLodVirtualShadowPackBlockPageCoords(
-            CLodVirtualShadowBlockOriginFromBlockCoord(blockCoord));
+        VsmPackBlockPageCoords(
+            VsmBlockOriginFromBlockCoord(blockCoord));
     blockMeta.packedActiveRectAndFlags = packedActiveRect;
     return true;
 }
@@ -96,7 +96,7 @@ void VsmLoadClusterScreenCoverage(
     uint assemblyTransformIndex,
     uint GI,
     out bool outHasClipmapInfo,
-    out CLodVirtualShadowClipmapInfo outClipmapInfo)
+    out VsmClipmapInfo outClipmapInfo)
 {
     const uint viewID = CLodVisibleClusterViewID(packedCluster);
     const uint instanceID = CLodVisibleClusterInstanceID(packedCluster);
@@ -119,14 +119,13 @@ void VsmLoadClusterScreenCoverage(
     const CLodMeshMetadata metadata = metadataBuffer[clodMeshMetadataIndex];
 #endif
 
-    StructuredBuffer<CLodVirtualShadowClipmapInfo> clipmapInfos =
-        ResourceDescriptorHeap[CLOD_VSM_BLOCK_EXPAND_VIRTUAL_SHADOW_CLIPMAP_INFO_DESCRIPTOR_INDEX];
     outHasClipmapInfo = false;
-    outClipmapInfo = (CLodVirtualShadowClipmapInfo)0;
-    if (shadowClipmapIndex < kCLodVirtualShadowClipmapCount)
+    outClipmapInfo = (VsmClipmapInfo)0;
+    if (shadowClipmapIndex < kVsmClipmapCount)
     {
-        const CLodVirtualShadowClipmapInfo clipmapInfo = clipmapInfos[shadowClipmapIndex];
-        if (CLodVirtualShadowClipmapIsValid(clipmapInfo) && clipmapInfo.shadowCameraBufferIndex == viewID)
+        StructuredBuffer<uint> viewSlices = VsmViewSlicesBuffer();
+        const VsmClipmapInfo clipmapInfo = VsmWriterLoadSlice(shadowClipmapIndex);
+        if (VsmClipmapIsValid(clipmapInfo) && VsmViewRendersSlice(viewID, shadowClipmapIndex, clipmapInfo, viewSlices))
         {
             outHasClipmapInfo = true;
             outClipmapInfo = clipmapInfo;
@@ -157,7 +156,7 @@ void VsmLoadClusterScreenCoverage(
         const float2 ndcRadius = desc.bounds.w * float2(
             length(float3(modelViewProjection[0][0], modelViewProjection[1][0], modelViewProjection[2][0])),
             length(float3(modelViewProjection[0][1], modelViewProjection[1][1], modelViewProjection[2][1]))) * inverseW;
-        const float virtualResolution = (float)max(outClipmapInfo.virtualResolution, 1u);
+        const float virtualResolution = (float)max(kVsmFixedVirtualResolution, 1u);
         const float2 screenCenter = float2(
             (ndcCenter.x + 1.0f) * 0.5f * virtualResolution,
             (1.0f - ndcCenter.y) * 0.5f * virtualResolution);
@@ -190,7 +189,7 @@ void VsmLoadClusterScreenCoverage(
         const float4 clipPos = mul(float4(localPos, 1.0f), modelViewProjection);
         const float invW = 1.0f / clipPos.w;
         const float2 ndc = clipPos.xy * invW;
-        const float virtualResolution = (float)max(outClipmapInfo.virtualResolution, 1u);
+        const float virtualResolution = (float)max(kVsmFixedVirtualResolution, 1u);
         gs_screenPos[v] = float2(
             (ndc.x + 1.0f) * 0.5f * virtualResolution,
             (1.0f - ndc.y) * 0.5f * virtualResolution);
@@ -229,7 +228,7 @@ void CLodVirtualShadowBlockHistogramCSMain(uint3 dtid : SV_DispatchThreadID, uin
     }
 
     bool hasClipmapInfo = false;
-    CLodVirtualShadowClipmapInfo clipmapInfo = (CLodVirtualShadowClipmapInfo)0;
+    VsmClipmapInfo clipmapInfo = (VsmClipmapInfo)0;
     VsmLoadClusterScreenCoverage(packedCluster, sourceClusterTransformIndex, GI, hasClipmapInfo, clipmapInfo);
     GroupMemoryBarrierWithGroupSync();
 
@@ -284,7 +283,7 @@ void CLodVirtualShadowBlockHistogramCSMain(uint3 dtid : SV_DispatchThreadID, uin
     for (uint blockLinearIndex = GI; blockLinearIndex < gs_totalBlockCount; blockLinearIndex += SW_RASTER_THREADS)
     {
         const uint2 blockCoord = uint2(blockLinearIndex % gs_blockCountX, blockLinearIndex / gs_blockCountX) + uint2(gs_minBlockX, gs_minBlockY);
-        CLodVirtualShadowBlockMeta blockMeta;
+        VsmBlockMeta blockMeta;
         if (VsmLoadActiveBlockMeta(
                 blockCoord,
                 shadowClipmapIndex,
@@ -306,7 +305,7 @@ void CLodVirtualShadowBlockHistogramCSMain(uint3 dtid : SV_DispatchThreadID, uin
         const uint emittedCount = gs_activeBlockCount;
         RWStructuredBuffer<uint> expandedHistogram = ResourceDescriptorHeap[CLOD_VSM_BLOCK_EXPAND_EXPANDED_HISTOGRAM_DESCRIPTOR_INDEX];
         InterlockedAdd(expandedHistogram[bucketID], emittedCount);
-        RWStructuredBuffer<CLodVirtualShadowStats> statsBuffer =
+        RWStructuredBuffer<VsmStats> statsBuffer =
             ResourceDescriptorHeap[CLOD_VSM_BLOCK_EXPAND_STATS_DESCRIPTOR_INDEX];
         InterlockedAdd(statsBuffer[0].blockExpandedRequestedRecordCount, emittedCount);
     }
@@ -372,7 +371,7 @@ void CLodVirtualShadowBlockEmitCSMain(uint3 dtid : SV_DispatchThreadID, uint GI 
     for (uint blockLinearIndex = GI; blockLinearIndex < gs_totalBlockCount; blockLinearIndex += SW_RASTER_THREADS)
     {
         const uint2 blockCoord = uint2(blockLinearIndex % gs_blockCountX, blockLinearIndex / gs_blockCountX) + uint2(gs_minBlockX, gs_minBlockY);
-        CLodVirtualShadowBlockMeta blockMeta;
+        VsmBlockMeta blockMeta;
         if (!VsmLoadActiveBlockMeta(
                 blockCoord,
                 shadowClipmapIndex,
@@ -408,7 +407,7 @@ void CLodVirtualShadowBlockEmitCSMain(uint3 dtid : SV_DispatchThreadID, uint GI 
                     ? min(requestedCount, recordCapacity - gs_outputBaseIndex)
                     : 0u;
 
-            RWStructuredBuffer<CLodVirtualShadowStats> statsBuffer =
+            RWStructuredBuffer<VsmStats> statsBuffer =
                 ResourceDescriptorHeap[CLOD_VSM_BLOCK_EXPAND_STATS_DESCRIPTOR_INDEX];
             InterlockedAdd(
                 statsBuffer[0].blockExpandedCommittedRecordCount,
@@ -445,16 +444,16 @@ void CLodVirtualShadowBlockEmitCSMain(uint3 dtid : SV_DispatchThreadID, uint GI 
          outputIndex += SW_RASTER_THREADS)
     {
         const uint2 virtualBlockOrigin =
-            CLodVirtualShadowUnpackBlockPageCoords(
+            VsmUnpackBlockPageCoords(
                 gs_emitPackedVirtualBlockOrigins[outputIndex]);
         const uint2 blockCoord =
-            CLodVirtualShadowBlockCoordFromPageCoord(
+            VsmBlockCoordFromPageCoord(
                 virtualBlockOrigin);
         const uint2 minLocalPageCoord =
-            CLodVirtualShadowUnpackBlockActiveRectMin(
+            VsmUnpackBlockActiveRectMin(
                 gs_emitPackedActiveRects[outputIndex]);
         const uint2 maxLocalPageCoord =
-            CLodVirtualShadowUnpackBlockActiveRectMax(
+            VsmUnpackBlockActiveRectMax(
                 gs_emitPackedActiveRects[outputIndex]);
         uint blockPayload =
             CLodPackVisibleClusterVsmPayloadForBlock(

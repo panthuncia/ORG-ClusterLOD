@@ -12,7 +12,7 @@
 #include "Resources/Buffers/Buffer.h"
 #include "Resources/PixelBuffer.h"
 #include <VSM/VsmRootConstants.h>
-#include <VSM/RootConstants/clodVirtualShadowInvalidateRootConstants.h>
+#include <VSM/RootConstants/vsmInvalidateRootConstants.h>
 
 CLodVirtualShadowInvalidateMovedInstancesPass::CLodVirtualShadowInvalidateMovedInstancesPass(
     std::shared_ptr<org::Buffer> invalidationInputsBuffer,
@@ -22,7 +22,6 @@ CLodVirtualShadowInvalidateMovedInstancesPass::CLodVirtualShadowInvalidateMovedI
     std::shared_ptr<org::PixelBuffer> pageTableTexture,
     std::shared_ptr<org::Buffer> dirtyPageFlagsBuffer,
     std::shared_ptr<org::Buffer> pageMetadataBuffer,
-    std::shared_ptr<org::Buffer> directionalPageViewInfoBuffer,
     std::shared_ptr<org::Buffer> statsBuffer,
     std::shared_ptr<const clod::ICLodInstanceChanges> instanceChanges)
     : m_invalidationInputsBuffer(std::move(invalidationInputsBuffer))
@@ -32,7 +31,6 @@ CLodVirtualShadowInvalidateMovedInstancesPass::CLodVirtualShadowInvalidateMovedI
     , m_pageTableTexture(std::move(pageTableTexture))
     , m_dirtyPageFlagsBuffer(std::move(dirtyPageFlagsBuffer))
     , m_pageMetadataBuffer(std::move(pageMetadataBuffer))
-    , m_directionalPageViewInfoBuffer(std::move(directionalPageViewInfoBuffer))
     , m_statsBuffer(std::move(statsBuffer))
     , m_instanceChanges(std::move(instanceChanges))
 {
@@ -42,7 +40,7 @@ CLodVirtualShadowInvalidateMovedInstancesBindings CLodVirtualShadowInvalidateMov
 {
     builder.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     builder.ShaderResource(
-        Vsm::CompactShadowCameras,
+        Vsm::SliceCameras,
         CLod::MeshTemplates);
     clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene });
     builder.ConstantBuffer(CLod::Frame);
@@ -51,13 +49,13 @@ CLodVirtualShadowInvalidateMovedInstancesBindings CLodVirtualShadowInvalidateMov
         builder.ShaderResource(m_invalidationInputsBuffer), builder.ShaderResource(m_invalidationCountBuffer),
         builder.ShaderResource(m_clipmapInfoBuffer),
         builder.UnorderedAccess(m_pageTableTexture, {static_cast<uint32_t>(org::UAVViewType::Texture2DArrayFull)}), builder.UnorderedAccess(m_dirtyPageFlagsBuffer),
-        builder.UnorderedAccess(m_pageMetadataBuffer), builder.UnorderedAccess(m_directionalPageViewInfoBuffer),
+        builder.UnorderedAccess(m_pageMetadataBuffer),
         builder.UnorderedAccess(m_statsBuffer)};
 }
 
 void CLodVirtualShadowInvalidateMovedInstancesPass::Update(const org::UpdateExecutionContext&)
 {
-    std::vector<CLodVirtualShadowInvalidationInput> inputs;
+    std::vector<CLodMovedInstanceInvalidationInput> inputs;
     inputs.reserve(1024);
     std::vector<uint32_t> invalidatedInstancesBitset(CLodVirtualShadowMovedInstanceBitWordCount(), 0u);
 
@@ -82,15 +80,15 @@ void CLodVirtualShadowInvalidateMovedInstancesPass::Update(const org::UpdateExec
             return;
         }
         uint32_t flags = 0u;
-        flags |= CLodVirtualShadowInvalidationFlagUsePreviousBounds;
-        flags |= CLodVirtualShadowInvalidationFlagUseCurrentBounds;
+        flags |= VsmInvalidationFlagUsePreviousBounds;
+        flags |= VsmInvalidationFlagUseCurrentBounds;
 
         for (uint32_t drawRecordIndex : change.instances) {
-            if (inputs.size() >= CLodVirtualShadowMaxInvalidationInputs) {
+            if (inputs.size() >= VsmMaxInvalidationInputs) {
                 break;
             }
 
-            CLodVirtualShadowInvalidationInput input{};
+            CLodMovedInstanceInvalidationInput input{};
             input.perMeshInstanceBufferIndex = drawRecordIndex;
             input.flags = flags;
             input.clipmapMask = clipmapMask;
@@ -106,7 +104,7 @@ void CLodVirtualShadowInvalidateMovedInstancesPass::Update(const org::UpdateExec
     if (!inputs.empty()) {
         UploadBufferData(
             inputs.data(),
-            static_cast<uint32_t>(inputs.size() * sizeof(CLodVirtualShadowInvalidationInput)),
+            static_cast<uint32_t>(inputs.size() * sizeof(CLodMovedInstanceInvalidationInput)),
             org::runtime::UploadTarget::FromShared(m_invalidationInputsBuffer),
             0);
     }
@@ -136,17 +134,16 @@ void CLodVirtualShadowInvalidateMovedInstancesPass::Record(const CLodVirtualShad
         return;
     }
     org::modules::record::MiscConstants constants{};
-    constants[CLOD_VIRTUAL_SHADOW_INVALIDATE_INPUTS_DESCRIPTOR_INDEX] = recording.Index(bindings.inputs);
-    constants[CLOD_VIRTUAL_SHADOW_INVALIDATE_INPUT_COUNT_DESCRIPTOR_INDEX] = recording.Index(bindings.inputCount);
-    constants[CLOD_VIRTUAL_SHADOW_INVALIDATE_CLIPMAP_INFO_DESCRIPTOR_INDEX] = recording.Index(bindings.clipmapInfo);
-    constants[CLOD_VIRTUAL_SHADOW_INVALIDATE_PAGE_TABLE_DESCRIPTOR_INDEX] = recording.Index(bindings.pageTable);
-    constants[CLOD_VIRTUAL_SHADOW_INVALIDATE_DIRTY_FLAGS_DESCRIPTOR_INDEX] = recording.Index(bindings.dirtyFlags);
-    constants[CLOD_VIRTUAL_SHADOW_INVALIDATE_PAGE_METADATA_DESCRIPTOR_INDEX] = recording.Index(bindings.pageMetadata);
-    constants[CLOD_VIRTUAL_SHADOW_INVALIDATE_CLIPMAP_COUNT] = CLodVirtualShadowMaxSupportedClipmapCount;
-    constants[CLOD_VIRTUAL_SHADOW_INVALIDATE_LOCAL_FACE_COUNT] =
-        g_clodVirtualShadowActiveLocalFaceCount.load(std::memory_order_relaxed);
-    constants[CLOD_VIRTUAL_SHADOW_INVALIDATE_PAGE_TABLE_RESOLUTION] = frame.pageTableResolution;
-    constants[CLOD_VIRTUAL_SHADOW_INVALIDATE_PAGE_VIEW_INFO_DESCRIPTOR_INDEX] = recording.Index(bindings.pageViewInfo);
-    constants[CLOD_VIRTUAL_SHADOW_INVALIDATE_STATS_DESCRIPTOR_INDEX] = recording.Index(bindings.stats);
+    constants[VSM_INVALIDATE_INPUTS_DESCRIPTOR_INDEX] = recording.Index(bindings.inputs);
+    constants[VSM_INVALIDATE_INPUT_COUNT_DESCRIPTOR_INDEX] = recording.Index(bindings.inputCount);
+    constants[VSM_INVALIDATE_CLIPMAP_INFO_DESCRIPTOR_INDEX] = recording.Index(bindings.clipmapInfo);
+    constants[VSM_INVALIDATE_PAGE_TABLE_DESCRIPTOR_INDEX] = recording.Index(bindings.pageTable);
+    constants[VSM_INVALIDATE_DIRTY_FLAGS_DESCRIPTOR_INDEX] = recording.Index(bindings.dirtyFlags);
+    constants[VSM_INVALIDATE_PAGE_METADATA_DESCRIPTOR_INDEX] = recording.Index(bindings.pageMetadata);
+    constants[VSM_INVALIDATE_CLIPMAP_COUNT] = VsmMaxSupportedClipmapCount;
+    constants[VSM_INVALIDATE_LOCAL_FACE_COUNT] =
+        g_vsmActiveLocalFaceCount.load(std::memory_order_relaxed);
+    constants[VSM_INVALIDATE_PAGE_TABLE_RESOLUTION] = frame.pageTableResolution;
+    constants[VSM_INVALIDATE_STATS_DESCRIPTOR_INDEX] = recording.Index(bindings.stats);
     org::modules::record::DispatchCompute(recording, bindings.pipeline, constants, (frame.pendingInputCount + 63u) / 64u);
 }

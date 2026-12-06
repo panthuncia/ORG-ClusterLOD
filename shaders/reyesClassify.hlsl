@@ -108,7 +108,7 @@ void ReyesClassifyCS(uint3 dispatchThreadId : SV_DispatchThreadID)
             metadata,
             CLOD_ASSEMBLY_TRANSFORM_SENTINEL);
         const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(instanceID);
-        const float uniformScale = CLodMaxAxisScale_RowVector(objectData.model);
+        const float uniformScale = VsmMaxAxisScale_RowVector(objectData.model);
         const float3 centerWorld = mul(float4(meshletBounds.sphere.xyz, 1.0f), objectData.model).xyz;
         const float radiusWorld = meshletBounds.sphere.w * uniformScale;
         fullyBeyondReyesCutoff = CLodReyesSphereFullyBeyondCutoff(

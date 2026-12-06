@@ -24,17 +24,16 @@ constexpr bool kDisableVirtualShadowDirtyPageCulling = false;
 
 CullingSettingReaders::CullingSettingReaders(const CullingPassConfig& config)
     : occlusion(clod::CLodBoolSettingGetter("enableOcclusionCulling"))
-    , predictiveInvalidation(clod::CLodBoolSettingGetter(CLodDirectionalVirtualShadowPredictiveLodInvalidationSettingName))
+    , predictiveInvalidation(clod::CLodBoolSettingGetter(VsmDirectionalPredictiveLodInvalidationSettingName))
     , frustumCulling(clod::CLodBoolSettingGetter(CLodFrustumCullingSettingName))
     , softwareRasterThreshold(clod::CLodIntSettingGetter(config.UsesVirtualShadowOutput()
         ? CLodVirtualShadowSoftwareRasterDiameterThresholdSettingName
         : CLodSoftwareRasterDiameterThresholdSettingName))
     , forcedTraversalDepth(clod::CLodIntSettingGetter(CLodForceTraversalDepthRootSettingName))
-    , receiverSubpageMode(clod::CLodIntSettingGetter(CLodDirectionalVirtualShadowReceiverSubpageModeSettingName))
 {
 }
 
-CullingSettings ReadCullingSettings(const CullingSettingReaders& readers, bool hasReceiverSubpageMask)
+CullingSettings ReadCullingSettings(const CullingSettingReaders& readers, uint32_t maskReceiverSubpageMode)
 {
     CullingSettings result;
     result.telemetry = IsCLodWorkGraphTelemetryEnabled();
@@ -44,9 +43,7 @@ CullingSettings ReadCullingSettings(const CullingSettingReaders& readers, bool h
     result.frustumCulling = readers.frustumCulling();
     result.softwareRasterThreshold = std::min(static_cast<uint32_t>(readers.softwareRasterThreshold()), 0xFFFFu);
     result.forcedTraversalDepth = static_cast<uint32_t>(readers.forcedTraversalDepth());
-    result.receiverSubpageMode = hasReceiverSubpageMask
-        ? static_cast<uint32_t>(readers.receiverSubpageMode())
-        : CLodVirtualShadowReceiverSubpageModeOff;
+    result.receiverSubpageMode = maskReceiverSubpageMode;
     return result;
 }
 
@@ -60,7 +57,7 @@ uint32_t BuildCullingFlags(const CullingPassConfig& config, const CullingSetting
     if (config.UsesVirtualShadowOutput()) {
         if (kDisableVirtualShadowDirtyPageCulling) flags |= CLOD_WG_FLAG_DISABLE_SHADOW_DIRTY_PAGE_CULLING;
         if (settings.predictiveInvalidation) flags |= CLOD_WG_FLAG_VSM_PREDICTIVE_LOD_INVALIDATION;
-        if (settings.receiverSubpageMode != CLodVirtualShadowReceiverSubpageModeOff)
+        if (settings.receiverSubpageMode != VsmReceiverSubpageModeOff)
             flags |= CLOD_WG_FLAG_VSM_RECEIVER_SUBPAGE_MASK;
     }
     if (!settings.frustumCulling) flags |= CLOD_WG_FLAG_DISABLE_FRUSTUM_CULLING;

@@ -182,8 +182,9 @@ ComputeCullingShadowViews ComputeCullingPass::DeclareVirtualShadow(org::PassBuil
     const auto& shadow = m_resources.virtualShadow;
     builder.ShaderResource(
         Vsm::ClipmapInfo,
-        Vsm::DirectionalPageViewInfo,
-        Vsm::CompactShadowCameras);
+        Vsm::PhysicalPageInfo,
+        Vsm::SliceCameras,
+        Vsm::ViewSlices);
     ComputeCullingShadowViews views;
     const auto srv = [&](const auto& resource, org::DeclaredViewToken& token) {
         if (resource) token = builder.ShaderResource(resource).View();
@@ -420,7 +421,9 @@ void ComputeCullingPass::TakeFrameValues(const org::UpdateExecutionContext& exec
     // preparation declares again only if they changed, as in a frame.
     if (frame->stagedRun != clod::kCLodNotStaged) m_declaredResourcesChanged = UpdateViewTables(*frame);
     m_taken.hasContext = true;
-    m_taken.settings = br::render::ReadCullingSettings(m_settingReaders, m_resources.virtualShadow.receiverSubpageMask != nullptr);
+    const auto& shadow = m_resources.virtualShadow;
+    m_taken.settings = br::render::ReadCullingSettings(m_settingReaders,
+        shadow.receiverSubpageMask ? shadow.receiverSubpageMode : VsmReceiverSubpageModeOff);
     m_taken.cullingFlags = br::render::BuildCullingFlags(m_config, m_taken.settings);
     m_taken.expansionFactor = CLodNormalizePureComputePhase2ExpansionFactor(static_cast<uint32_t>(m_getExpansionFactor()));
     m_taken.rasterBucketCount = frame->rasterBucketCount;

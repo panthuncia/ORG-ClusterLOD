@@ -950,8 +950,8 @@ CLodStreamingSystem::CLodStreamingSystem() {
     const uint64_t usedGroupsBufferStagingBytes = static_cast<uint64_t>(CLodUsedGroupsCapacity) * sizeof(uint32_t);
     const uint64_t virtualShadowDependencyCountStagingBytes = sizeof(uint32_t);
     const uint64_t virtualShadowDependenciesStagingBytes =
-        static_cast<uint64_t>(CLodVirtualShadowPredictedPageListCapacity()) *
-        sizeof(CLodVirtualShadowPredictedPage);
+        static_cast<uint64_t>(VsmPredictedPageListCapacity()) *
+        sizeof(VsmPredictedPage);
     m_readbackStagingSlots.resize(m_streamingReadbackRingSize);
     for (uint32_t i = 0; i < m_streamingReadbackRingSize; ++i) {
         auto& slot = m_readbackStagingSlots[i];
@@ -3003,7 +3003,7 @@ void CLodStreamingSystem::StreamingDrainTask(const clod::CLodTaskContext& contex
                     }
                     virtualShadowDependencyCount = std::min<uint32_t>(
                         virtualShadowDependencyCount,
-                        CLodVirtualShadowPredictedPageListCapacity());
+                        VsmPredictedPageListCapacity());
                     if (virtualShadowDependencyCount > 0u &&
                         slot.virtualShadowDependenciesStaging) {
                         auto apiResource =
@@ -3012,7 +3012,7 @@ void CLodStreamingSystem::StreamingDrainTask(const clod::CLodTaskContext& contex
                         apiResource.Map(&mapped);
                         if (mapped) {
                             const auto* dependencies =
-                                static_cast<const CLodVirtualShadowPredictedPage*>(mapped);
+                                static_cast<const VsmPredictedPage*>(mapped);
                             m_virtualShadowReadbackBatchScratch.insert(
                                 m_virtualShadowReadbackBatchScratch.end(),
                                 dependencies,

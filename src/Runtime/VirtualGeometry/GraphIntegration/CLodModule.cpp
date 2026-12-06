@@ -48,7 +48,7 @@ namespace br::render {
             const auto& traits = GetVariantTraits(CLodExtensionType::Shadow);
             switch (buffer) {
             case vsm::DiagnosticBuffer::Stats: PublishCLodResource<CLodVirtualShadowStatsTag>(buildContext.get(), traits, resource); break;
-            case vsm::DiagnosticBuffer::RuntimeState: PublishCLodResource<CLodVirtualShadowRuntimeStateTag>(buildContext.get(), traits, resource); break;
+            case vsm::DiagnosticBuffer::Frame: PublishCLodResource<CLodVirtualShadowFrameTag>(buildContext.get(), traits, resource); break;
             default: PublishCLodResource(buildContext.get(), traits, resource); break;
             }
         };

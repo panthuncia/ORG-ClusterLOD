@@ -41,7 +41,7 @@ struct VirtualShadowBlockBindings {
     org::DeclaredViewToken sourceVisible, sourceTransforms, sourceHistogram;
     org::ResourceBindingToken sourceArgs;
     org::DeclaredViewToken expandedHistogram, expandedOffsets, expandedCursor, expandedVisible, expandedTransforms;
-    org::DeclaredViewToken clipmapInfo, rigidMetadata, skinnedMetadata, coverage, stats;
+    org::DeclaredViewToken rigidMetadata, skinnedMetadata, coverage, stats;
 };
 
 class VirtualShadowBlockExpandPass : public org::TypedRenderGraphPass<VirtualShadowBlockExpandPass,
@@ -58,7 +58,6 @@ public:
         std::shared_ptr<org::Buffer> expandedWriteCursorBuffer,
         std::shared_ptr<org::Buffer> expandedVisibleClustersBuffer,
         std::shared_ptr<org::Buffer> expandedVisibleClusterTransformIndicesBuffer,
-        std::shared_ptr<org::Buffer> virtualShadowClipmapInfoBuffer,
         std::shared_ptr<org::Buffer> virtualShadowActiveBlockMetadataBuffer,
         std::shared_ptr<org::Buffer> virtualShadowDynamicActiveBlockMetadataBuffer,
         std::shared_ptr<org::Buffer> virtualShadowBlockClusterCoverageBuffer,
@@ -76,7 +75,6 @@ public:
         , m_expandedWriteCursorBuffer(std::move(expandedWriteCursorBuffer))
         , m_expandedVisibleClustersBuffer(std::move(expandedVisibleClustersBuffer))
         , m_expandedVisibleClusterTransformIndicesBuffer(std::move(expandedVisibleClusterTransformIndicesBuffer))
-        , m_virtualShadowClipmapInfoBuffer(std::move(virtualShadowClipmapInfoBuffer))
         , m_virtualShadowActiveBlockMetadataBuffer(std::move(virtualShadowActiveBlockMetadataBuffer))
         , m_virtualShadowDynamicActiveBlockMetadataBuffer(std::move(virtualShadowDynamicActiveBlockMetadataBuffer))
         , m_virtualShadowBlockClusterCoverageBuffer(std::move(virtualShadowBlockClusterCoverageBuffer))
@@ -97,7 +95,9 @@ public:
             CLod::AssemblyTransforms,
             CLod::AssemblyBoneRemaps,
             CLod::AssemblyBoneRemapIndices,
-            CLodIn::View::Cameras);
+            CLodIn::View::Cameras,
+            Vsm::ClipmapInfo,
+            Vsm::ViewSlices);
         clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
         builder->ConstantBuffer(CLod::Frame);
 
@@ -129,7 +129,6 @@ public:
             builder->IndirectArguments(m_sourceIndirectArgsBuffer),
             builder->UnorderedAccess(m_expandedHistogramBuffer),
             {}, {}, {}, {},
-            builder->ShaderResource(m_virtualShadowClipmapInfoBuffer),
             builder->ShaderResource(m_virtualShadowActiveBlockMetadataBuffer),
             builder->ShaderResource(m_virtualShadowDynamicActiveBlockMetadataBuffer),
             m_mode == VirtualShadowBlockExpandMode::Histogram
@@ -206,7 +205,6 @@ public:
         misc[CLOD_VSM_BLOCK_EXPAND_SOURCE_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX] = recording.Index(bindings.sourceVisible);
         misc[CLOD_VSM_BLOCK_EXPAND_SOURCE_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX] = recording.Index(bindings.sourceTransforms);
         misc[CLOD_VSM_BLOCK_EXPAND_EXPANDED_HISTOGRAM_DESCRIPTOR_INDEX] = recording.Index(bindings.expandedHistogram);
-        misc[CLOD_VSM_BLOCK_EXPAND_VIRTUAL_SHADOW_CLIPMAP_INFO_DESCRIPTOR_INDEX] = recording.Index(bindings.clipmapInfo);
         misc[CLOD_VSM_BLOCK_EXPAND_CLUSTER_COVERAGE_DESCRIPTOR_INDEX] = recording.Index(bindings.coverage);
         misc[CLOD_VSM_BLOCK_EXPAND_RECORD_CAPACITY] = bindings.expandedRecordCapacity;
         misc[CLOD_VSM_BLOCK_EXPAND_STATS_DESCRIPTOR_INDEX] = recording.Index(bindings.stats);
@@ -238,7 +236,6 @@ private:
     std::shared_ptr<org::Buffer> m_expandedWriteCursorBuffer;
     std::shared_ptr<org::Buffer> m_expandedVisibleClustersBuffer;
     std::shared_ptr<org::Buffer> m_expandedVisibleClusterTransformIndicesBuffer;
-    std::shared_ptr<org::Buffer> m_virtualShadowClipmapInfoBuffer;
     std::shared_ptr<org::Buffer> m_virtualShadowActiveBlockMetadataBuffer;
     std::shared_ptr<org::Buffer> m_virtualShadowDynamicActiveBlockMetadataBuffer;
     std::shared_ptr<org::Buffer> m_virtualShadowBlockClusterCoverageBuffer;

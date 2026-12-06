@@ -32,7 +32,6 @@ ReyesVirtualShadowRasterizationPass::ReyesVirtualShadowRasterizationPass(
     std::shared_ptr<org::PixelBuffer> virtualShadowPageTableTexture,
     std::shared_ptr<org::PixelBuffer> virtualShadowPhysicalPagesTexture,
     std::shared_ptr<org::PixelBuffer> virtualShadowDynamicPagesTexture,
-    std::shared_ptr<org::Buffer> virtualShadowClipmapInfoBuffer,
     std::shared_ptr<org::ResourceGroup> slabResourceGroup,
     std::string_view resourceName,
     uint32_t phaseIndex)
@@ -50,7 +49,6 @@ ReyesVirtualShadowRasterizationPass::ReyesVirtualShadowRasterizationPass(
     , m_virtualShadowPageTableTexture(std::move(virtualShadowPageTableTexture))
     , m_virtualShadowPhysicalPagesTexture(std::move(virtualShadowPhysicalPagesTexture))
     , m_virtualShadowDynamicPagesTexture(std::move(virtualShadowDynamicPagesTexture))
-    , m_virtualShadowClipmapInfoBuffer(std::move(virtualShadowClipmapInfoBuffer))
     , m_slabResourceGroup(std::move(slabResourceGroup))
     , m_phaseIndex(phaseIndex)
 {
@@ -67,7 +65,9 @@ ReyesVirtualShadowRasterBindings ReyesVirtualShadowRasterizationPass::Declare(or
         CLod::AssemblyMaterialBases,
         CLod::MeshTemplates,
         CLodIn::View::Cameras,
-        Vsm::DirectionalPageViewInfo,
+        Vsm::ClipmapInfo,
+        Vsm::PhysicalPageInfo,
+        Vsm::ViewSlices,
         CLod::MeshMetadata);
     clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
     // The displacement material and the terrain's (with its virtual texture's page requests).
@@ -93,14 +93,14 @@ ReyesVirtualShadowRasterBindings ReyesVirtualShadowRasterizationPass::Declare(or
         builder->ShaderResource(m_tessTableTrianglesBuffer).View(), builder->IndirectArguments(m_indirectArgsBuffer),
         builder->UnorderedAccess(m_telemetryBuffer).View(), builder->ShaderResource(m_viewRasterInfoBuffer).View(),
         builder->UnorderedAccess(m_virtualShadowPageTableTexture, org::UavView{static_cast<uint32_t>(org::UAVViewType::Texture2DArrayFull)}).View(), builder->UnorderedAccess(m_virtualShadowPhysicalPagesTexture).View(),
-        builder->UnorderedAccess(m_virtualShadowDynamicPagesTexture).View(), builder->ShaderResource(m_virtualShadowClipmapInfoBuffer).View(),
+        builder->UnorderedAccess(m_virtualShadowDynamicPagesTexture).View(),
         m_phaseIndex};
 }
 
 void ReyesVirtualShadowRasterizationPass::Update(const org::UpdateExecutionContext& executionContext)
 {
     const auto frame = clod::ReadCLodFrame(executionContext.hostData);
-    const CLodVirtualShadowResolutionConfig virtualShadowConfig = CLodVirtualShadowBuildRuntimeResolutionConfig();
+    const VsmResolutionConfig virtualShadowConfig = CLodVirtualShadowBuildRuntimeResolutionConfig();
     m_shadowConfig = virtualShadowConfig;
 
     const auto numViews = frame->viewCameraBufferSize;
@@ -165,11 +165,10 @@ void ReyesVirtualShadowRasterizationPass::Record(const ReyesVirtualShadowRasterB
     constants[CLOD_REYES_PATCH_RASTER_TESS_TABLE_TRIANGLES_DESCRIPTOR_INDEX] = index(bindings.tessTriangles);
 
     constants[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_DESCRIPTOR_INDEX] = index(bindings.pageTable);
-    constants[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_INFO_DESCRIPTOR_INDEX] = index(bindings.clipmapInfo);
     constants[CLOD_RASTER_VIRTUAL_SHADOW_PHYSICAL_PAGES_DESCRIPTOR_INDEX] = index(bindings.physicalPages);
     constants[CLOD_RASTER_VIRTUAL_SHADOW_DYNAMIC_PAGES_DESCRIPTOR_INDEX] = index(bindings.dynamicPages);
     constants[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_RESOLUTION] = frame.pageTableResolution;
-    constants[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_COUNT] = CLodVirtualShadowMaxSupportedClipmapCount;
+    constants[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_COUNT] = VsmMaxSupportedClipmapCount;
     constants[CLOD_RASTER_VIRTUAL_SHADOW_VIRTUAL_RESOLUTION] = frame.virtualResolution;
     org::modules::record::DispatchComputeIndirect(recording, bindings.pipeline, constants, bindings.commandSignature, bindings.indirectArgs);
 }

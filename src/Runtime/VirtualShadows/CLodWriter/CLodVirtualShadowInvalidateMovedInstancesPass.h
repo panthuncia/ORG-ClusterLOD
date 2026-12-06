@@ -12,10 +12,20 @@
 namespace org { class Buffer; }
 namespace org { class PixelBuffer; }
 
+// One moved instance whose shadow pages are invalidated (clodVsmWriter.hlsl's CLodMovedInstanceInvalidationInput).
+struct CLodMovedInstanceInvalidationInput
+{
+    uint32_t perMeshInstanceBufferIndex = 0u;
+    uint32_t flags = 0u;
+    uint32_t clipmapMask = 0xFFFFFFFFu;
+    uint32_t pad1 = 0u;
+};
+static_assert(sizeof(CLodMovedInstanceInvalidationInput) == 16u, "CLodMovedInstanceInvalidationInput size must match HLSL");
+
 struct CLodVirtualShadowInvalidateMovedInstancesBindings {
     org::modules::ModulePipeline pipeline;
     org::DeclaredViewToken inputs, inputCount, clipmapInfo;
-    org::DeclaredViewToken pageTable, dirtyFlags, pageMetadata, pageViewInfo, stats;
+    org::DeclaredViewToken pageTable, dirtyFlags, pageMetadata, stats;
 };
 
 struct CLodVirtualShadowInvalidateMovedInstancesFrame {
@@ -37,7 +47,6 @@ public:
         std::shared_ptr<org::PixelBuffer> pageTableTexture,
         std::shared_ptr<org::Buffer> dirtyPageFlagsBuffer,
         std::shared_ptr<org::Buffer> pageMetadataBuffer,
-        std::shared_ptr<org::Buffer> directionalPageViewInfoBuffer,
         std::shared_ptr<org::Buffer> statsBuffer,
         // The host's moved shadow casters this frame (BasicRenderer: br::render::BrCLodInstanceChanges). Null: none.
         std::shared_ptr<const clod::ICLodInstanceChanges> instanceChanges);
@@ -57,7 +66,6 @@ private:
     std::shared_ptr<org::PixelBuffer> m_pageTableTexture;
     std::shared_ptr<org::Buffer> m_dirtyPageFlagsBuffer;
     std::shared_ptr<org::Buffer> m_pageMetadataBuffer;
-    std::shared_ptr<org::Buffer> m_directionalPageViewInfoBuffer;
     std::shared_ptr<org::Buffer> m_statsBuffer;
     std::shared_ptr<const clod::ICLodInstanceChanges> m_instanceChanges;
     uint32_t m_pendingInputCount = 0u;

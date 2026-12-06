@@ -1,11 +1,11 @@
-#include "CLodShaders/include/clodVirtualShadowClipmap.hlsli"
+#include "VsmShaders/vsmClipmap.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 #include "CLodShaders/include/clodDrawMesh.hlsli"
 
 #define ReyesPatchRasterCS ReyesPatchRasterOpaqueUnusedCS
 #include "CLodShaders/reyesPatchRaster.hlsl"
 #undef ReyesPatchRasterCS
-#include "CLodShaders/include/clodVirtualShadowDepth.hlsli"
+#include "VsmShaders/vsmDepth.hlsli"
 
 // The virtual-shadow Reyes graph does not guarantee that assembly-remap
 // buffers exist. Keep its historical non-assembly skinning contract explicit
@@ -67,7 +67,7 @@ void ReyesTryWriteVirtualShadowTexel(
     RWTexture2D<uint> physicalPages,
     bool dynamicLayer,
     ClodViewRasterInfo viewRasterInfo,
-    CLodVirtualShadowClipmapInfo clipmapInfo,
+    VsmClipmapInfo clipmapInfo,
     uint shadowVsmPayload,
     uint2 pixel,
     float depth)
@@ -82,53 +82,52 @@ void ReyesTryWriteVirtualShadowTexel(
 
     const float virtualResolution = max((float)CLOD_RASTER_VIRTUAL_SHADOW_VIRTUAL_RESOLUTION, 1.0f);
     const float2 shadowUv = saturate((float2(pixel) + 0.5f) / virtualResolution);
-    const uint2 virtualPageCoords = CLodVirtualShadowVirtualPageCoordsFromUv(shadowUv, clipmapInfo);
+    const uint2 virtualPageCoords = VsmVirtualPageCoordsFromUv(shadowUv, clipmapInfo);
 
     if (CLodVisibleClusterHasVsmBlockDataFromPayload(shadowVsmPayload))
     {
         const uint2 blockCoord = CLodVisibleClusterVsmBlockCoordFromPayload(shadowVsmPayload);
-        if (any(CLodVirtualShadowBlockCoordFromPageCoord(virtualPageCoords) != blockCoord))
+        if (any(VsmBlockCoordFromPageCoord(virtualPageCoords) != blockCoord))
         {
             return;
         }
 
         const uint packedActiveRect = CLodVisibleClusterVsmActiveRectFromPayload(shadowVsmPayload);
         const uint2 localPageCoord = virtualPageCoords - CLodVisibleClusterVsmBlockOriginPageCoordFromPayload(shadowVsmPayload);
-        if (!CLodVirtualShadowBlockActiveRectContainsPage(packedActiveRect, localPageCoord))
+        if (!VsmBlockActiveRectContainsPage(packedActiveRect, localPageCoord))
         {
             return;
         }
     }
 
-    const uint2 wrappedPageCoords = CLodVirtualShadowWrappedPageCoords(virtualPageCoords, clipmapInfo);
+    const uint2 wrappedPageCoords = VsmWrappedPageCoords(virtualPageCoords, clipmapInfo);
     const uint3 pageCoords = uint3(wrappedPageCoords, clipmapInfo.pageTableLayer);
     const uint pageEntry = pageTable[pageCoords];
-    if (!CLodVirtualShadowPageEntryCanRasterLayer(
+    if (!VsmPageEntryCanRasterLayer(
             pageEntry, dynamicLayer))
     {
         return;
     }
 
-    const uint physicalPageIndex = pageEntry & kCLodVirtualShadowPhysicalPageIndexMask;
-    const uint2 virtualTexelCoords = CLodVirtualShadowVirtualTexelCoordsFromUv(shadowUv, clipmapInfo);
-    const uint2 atlasPixel = CLodVirtualShadowPhysicalAtlasPixel(physicalPageIndex, virtualTexelCoords, clipmapInfo);
+    const uint physicalPageIndex = pageEntry & kVsmPhysicalPageIndexMask;
+    const uint2 virtualTexelCoords = VsmVirtualTexelCoordsFromUv(shadowUv, clipmapInfo);
+    const uint2 atlasPixel = VsmPhysicalAtlasPixel(physicalPageIndex, virtualTexelCoords, physicalPages);
     const float pageSpaceDepth = dynamicLayer
-        ? CLodVirtualShadowDepthToCachedPageSpace(
+        ? VsmDepthToCachedPageSpace(
             depth,
-            physicalPageIndex,
-            clipmapInfo.shadowCameraBufferIndex)
+            physicalPageIndex)
         : depth;
     InterlockedMin(
         physicalPages[atlasPixel],
-        CLodVirtualShadowEncodeDepth(pageSpaceDepth, clipmapInfo));
+        VsmEncodeDepth(pageSpaceDepth, clipmapInfo));
 
     uint ignored = 0u;
     InterlockedOr(
         pageTable[pageCoords],
         dynamicLayer
-            ? kCLodVirtualShadowDynamicContentMask
-            : kCLodVirtualShadowContentValidMask |
-                kCLodVirtualShadowRerenderedThisFrameMask,
+            ? kVsmDynamicContentMask
+            : kVsmContentValidMask |
+                kVsmRerenderedThisFrameMask,
         ignored);
 }
 
@@ -138,7 +137,7 @@ void ReyesRasterizeProjectedVirtualShadowMicroTriangle(
     bool dynamicLayer,
     RWStructuredBuffer<CLodReyesTelemetry> telemetryBuffer,
     ClodViewRasterInfo viewRasterInfo,
-    CLodVirtualShadowClipmapInfo clipmapInfo,
+    VsmClipmapInfo clipmapInfo,
     uint shadowVsmPayload,
     float4 clip0,
     float4 clip1,
@@ -259,7 +258,7 @@ void ReyesRasterizeVirtualShadowMicroTriangle(
     bool dynamicLayer,
     RWStructuredBuffer<CLodReyesTelemetry> telemetryBuffer,
     ClodViewRasterInfo viewRasterInfo,
-    CLodVirtualShadowClipmapInfo clipmapInfo,
+    VsmClipmapInfo clipmapInfo,
     uint shadowVsmPayload,
     float4 clip0,
     float4 clip1,
@@ -383,7 +382,7 @@ void ReyesPatchVirtualShadowRasterCS(uint3 dispatchThreadId : SV_DispatchThreadI
     StructuredBuffer<uint> tessTableTriangles = ResourceDescriptorHeap[CLOD_REYES_PATCH_RASTER_TESS_TABLE_TRIANGLES_DESCRIPTOR_INDEX];
     RWStructuredBuffer<CLodReyesTelemetry> telemetryBuffer = ResourceDescriptorHeap[CLOD_REYES_PATCH_RASTER_TELEMETRY_DESCRIPTOR_INDEX];
     StructuredBuffer<ClodViewRasterInfo> viewRasterInfoBuffer = ResourceDescriptorHeap[CLOD_REYES_PATCH_RASTER_VIEW_RASTER_INFO_DESCRIPTOR_INDEX];
-    StructuredBuffer<CLodVirtualShadowClipmapInfo> clipmapInfos = ResourceDescriptorHeap[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_INFO_DESCRIPTOR_INDEX];
+    StructuredBuffer<VsmClipmapInfo> clipmapInfos = VsmSlicesBuffer();
     ByteAddressBuffer visibleClusters = ResourceDescriptorHeap[CLOD_REYES_PATCH_RASTER_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX];
     ConstantBuffer<ClodFrameConstants> perFrame = ClodFrame();
 
@@ -418,13 +417,14 @@ void ReyesPatchVirtualShadowRasterCS(uint3 dispatchThreadId : SV_DispatchThreadI
 
     const uint4 packedCluster = CLodLoadVisibleClusterPacked(visibleClusters, diceEntry.visibleClusterIndex);
     const uint shadowClipmapIndex = CLodVisibleClusterShadowClipmapIndex(packedCluster);
-    if (shadowClipmapIndex >= kCLodVirtualShadowClipmapCount)
+    if (shadowClipmapIndex >= kVsmClipmapCount)
     {
         return;
     }
 
-    const CLodVirtualShadowClipmapInfo clipmapInfo = clipmapInfos[shadowClipmapIndex];
-    if (!CLodVirtualShadowClipmapIsValid(clipmapInfo) || clipmapInfo.shadowCameraBufferIndex != diceEntry.viewID)
+    StructuredBuffer<uint> viewSlices = VsmViewSlicesBuffer();
+    const VsmClipmapInfo clipmapInfo = clipmapInfos[shadowClipmapIndex];
+    if (!VsmClipmapIsValid(clipmapInfo) || !VsmViewRendersSlice(diceEntry.viewID, shadowClipmapIndex, clipmapInfo, viewSlices))
     {
         return;
     }

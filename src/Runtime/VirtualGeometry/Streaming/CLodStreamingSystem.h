@@ -206,7 +206,7 @@ private:
             immediateCompletions = nullptr);
     void CommitPendingResidencyPromotions(ICLodGeometryStorage* meshManager);
     void RecordVirtualShadowUpgradeDependencies(
-        std::span<const CLodVirtualShadowPredictedPage> dependencies);
+        std::span<const VsmPredictedPage> dependencies);
     void QueueVirtualShadowReadyDependency(const VirtualShadowDependency& dependency);
     bool InsertVirtualShadowDependency(
         VirtualShadowDependencyBucket& bucket,
@@ -619,7 +619,7 @@ private:
         bool operator==(const VirtualShadowPageKey&) const = default;
     };
     struct VirtualShadowDependency {
-        CLodVirtualShadowPageToken page{};
+        VsmPageToken page{};
         uint32_t residencyGeneration = 0u;
     };
     struct VirtualShadowDependencyBucket {
@@ -654,7 +654,7 @@ private:
     std::vector<VirtualShadowDependency> m_virtualShadowReadyByPhysicalPage;
     std::vector<uint8_t> m_virtualShadowReadyFlagsByPhysicalPage;
     std::vector<uint32_t> m_virtualShadowReadyTouchedPhysicalPages;
-    std::vector<CLodVirtualShadowPredictedPage> m_virtualShadowReadbackBatchScratch;
+    std::vector<VsmPredictedPage> m_virtualShadowReadbackBatchScratch;
     std::vector<VirtualShadowMissingGroup> m_virtualShadowMissingGroupsScratch;
     std::vector<uint32_t> m_virtualShadowBatchSourceGenerationByGroup;
     std::vector<uint32_t> m_virtualShadowBatchSourceChainOffsetByGroup;

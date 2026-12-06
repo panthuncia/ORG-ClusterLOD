@@ -87,7 +87,6 @@ void CLodShadowVariant::AppendMovedInstanceInvalidation(vsm::PassBuilder& builde
             vsm.pageTable,
             vsm.dirtyPageFlags,
             vsm.pageMetadata,
-            vsm.directionalPageViewInfo,
             vsm.stats,
             MovedShadowCasters())));
 }
@@ -133,12 +132,12 @@ CLodVirtualShadowTargets CLodShadowVariant::MakeVirtualShadowTargets() const
     targets.physicalPages = vsm.physicalPages;
     targets.staticPhysicalPages = vsm.staticPhysicalPages;
     targets.dirtyPageHierarchy = vsm.dirtyPageHierarchy;
-    targets.clipmapInfo = vsm.clipmapInfo;
     targets.stats = vsm.stats;
     targets.activeBlockMetadata = vsm.activeBlockMetadata;
     targets.dynamicActiveBlockMetadata = vsm.dynamicActiveBlockMetadata;
     targets.blockClusterCoverage = m_shadowBlockClusterCoverageBuffer;
     targets.receiverSubpageMask = vsm.receiverSubpageMask;
+    targets.receiverSubpageMode = vsm.receiverSubpageMode;
     targets.predictiveInvalidationCandidates = vsm.predictiveCandidates;
     targets.predictiveInvalidationCandidateCount = vsm.predictiveCandidateCount;
     targets.invalidationCount = m_invalidationCountBuffer;
@@ -184,7 +183,6 @@ std::string CLodShadowVariant::AppendFineRasterPassForPhase(
                 vsm.pageTable,
                 vsm.staticPhysicalPages,
                 vsm.physicalPages,
-                vsm.clipmapInfo,
                 slabGroup,
                 MakeVariantResourceName(
                     traits,
@@ -260,7 +258,7 @@ void CLodShadowVariant::InitializeResources()
     clod::CLodBuildContext* const diagnostics = m_pipeline.Options().buildContext.get();
 
     m_invalidationInputsBuffer = CreateAliasedUnmaterializedStructuredBuffer(
-        CLodVirtualShadowMaxInvalidationInputs, sizeof(CLodVirtualShadowInvalidationInput), false, false, false);
+        VsmMaxInvalidationInputs, sizeof(CLodMovedInstanceInvalidationInput), false, false, false);
     m_invalidationInputsBuffer->SetName(MakeVariantResourceName(traits, "Virtual Shadow Invalidation Inputs Buffer"));
     PublishCLodResource<CLodVirtualShadowInvalidationInputsTag>(diagnostics, traits, m_invalidationInputsBuffer);
 

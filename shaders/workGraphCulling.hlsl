@@ -9,7 +9,7 @@
 #ifdef CLOD_COMPUTE_INCLUDE_ONLY
 #include "CLodShaders/CLod/RootConstants/clodPureComputeCullingRootConstants.h"
 #endif
-#include "CLodShaders/include/clodVirtualShadowClipmap.hlsli"
+#include "VsmShaders/vsmClipmap.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
@@ -542,7 +542,7 @@ bool CLodWorkGraphIsPhase2()
 
 // Shadow work culling could not carry this frame: a record past a full queue or buffer, or a page not resident. An
 // admitted page that received no depth is empty only if every caster that could reach it was rasterized, so the
-// shadow map completes such pages only in frames with none of this (CLodVirtualShadowStampRenderedPageGenerationsCSMain).
+// shadow map completes such pages only in frames with none of this (VsmStampRenderedPageGenerationsCSMain).
 // The node, meshlet and Reyes queues count their own drops in the replay state.
 void CLodNoteVirtualShadowWorkDropped(uint count)
 {
@@ -646,55 +646,54 @@ bool CLodReadBit(ByteAddressBuffer bits, uint key)
 }
 
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
-// The slice viewId renders, from its view row: kCLodVirtualShadowInvalidSlice when it renders none. A caller that
+// The slice viewId renders (Vsm::ViewSlices): kVsmInvalidSlice when it renders none. A caller that
 // tests one view many times (a node's children, a run's meshlets) resolves it once and passes it to the *InClip
 // helpers, which load the slice's info by index.
 uint CLodVirtualShadowClipmapIndexForView(uint viewId)
 {
-    StructuredBuffer<CLodVirtualShadowClipmapInfo> clipmapInfos =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(Vsm::ClipmapInfo)];
-    return CLodVirtualShadowFindClipmapIndexForView(viewId, clipmapInfos);
+    StructuredBuffer<uint> viewSlices = VsmViewSlicesBuffer();
+    return VsmFindClipmapIndexForView(viewId, viewSlices);
 }
 
-bool CLodVirtualShadowLoadClipmap(uint clipmapIndex, out CLodVirtualShadowClipmapInfo clipmapInfo)
+bool CLodVirtualShadowLoadClipmap(uint clipmapIndex, out VsmClipmapInfo clipmapInfo)
 {
-    if (clipmapIndex >= kCLodVirtualShadowMaxSliceCount)
+    if (clipmapIndex >= kVsmMaxSliceCount)
     {
-        clipmapInfo = (CLodVirtualShadowClipmapInfo)0;
+        clipmapInfo = (VsmClipmapInfo)0;
         return false;
     }
-    StructuredBuffer<CLodVirtualShadowClipmapInfo> clipmapInfos =
+    StructuredBuffer<VsmClipmapInfo> clipmapInfos =
         ResourceDescriptorHeap[ResourceDescriptorIndex(Vsm::ClipmapInfo)];
     clipmapInfo = clipmapInfos[clipmapIndex];
     return true;
 }
 
-bool CLodVirtualShadowFindClipmapForView(uint viewId, out uint outClipmapIndex, out CLodVirtualShadowClipmapInfo outClipmapInfo)
+bool CLodVirtualShadowFindClipmapForView(uint viewId, out uint outClipmapIndex, out VsmClipmapInfo outClipmapInfo)
 {
     const uint clipmapIndex = CLodVirtualShadowClipmapIndexForView(viewId);
-    outClipmapIndex = clipmapIndex < kCLodVirtualShadowMaxSliceCount ? clipmapIndex : 0u;
+    outClipmapIndex = clipmapIndex < kVsmMaxSliceCount ? clipmapIndex : 0u;
     return CLodVirtualShadowLoadClipmap(clipmapIndex, outClipmapInfo);
 }
 
-// The local light face whose LOD this thread evaluates, set by CLodResolveLodViewId; kCLodVirtualShadowInvalidSlice
+// The local light face whose LOD this thread evaluates, set by CLodResolveLodViewId; kVsmInvalidSlice
 // for a sun clip. Read by CLodVirtualShadowLocalLodErrorScale.
-static uint g_clodLocalShadowLodSlice = kCLodVirtualShadowInvalidSlice;
+static uint g_clodLocalShadowLodSlice = kVsmInvalidSlice;
 
 // Every LOD camera load goes through here, so this is also where a thread learns which local face its projected
 // errors are for.
 uint CLodResolveLodViewId(uint cullViewId)
 {
     const uint slice = CLodVirtualShadowClipmapIndexForView(cullViewId);
-    g_clodLocalShadowLodSlice = (slice >= kCLodVirtualShadowFirstLocalSlice && slice < kCLodVirtualShadowMaxSliceCount)
+    g_clodLocalShadowLodSlice = (slice >= kVsmFirstLocalSlice && slice < kVsmMaxSliceCount)
         ? slice
-        : kCLodVirtualShadowInvalidSlice;
+        : kVsmInvalidSlice;
     return cullViewId;
 }
 
 bool CLodVirtualShadowComputeSphereAabbUvBounds(
     float3 worldCenter,
     float radiusWorld,
-    CLodVirtualShadowCompactShadowCameraInfo shadowCamera,
+    VsmSliceCamera shadowCamera,
     out float2 uvMin,
     out float2 uvMax,
     out bool queryClipped)
@@ -713,7 +712,7 @@ bool CLodVirtualShadowComputeSphereAabbUvBounds(
         const float4 clipCorner = mul(float4(worldCenter + cornerOffset, 1.0f), shadowCamera.viewProjection);
 
         float3 ndcCorner = 0.0f.xxx;
-        if (CLodVirtualShadowCompactCameraIsOrtho(shadowCamera))
+        if (VsmSliceCameraIsOrtho(shadowCamera))
         {
             ndcCorner = clipCorner.xyz;
         }
@@ -818,7 +817,7 @@ bool CLodVirtualShadowDirtyHierarchyAnyHit(
 bool CLodVirtualShadowViewHasActivePages(uint viewId, bool dynamicLayer)
 {
     uint clipmapIndex = 0u;
-    CLodVirtualShadowClipmapInfo clipmapInfo;
+    VsmClipmapInfo clipmapInfo;
     if (!CLodVirtualShadowFindClipmapForView(viewId, clipmapIndex, clipmapInfo))
     {
         return true;
@@ -826,13 +825,13 @@ bool CLodVirtualShadowViewHasActivePages(uint viewId, bool dynamicLayer)
     Texture2DArray<uint> dirtyHierarchy =
         ResourceDescriptorHeap[CLOD_WG_SHADOW_DIRTY_HIERARCHY_DESCRIPTOR_INDEX];
     const uint hierarchyTopMip =
-        firstbithigh(max(clipmapInfo.pageTableResolution, 1u));
+        firstbithigh(max(kVsmMaxPageTableResolution, 1u));
     const uint hierarchyMask = dynamicLayer
-        ? kCLodVirtualShadowHierarchyDynamicMask
-        : kCLodVirtualShadowHierarchyStaticMask;
+        ? kVsmHierarchyDynamicMask
+        : kVsmHierarchyStaticMask;
     const bool active = (dirtyHierarchy.Load(
         int4(0, 0, clipmapInfo.pageTableLayer, hierarchyTopMip)) & hierarchyMask) != 0u;
-    if (active || clipmapIndex < kCLodVirtualShadowFirstLocalSlice)
+    if (active || clipmapIndex < kVsmFirstLocalSlice)
     {
         return active;
     }
@@ -846,7 +845,7 @@ bool CLodVirtualShadowViewHasDirtyPages(uint viewId)
     return CLodVirtualShadowViewHasActivePages(viewId, false);
 }
 
-// The finest mip of a local light face with active pages under a sphere's bounds, or kCLodVirtualShadowLocalMipCount
+// The finest mip of a local light face with active pages under a sphere's bounds, or kVsmLocalMipCount
 // for none. Mip 0 fills the face's first slice; mips 1-7 share its second. The hierarchy query is conservative, so a
 // sphere containing another never gets a coarser mip.
 uint CLodVirtualShadowFinestActiveLocalFaceMip(
@@ -856,31 +855,31 @@ uint CLodVirtualShadowFinestActiveLocalFaceMip(
     uint hierarchyMask,
     Texture2DArray<uint> dirtyHierarchy)
 {
-    const uint hierarchyTopMip = firstbithigh(kCLodVirtualShadowMaxPageTableResolution);
+    const uint hierarchyTopMip = firstbithigh(kVsmMaxPageTableResolution);
     const bool mip0Active =
         (dirtyHierarchy.Load(int4(0, 0, firstSlice, hierarchyTopMip)) & hierarchyMask) != 0u;
     const bool coarseMipsActive =
         (dirtyHierarchy.Load(int4(0, 0, firstSlice + 1u, hierarchyTopMip)) & hierarchyMask) != 0u;
     if (!mip0Active && !coarseMipsActive)
     {
-        return kCLodVirtualShadowLocalMipCount;
+        return kVsmLocalMipCount;
     }
 
-    StructuredBuffer<CLodVirtualShadowCompactShadowCameraInfo> shadowCameras =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(Vsm::CompactShadowCameras)];
+    StructuredBuffer<VsmSliceCamera> shadowCameras =
+        ResourceDescriptorHeap[ResourceDescriptorIndex(Vsm::SliceCameras)];
     float2 uvMin = 0.0f.xx;
     float2 uvMax = 0.0f.xx;
     bool queryClipped = false;
     if (!CLodVirtualShadowComputeSphereAabbUvBounds(
             worldCenter, radiusWorld, shadowCameras[firstSlice], uvMin, uvMax, queryClipped))
     {
-        return kCLodVirtualShadowLocalMipCount;
+        return kVsmLocalMipCount;
     }
 
-    const uint2 resolution = uint2(kCLodVirtualShadowMaxPageTableResolution, kCLodVirtualShadowMaxPageTableResolution);
+    const uint2 resolution = uint2(kVsmMaxPageTableResolution, kVsmMaxPageTableResolution);
     uint sampledMipLevel = 0u;
     [loop]
-    for (uint mip = 0u; mip < kCLodVirtualShadowLocalMipCount; ++mip)
+    for (uint mip = 0u; mip < kVsmLocalMipCount; ++mip)
     {
         if (!(mip == 0u ? mip0Active : coarseMipsActive))
         {
@@ -888,17 +887,17 @@ uint CLodVirtualShadowFinestActiveLocalFaceMip(
         }
         if (CLodVirtualShadowDirtyHierarchyAnyHit(
                 dirtyHierarchy,
-                firstSlice + CLodVirtualShadowLocalMipSliceOffset(mip),
+                firstSlice + VsmLocalMipSliceOffset(mip),
                 resolution,
-                CLodVirtualShadowLocalMipCanvasUv(uvMin, mip),
-                CLodVirtualShadowLocalMipCanvasUv(uvMax, mip),
+                VsmLocalMipCanvasUv(uvMin, mip),
+                VsmLocalMipCanvasUv(uvMax, mip),
                 hierarchyMask,
                 sampledMipLevel))
         {
             return mip;
         }
     }
-    return kCLodVirtualShadowLocalMipCount;
+    return kVsmLocalMipCount;
 }
 
 bool CLodVirtualShadowBoundsTouchActiveLocalFacePages(
@@ -909,7 +908,7 @@ bool CLodVirtualShadowBoundsTouchActiveLocalFacePages(
     Texture2DArray<uint> dirtyHierarchy)
 {
     return CLodVirtualShadowFinestActiveLocalFaceMip(worldCenter, radiusWorld, firstSlice, hierarchyMask, dirtyHierarchy) <
-        kCLodVirtualShadowLocalMipCount;
+        kVsmLocalMipCount;
 }
 
 // A local face's LOD threshold is mip 0's texel. A sphere whose finest active mip is m only needs that mip's texels,
@@ -919,7 +918,7 @@ bool CLodVirtualShadowBoundsTouchActiveLocalFacePages(
 // Both layers' pages count, which can only pick a finer mip than the instance's own layer needs.
 float CLodVirtualShadowLocalLodErrorScale(float3 worldCenter, float worldRadius)
 {
-    if (g_clodLocalShadowLodSlice == kCLodVirtualShadowInvalidSlice || !CLodWorkGraphShadowDirtyPageCullingEnabled())
+    if (g_clodLocalShadowLodSlice == kVsmInvalidSlice || !CLodWorkGraphShadowDirtyPageCullingEnabled())
     {
         return 1.0f;
     }
@@ -929,14 +928,14 @@ float CLodVirtualShadowLocalLodErrorScale(float3 worldCenter, float worldRadius)
             worldCenter,
             worldRadius,
             g_clodLocalShadowLodSlice,
-            kCLodVirtualShadowHierarchyStaticMask | kCLodVirtualShadowHierarchyDynamicMask,
+            kVsmHierarchyStaticMask | kVsmHierarchyDynamicMask,
             dirtyHierarchy),
-        kCLodVirtualShadowLocalMipCount - 1u);
+        kVsmLocalMipCount - 1u);
     return exp2(-(float)mip);
 }
 
 // For the clip CLodVirtualShadowClipmapIndexForView resolved. For a local light face, finestLocalMip is the finest mip
-// with active pages under the bounds (kCLodVirtualShadowLocalMipCount when none); for a sun clip it is 0.
+// with active pages under the bounds (kVsmLocalMipCount when none); for a sun clip it is 0.
 bool CLodVirtualShadowBoundsTouchActivePagesInClip(
     float3 worldCenter,
     float radiusWorld,
@@ -947,7 +946,7 @@ bool CLodVirtualShadowBoundsTouchActivePagesInClip(
     finestLocalMip = 0u;
     WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_SHADOW_DIRTY_QUERIES, 1);
 
-    CLodVirtualShadowClipmapInfo clipmapInfo;
+    VsmClipmapInfo clipmapInfo;
     if (!CLodVirtualShadowLoadClipmap(clipmapIndex, clipmapInfo))
     {
         WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_SHADOW_CLIPMAP_MISSES, 1);
@@ -956,24 +955,24 @@ bool CLodVirtualShadowBoundsTouchActivePagesInClip(
 
     Texture2DArray<uint> dirtyHierarchy = ResourceDescriptorHeap[CLOD_WG_SHADOW_DIRTY_HIERARCHY_DESCRIPTOR_INDEX];
     const uint hierarchyTopMip =
-        firstbithigh(max(clipmapInfo.pageTableResolution, 1u));
+        firstbithigh(max(kVsmMaxPageTableResolution, 1u));
     const uint hierarchyMask = dynamicLayer
-        ? kCLodVirtualShadowHierarchyDynamicMask
-        : kCLodVirtualShadowHierarchyStaticMask;
-    if (clipmapIndex >= kCLodVirtualShadowFirstLocalSlice)
+        ? kVsmHierarchyDynamicMask
+        : kVsmHierarchyStaticMask;
+    if (clipmapIndex >= kVsmFirstLocalSlice)
     {
         finestLocalMip = CLodVirtualShadowFinestActiveLocalFaceMip(
             worldCenter, radiusWorld, clipmapIndex, hierarchyMask, dirtyHierarchy);
-        return finestLocalMip < kCLodVirtualShadowLocalMipCount;
+        return finestLocalMip < kVsmLocalMipCount;
     }
     if ((dirtyHierarchy.Load(int4(0, 0, clipmapInfo.pageTableLayer, hierarchyTopMip)) & hierarchyMask) == 0u)
     {
         return false;
     }
 
-    StructuredBuffer<CLodVirtualShadowCompactShadowCameraInfo> shadowCameras =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(Vsm::CompactShadowCameras)];
-    const CLodVirtualShadowCompactShadowCameraInfo shadowCamera = shadowCameras[clipmapIndex];
+    StructuredBuffer<VsmSliceCamera> shadowCameras =
+        ResourceDescriptorHeap[ResourceDescriptorIndex(Vsm::SliceCameras)];
+    const VsmSliceCamera shadowCamera = shadowCameras[clipmapIndex];
 
     uint sampledMipLevel = 0u;
     bool queryClipped = false;
@@ -991,7 +990,7 @@ bool CLodVirtualShadowBoundsTouchActivePagesInClip(
         ? CLodVirtualShadowDirtyHierarchyAnyHit(
             dirtyHierarchy,
             clipmapInfo.pageTableLayer,
-            uint2(clipmapInfo.pageTableResolution, clipmapInfo.pageTableResolution),
+            uint2(kVsmMaxPageTableResolution, kVsmMaxPageTableResolution),
             uvMin,
             uvMax,
             hierarchyMask,
@@ -1046,13 +1045,13 @@ bool CLodVirtualShadowMeshletTouchesDirtyPages(float3 worldCenter, float radiusW
 
 bool CLodVirtualShadowClipUsesDynamicSkinnedCasters(uint clipmapIndex)
 {
-    CLodVirtualShadowClipmapInfo clipmapInfo;
+    VsmClipmapInfo clipmapInfo;
     if (!CLodVirtualShadowLoadClipmap(clipmapIndex, clipmapInfo))
     {
         // Missing descriptors must remain conservative.
         return true;
     }
-    return CLodVirtualShadowClipmapUsesDynamicSkinnedCasters(clipmapInfo);
+    return VsmClipmapUsesDynamicSkinnedCasters(clipmapInfo);
 }
 
 bool CLodVirtualShadowViewUsesDynamicSkinnedCasters(uint viewId)
@@ -1064,7 +1063,7 @@ bool CLodVirtualShadowUvBoundsTouchReceiverOccupancy(
     float2 uvMin,
     float2 uvMax,
     uint shadowClipmapIndex,
-    CLodVirtualShadowClipmapInfo clipmapInfo)
+    VsmClipmapInfo clipmapInfo)
 {
     if ((CLOD_WG_FLAGS & CLOD_WG_FLAG_VSM_RECEIVER_SUBPAGE_MASK) == 0u ||
         CLOD_WG_VIRTUAL_SHADOW_RECEIVER_MASK_DESCRIPTOR_INDEX == 0u ||
@@ -1077,11 +1076,11 @@ bool CLodVirtualShadowUvBoundsTouchReceiverOccupancy(
     const uint receiverSubpagesPerAxis = CLOD_WG_VIRTUAL_SHADOW_RECEIVER_MASK_MODE;
     WGTelemetryAdd(WG_COUNTER_RECEIVER_SUBPAGE_MESHLET_TESTS, 1u);
     const uint2 minSubpageCoord =
-        CLodVirtualShadowReceiverSubpageCoordsFromUv(
-            uvMin, clipmapInfo.pageTableResolution, receiverSubpagesPerAxis);
+        VsmReceiverSubpageCoordsFromUv(
+            uvMin, kVsmMaxPageTableResolution, receiverSubpagesPerAxis);
     const uint2 maxSubpageCoord =
-        CLodVirtualShadowReceiverSubpageCoordsFromUv(
-            uvMax, clipmapInfo.pageTableResolution, receiverSubpagesPerAxis);
+        VsmReceiverSubpageCoordsFromUv(
+            uvMax, kVsmMaxPageTableResolution, receiverSubpagesPerAxis);
     const uint2 minPageCoord =
         minSubpageCoord / receiverSubpagesPerAxis;
     const uint2 maxPageCoord =
@@ -1104,7 +1103,7 @@ bool CLodVirtualShadowUvBoundsTouchReceiverOccupancy(
         for (uint pageX = minPageCoord.x; pageX <= maxPageCoord.x; ++pageX)
         {
             const uint2 pageCoord = uint2(pageX, pageY);
-            const uint maskIndex = CLodVirtualShadowReceiverPageLinearIndex(
+            const uint maskIndex = VsmReceiverPageLinearIndex(
                 pageCoord, shadowClipmapIndex);
             uint2 receiverMask = uint2(0u, 0u);
             if (receiverSubpagesPerAxis == 8u)
@@ -1126,7 +1125,7 @@ bool CLodVirtualShadowUvBoundsTouchReceiverOccupancy(
                 continue;
             }
 
-            const uint2 meshletMask = CLodVirtualShadowReceiverMaskForPageRect(
+            const uint2 meshletMask = VsmReceiverMaskForPageRect(
                 minSubpageCoord,
                 maxSubpageCoord,
                 pageCoord,
@@ -1145,7 +1144,7 @@ bool CLodVirtualShadowComputeMeshletBlockCoverage(
     float3 worldCenter,
     float radiusWorld,
     uint shadowClipmapIndex,
-    CLodVirtualShadowClipmapInfo clipmapInfo,
+    VsmClipmapInfo clipmapInfo,
     out uint2 minPageCoord,
     out uint2 maxPageCoord,
     out uint2 minBlockCoord,
@@ -1156,16 +1155,16 @@ bool CLodVirtualShadowComputeMeshletBlockCoverage(
     minBlockCoord = uint2(0u, 0u);
     blockCount = uint2(0u, 0u);
 
-    if (shadowClipmapIndex >= kCLodVirtualShadowMaxSliceCount || !CLodVirtualShadowClipmapIsValid(clipmapInfo))
+    if (shadowClipmapIndex >= kVsmMaxSliceCount || !VsmClipmapIsValid(clipmapInfo))
     {
         return false;
     }
 
-    StructuredBuffer<CLodVirtualShadowCompactShadowCameraInfo> shadowCameras =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(Vsm::CompactShadowCameras)];
-    const CLodVirtualShadowCompactShadowCameraInfo shadowCamera = shadowCameras[shadowClipmapIndex];
+    StructuredBuffer<VsmSliceCamera> shadowCameras =
+        ResourceDescriptorHeap[ResourceDescriptorIndex(Vsm::SliceCameras)];
+    const VsmSliceCamera shadowCamera = shadowCameras[shadowClipmapIndex];
 
-    if (shadowClipmapIndex >= kCLodVirtualShadowFirstLocalSlice)
+    if (shadowClipmapIndex >= kVsmFirstLocalSlice)
     {
         // A local face: its pages at mip 0, which the block helpers map to each mip. Always the block path (true):
         // a whole-slice record could not say which mip it renders. No blocks when the bounds miss the face.
@@ -1175,10 +1174,10 @@ bool CLodVirtualShadowComputeMeshletBlockCoverage(
         if (CLodVirtualShadowComputeSphereAabbUvBounds(
                 worldCenter, radiusWorld, shadowCamera, faceUvMin, faceUvMax, faceQueryClipped))
         {
-            minPageCoord = CLodVirtualShadowVirtualPageCoordsFromUv(faceUvMin, kCLodVirtualShadowMaxPageTableResolution);
-            maxPageCoord = CLodVirtualShadowVirtualPageCoordsFromUv(faceUvMax, kCLodVirtualShadowMaxPageTableResolution);
-            minBlockCoord = CLodVirtualShadowBlockCoordFromPageCoord(minPageCoord);
-            blockCount = CLodVirtualShadowBlockCoordFromPageCoord(maxPageCoord) - minBlockCoord + 1u;
+            minPageCoord = VsmVirtualPageCoordsFromUv(faceUvMin, kVsmMaxPageTableResolution);
+            maxPageCoord = VsmVirtualPageCoordsFromUv(faceUvMax, kVsmMaxPageTableResolution);
+            minBlockCoord = VsmBlockCoordFromPageCoord(minPageCoord);
+            blockCount = VsmBlockCoordFromPageCoord(maxPageCoord) - minBlockCoord + 1u;
         }
         return true;
     }
@@ -1198,10 +1197,10 @@ bool CLodVirtualShadowComputeMeshletBlockCoverage(
         return false;
     }
 
-    minPageCoord = CLodVirtualShadowVirtualPageCoordsFromUv(uvMin, clipmapInfo);
-    maxPageCoord = CLodVirtualShadowVirtualPageCoordsFromUv(uvMax, clipmapInfo);
-    minBlockCoord = CLodVirtualShadowBlockCoordFromPageCoord(minPageCoord);
-    const uint2 maxBlockCoord = CLodVirtualShadowBlockCoordFromPageCoord(maxPageCoord);
+    minPageCoord = VsmVirtualPageCoordsFromUv(uvMin, clipmapInfo);
+    maxPageCoord = VsmVirtualPageCoordsFromUv(uvMax, clipmapInfo);
+    minBlockCoord = VsmBlockCoordFromPageCoord(minPageCoord);
+    const uint2 maxBlockCoord = VsmBlockCoordFromPageCoord(maxPageCoord);
     blockCount = maxBlockCoord - minBlockCoord + 1u;
     return all(blockCount > uint2(0u, 0u)) &&
         CLodVirtualShadowUvBoundsTouchReceiverOccupancy(
@@ -1224,21 +1223,21 @@ bool CLodVirtualShadowBuildVisibleClusterBlockPayloadWithField(
                 ? CLOD_WG_VIRTUAL_SHADOW_DYNAMIC_ACTIVE_BLOCK_METADATA_DESCRIPTOR_INDEX
                 : CLOD_WG_VIRTUAL_SHADOW_ACTIVE_BLOCK_METADATA_DESCRIPTOR_INDEX];
     const uint packedActiveRect =
-        activeBlockMetadata[CLodVirtualShadowBlockLinearIndex(blockCoord, shadowClipmapIndex)];
+        activeBlockMetadata[VsmBlockLinearIndex(blockCoord, shadowClipmapIndex)];
     if (packedActiveRect == 0xFFFFFFFFu)
     {
         return false;
     }
-    const uint2 blockOriginPageCoord = CLodVirtualShadowBlockOriginFromBlockCoord(blockCoord);
+    const uint2 blockOriginPageCoord = VsmBlockOriginFromBlockCoord(blockCoord);
     if (any(meshletMaxPageCoord < blockOriginPageCoord) ||
-        any(meshletMinPageCoord > blockOriginPageCoord + kCLodVirtualShadowBlockPagesPerAxis - 1u))
+        any(meshletMinPageCoord > blockOriginPageCoord + kVsmBlockPagesPerAxis - 1u))
     {
         return false;
     }
     const uint2 meshletMinLocalPageCoord =
         max(meshletMinPageCoord, blockOriginPageCoord) - blockOriginPageCoord;
     const uint2 meshletMaxLocalPageCoord =
-        min(meshletMaxPageCoord, blockOriginPageCoord + kCLodVirtualShadowBlockPagesPerAxis - 1u) -
+        min(meshletMaxPageCoord, blockOriginPageCoord + kVsmBlockPagesPerAxis - 1u) -
         blockOriginPageCoord;
     if (any(meshletMinLocalPageCoord > meshletMaxLocalPageCoord))
     {
@@ -1247,15 +1246,15 @@ bool CLodVirtualShadowBuildVisibleClusterBlockPayloadWithField(
     // Only the active pages under the meshlet: its rect can meet the block's active rect over inactive pages alone,
     // and a record there draws nothing. The record's rect (and its clip distances) bound just the pages it can write.
     const uint overlappedActivePages =
-        CLodVirtualShadowBlockPageRectMask(meshletMinLocalPageCoord, meshletMaxLocalPageCoord) &
-        CLodVirtualShadowBlockActivePageMask(packedActiveRect);
+        VsmBlockPageRectMask(meshletMinLocalPageCoord, meshletMaxLocalPageCoord) &
+        VsmBlockActivePageMask(packedActiveRect);
     if (overlappedActivePages == 0u)
     {
         return false;
     }
     uint2 minLocalPageCoord;
     uint2 maxLocalPageCoord;
-    CLodVirtualShadowBlockPageMaskBounds(overlappedActivePages, minLocalPageCoord, maxLocalPageCoord);
+    VsmBlockPageMaskBounds(overlappedActivePages, minLocalPageCoord, maxLocalPageCoord);
 
     vsmPayload = CLodPackVisibleClusterVsmPayloadForBlock(
         payloadField,
@@ -1286,7 +1285,7 @@ bool CLodVirtualShadowBuildVisibleClusterBlockPayload(
 // its pages at mip 0.
 void CLodVirtualShadowLocalMipPageRect(uint2 facePageMin, uint2 facePageMax, uint mip, out uint2 pageMin, out uint2 pageMax)
 {
-    const uint2 origin = CLodVirtualShadowLocalMipPageOrigin(mip);
+    const uint2 origin = VsmLocalMipPageOrigin(mip);
     pageMin = origin + (facePageMin >> mip);
     pageMax = origin + (facePageMax >> mip);
 }
@@ -1307,14 +1306,14 @@ uint CLodVirtualShadowCountLocalFaceBlocksForMeshlet(
     }
     uint activeBlockCount = 0u;
     [loop]
-    for (uint mip = 0u; mip < kCLodVirtualShadowLocalMipCount; ++mip)
+    for (uint mip = 0u; mip < kVsmLocalMipCount; ++mip)
     {
         uint2 pageMin;
         uint2 pageMax;
         CLodVirtualShadowLocalMipPageRect(facePageMin, facePageMax, mip, pageMin, pageMax);
-        const uint slice = firstSlice + CLodVirtualShadowLocalMipSliceOffset(mip);
-        const uint2 minBlock = CLodVirtualShadowBlockCoordFromPageCoord(pageMin);
-        const uint2 maxBlock = CLodVirtualShadowBlockCoordFromPageCoord(pageMax);
+        const uint slice = firstSlice + VsmLocalMipSliceOffset(mip);
+        const uint2 minBlock = VsmBlockCoordFromPageCoord(pageMin);
+        const uint2 maxBlock = VsmBlockCoordFromPageCoord(pageMax);
         [loop]
         for (uint blockY = minBlock.y; blockY <= maxBlock.y; ++blockY)
         {
@@ -1347,7 +1346,7 @@ uint CLodVirtualShadowCountVisibleClusterBlocksForMeshlet(
     uint2 blockCount,
     bool dynamicLayer)
 {
-    if (shadowClipmapIndex >= kCLodVirtualShadowFirstLocalSlice)
+    if (shadowClipmapIndex >= kVsmFirstLocalSlice)
     {
         return CLodVirtualShadowCountLocalFaceBlocksForMeshlet(
             shadowClipmapIndex, meshletMinPageCoord, meshletMaxPageCoord, blockCount, dynamicLayer);
@@ -1407,7 +1406,7 @@ bool CLodVirtualShadowMeshletTouchesActiveBlock(
         const uint2 blockCoord =
             uint2(blockLinearIndex % blockCount.x, blockLinearIndex / blockCount.x) + minBlockCoord;
         if (activeBlockMetadata[
-                CLodVirtualShadowBlockLinearIndex(blockCoord, shadowClipmapIndex)] != 0xFFFFFFFFu)
+                VsmBlockLinearIndex(blockCoord, shadowClipmapIndex)] != 0xFFFFFFFFu)
         {
             return true;
         }
@@ -1434,7 +1433,7 @@ void CLodVirtualShadowEmitVisibleClusterBlocksForMeshlet(
     uint2 blockCount,
     bool dynamicLayer)
 {
-    if (shadowClipmapIndex >= kCLodVirtualShadowFirstLocalSlice)
+    if (shadowClipmapIndex >= kVsmFirstLocalSlice)
     {
         if (any(blockCount == 0u))
         {
@@ -1442,14 +1441,14 @@ void CLodVirtualShadowEmitVisibleClusterBlocksForMeshlet(
         }
         uint localEmittedCount = 0u;
         [loop]
-        for (uint mip = 0u; mip < kCLodVirtualShadowLocalMipCount; ++mip)
+        for (uint mip = 0u; mip < kVsmLocalMipCount; ++mip)
         {
             uint2 pageMin;
             uint2 pageMax;
             CLodVirtualShadowLocalMipPageRect(meshletMinPageCoord, meshletMaxPageCoord, mip, pageMin, pageMax);
-            const uint slice = shadowClipmapIndex + CLodVirtualShadowLocalMipSliceOffset(mip);
-            const uint2 minBlock = CLodVirtualShadowBlockCoordFromPageCoord(pageMin);
-            const uint2 maxBlock = CLodVirtualShadowBlockCoordFromPageCoord(pageMax);
+            const uint slice = shadowClipmapIndex + VsmLocalMipSliceOffset(mip);
+            const uint2 minBlock = VsmBlockCoordFromPageCoord(pageMin);
+            const uint2 maxBlock = VsmBlockCoordFromPageCoord(pageMax);
             [loop]
             for (uint blockY = minBlock.y; blockY <= maxBlock.y; ++blockY)
             {
@@ -1534,7 +1533,7 @@ void CLodVirtualShadowEmitVisibleClusterBlocksForMeshlet(
 
 bool CLodVirtualShadowInstanceInvalidatedThisFrame(uint instanceIndex)
 {
-    if (instanceIndex >= kCLodVirtualShadowMovedInstanceBitCapacity)
+    if (instanceIndex >= kVsmMovedInstanceBitCapacity)
     {
         return false;
     }
@@ -2368,12 +2367,12 @@ struct CLodClusterRunRecord
 };
 
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
-struct CLodVirtualShadowPredictiveInvalidationCandidate
+struct VsmPredictiveInvalidationCandidate
 {
     float4 worldCenterAndRadius;
     uint shadowClipmapIndex;
-    uint sourceGroupGlobalIndex;
-    uint perMeshInstanceBufferIndex;
+    uint dependencyKey; // CLod's: the source group
+    uint casterKey;     // CLod's: the instance's draw record
     uint observedFrameIndex;
 };
 
@@ -2386,13 +2385,13 @@ void CLodAppendVirtualShadowPredictiveInvalidationCandidate(
     uint coarsestMip)
 {
     uint clipmapIndex = 0u;
-    CLodVirtualShadowClipmapInfo clipmapInfo;
+    VsmClipmapInfo clipmapInfo;
     if (!CLodVirtualShadowFindClipmapForView(shadowViewId, clipmapIndex, clipmapInfo))
     {
         return;
     }
 
-    RWStructuredBuffer<CLodVirtualShadowPredictiveInvalidationCandidate> candidateBuffer =
+    RWStructuredBuffer<VsmPredictiveInvalidationCandidate> candidateBuffer =
         ResourceDescriptorHeap[CLOD_WG_SHADOW_PREDICTIVE_INVALIDATION_CANDIDATES_DESCRIPTOR_INDEX];
     RWStructuredBuffer<uint> candidateCount =
         ResourceDescriptorHeap[CLOD_WG_SHADOW_PREDICTIVE_INVALIDATION_CANDIDATE_COUNT_DESCRIPTOR_INDEX];
@@ -2403,11 +2402,11 @@ void CLodAppendVirtualShadowPredictiveInvalidationCandidate(
     {
         ConstantBuffer<ClodFrameConstants> perFrameBuffer =
             ClodFrame();
-        CLodVirtualShadowPredictiveInvalidationCandidate candidate;
+        VsmPredictiveInvalidationCandidate candidate;
         candidate.worldCenterAndRadius = float4(worldCenter, radiusWorld);
-        candidate.shadowClipmapIndex = CLodVirtualShadowPackCandidateSlice(clipmapIndex, coarsestMip);
-        candidate.sourceGroupGlobalIndex = sourceGroupGlobalIndex;
-        candidate.perMeshInstanceBufferIndex = perMeshInstanceBufferIndex;
+        candidate.shadowClipmapIndex = VsmPackCandidateSlice(clipmapIndex, coarsestMip);
+        candidate.dependencyKey = sourceGroupGlobalIndex;
+        candidate.casterKey = perMeshInstanceBufferIndex;
         candidate.observedFrameIndex = perFrameBuffer.frameIndex;
         candidateBuffer[candidateIndex] = candidate;
     }
@@ -3066,15 +3065,15 @@ bool CLodRefinedChildSuppressesParent(
     {
         // A local face wants the child at mip m while its error, unscaled by CLodVirtualShadowLocalLodErrorScale, over
         // 2^m is above the threshold. The sun's clips have one resolution each.
-        uint coarsestMip = kCLodVirtualShadowLocalMipCount - 1u;
-        if (g_clodLocalShadowLodSlice != kCLodVirtualShadowInvalidSlice)
+        uint coarsestMip = kVsmLocalMipCount - 1u;
+        if (g_clodLocalShadowLodSlice != kVsmInvalidSlice)
         {
             const float unscaledEOD =
                 childBoundaryEOD / CLodVirtualShadowLocalLodErrorScale(childWorldCenter, childWorldRadius);
             coarsestMip = (uint)clamp(
                 floor(log2(unscaledEOD / max(lodCam.errorOverDistanceThreshold, 1.0e-30f))),
                 0.0f,
-                (float)(kCLodVirtualShadowLocalMipCount - 1u));
+                (float)(kVsmLocalMipCount - 1u));
         }
         const bool useChildPredictiveBounds = predictiveRadiusWorld < 0.0f;
         CLodAppendVirtualShadowPredictiveInvalidationCandidate(
@@ -4600,7 +4599,7 @@ void ClusterCullBody(
     bool objectInvalidatedThisFrame = false;
     // The run's view is one clip: found once for its meshlets' page tests and visible-cluster records.
     const uint bucketShadowClipmapIndex =
-        hasBucket ? CLodVirtualShadowClipmapIndexForView(b.viewId) : kCLodVirtualShadowInvalidSlice;
+        hasBucket ? CLodVirtualShadowClipmapIndexForView(b.viewId) : kVsmInvalidSlice;
 	if (hasBucket) {
 		shadowClipmapAllowsSkinnedDeformation =
 			CLodVirtualShadowClipUsesDynamicSkinnedCasters(bucketShadowClipmapIndex);
@@ -4964,7 +4963,7 @@ void ClusterCullBody(
                             bucketShadowClipmapIndex,
                             dynamicShadowLayer,
                             meshletFinestLocalMip);
-                        meshletFinestLocalMip = min(meshletFinestLocalMip, kCLodVirtualShadowLocalMipCount - 1u);
+                        meshletFinestLocalMip = min(meshletFinestLocalMip, kVsmLocalMipCount - 1u);
                     }
 
                     if (!touchesActivePages)
@@ -5099,7 +5098,7 @@ void ClusterCullBody(
         CLodUnifiedAppendRayTracingCluster(active && unifiedRtEmit, b, localMeshletIndex, visibleGroupId, clusterPaletteIndex);
 #endif
         uint shadowClipmapIndex = CLOD_PACKED_VISIBLE_CLUSTER_INVALID_SHADOW_CLIPMAP_INDEX;
-        CLodVirtualShadowClipmapInfo shadowClipmapInfo = (CLodVirtualShadowClipmapInfo)0;
+        VsmClipmapInfo shadowClipmapInfo = (VsmClipmapInfo)0;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
         if (contributes && CLodVirtualShadowLoadClipmap(bucketShadowClipmapIndex, shadowClipmapInfo))
         {
@@ -5342,8 +5341,8 @@ void ClusterCullBody(
         // A local light face. Reyes does not render them yet. The software raster does, but only meshlets wholly in
         // front of the near plane: it projects without clipping.
         const bool vsmLocalFace =
-            bucketShadowClipmapIndex >= kCLodVirtualShadowFirstLocalSlice &&
-            bucketShadowClipmapIndex < kCLodVirtualShadowMaxSliceCount;
+            bucketShadowClipmapIndex >= kVsmFirstLocalSlice &&
+            bucketShadowClipmapIndex < kVsmMaxSliceCount;
         const bool vsmLocalFaceSoftwareRasterable =
             -meshletCenterViewSpace.z - meshletRadiusWorld > cullCam.zNear;
 #else

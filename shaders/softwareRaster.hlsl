@@ -9,10 +9,10 @@
 // node, embedded in workGraphCulling.hlsl). They only differ in how they find their cluster.
 
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
-#include "CLodShaders/include/clodVirtualShadowClipmap.hlsli"
+#include "VsmShaders/vsmClipmap.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "CLodShaders/include/clodVirtualShadowDepth.hlsli"
+#include "VsmShaders/vsmDepth.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/vertex.hlsli"
@@ -143,7 +143,7 @@ void SWLoadClusterSetup(SWClusterWork work, uint slot)
     if (loadResult != CLOD_RASTER_CLUSTER_OK)
     {
         // Its pages are not complete this frame: none may be taken as empty.
-        RWStructuredBuffer<CLodVirtualShadowStats> vsmStats =
+        RWStructuredBuffer<VsmStats> vsmStats =
             ResourceDescriptorHeap[ResourceDescriptorIndex(Vsm::Stats)];
         InterlockedAdd(vsmStats[0].rasterWorkDroppedCount, 1u);
     }
@@ -509,20 +509,21 @@ void SWRasterTriangles(SWClusterWork work, CLodRasterCluster cluster, SWClusterF
 
     RWTexture2D<uint2> debugVisTex = ClodHostDebugTarget();
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
-    StructuredBuffer<CLodVirtualShadowClipmapInfo> clipmapInfos =
-        ResourceDescriptorHeap[CLOD_SW_VSM_CLIPMAP_INFO_DESCRIPTOR_INDEX];
-    CLodVirtualShadowClipmapInfo clipmapInfo = (CLodVirtualShadowClipmapInfo)0;
-    const bool hasClipmapInfo = SWFindVirtualShadowClipmapInfo(viewID, clipmapInfos, clipmapInfo);
-    // A local light face rasters each triangle into each of its mips (CLodVirtualShadowLocalMipPageOrigin): mip 0 on
+    StructuredBuffer<VsmClipmapInfo> clipmapInfos =
+        VsmSlicesBuffer();
+    VsmClipmapInfo clipmapInfo = (VsmClipmapInfo)0;
+    StructuredBuffer<uint> viewSlices = VsmViewSlicesBuffer();
+    const bool hasClipmapInfo = SWFindVirtualShadowClipmapInfo(viewID, viewSlices, clipmapInfos, clipmapInfo);
+    // A local light face rasters each triangle into each of its mips (VsmLocalMipPageOrigin): mip 0 on
     // the face's first slice, the rest on its second. The sun's clips are one pass over their slice.
-    const bool localFace = hasClipmapInfo && CLodVirtualShadowClipmapIsLocal(clipmapInfo);
-    const uint mipCount = localFace ? kCLodVirtualShadowLocalMipCount : 1u;
+    const bool localFace = hasClipmapInfo && VsmClipmapIsLocal(clipmapInfo);
+    const uint mipCount = localFace ? kVsmLocalMipCount : 1u;
     const SWVirtualShadowTarget mip0Target = SWBuildVirtualShadowTarget(clipmapInfo);
     SWVirtualShadowTarget coarseMipsTarget = mip0Target;
     if (localFace)
     {
         coarseMipsTarget =
-            SWBuildVirtualShadowTarget(clipmapInfos[clipmapInfo.pageTableLayer + CLodVirtualShadowLocalMipSliceOffset(1u)]);
+            SWBuildVirtualShadowTarget(clipmapInfos[clipmapInfo.pageTableLayer + VsmLocalMipSliceOffset(1u)]);
     }
     output.vsmTarget = mip0Target;
     output.vsmPerspective = localFace;
@@ -598,13 +599,13 @@ void SWRasterTriangles(SWClusterWork work, CLodRasterCluster cluster, SWClusterF
         {
             // The mip's rectangle of its slice's canvas, which the face's mip 0 pixels scale into.
             const float mipScale = exp2(-(float)mip);
-            const int2 mipOrigin = int2(CLodVirtualShadowLocalMipPageOrigin(mip) * kCLodVirtualShadowPhysicalPageSize);
+            const int2 mipOrigin = int2(VsmLocalMipPageOrigin(mip) * kVsmPhysicalPageSize);
             s0 = faceS0 * mipScale + float2(mipOrigin);
             s1 = faceS1 * mipScale + float2(mipOrigin);
             s2 = faceS2 * mipScale + float2(mipOrigin);
             twiceArea = faceTwiceArea * mipScale * mipScale;
             targetMin = mipOrigin;
-            targetMax = mipOrigin + int(kCLodVirtualShadowFixedVirtualResolution >> mip) - 1;
+            targetMax = mipOrigin + int(kVsmFixedVirtualResolution >> mip) - 1;
             if (mip == 0u)
             {
                 output.vsmTarget = mip0Target;

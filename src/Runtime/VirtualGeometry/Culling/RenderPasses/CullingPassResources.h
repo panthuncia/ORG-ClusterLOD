@@ -97,6 +97,7 @@ struct CullingVirtualShadowResources {
     std::shared_ptr<org::PixelBuffer> staticPhysicalPages;
     std::shared_ptr<org::Buffer> activeBlockMetadata;
     std::shared_ptr<org::Buffer> receiverSubpageMask;        // Pure compute only.
+    uint32_t receiverSubpageMode = 0u;                       // The mode the mask was made for (0: off).
     std::shared_ptr<org::PixelBuffer> dynamicPhysicalPages;
     std::shared_ptr<org::Buffer> dynamicActiveBlockMetadata;
 };

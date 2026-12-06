@@ -203,8 +203,9 @@ org::ResourceBindingToken WorkGraphCullingPass::DeclareSceneInputs(org::PassBuil
     if (m_config.UsesVirtualShadowOutput()) {
         builder.ShaderResource(
             Vsm::ClipmapInfo,
-            Vsm::DirectionalPageViewInfo,
-            Vsm::CompactShadowCameras);
+            Vsm::PhysicalPageInfo,
+            Vsm::SliceCameras,
+            Vsm::ViewSlices);
         builder.UnorderedAccess(Vsm::PageTable);
         if (m_config.softwareRaster == CLodSoftwareRasterMode::WorkGraph)
             builder.ShaderResource(Vsm::PageTable,
@@ -408,7 +409,7 @@ WorkGraphCullingFrame WorkGraphCullingPass::Prepare(
     frame.workGraphSlots = m_workGraphSlots;
     // The work graph never implemented the frustum-culling toggle or the
     // receiver subpage mask, so both stay at their defaults.
-    frame.settings = br::render::ReadCullingSettings(m_settingReaders, false);
+    frame.settings = br::render::ReadCullingSettings(m_settingReaders, VsmReceiverSubpageModeOff);
     frame.settings.frustumCulling = true;
     frame.cullingFlags = br::render::BuildCullingFlags(m_config, frame.settings);
     if (m_config.UsesSWClassification())

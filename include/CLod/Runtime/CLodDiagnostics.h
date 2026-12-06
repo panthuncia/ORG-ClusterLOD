@@ -45,7 +45,7 @@ namespace clod {
 		DeepVisibilityOverflowCounter,
 		DeepVisibilityStats,
 		VirtualShadowStats,
-		VirtualShadowRuntimeState,
+		VirtualShadowFrame,
 	};
 
 	// The buffer a variant published under that name and that is still alive, or null. Builds its lookup at each call: a

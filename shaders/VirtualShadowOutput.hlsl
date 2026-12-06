@@ -1,9 +1,9 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
-#include "CLodShaders/include/clodVirtualShadowClipmap.hlsli"
+#include "VsmShaders/vsmClipmap.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "CLodShaders/include/clodVirtualShadowDepth.hlsli"
+#include "VsmShaders/vsmDepth.hlsli"
 #include "VsmShaders/vsmWriter.v1.hlsli"
 #include "host/clod_material_raster.hlsli"
 #include "ORGModuleServices/Modules/orgWaveIntrinsics.hlsli"
@@ -60,14 +60,14 @@ ClodViewRasterInfo WaveLoadClodViewRasterInfo(StructuredBuffer<ClodViewRasterInf
     return result;
 }
 
-CLodVirtualShadowClipmapInfo WaveLoadVirtualShadowClipmapInfo(
-    StructuredBuffer<CLodVirtualShadowClipmapInfo> buffer,
+VsmClipmapInfo WaveLoadVirtualShadowClipmapInfo(
+    StructuredBuffer<VsmClipmapInfo> buffer,
     uint clipmapIndex)
 {
     const uint4 matchMask = WaveMatch(clipmapIndex);
     const uint leaderLane = WaveFirstLaneFromMask(matchMask);
 
-    CLodVirtualShadowClipmapInfo result = (CLodVirtualShadowClipmapInfo)0;
+    VsmClipmapInfo result = (VsmClipmapInfo)0;
     if (WaveGetLaneIndex() == leaderLane)
     {
         result = buffer[clipmapIndex];
@@ -80,16 +80,11 @@ CLodVirtualShadowClipmapInfo WaveLoadVirtualShadowClipmapInfo(
     result.pageOffsetX = WaveReadLaneAt(result.pageOffsetX, leaderLane);
     result.pageOffsetY = WaveReadLaneAt(result.pageOffsetY, leaderLane);
     result.pageTableLayer = WaveReadLaneAt(result.pageTableLayer, leaderLane);
-    result.shadowCameraBufferIndex = WaveReadLaneAt(result.shadowCameraBufferIndex, leaderLane);
     result.clipLevel = WaveReadLaneAt(result.clipLevel, leaderLane);
     result.flags = WaveReadLaneAt(result.flags, leaderLane);
     result.clearOffsetX = WaveReadLaneAt(result.clearOffsetX, leaderLane);
     result.clearOffsetY = WaveReadLaneAt(result.clearOffsetY, leaderLane);
     result.directionalLodBias = WaveReadLaneAt(result.directionalLodBias, leaderLane);
-    result.virtualResolution = WaveReadLaneAt(result.virtualResolution, leaderLane);
-    result.pageTableResolution = WaveReadLaneAt(result.pageTableResolution, leaderLane);
-    result.physicalAtlasPagesWide = WaveReadLaneAt(result.physicalAtlasPagesWide, leaderLane);
-    result.physicalAtlasPagesHigh = WaveReadLaneAt(result.physicalAtlasPagesHigh, leaderLane);
     result.unwrappedPageOffsetX = WaveReadLaneAt(result.unwrappedPageOffsetX, leaderLane);
     result.unwrappedPageOffsetY = WaveReadLaneAt(result.unwrappedPageOffsetY, leaderLane);
     result.depthNear = WaveReadLaneAt(result.depthNear, leaderLane);
@@ -121,16 +116,17 @@ void VirtualShadowBufferPSMain(VisBufferPSInput input, bool isFrontFace : SV_IsF
 #endif
 
     const uint shadowVsmPayload = input.shadowClipmapIndex;
-    StructuredBuffer<CLodVirtualShadowClipmapInfo> clipmapInfos = ResourceDescriptorHeap[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_INFO_DESCRIPTOR_INDEX];
-    const uint clipmapIndex = CLodVisibleClusterVsmSliceFromPayload(shadowVsmPayload, input.viewID, clipmapInfos);
-    if (clipmapIndex >= kCLodVirtualShadowMaxSliceCount)
+    StructuredBuffer<VsmClipmapInfo> clipmapInfos = VsmSlicesBuffer();
+    StructuredBuffer<uint> viewSlices = VsmViewSlicesBuffer();
+    const uint clipmapIndex = CLodVisibleClusterVsmSliceFromPayload(shadowVsmPayload, input.viewID, viewSlices);
+    if (clipmapIndex >= kVsmMaxSliceCount)
     {
         CLodRasterPixelTelemetryAdd(WG_COUNTER_RASTER_PIXEL_VSM_CLIPMAP_REJECTED, 1u);
         return;
     }
 
-    const CLodVirtualShadowClipmapInfo clipmapInfo = WaveLoadVirtualShadowClipmapInfo(clipmapInfos, clipmapIndex);
-    if (!CLodVirtualShadowClipmapIsValid(clipmapInfo) || clipmapInfo.shadowCameraBufferIndex != input.viewID)
+    const VsmClipmapInfo clipmapInfo = WaveLoadVirtualShadowClipmapInfo(clipmapInfos, clipmapIndex);
+    if (!VsmClipmapIsValid(clipmapInfo) || !VsmViewRendersSlice(input.viewID, clipmapIndex, clipmapInfo, viewSlices))
     {
         CLodRasterPixelTelemetryAdd(WG_COUNTER_RASTER_PIXEL_VSM_CLIPMAP_REJECTED, 1u);
         return;
@@ -138,12 +134,12 @@ void VirtualShadowBufferPSMain(VisBufferPSInput input, bool isFrontFace : SV_IsF
 
     const float virtualResolution = max((float)CLOD_RASTER_VIRTUAL_SHADOW_VIRTUAL_RESOLUTION, 1.0f);
     const float2 shadowUv = saturate((float2(pixel) + 0.5f) / virtualResolution);
-    const uint2 virtualPageCoords = CLodVirtualShadowVirtualPageCoordsFromUv(shadowUv, clipmapInfo);
+    const uint2 virtualPageCoords = VsmVirtualPageCoordsFromUv(shadowUv, clipmapInfo);
 
     if (CLodVisibleClusterHasVsmBlockDataFromPayload(shadowVsmPayload))
     {
         const uint2 blockCoord = CLodVisibleClusterVsmBlockCoordFromPayload(shadowVsmPayload);
-        if (any(CLodVirtualShadowBlockCoordFromPageCoord(virtualPageCoords) != blockCoord))
+        if (any(VsmBlockCoordFromPageCoord(virtualPageCoords) != blockCoord))
         {
             CLodRasterPixelTelemetryAdd(WG_COUNTER_RASTER_PIXEL_VSM_PAGE_REJECTED, 1u);
             return;
@@ -151,7 +147,7 @@ void VirtualShadowBufferPSMain(VisBufferPSInput input, bool isFrontFace : SV_IsF
 
         const uint packedActiveRect = CLodVisibleClusterVsmActiveRectFromPayload(shadowVsmPayload);
         const uint2 localPageCoord = virtualPageCoords - CLodVisibleClusterVsmBlockOriginPageCoordFromPayload(shadowVsmPayload);
-        if (!CLodVirtualShadowBlockActiveRectContainsPage(packedActiveRect, localPageCoord))
+        if (!VsmBlockActiveRectContainsPage(packedActiveRect, localPageCoord))
         {
             CLodRasterPixelTelemetryAdd(WG_COUNTER_RASTER_PIXEL_VSM_PAGE_REJECTED, 1u);
             return;

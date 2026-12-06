@@ -39,11 +39,10 @@ org::modules::record::MiscConstants BuildRasterConstants(const ClusterSoftwareRa
     if (bindings.hasTelemetry) constants[CLOD_RASTER_TELEMETRY_DESCRIPTOR_INDEX] = context.Index(bindings.telemetry);
     if (!bindings.virtualShadow) return constants;
     constants[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_DESCRIPTOR_INDEX] = context.Index(bindings.pageTable);
-    constants[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_INFO_DESCRIPTOR_INDEX] = context.Index(bindings.clipmapInfo);
     constants[CLOD_RASTER_VIRTUAL_SHADOW_PHYSICAL_PAGES_DESCRIPTOR_INDEX] = context.Index(bindings.physicalPages);
     constants[CLOD_RASTER_VIRTUAL_SHADOW_DYNAMIC_PAGES_DESCRIPTOR_INDEX] = context.Index(bindings.dynamicPages);
     constants[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_RESOLUTION] = frame.pageTableResolution;
-    constants[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_COUNT] = CLodVirtualShadowMaxSupportedClipmapCount;
+    constants[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_COUNT] = VsmMaxSupportedClipmapCount;
     constants[CLOD_RASTER_VIRTUAL_SHADOW_VIRTUAL_RESOLUTION] = frame.virtualResolution;
     if (!bindings.hasSkinCache) return constants;
     constants[CLOD_RASTER_DYNAMIC_WIND_SKIN_CACHE_MAPPING_DESCRIPTOR_INDEX] = context.Index(bindings.skinMapping);
@@ -127,7 +126,6 @@ ClusterSoftwareRasterizationPass::ClusterSoftwareRasterizationPass(
     std::shared_ptr<org::PixelBuffer> virtualShadowPageTableTexture,
     std::shared_ptr<org::PixelBuffer> virtualShadowPhysicalPagesTexture,
     std::shared_ptr<org::PixelBuffer> virtualShadowDynamicPagesTexture,
-    std::shared_ptr<org::Buffer> virtualShadowClipmapInfoBuffer,
     std::shared_ptr<org::Buffer> telemetryBuffer,
     std::shared_ptr<org::ResourceGroup> slabResourceGroup,
     bool runWhenComputeSWRasterEnabledOnly)
@@ -139,7 +137,6 @@ ClusterSoftwareRasterizationPass::ClusterSoftwareRasterizationPass(
     , m_virtualShadowPageTableTexture(std::move(virtualShadowPageTableTexture))
     , m_virtualShadowPhysicalPagesTexture(std::move(virtualShadowPhysicalPagesTexture))
     , m_virtualShadowDynamicPagesTexture(std::move(virtualShadowDynamicPagesTexture))
-    , m_virtualShadowClipmapInfoBuffer(std::move(virtualShadowClipmapInfoBuffer))
     , m_telemetryBuffer(std::move(telemetryBuffer))
     , m_slabResourceGroup(std::move(slabResourceGroup))
     , m_outputKind(outputKind)
@@ -266,7 +263,7 @@ ClusterSoftwareRasterBindings ClusterSoftwareRasterizationPass::Declare(org::Pas
     bindings.viewRasterInfoLayout = m_viewRasterInfoTable.Declaration();
     if (m_outputKind == CLodRasterOutputKind::VirtualShadow) {
         bindings.virtualShadow = true;
-        builder->ShaderResource(Vsm::DirectionalPageViewInfo);
+        builder->ShaderResource(Vsm::ClipmapInfo, Vsm::PhysicalPageInfo, Vsm::ViewSlices);
         // A cluster that fails to load is counted there (rasterWorkDroppedCount).
         builder->UnorderedAccess(Vsm::Stats);
         if (m_telemetryBuffer) {
@@ -290,7 +287,6 @@ ClusterSoftwareRasterBindings ClusterSoftwareRasterizationPass::Declare(org::Pas
         }
         bindings.pageTable = builder->UnorderedAccess(m_virtualShadowPageTableTexture,
             org::UavView{static_cast<uint32_t>(org::UAVViewType::Texture2DArrayFull)}).View();
-        bindings.clipmapInfo = builder->ShaderResource(m_virtualShadowClipmapInfoBuffer).View();
         bindings.physicalPages = builder->UnorderedAccess(m_virtualShadowPhysicalPagesTexture).View();
         bindings.dynamicPages = builder->UnorderedAccess(m_virtualShadowDynamicPagesTexture).View();
     }

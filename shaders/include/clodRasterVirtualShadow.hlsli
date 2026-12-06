@@ -5,7 +5,7 @@
 // dropping triangles that touch no page that needs rendering.
 // Requires clodRasterizationRootConstants.h.
 
-#include "CLodShaders/include/clodVirtualShadowClipmap.hlsli"
+#include "VsmShaders/vsmClipmap.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
@@ -19,8 +19,8 @@ float4 CLodVirtualShadowBuildBlockClipDistances(float4 clipPosition, uint shadow
 
     const uint2 blockOrigin = CLodVisibleClusterVsmBlockOriginPageCoordFromPayload(shadowVsmPayload);
     const uint packedActiveRect = CLodVisibleClusterVsmActiveRectFromPayload(shadowVsmPayload);
-    const uint2 rectMin = CLodVirtualShadowUnpackBlockActiveRectMin(packedActiveRect);
-    const uint2 rectMax = CLodVirtualShadowUnpackBlockActiveRectMax(packedActiveRect);
+    const uint2 rectMin = VsmUnpackBlockActiveRectMin(packedActiveRect);
+    const uint2 rectMax = VsmUnpackBlockActiveRectMax(packedActiveRect);
     const float pageTableResolution = max((float)CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_RESOLUTION, 1.0f);
     const float2 uvMin = float2(blockOrigin + rectMin) / pageTableResolution;
     const float2 uvMax = float2(blockOrigin + rectMax + 1u) / pageTableResolution;
@@ -41,7 +41,7 @@ bool CLodTriangleTouchesRenderableVirtualShadowPages(
     float4 p2,
     ClodViewRasterInfo rasterInfo,
     uint shadowVsmPayload,
-    CLodVirtualShadowClipmapInfo clipmapInfo,
+    VsmClipmapInfo clipmapInfo,
     RWTexture2DArray<uint> pageTable)
 {
     // Keep triangles that straddle the near plane rather than risking false rejects from a bbox
@@ -100,20 +100,20 @@ bool CLodTriangleTouchesRenderableVirtualShadowPages(
     minPx = max(minPx, int2(rasterInfo.scissorMinX, rasterInfo.scissorMinY));
     maxPx = min(maxPx, int2(int(rasterInfo.scissorMaxX) - 1, int(rasterInfo.scissorMaxY) - 1));
     minPx = max(minPx, int2(0, 0));
-    maxPx = min(maxPx, int2(int(clipmapInfo.virtualResolution) - 1, int(clipmapInfo.virtualResolution) - 1));
+    maxPx = min(maxPx, int2(int(kVsmFixedVirtualResolution) - 1, int(kVsmFixedVirtualResolution) - 1));
     if (minPx.x > maxPx.x || minPx.y > maxPx.y)
     {
         return false;
     }
 
-    uint2 minPageCoords = CLodVirtualShadowVirtualPageCoordsFromPixel(uint2(minPx), clipmapInfo);
-    uint2 maxPageCoords = CLodVirtualShadowVirtualPageCoordsFromPixel(uint2(maxPx), clipmapInfo);
+    uint2 minPageCoords = VsmVirtualPageCoordsFromPixel(uint2(minPx), clipmapInfo);
+    uint2 maxPageCoords = VsmVirtualPageCoordsFromPixel(uint2(maxPx), clipmapInfo);
 
     if (CLodVisibleClusterHasVsmBlockDataFromPayload(shadowVsmPayload))
     {
         const uint2 blockCoord = CLodVisibleClusterVsmBlockCoordFromPayload(shadowVsmPayload);
-        const uint2 minTouchedBlockCoord = CLodVirtualShadowBlockCoordFromPageCoord(minPageCoords);
-        const uint2 maxTouchedBlockCoord = CLodVirtualShadowBlockCoordFromPageCoord(maxPageCoords);
+        const uint2 minTouchedBlockCoord = VsmBlockCoordFromPageCoord(minPageCoords);
+        const uint2 maxTouchedBlockCoord = VsmBlockCoordFromPageCoord(maxPageCoords);
         if (any(blockCoord < minTouchedBlockCoord) || any(blockCoord > maxTouchedBlockCoord))
         {
             return false;
@@ -121,9 +121,9 @@ bool CLodTriangleTouchesRenderableVirtualShadowPages(
 
         const uint packedActiveRect = CLodVisibleClusterVsmActiveRectFromPayload(shadowVsmPayload);
         const uint2 blockOriginPageCoord = CLodVisibleClusterVsmBlockOriginPageCoordFromPayload(shadowVsmPayload);
-        const uint2 blockMaxPageCoord = blockOriginPageCoord + uint2(kCLodVirtualShadowBlockPagesPerAxis - 1u, kCLodVirtualShadowBlockPagesPerAxis - 1u);
-        const uint2 activeMinPageCoord = blockOriginPageCoord + CLodVirtualShadowUnpackBlockActiveRectMin(packedActiveRect);
-        const uint2 activeMaxPageCoord = blockOriginPageCoord + CLodVirtualShadowUnpackBlockActiveRectMax(packedActiveRect);
+        const uint2 blockMaxPageCoord = blockOriginPageCoord + uint2(kVsmBlockPagesPerAxis - 1u, kVsmBlockPagesPerAxis - 1u);
+        const uint2 activeMinPageCoord = blockOriginPageCoord + VsmUnpackBlockActiveRectMin(packedActiveRect);
+        const uint2 activeMaxPageCoord = blockOriginPageCoord + VsmUnpackBlockActiveRectMax(packedActiveRect);
 
         if (minPageCoords.x > blockMaxPageCoord.x || minPageCoords.y > blockMaxPageCoord.y ||
             maxPageCoords.x < blockOriginPageCoord.x || maxPageCoords.y < blockOriginPageCoord.y)
@@ -141,7 +141,7 @@ bool CLodTriangleTouchesRenderableVirtualShadowPages(
         maxPageCoords = min(maxPageCoords, activeMaxPageCoord);
     }
 
-    return CLodVirtualShadowAnyRenderablePageInPageRect(
+    return VsmAnyRenderablePageInPageRect(
         minPageCoords,
         maxPageCoords,
         clipmapInfo,

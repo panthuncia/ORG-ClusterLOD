@@ -281,11 +281,11 @@ constexpr uint32_t CLodVirtualShadowMovedInstanceBitWordCount()
 inline vsm::ResolutionSettings CLodVirtualShadowReadResolutionSettings()
 {
     return vsm::ResolutionSettings{
-        .maxBackingResolution = static_cast<uint32_t>(clod::CLodTryGetIntSetting(CLodDirectionalVirtualShadowMaxBackingResolutionSettingName).value()),
-        .maxPhysicalPages = static_cast<uint32_t>(clod::CLodTryGetIntSetting(CLodDirectionalVirtualShadowMaxPhysicalPagesSettingName).value()),
-        .lodBias = static_cast<float>(clod::CLodTryGetFloatSetting(CLodDirectionalVirtualShadowLodBiasSettingName).value()),
-        .autoLodBias = clod::CLodTryGetBoolSetting(CLodDirectionalVirtualShadowAutoLodBiasSettingName).value(),
-        .autoLodBiasScale = static_cast<float>(clod::CLodTryGetFloatSetting(CLodDirectionalVirtualShadowAutoLodBiasScaleSettingName).value()),
+        .maxBackingResolution = static_cast<uint32_t>(clod::CLodTryGetIntSetting(VsmDirectionalMaxBackingResolutionSettingName).value()),
+        .maxPhysicalPages = static_cast<uint32_t>(clod::CLodTryGetIntSetting(VsmDirectionalMaxPhysicalPagesSettingName).value()),
+        .lodBias = static_cast<float>(clod::CLodTryGetFloatSetting(VsmDirectionalLodBiasSettingName).value()),
+        .autoLodBias = clod::CLodTryGetBoolSetting(VsmDirectionalAutoLodBiasSettingName).value(),
+        .autoLodBiasScale = static_cast<float>(clod::CLodTryGetFloatSetting(VsmDirectionalAutoLodBiasScaleSettingName).value()),
     };
 }
 
@@ -304,7 +304,7 @@ inline uint32_t CLodVirtualShadowGetConfiguredComputeClusterCapacity(uint32_t ma
     return (std::max)(1u, maxVisibleClusters);
 }
 
-inline CLodVirtualShadowResolutionConfig CLodVirtualShadowBuildRuntimeResolutionConfig()
+inline VsmResolutionConfig CLodVirtualShadowBuildRuntimeResolutionConfig()
 {
     return vsm::ResolveResolutionConfig(CLodVirtualShadowReadResolutionSettings());
 }
@@ -314,7 +314,7 @@ inline CLodVirtualShadowResolutionConfig CLodVirtualShadowBuildRuntimeResolution
 inline const std::shared_ptr<vsm::State>& CLodVirtualShadowDefaultState()
 {
     static const std::shared_ptr<vsm::State> state = std::make_shared<vsm::State>([] {
-        const CLodVirtualShadowResolutionConfig config = CLodVirtualShadowBuildRuntimeResolutionConfig();
+        const VsmResolutionConfig config = CLodVirtualShadowBuildRuntimeResolutionConfig();
         return vsm::ResolutionConfig{
             .virtualResolution = config.virtualResolution,
             .pageTableResolution = config.pageTableResolution,
@@ -337,10 +337,10 @@ inline std::atomic<uint64_t>& g_clodSkinnedShadowOneShotInvalidationCount = CLod
 // Local light faces holding slices this frame (vsm::FrameCounters::activeLocalFaceCount), and the feedback recovery request
 // (vsm::State::FeedbackRecoveryRequest): CLod streaming sets it after a dropped streaming-feedback frame, once a readback
 // slot is free again.
-inline std::atomic<uint32_t>& g_clodVirtualShadowActiveLocalFaceCount = CLodVirtualShadowDefaultState()->Counters().activeLocalFaceCount;
+inline std::atomic<uint32_t>& g_vsmActiveLocalFaceCount = CLodVirtualShadowDefaultState()->Counters().activeLocalFaceCount;
 inline std::atomic<bool>& g_clodVirtualShadowFeedbackRecoveryRequested = CLodVirtualShadowDefaultState()->FeedbackRecoveryRequest();
-inline uint32_t CLodVirtualShadowActiveSliceCount() noexcept {
-    return CLodVirtualShadowActiveSliceCount(g_clodVirtualShadowActiveLocalFaceCount.load(std::memory_order_relaxed));
+inline uint32_t VsmActiveSliceCount() noexcept {
+    return VsmActiveSliceCount(g_vsmActiveLocalFaceCount.load(std::memory_order_relaxed));
 }
 
 
