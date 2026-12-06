@@ -320,10 +320,8 @@ set(CLOD_SHADER_ROOT_CONSTANT_HEADERS
 target_sources(CLodCacheFormat PRIVATE ${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES})
 set_source_files_properties(${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES} PROPERTIES HEADER_FILE_ONLY ON)
 # The runtime's C++ (src/Runtime/: the host services, geometry storage and streaming, culling, rasterization, Reyes, ray tracing,
-# the virtual shadow map writer and the transparent output), compiled by the host into its renderer library until the runtime is
-# a target of its own. Its sources include each other from src/Runtime (VirtualGeometry/..., VirtualShadows/...). The Reyes
-# tessellation tables (src/Runtime/VirtualGeometry/Reyes/Tessellation/ReyesTessellation{Table,GeneratedReferenceSource}.cpp)
-# are compiled by the host's CLod support library instead, which its CLod tests share.
+# the virtual shadow map writer and the transparent output), compiled into CLodRuntime below. Its sources include each other
+# from src/Runtime (VirtualGeometry/..., VirtualShadows/...), which is private to the library.
 set(CLOD_RUNTIME_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/CLodHost.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/Transparency/GraphIntegration/CLodAlphaVariant.cpp"
@@ -373,6 +371,8 @@ set(CLOD_RUNTIME_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesSeedPatchesPass.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesSplitPass.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesTessellationTableUploadPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/Tessellation/ReyesTessellationGeneratedReferenceSource.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/Tessellation/ReyesTessellationTable.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodPageLRU.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingAdmission.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingCompletions.cpp"
@@ -397,16 +397,14 @@ set_property(GLOBAL PROPERTY CLOD_RUNTIME_SOURCES ${CLOD_RUNTIME_SOURCES})
 # CLodRuntime: the runtime as a library of its own, compiled from this tree and the libraries below only, without the host's
 # headers or precompiled header. It needs OpenRenderGraph, BasicRHI, ORGModuleServices, the virtual shadow map library
 # (ORGVirtualShadows::Core) and the transparency contract (ORGTransparency::Contract), which a host provides as targets; a host
-# turns it on with CLOD_BUILD_RUNTIME and links it. What it asks of the host at run time goes through CLodHostServices; at link
-# time the host also defines CLodHostRasterBucketDefines (CLod/Runtime/CLodRasterBucketTraits.h) and the Reyes tessellation
-# tables (src/Runtime/VirtualGeometry/Reyes/Tessellation/, compiled by the host's CLod support library).
+# turns it on with CLOD_BUILD_RUNTIME and links it. Everything it asks of the host goes through CLodHostServices, installed at
+# run time (CLod/Runtime/CLodHost.h); it needs no host symbols at link time.
 option(CLOD_BUILD_RUNTIME "Build the CLod runtime library (needs the host's OpenRenderGraph, BasicRHI, ORGModuleServices, VSM and transparency targets)" OFF)
 if(CLOD_BUILD_RUNTIME)
     add_library(CLodRuntime STATIC ${CLOD_RUNTIME_SOURCES})
     add_library(ORGClusterLOD::Runtime ALIAS CLodRuntime)
     clod_core_configure(CLodRuntime)
-    # src/Runtime is public while the host's CLod integration still includes runtime internals (its mesh registry's geometry store).
-    target_include_directories(CLodRuntime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src/Runtime")
+    target_include_directories(CLodRuntime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/Runtime")
     target_link_libraries(CLodRuntime
         PUBLIC
             CLodCacheFormat

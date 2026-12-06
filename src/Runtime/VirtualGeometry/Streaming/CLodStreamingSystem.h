@@ -14,7 +14,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include "VirtualGeometry/GeometryStorage/CLodGeometryStorage.h"
+#include <CLod/Runtime/CLodGeometryStorage.h>
 #include <CLod/Runtime/CLodRuntime.h>
 #include "Render/RenderGraph/RenderGraphExtension.h"
 namespace org { class RenderGraph; class ExternalClient; }

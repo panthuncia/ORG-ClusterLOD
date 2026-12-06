@@ -2,6 +2,7 @@
 // any particular host.
 #include <CLod/Runtime/CLodHost.h>
 #include <CLod/Runtime/CLodPublishedState.h>
+#include <CLod/Runtime/CLodRasterBucketTraits.h>
 
 #include <atomic>
 #include <memory>
@@ -116,6 +117,7 @@ namespace clod {
 		if (!services.makeLinearDepthDownsamplePass) missing += " makeLinearDepthDownsamplePass";
 		if (!services.device) missing += " device";
 		if (!services.publishedState) missing += " publishedState";
+		if (!services.rasterBucketTraits) missing += " rasterBucketTraits";
 		if (services.moduleHost) {
 			installed->pipelines = services.moduleHost->GetService<modules::IModulePipelineService>();
 			installed->shaderInterfaces = services.moduleHost->GetService<modules::IShaderInterfaceService>();
@@ -226,3 +228,15 @@ namespace clod {
 	std::function<int64_t()> CLodEnumSettingValueGetter(std::string_view name) { return Getter<int64_t>(name, ToInt, int64_t{ 0 }); }
 
 } // namespace clod
+
+// CLodRasterBucketTraits.h: the installed services' raster bucket queries.
+uint32_t CLodHostRasterBucketTraits(uint32_t hostRasterFlags)
+{
+	return clod::InstalledCLodHostServices().rasterBucketTraits(hostRasterFlags);
+}
+
+std::vector<org::modules::PipelineShaderDefine> CLodHostRasterBucketDefines(uint32_t hostRasterFlags)
+{
+	const auto& provider = clod::InstalledCLodHostServices().rasterBucketDefines;
+	return provider ? provider(hostRasterFlags) : std::vector<org::modules::PipelineShaderDefine>{};
+}

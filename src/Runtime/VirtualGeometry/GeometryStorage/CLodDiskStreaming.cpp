@@ -1,4 +1,4 @@
-#include "VirtualGeometry/GeometryStorage/CLodDiskStreaming.h"
+#include <CLod/Runtime/CLodDiskStreaming.h>
 
 #include <algorithm>
 #include <chrono>

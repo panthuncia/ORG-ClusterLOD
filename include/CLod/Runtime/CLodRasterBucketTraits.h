@@ -16,13 +16,12 @@ enum CLodRasterBucketTrait : uint32_t {
 	CLodRasterBucketTraitSkinned = 1u << 3,     // Deforming geometry: the dynamic shadow layer's clusters.
 };
 
-// Supplied by the host (BasicRenderer: src/Materials/CLodHostRasterBucketTraits.cpp): the traits of the bucket keyed by
-// hostRasterFlags, as CLodRasterBucketTrait bits.
+// The installed host services' rasterBucketTraits (CLod/Runtime/CLodHost.h): the traits of the bucket keyed by hostRasterFlags,
+// as CLodRasterBucketTrait bits. Throws when no services are installed.
 uint32_t CLodHostRasterBucketTraits(uint32_t hostRasterFlags);
 
-// Supplied by the host (same file): the defines its implementation of clod.material.v1 compiles with for the bucket keyed by
-// hostRasterFlags, beyond the traits' (CLod adds PSO_ALPHA_TEST, PSO_DOUBLE_SIDED, PSO_GEOMETRIC_DISPLACEMENT and PSO_SKINNED
-// itself). They are part of the raster pipelines' keys, so they must depend on nothing but the flags.
+// The installed host services' rasterBucketDefines: the defines the host's implementation of clod.material.v1 compiles with for
+// the bucket keyed by hostRasterFlags, beyond the traits'; empty without a provider.
 std::vector<org::modules::PipelineShaderDefine> CLodHostRasterBucketDefines(uint32_t hostRasterFlags);
 
 inline bool CLodRasterBucketHasTrait(uint32_t hostRasterFlags, CLodRasterBucketTrait trait)

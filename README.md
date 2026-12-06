@@ -12,15 +12,14 @@ Cluster level-of-detail geometry for OpenRenderGraph hosts. The part that needs 
 The runtime is `CLodRuntime` (`src/Runtime/`, built when `CLOD_BUILD_RUNTIME` is on): streaming, culling, rasterization,
 Reyes, voxels, ray tracing, its writer of the virtual shadow map (`src/Runtime/VirtualShadows/`) and its transparent output
 (`src/Runtime/Transparency/`). It links OpenRenderGraph, BasicRHI, ORGModuleServices, the virtual shadow map's core library
-and the transparency module's contract. A host links it and installs its services (below); at link time the host still
-supplies the raster bucket defines (`CLodHostRasterBucketDefines`) and the Reyes tessellation tables. It is made of:
+and the transparency module's contract. A host links it and installs its services (below); it needs no host symbols at link
+time. It is made of:
 
 - its public headers (`include/CLod/Runtime/`): the module and its extensions (`CLodModule.h`), options, settings, anchors,
-  diagnostics and telemetry records, GPU record layouts, the frame and scene inputs, geometry, page pool and instance types,
-  raster pipelines, ray-tracing and runtime interfaces, shader interface and resource names, the visibility key space and the
+  diagnostics and telemetry records, GPU record layouts, the frame and scene inputs, geometry store, its storage interface and disk
+  streaming, page pool and instance types, raster pipelines, ray-tracing and runtime interfaces, shader interface and resource names, the visibility key space and the
   raster bucket traits (BasicRenderer forwards them from `Extensions/VirtualGeometry/`). Its private headers stay beside the
-  sources in `src/Runtime/`, which is also an include root of `CLodRuntime` while the host's integration still reaches
-  into them;
+  sources in `src/Runtime/`, a private include directory of `CLodRuntime`;
 - the runtime passes' root-constant layouts (`include/CLod/RootConstants/`), plain macros shared by the passes (C++) and the
   shaders;
 - the shaders (`shaders/`: the entry shaders, and in `shaders/include/` geometry fetch, skinning, Reyes patches, visibility
@@ -36,12 +35,12 @@ supplies the raster bucket defines (`CLodHostRasterBucketDefines`) and the Reyes
 - the host services (`CLod/Runtime/CLodHost.h`, `src/Runtime/CLodHost.cpp`): what the runtime asks of its host, in one
   `clod::CLodHostServices` the host installs before CLod runs (`InstallCLodHostServices`): an ORGModuleServices module host
   (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional), a frame source, a task
-  runner, a device, its published state (`CLod/Runtime/CLodPublishedState.h`: how streaming's residency bitset reaches frames,
+  runner, a device, a raster bucket's traits for its raster flags, its published state (`CLod/Runtime/CLodPublishedState.h`: how streaming's residency bitset reaches frames,
   and the host's published buffers a culling pass declares), the pass that builds a view's linear depth pyramid, and
-  optionally: the host's shading defines and lighting constants (`writeShadingConstants`), its moved shadow caster query, the
+  optionally: a raster bucket's material defines, the host's shading defines and lighting constants (`writeShadingConstants`), its moved shadow caster query, the
   descriptor service CLod's own views come from (required for ray tracing), per-pipeline debug defines and what a measurement
   holds of streaming (`streamingHold`). The accessors read only what was
-  installed; there is no fallback to a particular host.;
+  installed; there is no fallback to a particular host;
 - the runtime's own contract types:
   - the scene rows it owns (`CLod/Runtime/CLodSceneLayouts.h`): the draw record, the mesh template and the culling camera,
     which a host writes in these layouts (BasicRenderer aliases them as `InstanceDrawRecordCB`, `PerMeshInstanceCB` and
@@ -83,7 +82,7 @@ nlohmann_json, spdlog and oneTBB, from vcpkg or another package source.
 With `-DCLOD_BUILD_RUNTIME=ON`, a standalone build also builds `CLodRuntime`, from the source trees named by
 `ORGCLUSTERLOD_OPENRENDERGRAPH_DIR` (OpenRenderGraph, with BasicRHI), `ORGCLUSTERLOD_MODULE_SERVICES_DIR`,
 `ORGCLUSTERLOD_VIRTUAL_SHADOWS_DIR` and `ORGCLUSTERLOD_TRANSPARENCY_DIR` (defaults: `external/<name>`). The library builds on
-its own; an executable that links it also needs the host's link-time definitions (above).
+its own and links into any executable that installs its services.
 
 A host may set, before adding this directory:
 

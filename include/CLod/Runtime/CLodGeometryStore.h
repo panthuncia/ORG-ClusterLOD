@@ -23,7 +23,7 @@
 #include <CLod/Runtime/CLodPagePool.h>
 #include <CLod/Runtime/CLodSceneLayouts.h>
 #include <CLod/CLodCache.h>
-#include "VirtualGeometry/GeometryStorage/CLodDiskStreaming.h"
+#include <CLod/Runtime/CLodDiskStreaming.h>
 
 namespace org { class DynamicBuffer; class ResourceGroup; class BufferView; class Resource; }
 

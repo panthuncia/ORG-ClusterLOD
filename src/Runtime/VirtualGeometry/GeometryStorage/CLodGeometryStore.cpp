@@ -1,4 +1,4 @@
-#include "VirtualGeometry/GeometryStorage/CLodGeometryStore.h"
+#include <CLod/Runtime/CLodGeometryStore.h>
 
 #include "Resources/ResourceGroup.h"
 #include <ORGModuleServices/Buffers/BufferView.h>

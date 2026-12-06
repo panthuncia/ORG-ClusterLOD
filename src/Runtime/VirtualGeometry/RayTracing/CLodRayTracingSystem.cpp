@@ -23,7 +23,7 @@
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
 #include <CLod/Runtime/CLodResourceNames.h>
 #include <Render/Runtime/IDescriptorService.h>
-#include "VirtualGeometry/GeometryStorage/CLodGeometryStore.h"
+#include <CLod/Runtime/CLodGeometryStore.h>
 #include <CLod/Runtime/CLodHost.h>
 #include <CLod/clodPageFormat.h>
 #include <CLod/RootConstants/clodRayTracingSetupRootConstants.h>

@@ -69,6 +69,13 @@ namespace clod {
 		// and the deep visibility resolve's lighting), for a frame's host pipeline flags (CLodFrame::hostPipelineFlags). They are
 		// part of the pipelines CLod requests, so they must depend on nothing but the flags. Empty: no defines.
 		std::function<std::vector<org::modules::PipelineShaderDefine>(uint32_t hostPipelineFlags)> shadingDefines;
+		// Required. A raster bucket's traits (CLodRasterBucketTrait bits, CLodRasterBucketTraits.h) for the host raster flags that
+		// key it (CLodFrame::rasterBucketFlags). Part of the raster pipelines' keys: it must depend on nothing but the flags.
+		std::function<uint32_t(uint32_t hostRasterFlags)> rasterBucketTraits;
+		// The defines the host's implementation of clod.material.v1 compiles with for a raster bucket, beyond the traits' (CLod adds
+		// PSO_ALPHA_TEST, PSO_DOUBLE_SIDED, PSO_GEOMETRIC_DISPLACEMENT and PSO_SKINNED itself). Same rule as rasterBucketTraits.
+		// Empty: no defines.
+		std::function<std::vector<org::modules::PipelineShaderDefine>(uint32_t hostRasterFlags)> rasterBucketDefines;
 		// The instance changes the shadow writer reads when its build gave none (CLodBuildContext::Inputs::movedShadowCasters): the
 		// host's own query over this frame's moved shadow casters, made on the host's render thread. Empty: none.
 		std::function<std::shared_ptr<const ICLodInstanceChanges>()> movedShadowCasters;
