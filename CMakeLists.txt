@@ -205,9 +205,39 @@ add_subdirectory(tools/CLodEval)
 
 # The runtime's shaders are compiled at run time by the host, from a directory it chooses and registers as the "CLodShaders/"
 # include prefix; every include of them is spelled through that prefix:
+#   <dir>/include/              the shaders' headers (shaders/include): geometry fetch, skinning, Reyes patches, packing
 #   <dir>/CLod/RootConstants/   the pass constant headers the shaders share with the passes (include/CLod/RootConstants)
-# The rest of the runtime's shaders still live in the host's shader tree (BasicRenderer: shaders/ClusterLOD, shaders/Include/clod)
-# and move here next.
+#   <dir>/CLod/clodPageFormat.h the cache's meshlet and page sizes (include/CLod/clodPageFormat.h), read by C++ and HLSL alike
+# The headers still include the host's shader headers (structs.hlsli, cbuffers.hlsli, ...) from its shader root, and its
+# implementations of CLod's interfaces (host/clod_*.hlsli). The entry shaders still live in the host's tree (BasicRenderer:
+# shaders/ClusterLOD) and move here next.
+set(CLOD_SHADER_INCLUDE_FILES
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodAssembly.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodAssemblyTransforms.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodClusterTypes.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodDrawMesh.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodFetch.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodFetchPathHit.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodFetchVoxel.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodGpuTypes.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodMaterialPalette.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodMaterialSlot.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRasterTypes.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodReyesPatch.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodReyesPatchCamera.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodReyesPatchScreenDerivatives.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSkinning.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSkinningBlend.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSkinningRemap.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodTransparentSurface.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodVisKeySpace.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/sggxCommon.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/vertex.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/vertexFlags.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/vertexLayout.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/visibilityPacking.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/visibleClusterPacking.hlsli")
+set(CLOD_SHADER_PAGE_FORMAT_HEADER "${CMAKE_CURRENT_LIST_DIR}/include/CLod/clodPageFormat.h")
 set(CLOD_SHADER_ROOT_CONSTANT_HEADERS
     "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodClearUintBufferRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodCompactionRootConstants.h"
@@ -236,20 +266,28 @@ set(CLOD_SHADER_ROOT_CONSTANT_HEADERS
     "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodVirtualShadowBuildArgsRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodVirtualShadowReportCompletionRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodWorkGraphRootConstants.h")
-# Kept as a global property, because hosts call clod_stage_module_shaders from their own directories.
-set_property(GLOBAL PROPERTY CLOD_SHADER_ROOT_CONSTANT_HEADERS ${CLOD_SHADER_ROOT_CONSTANT_HEADERS})
+target_sources(CLodCacheFormat PRIVATE ${CLOD_SHADER_INCLUDE_FILES})
+set_source_files_properties(${CLOD_SHADER_INCLUDE_FILES} PROPERTIES HEADER_FILE_ONLY ON)
+# Kept as global properties, because hosts call clod_stage_module_shaders from their own directories.
+foreach(_clodList CLOD_SHADER_INCLUDE_FILES CLOD_SHADER_ROOT_CONSTANT_HEADERS CLOD_SHADER_PAGE_FORMAT_HEADER)
+    set_property(GLOBAL PROPERTY ${_clodList} ${${_clodList}})
+endforeach()
 
 # clod_stage_module_shaders(<target> <stage dir>): stages the runtime's shaders into <stage dir> before <target> builds.
 function(clod_stage_module_shaders target stage_dir)
-    get_property(CLOD_SHADER_ROOT_CONSTANT_HEADERS GLOBAL PROPERTY CLOD_SHADER_ROOT_CONSTANT_HEADERS)
+    foreach(_clodList CLOD_SHADER_INCLUDE_FILES CLOD_SHADER_ROOT_CONSTANT_HEADERS CLOD_SHADER_PAGE_FORMAT_HEADER)
+        get_property(${_clodList} GLOBAL PROPERTY ${_clodList})
+    endforeach()
     string(MAKE_C_IDENTIFIER "${target}" _id)
     set(_stamp "${CMAKE_CURRENT_BINARY_DIR}/${_id}_CLodShaders.stamp")
     add_custom_command(
         OUTPUT "${_stamp}"
-        COMMAND "${CMAKE_COMMAND}" -E make_directory "${stage_dir}/CLod/RootConstants"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${stage_dir}/include" "${stage_dir}/CLod/RootConstants"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${CLOD_SHADER_INCLUDE_FILES} "${stage_dir}/include"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${CLOD_SHADER_ROOT_CONSTANT_HEADERS} "${stage_dir}/CLod/RootConstants"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${CLOD_SHADER_PAGE_FORMAT_HEADER} "${stage_dir}/CLod"
         COMMAND "${CMAKE_COMMAND}" -E touch "${_stamp}"
-        DEPENDS ${CLOD_SHADER_ROOT_CONSTANT_HEADERS}
+        DEPENDS ${CLOD_SHADER_INCLUDE_FILES} ${CLOD_SHADER_ROOT_CONSTANT_HEADERS} ${CLOD_SHADER_PAGE_FORMAT_HEADER}
         COMMENT "Staging the CLod runtime's shaders for ${target}"
         VERBATIM)
     add_custom_target(${_id}_CLodShaders DEPENDS "${_stamp}")

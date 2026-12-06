@@ -13,16 +13,21 @@ The runtime (streaming, culling, rasterization, ray tracing, its writer of the v
 BasicRenderer and moves here in steps. Moved so far:
 
 - the runtime passes' root-constant layouts (`include/CLod/RootConstants/`), plain macros shared by the passes (C++) and the
-  shaders. A host compiles the shaders at run time and reaches these through the `CLodShaders/` include prefix:
-  `clod_stage_module_shaders(<target> <dir>)` stages them under `<dir>/CLod/RootConstants/`, and the host registers `<dir>` as
-  `CLodShaders/` (BasicRenderer: `PSOManager`).
+  shaders;
+- the shaders' headers (`shaders/include/`: geometry fetch, skinning, Reyes patches, visibility packing). They still include
+  the host's shader headers from its shader root, as the entry shaders, still in the host, do.
+
+A host compiles the shaders at run time and reaches them through the `CLodShaders/` include prefix:
+`clod_stage_module_shaders(<target> <dir>)` stages the headers under `<dir>/include/`, the constant layouts under
+`<dir>/CLod/RootConstants/` and the page format under `<dir>/CLod/`, and the host registers `<dir>` as `CLodShaders/`
+(BasicRenderer: `PSOManager`).
 
 Public headers are `include/CLod/`. What the libraries ask of their host is `CLod/CLodBuildHost.h`: a task runner for the
 generator's parallel loops and a check of cached skeleton references, both optional. `CLodModuleBoundaryAudit` (ctest)
 fails if anything here includes a host header.
 
-`CLod/clodPageFormat.h` holds the meshlet and page sizes as plain macros, so C++ and HLSL read the same text. A host whose
-shaders need them keeps a copy and checks it against this file (BasicRenderer: `CLodPageFormatSync`).
+`CLod/clodPageFormat.h` holds the meshlet and page sizes as plain macros, so C++ and HLSL read the same text; shaders read it
+as `CLodShaders/CLod/clodPageFormat.h`.
 
 ## Building
 
