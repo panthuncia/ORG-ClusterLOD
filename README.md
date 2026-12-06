@@ -27,9 +27,12 @@ time. It is made of:
   caches, meshlet and Reyes resolve, and CLod's names for the virtual shadow map's clipmap and depth helpers). They take the module ABI from ORGModuleServices
   (`ORGModuleServices/Modules/orgModuleAbi.hlsli`, plus its loading, wave and RTAS-argument helpers), their own types from
   `clodRasterTypes.hlsli` and `clodClusterTypes.hlsli`, the virtual shadow map's writer contract from `VsmShaders/`, and the
-  host's scene, materials, deformation and debug output through the `host/` interfaces. The host's scene rows have
-  CLod names (`ClodDrawRecord`, `ClodMeshTemplate`, `ClodInstanceTransform`, `ClodCamera`, `ClodFrameConstants`, ...), which
-  `host/clod_scene.hlsli` defines. Every include is spelled through a prefix (`CLodShaders/`, `host/`, `ORGModuleServices/`,
+  host's scene, materials, deformation and debug output through the `host/` interfaces. The scene interface returns CLod's
+  own types (`shaders/include/clodSceneTypes.hlsli`: `ClodDrawRecord`, `ClodInstanceTransform`, `ClodMeshTemplate`,
+  `ClodFrameConstants`, `ClodCullingCamera`), whatever the host's rows look like: `host/clod_scene.hlsli` lists what a host
+  implements (a draw record, an instance transform and a draw's coarse culling bounds by index, and its camera rows), and
+  `shaders/include/clodScene.hlsli` builds the rest on top (the mesh templates, CLod's frame constants, the culling cameras,
+  derived from the camera rows and the frame). Every include is spelled through a prefix (`CLodShaders/`, `host/`, `ORGModuleServices/`,
   `VsmShaders/`, `OitShaders/`); `CLodModuleBoundaryAudit` fails on a bare path. The transparent output draws through the transparency
   module's contract (`OitShaders/include/oitFragment.hlsli`; C++ `OIT/...`) and shades through the host's
   `host/oit_shading.hlsli`. BasicRenderer's `CLodShaderBoundaryAudit` counts its own CLod headers' includes into its tree (one, the normal-spread apply);
@@ -43,11 +46,15 @@ time. It is made of:
   holds of streaming (`streamingHold`). The accessors read only what was
   installed; there is no fallback to a particular host;
 - the runtime's own contract types:
-  - the scene rows it owns (`CLod/Runtime/CLodSceneLayouts.h`): the draw record, the mesh template and the culling camera,
-    which a host writes in these layouts (BasicRenderer aliases them as `InstanceDrawRecordCB`, `PerMeshInstanceCB` and
-    `CullingCameraInfo`);
-  - the camera, which is ORGModuleServices' scene contract `Camera`;
-  - the strides and offsets at which it reads the host's instance transform and frame constant rows;
+  - the scene data it owns (`CLod/Runtime/CLodSceneLayouts.h`): the mesh templates (`CLod::MeshTemplates`, a table in the
+    geometry store whose rows the host gives when it registers a template; BasicRenderer aliases the row as `PerMeshInstanceCB`)
+    and its per-frame constants (`CLod::Frame`, which CLod writes each frame from its frame source);
+  - the camera, which is ORGModuleServices' scene contract `Camera`. The host's camera buffer is the one scene resource CLod
+    imports by name (`CLodIn::View::Cameras`); draw records, instance transforms, skinning and wind reach CLod only through the
+    host's shader interfaces (`clod.scene.v1`, `clod.deformation.v1`, `clod.deformation.wind.v1`);
+  - the mesh identity check, compiled only into validation builds (CMake `CLOD_MESH_IDENTITY_VALIDATION`, with
+    `BASICRENDERER_CLOD_SOURCE_GROUP_VALIDATION` at run time): it compares the host's `ClodHostDrawMeshIdentity` against the
+    CLod mesh a draw reads;
   - the phase key its draw lists are found by (`CLod/Runtime/CLodPhase.h`, a phase name, with CLod's own phases);
   - the raster bucket key, opaque to CLod: the host turns it into traits and defines (`CLod/Runtime/CLodRasterBucketTraits.h`);
   - the material resolve options it passes to the host's resolve (`CLod/RootConstants/clodMaterialResolveRootConstants.h`);

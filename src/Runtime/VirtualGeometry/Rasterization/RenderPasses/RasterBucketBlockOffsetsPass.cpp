@@ -40,7 +40,7 @@ RasterBucketBlockOffsetsBindings RasterBucketBlockOffsetsPass::Declare(org::Pass
     if (const auto seed = clod::ReadCLodBuildSeed(); seed && (!m_runWhenComputeSWRasterEnabledOnly ||
         CLodSoftwareRasterUsesCompute(clod::CLodTryGetEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName).value())))
         SizeBuffers(seed->rasterBucketCount);
-    builder.ConstantBuffer(CLodIn::View::FrameConstants);
+    builder.ConstantBuffer(CLod::Frame);
     RasterBucketBlockOffsetsBindings bindings{clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
                 L"RasterBucketsBlockOffsetsCS", "CLod_RasterBucketsBlockOffsetsPSO")),
         builder.UnorderedAccess(m_offsetsBuffer), builder.ShaderResource(m_blockSumsBuffer),

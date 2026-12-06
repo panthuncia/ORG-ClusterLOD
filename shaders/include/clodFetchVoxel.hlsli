@@ -6,7 +6,7 @@
 
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/sggxCommon.hlsli"
 
 uint3 CLodDecodeVoxelCubeCoord(uint packedCoord)

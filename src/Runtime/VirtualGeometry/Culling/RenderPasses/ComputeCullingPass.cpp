@@ -269,7 +269,7 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
         CLod::StreamingTouchedGroups,
         CLod::StreamingTouchedGroupsBits);
     builder.ShaderResource(
-        CLod::Offsets,
+        CLod::MeshTemplates,
         CLod::Groups,
         CLod::Segments,
         CLod::Nodes,
@@ -284,16 +284,9 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
         CLod::LevelInfos,
         CLod::GroupPageMap,
         CLod::StreamingRuntimeState,
-        CLodIn::View::CullingCameras,
-        CLodIn::Scene::MeshTemplates,
-        CLodIn::Scene::DrawRecords,
-        CLodIn::Scene::SkinnedAssemblyPlacements,
-        CLodIn::Scene::InstanceTransforms,
-        CLodIn::Scene::ObjectTransforms,
         CLodIn::View::Cameras,
-        CLodIn::Scene::MeshRecords, CLod::AssemblyMaterialBases,
-        CLodIn::Deformation::BoneTransforms,
-        CLodIn::Deformation::SkinningInstanceInfo);
+        CLod::AssemblyMaterialBases);
+    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
     clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster });
     br::render::DeclareCullingWorkloadInputs(builder, m_config);
     builder.InternalTransition(outputs.visibleClustersCounter, computeReadState);
@@ -330,11 +323,13 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
     if (m_resources.pagePoolSlabs) {
         builder.ShaderResource(org::modules::ResourceGroupResolver(m_resources.pagePoolSlabs));
     }
-    if (m_windCache.bounds) {
+    // The bounds cache needs the host's wind membership (clod.deformation.wind.v1).
+    const std::string_view windMembership = clod::CLodWindMembershipResource();
+    if (m_windCache.bounds && !windMembership.empty()) {
         bindings.windBounds = uav(m_windCache.bounds);
         // This read both enforces SimulateInstancesPhase2 -> shadow traversal
         // ordering and limits caching to placements accepted by DynamicWind.
-        bindings.windMembership = builder.ShaderResource(CLodIn::Deformation::WindSkeletonMembership).View();
+        bindings.windMembership = builder.ShaderResource(windMembership).View();
     }
     if (m_config.UsesVirtualShadowOutput()) {
         bindings.shadow = DeclareVirtualShadow(builder);
@@ -354,7 +349,7 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
                 builder.ShaderResource(m_resources.phase1Counters.swVisibleClustersCounter).View();
     }
 
-    builder.ConstantBuffer(CLodIn::View::FrameConstants);
+    builder.ConstantBuffer(CLod::Frame);
     return bindings;
 }
 

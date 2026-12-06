@@ -4,7 +4,7 @@
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/vertexFlags.hlsli"
 #include "host/clod_material_raster.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodDrawMesh.hlsli"
 
 // Draws the ray tracing view can represent with rigid CLAS at their page positions. Everything else keeps

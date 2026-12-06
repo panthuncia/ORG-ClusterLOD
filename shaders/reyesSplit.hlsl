@@ -1,7 +1,7 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
@@ -532,7 +532,6 @@ void ReyesSplitCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     const uint maxSplitPassCount = CLOD_REYES_SPLIT_MAX_PASS_COUNT;
     ByteAddressBuffer visibleClusters = ResourceDescriptorHeap[CLOD_REYES_SPLIT_VISIBLE_CLUSTERS_BUFFER_DESCRIPTOR_INDEX];
     StructuredBuffer<CLodReyesSplitQueueEntry> splitQueue = ResourceDescriptorHeap[CLOD_REYES_SPLIT_INPUT_QUEUE_DESCRIPTOR_INDEX];
-    StructuredBuffer<ClodCullingCamera> cameras = ClodHostCullingCameras();
     StructuredBuffer<ClodCamera> sceneCameras = ClodHostCameras();
     RWStructuredBuffer<uint> outputSplitQueueCounter = ResourceDescriptorHeap[CLOD_REYES_SPLIT_OUTPUT_SPLIT_QUEUE_COUNTER_DESCRIPTOR_INDEX];
     RWStructuredBuffer<uint> outputSplitQueueOverflowCounter = ResourceDescriptorHeap[CLOD_REYES_SPLIT_OUTPUT_SPLIT_QUEUE_OVERFLOW_DESCRIPTOR_INDEX];
@@ -582,11 +581,11 @@ void ReyesSplitCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     md.compressedPositionQuantExp = hdr.compressedPositionQuantExp;
     md.pagePoolSlabDescriptorIndex = pageSlabDescriptorIndex;
 
-    const ClodMeshTemplate meshInstance = ClodHostLoadMeshTemplateForDraw(splitEntry.instanceID);
+    const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(splitEntry.instanceID);
     const uint meshVertexFlags = CLodLoadDrawMeshMetadataForDraw(splitEntry.instanceID).vertexFlags;
     const uint meshRasterMaterial = CLodTemplateMeshRasterMaterial(meshInstance);
-    const ClodInstanceTransform objectData = ClodHostLoadInstanceTransformForDraw(splitEntry.instanceID);
-    const ClodCullingCamera camera = cameras[splitEntry.viewID];
+    const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(splitEntry.instanceID);
+    const ClodCullingCamera camera = ClodLoadCullingCamera(splitEntry.viewID);
     const ClodCamera sceneCamera = sceneCameras[splitEntry.viewID];
     const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(meshRasterMaterial);
     const float displacementMagnitudeOS = ReyesPatchMaxDisplacementMagnitude(displacementMaterial);

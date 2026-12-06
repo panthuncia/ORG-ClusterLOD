@@ -84,25 +84,18 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
     // A new graph's first declaration: from the views its build started with, as the first Update will see them.
     if (const auto seed = clod::ReadCLodBuildSeed()) (void)UpdateViews(*seed);
     builder.ShaderResource(
-            CLodIn::Scene::ObjectTransforms,
-            CLodIn::Scene::NormalMatrices,
-            CLodIn::Scene::MeshRecords, CLod::AssemblyMaterialBases,
-            CLodIn::Scene::MeshTemplates,
-            CLodIn::Scene::DrawRecords,
-            CLodIn::Scene::InstanceTransforms,
-            CLodIn::Deformation::BoneTransforms,
-            CLodIn::Deformation::SkinningInstanceInfo,
-            CLodIn::View::Cameras,
-            CLodIn::View::CullingCameras,
-            CLod::Offsets,
-            CLod::GroupChunks,
-            CLod::Groups,
-			CLod::GroupPageMap,
-            CLod::Segments,
-            CLod::MeshMetadata,
-            CLod::AssemblyTransforms,
-            CLod::AssemblyBoneRemaps,
-            CLod::AssemblyBoneRemapIndices);
+        CLod::AssemblyMaterialBases,
+        CLod::MeshTemplates,
+        CLodIn::View::Cameras,
+        CLod::GroupChunks,
+        CLod::Groups,
+        CLod::GroupPageMap,
+        CLod::Segments,
+        CLod::MeshMetadata,
+        CLod::AssemblyTransforms,
+        CLod::AssemblyBoneRemaps,
+        CLod::AssemblyBoneRemapIndices);
+    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
     // The alpha tests', and the visibility output's material reads (utilities.hlsli).
     clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster, clod::kShaderInterfaceMaterialResolve });
     builder.IsGeometryPass();
@@ -190,7 +183,7 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
         builder.UnorderedAccess(Vsm::Stats);
     }
     if (m_slabResourceGroup) builder.ShaderResource(static_cast<const org::IResourceResolver&>(org::modules::ResourceGroupResolver(m_slabResourceGroup)));
-    builder.ConstantBuffer(CLodIn::View::FrameConstants);
+    builder.ConstantBuffer(CLod::Frame);
     bindings.avboitShading = m_outputKind == CLodRasterOutputKind::AVBOITShading;
     bindings.singleViewVisibility = m_outputKind == CLodRasterOutputKind::VisibilityBuffer && m_viewInputs.size() == 1u;
     m_declaredSingleViewVisibility = bindings.singleViewVisibility;

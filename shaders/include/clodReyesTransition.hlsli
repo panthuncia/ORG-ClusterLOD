@@ -1,7 +1,7 @@
 #ifndef CLOD_REYES_TRANSITION_HLSLI
 #define CLOD_REYES_TRANSITION_HLSLI
 
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/vertexFlags.hlsli"

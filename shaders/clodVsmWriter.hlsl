@@ -2,7 +2,7 @@
 // shadow map (VirtualShadows/CLodWriter).
 #include "CLodShaders/CLod/RootConstants/clodVirtualShadowReportCompletionRootConstants.h"
 #include "VsmShaders/VSM/RootConstants/clodVirtualShadowInvalidateRootConstants.h"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "VsmShaders/vsmPageManagement.hlsli"
 
 // The CLod writer's part of the above: no culling queue or buffer dropped a record and no Reyes queue overflowed. Runs once,
@@ -33,7 +33,7 @@ void CLodVirtualShadowReportWriterCompletionCSMain(uint3 dispatchThreadId : SV_D
 [numthreads(64, 1, 1)]
 void CLodVirtualShadowInvalidatePagesCSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
 {
-    ConstantBuffer<ClodFrameConstants> perFrameBuffer = ClodHostFrameConstants();
+    ConstantBuffer<ClodFrameConstants> perFrameBuffer = ClodFrame();
     StructuredBuffer<VsmCompactShadowCameraInfo>
         compactShadowCameraBuffer =
             ResourceDescriptorHeap[ResourceDescriptorIndex(
@@ -55,8 +55,8 @@ void CLodVirtualShadowInvalidatePagesCSMain(uint3 dispatchThreadId : SV_Dispatch
     }
 
     const CLodVirtualShadowInvalidationInput input = invalidationInputs[inputIndex];
-    const ClodMeshTemplate instanceData = ClodHostLoadMeshTemplateForDraw(input.perMeshInstanceBufferIndex);
-    const ClodInstanceTransform objectData = ClodHostLoadInstanceTransformForDraw(input.perMeshInstanceBufferIndex);
+    const ClodMeshTemplate instanceData = ClodLoadMeshTemplateForDraw(input.perMeshInstanceBufferIndex);
+    const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(input.perMeshInstanceBufferIndex);
     const float baseRadius = instanceData.boundingSphere.sphere.w;
     const uint clipmapCount = min(CLOD_VIRTUAL_SHADOW_INVALIDATE_CLIPMAP_COUNT, kVsmClipmapCount);
 

@@ -70,13 +70,10 @@ ReyesSplitBindings ReyesSplitPass::Declare(org::PassBuilder& declaration)
     declaration.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     auto* builder = &declaration;
     builder->ShaderResource(
-            CLodIn::Scene::MeshTemplates,
-            CLodIn::Scene::DrawRecords,
-            CLodIn::Scene::InstanceTransforms,
-            CLodIn::Scene::ObjectTransforms,
-            CLodIn::Scene::MeshRecords, CLod::AssemblyMaterialBases,
-            CLodIn::View::CullingCameras,
-            CLodIn::View::Cameras);
+        CLod::MeshTemplates,
+        CLod::AssemblyMaterialBases,
+        CLodIn::View::Cameras);
+    clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceScene });
     // The displacement material, and the material reads of clodResolveCommon.hlsli.
     clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceMaterialDisplacement, clod::kShaderInterfaceMaterialResolve });
     ReyesSplitBindings bindings;
@@ -122,7 +119,7 @@ ReyesSplitBindings ReyesSplitPass::Declare(org::PassBuilder& declaration)
         bindings.shadowDirty = builder->ShaderResource(m_shadowDirtyHierarchyTexture, org::SrvView{static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)}).View(); bindings.hasShadowDirty = true;
     }
 
-    builder->ConstantBuffer(CLodIn::View::FrameConstants);
+    builder->ConstantBuffer(CLod::Frame);
     bindings.capacity = m_maxSplitQueueEntries;
     bindings.maxPassCount = m_maxSplitPassCount;
     bindings.phase = m_phaseIndex;

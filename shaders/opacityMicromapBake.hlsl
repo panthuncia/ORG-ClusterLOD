@@ -19,7 +19,7 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/clodClusterFormat.hlsli"

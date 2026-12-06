@@ -42,4 +42,11 @@ namespace clod {
 		return complete;
 	}
 
+	std::string_view CLodWindMembershipResource()
+	{
+		const org::modules::ShaderInterface* wind = clod::CLodShaderInterfaceService().FindInterface(kShaderInterfaceDeformationWind);
+		if (!wind || wind->resources.empty()) return {};
+		return wind->resources.front().name;
+	}
+
 } // namespace clod

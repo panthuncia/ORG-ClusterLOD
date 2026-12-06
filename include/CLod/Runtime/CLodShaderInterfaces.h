@@ -6,8 +6,8 @@
 
 namespace org { class RenderPassBuilder; }
 
-// CLod's shader interfaces (org::modules::IShaderInterfaceService): the host material code CLod's shaders call, which the host
-// implements. CLod owns the ids and versions them (a change to the functions or to what a pass expects of them is a new id).
+// CLod's shader interfaces (org::modules::IShaderInterfaceService): the host code CLod's shaders call (its scene, deformation
+// and material data), which the host implements. CLod owns the ids and versions them (a change to the functions or to what a pass expects of them is a new id).
 // The host registers each id it implements with the resources its HLSL reads by name, the access each needs, and the include
 // path; CLod's passes declare exactly that list (DeclareCLodShaderInterfaces), so CLod never names the host's material data.
 //
@@ -19,6 +19,17 @@ namespace org { class RenderPassBuilder; }
 // (logged once per id). The shaders still read the host's names, so until stage 5 such a host must name those resources
 // itself; BasicRenderer always registers all of them (RegisterBrCLodShaderInterfaces).
 namespace clod {
+
+	// host/clod_scene.hlsli: the host's draw records, instance transforms and coarse culling bounds, returned as CLod's types
+	// (clodSceneTypes.hlsli). Every pass that reads the scene declares it; a host must implement it.
+	inline constexpr std::string_view kShaderInterfaceScene = "clod.scene.v1";
+	// host/clod_deformation.hlsli: skinning slots and bone matrices. Passes that skin declare it; a host without skinned
+	// meshes need not implement it.
+	inline constexpr std::string_view kShaderInterfaceDeformation = "clod.deformation.v1";
+	// Procedural wind's visible skeleton membership (one uint per instance transform, nonzero for an instance whose wind
+	// animation is live), which the wind bounds and skin caches read. Its one resource is the membership buffer; the caches'
+	// passes read it, when a cache is on, through a descriptor index they pass in their root constants. Optional.
+	inline constexpr std::string_view kShaderInterfaceDeformationWind = "clod.deformation.wind.v1";
 
 	// host/clod_material.hlsli: binning and cluster setup (ClodHostMaterialBin, ClodHostRasterBucket, ClodHostRasterMaterial,
 	// the host's material row accessor). Passes that only resolve a slot to the host's material row.
@@ -48,7 +59,7 @@ namespace clod {
 	inline constexpr std::string_view kShaderInterfaceMaterialResolveCompact = "clod.material.resolve.compact.v1";
 
 	inline constexpr std::string_view kShaderInterfaces[] = {
-		kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay,
+		kShaderInterfaceScene, kShaderInterfaceDeformation, kShaderInterfaceDeformationWind, kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay,
 		kShaderInterfaceMaterialDisplacement, kShaderInterfaceMaterialDisplacementTerrain, kShaderInterfaceMaterialResolve,
 		kShaderInterfaceMaterialResolveCompact,
 	};
@@ -64,5 +75,8 @@ namespace clod {
 	// transparent passes also declare the transparency module's oit.shading.v1 (OitShaderInterfaces.h) through it.
 	bool DeclareCLodShaderInterfaces(org::RenderPassBuilder& builder, std::initializer_list<std::string_view> ids,
 		CLodShaderInterfaceUse use = CLodShaderInterfaceUse::Full);
+
+	// The wind membership buffer's name (clod.deformation.wind.v1's resource), empty when the host has none.
+	std::string_view CLodWindMembershipResource();
 
 } // namespace clod

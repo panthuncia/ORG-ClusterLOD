@@ -24,8 +24,9 @@ namespace clod {
 #define CLOD_OPTIONAL(name) CLodImport{ LogicalName(name, #name), false }
 
 		// Each role lists the CLodIn constants the passes it builds declare. A role whose passes depend on options lists the union
-		// over them. Required: a Scene or View import the role's passes use whenever it builds any (its culling, or for the
-		// geometry roles also its fixed-function raster), which the host must register; everything else is optional.
+		// over them. Required: what the role's passes use whenever it builds any, which the host must register (its cameras);
+		// everything else is optional. The host's scene, deformation and material data are not imports: the passes declare them
+		// through the host's shader interfaces (below).
 		//
 		// The pass sets, from CLodRasterPipeline::GatherStructuralPasses and the variants' ICLodPipelineVariant hooks:
 		// - Core (CLodExtension, two-pass visibility): culling (compute or work graph), Reyes, raster bucket compaction, the
@@ -40,106 +41,57 @@ namespace clod {
 		//   culling it builds no passes, so its manifest is never checked.
 
 		constexpr CLodImport kCoreImports[] = {
-			CLOD_REQUIRED(CLodIn::Scene::DrawRecords),
-			CLOD_REQUIRED(CLodIn::Scene::MeshTemplates),
-			CLOD_REQUIRED(CLodIn::Scene::MeshRecords),
-			CLOD_REQUIRED(CLodIn::Scene::InstanceTransforms),
-			CLOD_REQUIRED(CLodIn::Scene::ObjectTransforms),
-			CLOD_REQUIRED(CLodIn::Scene::NormalMatrices),
-			CLOD_REQUIRED(CLodIn::Scene::SkinnedAssemblyPlacements),
 			CLOD_REQUIRED(CLodIn::View::Cameras),
-			CLOD_REQUIRED(CLodIn::View::CullingCameras),
-			CLOD_REQUIRED(CLodIn::View::FrameConstants),
 			CLOD_OPTIONAL(CLodIn::View::PrimaryVisibility), // ray traced primary visibility, with unified culling
-			CLOD_OPTIONAL(CLodIn::Deformation::BoneTransforms),
-			CLOD_OPTIONAL(CLodIn::Deformation::InverseSkinMatrices),
-			CLOD_OPTIONAL(CLodIn::Deformation::SkinningInstanceInfo),
-			CLOD_OPTIONAL(CLodIn::Deformation::WindSkeletonMembership),
 			CLOD_OPTIONAL(CLodIn::Outputs::ProjectedDepth),
 			CLOD_OPTIONAL(CLodIn::Outputs::DeviceDepth),
 			CLOD_OPTIONAL(CLodIn::Outputs::DebugVisualization),
 		};
 
 		constexpr CLodImport kAlphaImports[] = {
-			CLOD_REQUIRED(CLodIn::Scene::DrawRecords),
-			CLOD_REQUIRED(CLodIn::Scene::MeshTemplates),
-			CLOD_REQUIRED(CLodIn::Scene::MeshRecords),
-			CLOD_REQUIRED(CLodIn::Scene::InstanceTransforms),
-			CLOD_REQUIRED(CLodIn::Scene::ObjectTransforms),
-			CLOD_REQUIRED(CLodIn::Scene::NormalMatrices),
-			CLOD_REQUIRED(CLodIn::Scene::SkinnedAssemblyPlacements),
 			CLOD_REQUIRED(CLodIn::View::Cameras),
-			CLOD_REQUIRED(CLodIn::View::CullingCameras),
-			CLOD_REQUIRED(CLodIn::View::FrameConstants),
-			CLOD_OPTIONAL(CLodIn::Deformation::BoneTransforms),
-			CLOD_OPTIONAL(CLodIn::Deformation::InverseSkinMatrices),
-			CLOD_OPTIONAL(CLodIn::Deformation::SkinningInstanceInfo),
-			CLOD_OPTIONAL(CLodIn::Deformation::WindSkeletonMembership),
 			CLOD_OPTIONAL(CLodIn::Outputs::HDRColor),
 			CLOD_OPTIONAL(CLodIn::Outputs::DebugVisualization),
 		};
 
 		constexpr CLodImport kShadowImports[] = {
-			CLOD_REQUIRED(CLodIn::Scene::DrawRecords),
-			CLOD_REQUIRED(CLodIn::Scene::MeshTemplates),
-			CLOD_REQUIRED(CLodIn::Scene::MeshRecords),
-			CLOD_REQUIRED(CLodIn::Scene::InstanceTransforms),
-			CLOD_REQUIRED(CLodIn::Scene::ObjectTransforms),
-			CLOD_REQUIRED(CLodIn::Scene::NormalMatrices),
-			CLOD_REQUIRED(CLodIn::Scene::SkinnedAssemblyPlacements),
 			CLOD_REQUIRED(CLodIn::View::Cameras),
-			CLOD_REQUIRED(CLodIn::View::CullingCameras),
-			CLOD_REQUIRED(CLodIn::View::FrameConstants),
-			CLOD_OPTIONAL(CLodIn::Deformation::BoneTransforms),
-			CLOD_OPTIONAL(CLodIn::Deformation::InverseSkinMatrices),
-			CLOD_OPTIONAL(CLodIn::Deformation::SkinningInstanceInfo),
-			CLOD_OPTIONAL(CLodIn::Deformation::WindSkeletonMembership),
 			CLOD_OPTIONAL(CLodIn::Outputs::DebugVisualization),
 		};
 
 		constexpr CLodImport kRayTracingImports[] = {
-			CLOD_REQUIRED(CLodIn::Scene::DrawRecords),
-			CLOD_REQUIRED(CLodIn::Scene::MeshTemplates),
-			CLOD_REQUIRED(CLodIn::Scene::MeshRecords),
-			CLOD_REQUIRED(CLodIn::Scene::InstanceTransforms),
-			CLOD_REQUIRED(CLodIn::Scene::ObjectTransforms),
-			CLOD_REQUIRED(CLodIn::Scene::SkinnedAssemblyPlacements),
 			CLOD_REQUIRED(CLodIn::View::Cameras),
-			CLOD_REQUIRED(CLodIn::View::CullingCameras),
-			CLOD_REQUIRED(CLodIn::View::FrameConstants),
 			CLOD_OPTIONAL(CLodIn::View::PrimaryVisibility), // ray traced primary visibility, when it is on
-			CLOD_OPTIONAL(CLodIn::Deformation::BoneTransforms),
-			CLOD_OPTIONAL(CLodIn::Deformation::InverseSkinMatrices),
-			CLOD_OPTIONAL(CLodIn::Deformation::SkinningInstanceInfo),
-			CLOD_OPTIONAL(CLodIn::Deformation::WindSkeletonMembership),
 			CLOD_OPTIONAL(CLodIn::Outputs::DebugVisualization),
 		};
 
 #undef CLOD_OPTIONAL
 #undef CLOD_REQUIRED
 
-		// The shader interfaces each role's passes declare (the passes in the comment above). Core runs every Reyes pass
+		// The shader interfaces each role's passes declare (the passes in the comment above). Every role reads the scene and
+		// skins (clod.scene.v1, clod.deformation.v1); the wind caches (clod.deformation.wind.v1) run in culling and the software
+		// raster. Core runs every Reyes pass
 		// (classify, split, raster work build, patch raster, work graph Reyes culling) and, with unified culling, the ray
 		// tracing scene build and visibility. Alpha has no ray tracing passes; its Reyes raster is the deep visibility one, its
 		// deep visibility resolve reads the resolve interface, and its AVBOIT shading raster and deep visibility resolve shade
 		// through the transparency module's oit.shading.v1. Shadow's Reyes raster is the shadow one, which reads no
 		// compact material rows. The ray tracing view's culling does not run Reyes.
 		constexpr std::string_view kCoreInterfaces[] = {
-			kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay,
+			kShaderInterfaceScene, kShaderInterfaceDeformation, kShaderInterfaceDeformationWind, kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay,
 			kShaderInterfaceMaterialDisplacement, kShaderInterfaceMaterialDisplacementTerrain, kShaderInterfaceMaterialResolve,
 			kShaderInterfaceMaterialResolveCompact,
 		};
 		constexpr std::string_view kAlphaInterfaces[] = {
-			kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialDisplacement,
+			kShaderInterfaceScene, kShaderInterfaceDeformation, kShaderInterfaceDeformationWind, kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialDisplacement,
 			kShaderInterfaceMaterialDisplacementTerrain, kShaderInterfaceMaterialResolve, kShaderInterfaceMaterialResolveCompact,
 			oit::kShaderInterfaceShading,
 		};
 		constexpr std::string_view kShadowInterfaces[] = {
-			kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialDisplacement,
+			kShaderInterfaceScene, kShaderInterfaceDeformation, kShaderInterfaceDeformationWind, kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialDisplacement,
 			kShaderInterfaceMaterialDisplacementTerrain, kShaderInterfaceMaterialResolve,
 		};
 		constexpr std::string_view kRayTracingInterfaces[] = {
-			kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay,
+			kShaderInterfaceScene, kShaderInterfaceDeformation, kShaderInterfaceDeformationWind, kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay,
 		};
 
 		const char* ModuleName(CLodManifestRole role)

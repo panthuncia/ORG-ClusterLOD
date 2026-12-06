@@ -6,7 +6,7 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "host/clod_material.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
@@ -23,7 +23,7 @@
 // 0's arena unit and ID base; a frame takes slice frame % (CLOD_RT_CACHE_PROTECTED_FRAMES + 1), the system's transient slices.
 uint CLodRtSceneFrameNumber()
 {
-    ConstantBuffer<ClodFrameConstants> scenePerFrame = ClodHostFrameConstants();
+    ConstantBuffer<ClodFrameConstants> scenePerFrame = ClodFrame();
     return scenePerFrame.frameIndex;
 }
 uint CLodRtSceneArenaSlot()
@@ -1186,7 +1186,7 @@ void CLodRtRecordDemandIdentity(uint4 packed, uint groupGlobal, uint draw, uint 
     // The cluster's own material, through its palette index, as its hits and alpha tests take it. A hierarchy root's draw
     // has one PerMeshBuffer material of the many in its palette: asked for with that one, a part's group named micromaps
     // of a material it doesn't draw with, which were baked for another model's container if at all.
-    const ClodMeshTemplate meshTemplate = ClodHostLoadMeshTemplate(ClodHostLoadDrawRecord(draw));
+    const ClodMeshTemplate meshTemplate = ClodLoadMeshTemplate(ClodHostLoadDrawRecord(draw));
     uint paletteIndex = 0u;
     if (CLodTemplateHasPalette(meshTemplate)) {
         // The meshlet's material slot from its page, as CLodLoadRasterCluster finds it for hits.
@@ -1893,7 +1893,7 @@ void CLodRtPtlasInitCS(uint3 id : SV_DispatchThreadID)
 
 RtasInstanceDesc CLodRtPtlasRowTransform(uint4 rowInfo)
 {
-    const ClodInstanceTransform transform = ClodHostLoadAssemblyInstanceTransform(ClodHostLoadDrawRecord(rowInfo.x), rowInfo.y);
+    const ClodInstanceTransform transform = ClodLoadAssemblyInstanceTransform(ClodHostLoadDrawRecord(rowInfo.x), rowInfo.y);
     RtasInstanceDesc desc = (RtasInstanceDesc)0;
     for (uint row = 0u; row < 3u; ++row) {
         desc.transformRows[row] = float4(transform.model[0][row], transform.model[1][row], transform.model[2][row], transform.model[3][row]);
@@ -2149,7 +2149,7 @@ void CLodRtWriteInstancesCS(uint3 id : SV_DispatchThreadID)
         const uint draw = rowInfo.x;
         const uint transformIndex = rowInfo.y;
         const ClodDrawRecord record = ClodHostLoadDrawRecord(draw);
-        const ClodInstanceTransform transform = ClodHostLoadAssemblyInstanceTransform(record, transformIndex);
+        const ClodInstanceTransform transform = ClodLoadAssemblyInstanceTransform(record, transformIndex);
         const row_major matrix model = transform.model;
 
         // Row-vector model matrix to a 3x4 of column-vector rows.
@@ -2157,7 +2157,7 @@ void CLodRtWriteInstancesCS(uint3 id : SV_DispatchThreadID)
             desc.transformRows[row] = float4(model[0][row], model[1][row], model[2][row], model[3][row]);
         }
 
-        const ClodMeshTemplate meshTemplate = ClodHostLoadMeshTemplate(record);
+        const ClodMeshTemplate meshTemplate = ClodLoadMeshTemplate(record);
 
         // The materials this row's clusters can take: its draw's, or for a hierarchy root the palette range of the part
         // the row's clusters belong to (the root's own geometry spans its whole palette). Instance flags hold for the

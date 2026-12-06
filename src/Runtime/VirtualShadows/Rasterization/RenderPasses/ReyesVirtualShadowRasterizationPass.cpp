@@ -64,22 +64,16 @@ ReyesVirtualShadowRasterBindings ReyesVirtualShadowRasterizationPass::Declare(or
     declaration.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     auto* builder = &declaration;
     builder->ShaderResource(
-            CLodIn::Scene::MeshRecords, CLod::AssemblyMaterialBases,
-            CLodIn::Scene::MeshTemplates,
-            CLodIn::Scene::DrawRecords,
-            CLodIn::Scene::InstanceTransforms,
-            CLodIn::Scene::ObjectTransforms,
-            CLodIn::View::CullingCameras,
-            CLodIn::View::Cameras,
-            Vsm::DirectionalPageViewInfo,
-            CLod::Offsets,
-            CLod::MeshMetadata,
-            CLodIn::Deformation::BoneTransforms,
-            CLodIn::Deformation::SkinningInstanceInfo);
+        CLod::AssemblyMaterialBases,
+        CLod::MeshTemplates,
+        CLodIn::View::Cameras,
+        Vsm::DirectionalPageViewInfo,
+        CLod::MeshMetadata);
+    clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
     // The displacement material and the terrain's (with its virtual texture's page requests).
     clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceMaterialDisplacement,
         clod::kShaderInterfaceMaterialDisplacementTerrain });
-    builder->ConstantBuffer(CLodIn::View::FrameConstants);
+    builder->ConstantBuffer(CLod::Frame);
 
     if (m_slabResourceGroup) {
         builder->ShaderResource(org::modules::ResourceGroupResolver(m_slabResourceGroup));

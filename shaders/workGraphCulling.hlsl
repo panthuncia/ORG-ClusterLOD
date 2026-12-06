@@ -2,7 +2,7 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "ORGModuleServices/Modules/orgWaveIntrinsics.hlsli"
 #include "CLodShaders/include/clodOcclusionCulling.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodWorkGraphRootConstants.h"
@@ -179,19 +179,10 @@ uint CLodResolveAnimatedNodeCullSphereForPose(
 	if (globalBoneListOffset < metadata.nodeBoneIndexBase ||
 		globalBoneListOffset > nodeBoneDimension || boneCount > nodeBoneDimension - globalBoneListOffset)
 		return CLOD_NODE_CULL_INVALID_FALLBACK;
-	StructuredBuffer<ClodSkinningInfo> skinningInfos =
-		ClodHostSkinningInfos();
-	uint skinningInfoDimension = 0u;
-	uint skinningInfoStride = 0u;
-	skinningInfos.GetDimensions(skinningInfoDimension, skinningInfoStride);
-	if (skinningInstanceSlot >= skinningInfoDimension)
+	if (skinningInstanceSlot >= ClodHostSkinningInstanceCount())
 		return CLOD_NODE_CULL_INVALID_FALLBACK;
     const ClodSkinningInfo skinningInfo = ClodHostLoadSkinningInfo(skinningInstanceSlot);
-	StructuredBuffer<ClodSkinMatrix> boneMatrices =
-		ClodHostBoneMatrices();
-	uint boneMatrixDimension = 0u;
-	uint boneMatrixStride = 0u;
-	boneMatrices.GetDimensions(boneMatrixDimension, boneMatrixStride);
+	const uint boneMatrixDimension = ClodHostBoneMatrixCount();
 	if (assemblyTransformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL &&
 		(assemblyTransformIndex < metadata.assemblyTransformBase ||
 		 assemblyTransformIndex - metadata.assemblyTransformBase >= metadata.assemblyTransformCount))
@@ -245,7 +236,7 @@ uint CLodResolveAnimatedNodeCullSphereForPose(
 			matrixIndex >= boneMatrixDimension)
             return CLOD_NODE_CULL_INVALID_FALLBACK;
         const float4x4 boneSkinMatrix = ConvertExpandedSkinMatrixToAssemblyLocal(
-            boneMatrices[matrixIndex],
+            ClodHostLoadBoneMatrix(matrixIndex),
             assemblyTransformIndex);
         const float3 transformedCenter = mul(float4(bindSphere.xyz, 1.0f), boneSkinMatrix).xyz;
         const float transformedRadius = bindSphere.w * SkinningMaxAxisScale_RowVector(boneSkinMatrix);
@@ -1866,7 +1857,7 @@ void CLodAppendVoxelRasterClusterWork(
     ClodCamera cullCamera,
     bool clusterDirtyPageCullingEnabled)
 {
-    const ClodMeshTemplate voxelTemplate = ClodHostLoadMeshTemplateForDraw(instanceIndex);
+    const ClodMeshTemplate voxelTemplate = ClodLoadMeshTemplateForDraw(instanceIndex);
     const uint voxelPaletteIndex = CLodTemplateHasPalette(voxelTemplate)
         ? CLodAssemblyMaterialBase(assemblyTransformIndex) + (voxelGroup.flags >> CLOD_GROUP_VOXEL_MATERIAL_SLOT_SHIFT)
         : 0u;
@@ -1884,7 +1875,7 @@ void CLodAppendVoxelRasterClusterWork(
         return;
     }
 
-    const ClodMeshTemplate voxelInstanceData = ClodHostLoadMeshTemplateForDraw(instanceIndex);
+    const ClodMeshTemplate voxelInstanceData = ClodLoadMeshTemplateForDraw(instanceIndex);
     bool voxelUsesDynamicSkinnedRaster = true;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
     voxelUsesDynamicSkinnedRaster =
@@ -2411,7 +2402,7 @@ void CLodAppendVirtualShadowPredictiveInvalidationCandidate(
     if (candidateIndex < CLOD_VIRTUAL_SHADOW_PREDICTIVE_CANDIDATE_CAPACITY)
     {
         ConstantBuffer<ClodFrameConstants> perFrameBuffer =
-            ClodHostFrameConstants();
+            ClodFrame();
         CLodVirtualShadowPredictiveInvalidationCandidate candidate;
         candidate.worldCenterAndRadius = float4(worldCenter, radiusWorld);
         candidate.shadowClipmapIndex = CLodVirtualShadowPackCandidateSlice(clipmapIndex, coarsestMip);
@@ -2537,7 +2528,7 @@ bool CLodReplayRootOccluded(
 
     float coarseBoundsScale = 1.0f;
     const ClodBoundingSphere coarseBounds =
-        ClodHostLoadCoarseCullBounds(drawRecord, instanceData, coarseBoundsScale);
+        ClodHostLoadCoarseCullBounds(rec.instanceIndex, instanceData, coarseBoundsScale);
     const row_major matrix modelMatrix = instanceTransform.model;
     const float3 viewSpaceCenter =
         ToViewSpace(coarseBounds.sphere.xyz, modelMatrix, cullCamera.view);
@@ -2708,7 +2699,7 @@ float ProjectedGeometricError(
     // the frustum it is identical to the raster views, so the two select the same clusters. Outside, secondary rays
     // are all that sees the geometry and view depth says nothing about its size, so it uses distance and far less
     // detail: this is what keeps the BVH and its streaming requests bounded.
-    ConstantBuffer<ClodFrameConstants> rtPerFrame = ClodHostFrameConstants();
+    ConstantBuffer<ClodFrameConstants> rtPerFrame = ClodFrame();
     StructuredBuffer<ClodCamera> rtCameras = ClodHostCameras();
     const uint rtCameraIndex = rtPerFrame.mainCameraIndex;
     const float3 rtToCenter = worldCenter - rtCameras[rtCameraIndex].positionWorldSpace.xyz;
@@ -3484,13 +3475,13 @@ void WG_ObjectCull(
 
     if (entryVisible) {
         const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(drawRecordIndex);
-        const ClodMeshTemplate instanceData = ClodHostLoadMeshTemplate(drawRecord);
+        const ClodMeshTemplate instanceData = ClodLoadMeshTemplate(drawRecord);
         const ClodInstanceTransform instanceTransform =
-            ClodHostLoadAssemblyInstanceTransform(drawRecord, CLOD_ASSEMBLY_TRANSFORM_SENTINEL);
+            ClodLoadAssemblyInstanceTransform(drawRecord, CLOD_ASSEMBLY_TRANSFORM_SENTINEL);
         StructuredBuffer<CLodMeshMetadata> clodMeshMetadataBuffer =
                         ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-        const MeshInstanceClodOffsets off = LoadCLodOffsetsForDrawRecord(drawRecord);
-        const CLodMeshMetadata clodMeshMetadata = clodMeshMetadataBuffer[off.clodMeshMetadataIndex];
+        const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndex(drawRecord);
+        const CLodMeshMetadata clodMeshMetadata = clodMeshMetadataBuffer[clodMeshMetadataIndex];
         const uint rootNodeId = CLodResolveTraversalRootNode(clodMeshMetadata);
         const bool voxelRootCandidate = CLodMeshHasVoxelRootGroup(clodMeshMetadata);
         if (voxelRootCandidate)
@@ -3508,7 +3499,7 @@ void WG_ObjectCull(
 
         float coarseBoundsScale = 1.0f;
         const ClodBoundingSphere coarseBounds =
-            ClodHostLoadCoarseCullBounds(drawRecord, instanceData, coarseBoundsScale);
+            ClodHostLoadCoarseCullBounds(drawRecordIndex, instanceData, coarseBoundsScale);
         const float3 objectSpaceCenter = coarseBounds.sphere.xyz;
         const float3 viewSpaceCenter = ToViewSpace(objectSpaceCenter, objectModelMatrix, camera.view);
         // Assembly material/subset draws share one fitted conservative sphere.
@@ -3679,12 +3670,12 @@ void WG_TraverseNodes(
         StructuredBuffer<CLodMeshMetadata> clodMeshMetadataBuffer =
             ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
         const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(rec.instanceIndex);
-        const MeshInstanceClodOffsets off = LoadCLodOffsetsForDrawRecord(drawRecord);
-        const CLodMeshMetadata clodMeshMetadata = clodMeshMetadataBuffer[off.clodMeshMetadataIndex];
+        const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndex(drawRecord);
+        const CLodMeshMetadata clodMeshMetadata = clodMeshMetadataBuffer[clodMeshMetadataIndex];
         const bool forceLodDecision = CLodForcedTraversalDepthRootEnabled(clodMeshMetadata);
-        const ClodMeshTemplate instanceData = ClodHostLoadMeshTemplate(drawRecord);
+        const ClodMeshTemplate instanceData = ClodLoadMeshTemplate(drawRecord);
         const ClodInstanceTransform instanceTransform =
-            ClodHostLoadAssemblyInstanceTransform(drawRecord, rec.assemblyTransformIndex);
+            ClodLoadAssemblyInstanceTransform(drawRecord, rec.assemblyTransformIndex);
         // Mesh upload creates one node-skinning sidecar entry per CLOD node for
         // skinned meshes and none for rigid meshes. Keep the original source for
         // telemetry so live PSO replacement retains the same resource interface.
@@ -3711,9 +3702,7 @@ void WG_TraverseNodes(
             instanceData,
             instanceTransform,
             cullCamera);
-        StructuredBuffer<ClodCullingCamera> cameraInfos =
-            ClodHostCullingCameras();
-        const ClodCullingCamera lodCam = cameraInfos[lodViewId];
+        const ClodCullingCamera lodCam = ClodLoadCullingCamera(lodViewId);
         const bool lodCameraIsOrtho = lodCam.isOrtho != 0u;
         StructuredBuffer<ClusterLODNode> lodNodes =
             ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Nodes)];
@@ -4278,12 +4267,12 @@ void WG_LeafNodes(
         StructuredBuffer<CLodMeshMetadata> clodMeshMetadataBuffer =
             ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
         const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(rec.instanceIndex);
-        const MeshInstanceClodOffsets off = LoadCLodOffsetsForDrawRecord(drawRecord);
-        const CLodMeshMetadata clodMeshMetadata = clodMeshMetadataBuffer[off.clodMeshMetadataIndex];
+        const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndex(drawRecord);
+        const CLodMeshMetadata clodMeshMetadata = clodMeshMetadataBuffer[clodMeshMetadataIndex];
         const bool forceLodDecision = CLodForcedTraversalDepthRootEnabled(clodMeshMetadata);
-        const ClodMeshTemplate instanceData = ClodHostLoadMeshTemplate(drawRecord);
+        const ClodMeshTemplate instanceData = ClodLoadMeshTemplate(drawRecord);
         const ClodInstanceTransform instanceTransform =
-            ClodHostLoadAssemblyInstanceTransform(drawRecord, rec.assemblyTransformIndex);
+            ClodLoadAssemblyInstanceTransform(drawRecord, rec.assemblyTransformIndex);
         // Mesh upload creates one node-skinning sidecar entry per CLOD node for
         // skinned meshes and none for rigid meshes. Keep the original source for
         // telemetry so live PSO replacement retains the same resource interface.
@@ -4298,9 +4287,7 @@ void WG_LeafNodes(
         const uint cullViewId = rec.viewId;
         const uint lodViewId = CLodResolveLodViewId(cullViewId);
         const ClodCamera cullCamera = cameras[cullViewId];
-        StructuredBuffer<ClodCullingCamera> cameraInfos =
-            ClodHostCullingCameras();
-        const ClodCullingCamera lodCam = cameraInfos[lodViewId];
+        const ClodCullingCamera lodCam = ClodLoadCullingCamera(lodViewId);
         const bool lodCameraIsOrtho = lodCam.isOrtho != 0u;
         StructuredBuffer<ClusterLODNode> lodNodes =
             ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Nodes)];
@@ -4627,11 +4614,11 @@ void ClusterCullBody(
         pageSlabOff = b.pageSlabByteOffset;
 
         const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(b.instanceIndex);
-        const ClodMeshTemplate instanceData = ClodHostLoadMeshTemplate(drawRecord);
+        const ClodMeshTemplate instanceData = ClodLoadMeshTemplate(drawRecord);
         // Only the model here. The previous model is composed at the phase 1 occlusion test, its one use: composed here
         // with the model, it was held across the meshlet's bounds and cost a register step (152 -> 128, cluster culling
         // 10% faster; docs/culling-optimization-experiments.md).
-        objectModelMatrix = ClodHostComposeAssemblyModel(drawRecord.instanceTransformIndex, b.assemblyTransformIndex);
+        objectModelMatrix = ClodComposeAssemblyModel(drawRecord.instanceTransformIndex, b.assemblyTransformIndex);
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
         objectInvalidatedThisFrame = CLodVirtualShadowInstanceInvalidatedThisFrame(b.instanceIndex);
 #endif
@@ -4676,8 +4663,8 @@ void ClusterCullBody(
         lodUniformScale = objectUniformScale;
         StructuredBuffer<CLodMeshMetadata> clodMeshMetadataBuffer =
             ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-        const MeshInstanceClodOffsets clodOff = LoadCLodOffsetsForDrawRecord(drawRecord);
-        clodMeshMetadata = clodMeshMetadataBuffer[clodOff.clodMeshMetadataIndex];
+        const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndex(drawRecord);
+        clodMeshMetadata = clodMeshMetadataBuffer[clodMeshMetadataIndex];
         meshVertexFlags = clodMeshMetadata.vertexFlags;
         templateHasPalette = CLodTemplateHasPalette(instanceData);
 #if !CLOD_WG_RIGID_ONLY
@@ -4709,10 +4696,8 @@ void ClusterCullBody(
         }
 #endif
         reyesDisplacementCandidate = ClodHostHasMeaningfulDisplacement(CLodTemplateMeshRasterMaterial(instanceData));
-        StructuredBuffer<ClodCullingCamera> cameraInfos =
-            ClodHostCullingCameras();
-        cullCam = cameraInfos[b.viewId];
-        lodCam = cameraInfos[lodViewId];
+        cullCam = ClodLoadCullingCamera(b.viewId);
+        lodCam = ClodLoadCullingCamera(lodViewId);
 
         groupsBase = clodMeshMetadata.groupsBase;
         forceLodDecision = CLodForcedTraversalDepthRootEnabled(clodMeshMetadata);
@@ -4753,7 +4738,7 @@ void ClusterCullBody(
     RWStructuredBuffer<CLodReplayBufferState> replayState =
         ResourceDescriptorHeap[CLOD_WG_OCCLUSION_REPLAY_STATE_DESCRIPTOR_INDEX];
     ConstantBuffer<ClodFrameConstants> perFrame =
-        ClodHostFrameConstants();
+        ClodFrame();
     const uint visibleClusterCapacity = CLOD_WG_VISIBLE_CLUSTERS_CAPACITY;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
     RWTexture2DArray<uint> shadowPageTable = ResourceDescriptorHeap[CLOD_WG_VIRTUAL_SHADOW_PAGE_TABLE_UAV_DESCRIPTOR_INDEX];
@@ -4938,8 +4923,8 @@ void ClusterCullBody(
                 meshletRadiusWorld = meshletBounds.sphere.w * cullUniformScale;
                 if (meshletNeedsReyesDisplacement &&
                     CLodReyesSphereFullyBeyondCutoff(
-                        ClodHostDisplacementFadeStart(perFrame),
-                        ClodHostDisplacementFadeEnd(perFrame),
+                        ClodHostDisplacementFadeStart(),
+                        ClodHostDisplacementFadeEnd(),
                         cullCam,
                         meshletCenterWorld,
                         meshletRadiusWorld))
@@ -5071,7 +5056,7 @@ void ClusterCullBody(
                         {
                             previousMeshletBounds.sphere = clusterCullHeader.bounds;
                         }
-                        const row_major matrix prevModelMatrix = ClodHostComposeAssemblyPrevModel(
+                        const row_major matrix prevModelMatrix = ClodComposeAssemblyPrevModel(
                             ClodHostLoadDrawRecord(b.instanceIndex).instanceTransformIndex, b.assemblyTransformIndex);
                         const float prevMeshletScale = MaxAxisScale_RowVector(prevModelMatrix);
                         const float3 prevMeshletCenterViewSpace = ToViewSpace(previousMeshletBounds.sphere.xyz, prevModelMatrix, occCameras[b.viewId].prevView);
@@ -6033,7 +6018,7 @@ bool WGReyesDiceHZBOccluded(
     const float3 patchPosition1OS = WGReyesInterpolateTriangle(sourcePosition0OS, sourcePosition1OS, sourcePosition2OS, bary1);
     const float3 patchPosition2OS = WGReyesInterpolateTriangle(sourcePosition0OS, sourcePosition1OS, sourcePosition2OS, bary2);
     const float displacementMagnitude = ClodHostDisplacementMagnitude(ClodHostLoadDisplacementMaterial(diceEntry.materialIndex));
-    const ClodInstanceTransform objectData = ClodHostLoadInstanceTransformForDraw(diceEntry.instanceID);
+    const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(diceEntry.instanceID);
     StructuredBuffer<ClodCamera> cameras = ClodHostCameras();
     const ClodCamera camera = cameras[diceEntry.viewID];
     return WGReyesPatchHZBOccluded(
@@ -6082,7 +6067,7 @@ void WG_ReyesSeed(
         const CLodMeshletDescriptor meshletDesc = LoadMeshletDescriptor(pageSlabDescriptorIndex, pageSlabByteOffset, hdr.descriptorOffset, localMeshletIndex);
         triangleCount = min(CLodDescTriangleCount(meshletDesc), REYES_WG_MAX_SOURCE_TRIANGLES_PER_CLUSTER);
 
-        const ClodMeshTemplate meshInstance = ClodHostLoadMeshTemplateForDraw(instanceID);
+        const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(instanceID);
         materialIndex = CLodTemplateMeshRasterMaterial(meshInstance);
         if ((CLodLoadDrawMeshMetadataForDraw(instanceID).vertexFlags & VERTEX_SKINNED) != 0u) {
             flags |= CLOD_REYES_FLAG_SKINNED;
@@ -6164,12 +6149,11 @@ void WGReyesSplitCommon(
             const float3 currentPosition0OS = WGReyesInterpolateTriangle(sourcePosition0OS, sourcePosition1OS, sourcePosition2OS, bary0);
             const float3 currentPosition1OS = WGReyesInterpolateTriangle(sourcePosition0OS, sourcePosition1OS, sourcePosition2OS, bary1);
             const float3 currentPosition2OS = WGReyesInterpolateTriangle(sourcePosition0OS, sourcePosition1OS, sourcePosition2OS, bary2);
-            const ClodInstanceTransform objectData = ClodHostLoadInstanceTransformForDraw(splitEntry.instanceID);
+            const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(splitEntry.instanceID);
             const float3 currentPosition0WS = mul(float4(currentPosition0OS, 1.0f), objectData.model).xyz;
             const float3 currentPosition1WS = mul(float4(currentPosition1OS, 1.0f), objectData.model).xyz;
             const float3 currentPosition2WS = mul(float4(currentPosition2OS, 1.0f), objectData.model).xyz;
-            StructuredBuffer<ClodCullingCamera> cameras = ClodHostCullingCameras();
-            const ClodCullingCamera cullingCamera = cameras[splitEntry.viewID];
+            const ClodCullingCamera cullingCamera = ClodLoadCullingCamera(splitEntry.viewID);
             StructuredBuffer<ClodCamera> sceneCameras = ClodHostCameras();
             const ClodCamera sceneCamera = sceneCameras[splitEntry.viewID];
             const float displacementMagnitude = ClodHostDisplacementMagnitude(ClodHostLoadDisplacementMaterial(splitEntry.materialIndex));
@@ -6328,12 +6312,11 @@ void WG_ReyesSplit5(
             const float3 currentPosition0OS = WGReyesInterpolateTriangle(sourcePosition0OS, sourcePosition1OS, sourcePosition2OS, bary0);
             const float3 currentPosition1OS = WGReyesInterpolateTriangle(sourcePosition0OS, sourcePosition1OS, sourcePosition2OS, bary1);
             const float3 currentPosition2OS = WGReyesInterpolateTriangle(sourcePosition0OS, sourcePosition1OS, sourcePosition2OS, bary2);
-            const ClodInstanceTransform objectData = ClodHostLoadInstanceTransformForDraw(splitEntry.instanceID);
+            const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(splitEntry.instanceID);
             const float3 currentPosition0WS = mul(float4(currentPosition0OS, 1.0f), objectData.model).xyz;
             const float3 currentPosition1WS = mul(float4(currentPosition1OS, 1.0f), objectData.model).xyz;
             const float3 currentPosition2WS = mul(float4(currentPosition2OS, 1.0f), objectData.model).xyz;
-            StructuredBuffer<ClodCullingCamera> cameras = ClodHostCullingCameras();
-            const ClodCullingCamera camera = cameras[splitEntry.viewID];
+            const ClodCullingCamera camera = ClodLoadCullingCamera(splitEntry.viewID);
             const float3 edgeFactors = ReyesComputeVisibilityEdgeTessFactors(currentPosition0WS, currentPosition1WS, currentPosition2WS, camera);
             const float maxEdgeFactor = max(edgeFactors.x, max(edgeFactors.y, edgeFactors.z));
             const uint nextSplitLevel = splitEntry.splitLevel + 1u;
@@ -6444,8 +6427,7 @@ void WG_ReyesRaster(
     RWStructuredBuffer<CLodReyesTelemetry> telemetryBuffer = ResourceDescriptorHeap[CLOD_WG_REYES_TELEMETRY_DESCRIPTOR_INDEX];
     StructuredBuffer<ClodViewRasterInfo> viewRasterInfoBuffer = ResourceDescriptorHeap[CLOD_WG_VIEW_RASTER_INFO_BUFFER_DESCRIPTOR_INDEX];
     globallycoherent RWByteAddressBuffer visibleClusters = ResourceDescriptorHeap[CLOD_WG_VISIBLE_CLUSTERS_BUFFER_DESCRIPTOR_INDEX];
-    StructuredBuffer<ClodCullingCamera> cameras = ClodHostCullingCameras();
-    ConstantBuffer<ClodFrameConstants> perFrame = ClodHostFrameConstants();
+    ConstantBuffer<ClodFrameConstants> perFrame = ClodFrame();
 
     CLodReyesDiceQueueEntry diceEntry = rec.diceEntry;
     uint viewRasterInfoCount = 0u;
@@ -6464,10 +6446,10 @@ void WG_ReyesRaster(
     const uint pageSlabByteOffset = CLodVisibleClusterPageSlabByteOffset(packedCluster);
     const CLodPageHeader hdr = LoadPageHeader(pageSlabDescriptorIndex, pageSlabByteOffset);
     const CLodMeshletDescriptor meshletDesc = LoadMeshletDescriptor(pageSlabDescriptorIndex, pageSlabByteOffset, hdr.descriptorOffset, diceEntry.localMeshletIndex);
-    const ClodMeshTemplate meshInstance = ClodHostLoadMeshTemplateForDraw(diceEntry.instanceID);
+    const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(diceEntry.instanceID);
     const uint meshVertexFlags = CLodLoadDrawMeshMetadataForDraw(diceEntry.instanceID).vertexFlags;
-    const ClodInstanceTransform objectData = ClodHostLoadInstanceTransformForDraw(diceEntry.instanceID);
-    const ClodCullingCamera camera = cameras[diceEntry.viewID];
+    const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(diceEntry.instanceID);
+    const ClodCullingCamera camera = ClodLoadCullingCamera(diceEntry.viewID);
     const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(CLodTemplateMeshRasterMaterial(meshInstance));
     const uint displacementUvSet = ClodHostDisplacementUvSet(displacementMaterial);
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pageSlabDescriptorIndex)];
@@ -6530,8 +6512,8 @@ void WG_ReyesRaster(
         displacementMaterial,
         displacementEnabled,
         camera,
-        ClodHostDisplacementFadeStart(perFrame),
-        ClodHostDisplacementFadeEnd(perFrame),
+        ClodHostDisplacementFadeStart(),
+        ClodHostDisplacementFadeEnd(),
         objectData.model,
         patchDepth,
         sourcePosition0,

@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include <CLod/Runtime/CLodHost.h>
+#include <CLod/Runtime/CLodShaderInterfaces.h>
 #include <CLod/Runtime/CLodFrame.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include "Render/Runtime/UploadTypes.h"
@@ -95,28 +96,21 @@ VoxelRasterBindings VoxelSoftwareRasterizationPass::Declare(org::PassBuilder& de
     };
 
     builder->ShaderResource(
-            CLodIn::Scene::MeshTemplates,
-            CLodIn::Scene::DrawRecords,
-            CLodIn::Scene::InstanceTransforms,
-            CLodIn::Scene::ObjectTransforms,
-            CLodIn::View::CullingCameras,
-            CLodIn::View::Cameras,
-            CLodIn::Scene::MeshRecords, CLod::AssemblyMaterialBases,
-			CLod::Offsets,
-            CLod::MeshMetadata,
-            CLod::Groups,
-            CLod::GroupPageMap,
-            CLod::AssemblyTransforms,
-            CLod::AssemblyBoneRemaps,
-            CLod::AssemblyBoneRemapIndices,
-            CLodIn::Deformation::InverseSkinMatrices,
-            CLodIn::Deformation::BoneTransforms,
-            CLodIn::Deformation::SkinningInstanceInfo);
+        CLod::MeshTemplates,
+        CLodIn::View::Cameras,
+        CLod::AssemblyMaterialBases,
+        CLod::MeshMetadata,
+        CLod::Groups,
+        CLod::GroupPageMap,
+        CLod::AssemblyTransforms,
+        CLod::AssemblyBoneRemaps,
+        CLod::AssemblyBoneRemapIndices);
+    clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
     builder->ShaderResource(CLod::AssemblyTransforms);
     builder->UnorderedAccess(CLodIn::Outputs::DebugVisualization);
     builder->InternalTransition(m_voxelIndirectArgsBuffers[0], indirectState)
         .InternalTransition(m_voxelIndirectArgsBuffers[1], indirectState);
-    builder->ConstantBuffer(CLodIn::View::FrameConstants);
+    builder->ConstantBuffer(CLod::Frame);
 
     m_viewRasterInfoTable.Declare(*builder);
     if (m_outputKind == CLodRasterOutputKind::VirtualShadow) {

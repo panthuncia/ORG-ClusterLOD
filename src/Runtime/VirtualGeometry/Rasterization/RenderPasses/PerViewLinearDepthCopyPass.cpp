@@ -35,7 +35,7 @@ PerViewLinearDepthCopyBindings PerViewLinearDepthCopyPass::Declare(org::PassBuil
         bindings.canonicalDeviceDepth = builder.UnorderedAccess(CLodIn::Outputs::DeviceDepth);
         bindings.hasCanonicalDeviceDepth = true;
     }
-    builder.ConstantBuffer(CLodIn::View::FrameConstants);
+    builder.ConstantBuffer(CLod::Frame);
     m_pipeline = bindings.pipeline;
     return bindings;
 }

@@ -65,23 +65,18 @@ ReyesDeepVisibilityRasterBindings ReyesDeepVisibilityRasterizationPass::Declare(
     declaration.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     auto* builder = &declaration;
     builder->ShaderResource(
-            CLodIn::Scene::MeshRecords, CLod::AssemblyMaterialBases,
-            CLodIn::Scene::MeshTemplates,
-            CLodIn::Scene::DrawRecords,
-            CLodIn::Scene::InstanceTransforms,
-            CLodIn::Scene::ObjectTransforms,
-            CLodIn::View::CullingCameras,
-            CLod::Offsets,
-            CLod::MeshMetadata,
-            CLod::AssemblyTransforms,
-            CLod::AssemblyBoneRemaps,
-            CLod::AssemblyBoneRemapIndices,
-            CLodIn::Deformation::BoneTransforms,
-            CLodIn::Deformation::SkinningInstanceInfo);
+        CLod::AssemblyMaterialBases,
+        CLod::MeshTemplates,
+        CLodIn::View::Cameras,
+        CLod::MeshMetadata,
+        CLod::AssemblyTransforms,
+        CLod::AssemblyBoneRemaps,
+        CLod::AssemblyBoneRemapIndices);
+    clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
     // The displacement material, the terrain's (with its virtual texture's page requests), and the compact material rows.
     clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceMaterialDisplacement,
         clod::kShaderInterfaceMaterialDisplacementTerrain, clod::kShaderInterfaceMaterialResolveCompact });
-    builder->ConstantBuffer(CLodIn::View::FrameConstants);
+    builder->ConstantBuffer(CLod::Frame);
 
     ReyesDeepVisibilityRasterBindings bindings{
         clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/reyesPatchDeepVisibilityRaster.hlsl",

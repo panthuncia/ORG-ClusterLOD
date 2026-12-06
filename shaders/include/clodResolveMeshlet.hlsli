@@ -1,7 +1,7 @@
 #ifndef CLOD_RESOLVE_MESHLET_HLSLI
 #define CLOD_RESOLVE_MESHLET_HLSLI
 
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 
 // Everything a resolve reads from a visible cluster's page: stream addresses, vertices, skinning
 // and triangles.
@@ -241,10 +241,10 @@ MeshletResolveData LoadMeshletResolveData(uint clusterIndex)
     d.drawcallAndMeshlet.x = CLodVisibleClusterInstanceID(packedCluster);
     d.drawcallAndMeshlet.y = CLodVisibleClusterLocalMeshletIndex(packedCluster);
 
-    ClodMeshTemplate inst = ClodHostLoadMeshTemplateForDraw(d.drawcallAndMeshlet.x);
+    ClodMeshTemplate inst = ClodLoadMeshTemplateForDraw(d.drawcallAndMeshlet.x);
     inst.skinningInstanceSlot = ClodHostResolveSkinningSlot(
         d.drawcallAndMeshlet.x, inst.skinningInstanceSlot);
-    d.objAndMesh = uint2(d.drawcallAndMeshlet.x, LoadCLodOffsetsForDraw(d.drawcallAndMeshlet.x).clodMeshMetadataIndex);
+    d.objAndMesh = uint2(d.drawcallAndMeshlet.x, ClodLoadMeshMetadataIndexForDraw(d.drawcallAndMeshlet.x));
     d.skinningInstanceSlot = inst.skinningInstanceSlot;
 
     uint resolveTransformIndex = CLOD_ASSEMBLY_TRANSFORM_SENTINEL;

@@ -120,12 +120,12 @@ namespace clod {
 		return description;
 	}
 
-	CLodClusterMeshDescription DescribeCLodClusterMeshes(std::uint32_t clodOffsetIndex, std::uint32_t globalGroup, const CLodVisKeyTables& tables) {
+	CLodClusterMeshDescription DescribeCLodClusterMeshes(std::uint32_t meshTemplateIndex, std::uint32_t globalGroup, const CLodVisKeyTables& tables) {
 		CLodClusterMeshDescription description;
-		MeshInstanceClodOffsets offsets{};
+		CLodMeshTemplate meshTemplate{};
 		CLodMeshMetadata metadata{};
-		if (Row(tables.clodOffsets, clodOffsetIndex, offsets) && Row(tables.meshMetadata, offsets.clodMeshMetadataIndex, metadata)) {
-			description.drawMetadata = offsets.clodMeshMetadataIndex;
+		if (Row(tables.meshTemplates, meshTemplateIndex, meshTemplate) && Row(tables.meshMetadata, meshTemplate.clodMeshMetadataIndex, metadata)) {
+			description.drawMetadata = meshTemplate.clodMeshMetadataIndex;
 			description.drawMeshIdentity = (static_cast<std::uint64_t>(metadata.meshIdentityHi) << 32u) | metadata.meshIdentityLo;
 			description.drawMaterialSlotCount = metadata.materialSlotCount;
 		}

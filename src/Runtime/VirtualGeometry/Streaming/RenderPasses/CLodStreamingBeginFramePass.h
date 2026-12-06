@@ -30,6 +30,7 @@ public:
         std::shared_ptr<org::Buffer> usedGroupsBits,
         std::shared_ptr<org::Buffer> sourceGroupMismatchCounter,
         std::shared_ptr<org::Buffer> runtimeState,
+        std::shared_ptr<org::Buffer> frameConstants,
         std::function<bool(std::vector<uint32_t>&, uint32_t&, org::UploadInstance*)> queueNonResidentBitsUpload,
         std::function<uint32_t(const clod::CLodFrame&)> getActiveGroupScanCount,
         std::function<void()> scheduleStreamingReadbacks,
@@ -48,6 +49,7 @@ private:
     std::shared_ptr<org::Buffer> m_usedGroupsBits;
     std::shared_ptr<org::Buffer> m_sourceGroupMismatchCounter;
     std::shared_ptr<org::Buffer> m_runtimeState;
+    std::shared_ptr<org::Buffer> m_frameConstants;
     std::function<bool(std::vector<uint32_t>&, uint32_t&, org::UploadInstance*)> m_queueNonResidentBitsUpload;
     std::function<uint32_t(const clod::CLodFrame&)> m_getActiveGroupScanCount;
     std::function<void()> m_scheduleStreamingReadbacks;

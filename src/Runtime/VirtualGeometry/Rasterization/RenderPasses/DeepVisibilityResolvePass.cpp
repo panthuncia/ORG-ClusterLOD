@@ -50,22 +50,16 @@ DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilde
     auto* builder = &declaration;
     const bool shadowsEnabled = m_getShadowsEnabled ? m_getShadowsEnabled() : false;
     builder->ShaderResource(
-            CLodIn::Scene::ObjectTransforms,
-            CLodIn::Scene::NormalMatrices,
-            CLodIn::Scene::MeshRecords, CLod::AssemblyMaterialBases,
-            CLodIn::Scene::MeshTemplates,
-            CLodIn::Scene::DrawRecords,
-            CLodIn::Scene::InstanceTransforms,
-            CLodIn::View::Cameras,
-            CLod::Offsets,
-            CLod::GroupChunks,
-            CLod::Groups,
-            CLod::MeshMetadata,
-            CLod::AssemblyTransforms,
-            CLod::AssemblyBoneRemaps,
-            CLod::AssemblyBoneRemapIndices,
-            CLodIn::Deformation::BoneTransforms,
-            CLodIn::Deformation::SkinningInstanceInfo);
+        CLod::AssemblyMaterialBases,
+        CLod::MeshTemplates,
+        CLodIn::View::Cameras,
+        CLod::GroupChunks,
+        CLod::Groups,
+        CLod::MeshMetadata,
+        CLod::AssemblyTransforms,
+        CLod::AssemblyBoneRemaps,
+        CLod::AssemblyBoneRemapIndices);
+    clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
     // What the host's transparent shading reads (oit.shading.v1, OitHostShade), then the resolve's material reads.
     clod::DeclareCLodShaderInterfaces(*builder, { oit::kShaderInterfaceShading, clod::kShaderInterfaceMaterialResolve });
     builder->UnorderedAccess(CLodIn::Outputs::HDRColor);
@@ -108,7 +102,7 @@ DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilde
         bindings.headPointers = builder->ShaderResource(m_primaryHeadPointerTexture);
     }
 
-    builder->ConstantBuffer(CLodIn::View::FrameConstants);
+    builder->ConstantBuffer(CLod::Frame);
     bindings.patchIndexBase = m_patchVisibilityIndexBase;
     bindings.width = m_renderWidth;
     bindings.height = m_renderHeight;

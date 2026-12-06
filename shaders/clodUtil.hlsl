@@ -3,7 +3,7 @@
 #include "CLodShaders/include/clodVirtualShadowDepth.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "ORGModuleServices/Modules/orgWaveIntrinsics.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
@@ -517,7 +517,7 @@ void ClusterRasterBucketsHistogramCSMain(uint3 DTid : SV_DispatchThreadID)
 
     // TODO: Remove load chain
     uint instanceIndex = CLodVisibleClusterInstanceID(packedCluster);
-    const ClodMeshTemplate meshTemplate = ClodHostLoadMeshTemplateForDraw(instanceIndex);
+    const ClodMeshTemplate meshTemplate = ClodLoadMeshTemplateForDraw(instanceIndex);
     uint paletteIndex = 0u;
     if (CLodTemplateHasPalette(meshTemplate) && CLOD_HISTOGRAM_VISIBLE_CLUSTER_SIDE_BAND_DESCRIPTOR_INDEX != 0xFFFFFFFFu)
     {
@@ -716,7 +716,7 @@ uint GetRasterBucketIndexFromInstance(
     uint paletteIndex,
     out ClodMeshTemplate instanceData)
 {
-    instanceData = ClodHostLoadMeshTemplateForDraw(instanceID);
+    instanceData = ClodLoadMeshTemplateForDraw(instanceID);
     return ClodHostRasterBucket(CLodResolveMaterialSlot(instanceData, paletteIndex), 0u);
 }
 

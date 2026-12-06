@@ -1,7 +1,7 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/vertexFlags.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
@@ -80,11 +80,11 @@ void ReyesClassifyCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     StructuredBuffer<CLodMeshMetadata> clodMeshMetadataBuffer =
         ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
 
-    const ClodMeshTemplate meshInstance = ClodHostLoadMeshTemplateForDraw(instanceID);
+    const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(instanceID);
     const uint meshVertexFlags = CLodLoadDrawMeshMetadataForDraw(instanceID).vertexFlags;
     const uint meshRasterMaterial = CLodTemplateMeshRasterMaterial(meshInstance);
-    const MeshInstanceClodOffsets offsets = LoadCLodOffsetsForDraw(instanceID);
-    const CLodMeshMetadata metadata = clodMeshMetadataBuffer[offsets.clodMeshMetadataIndex];
+    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(instanceID);
+    const CLodMeshMetadata metadata = clodMeshMetadataBuffer[clodMeshMetadataIndex];
     // The raster material travels with the patch (materialIndex in the Reyes queues) to split, dice and raster.
     const uint materialIndex = meshRasterMaterial;
     const bool skinned = (meshVertexFlags & VERTEX_SKINNED) != 0u;
@@ -107,16 +107,14 @@ void ReyesClassifyCS(uint3 dispatchThreadId : SV_DispatchThreadID)
             meshInstance.skinningInstanceSlot,
             metadata,
             CLOD_ASSEMBLY_TRANSFORM_SENTINEL);
-        const ClodInstanceTransform objectData = ClodHostLoadInstanceTransformForDraw(instanceID);
+        const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(instanceID);
         const float uniformScale = CLodMaxAxisScale_RowVector(objectData.model);
         const float3 centerWorld = mul(float4(meshletBounds.sphere.xyz, 1.0f), objectData.model).xyz;
         const float radiusWorld = meshletBounds.sphere.w * uniformScale;
-        StructuredBuffer<ClodCullingCamera> cameras = ClodHostCullingCameras();
-        ConstantBuffer<ClodFrameConstants> perFrame = ClodHostFrameConstants();
         fullyBeyondReyesCutoff = CLodReyesSphereFullyBeyondCutoff(
-            perFrame.heightFadeStartDistance,
-            perFrame.heightFadeEndDistance,
-            cameras[CLodVisibleClusterViewID(packedCluster)],
+            ClodHostDisplacementFadeStart(),
+            ClodHostDisplacementFadeEnd(),
+            ClodLoadCullingCamera(CLodVisibleClusterViewID(packedCluster)),
             centerWorld,
             radiusWorld);
     }

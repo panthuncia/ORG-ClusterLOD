@@ -26,11 +26,6 @@ struct PageTableEntry
     uint32_t slabByteOffset = 0; // Byte offset of the page start within that slab.
 };
 
-struct MeshInstanceClodOffsets
-{
-    uint32_t clodMeshMetadataIndex;
-};
-
 struct CLodRuntimeAssemblyTransform
 {
     DirectX::XMFLOAT4 modelRow0 = {};

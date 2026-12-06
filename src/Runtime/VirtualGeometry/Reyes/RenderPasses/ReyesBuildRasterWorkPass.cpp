@@ -58,21 +58,15 @@ ReyesBuildRasterWorkBindings ReyesBuildRasterWorkPass::Declare(org::PassBuilder&
         (void)m_viewDepthTable.Update(seed->views.Span(), m_phaseIndex == 1u);
     builder.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     builder.ShaderResource(
-            CLodIn::Scene::MeshRecords, CLod::AssemblyMaterialBases,
-            CLodIn::Scene::MeshTemplates,
-            CLodIn::Scene::DrawRecords,
-            CLodIn::Scene::InstanceTransforms,
-            CLodIn::Scene::ObjectTransforms,
-            CLodIn::View::CullingCameras,
-            CLodIn::View::Cameras,
-            CLod::Offsets,
-            CLod::MeshMetadata,
-            CLod::AssemblyTransforms,
-            CLod::AssemblyBoneRemaps,
-            CLod::AssemblyBoneRemapIndices,
-            CLodIn::Deformation::BoneTransforms,
-            CLodIn::Deformation::SkinningInstanceInfo);
-    builder.ConstantBuffer(CLodIn::View::FrameConstants);
+        CLod::AssemblyMaterialBases,
+        CLod::MeshTemplates,
+        CLodIn::View::Cameras,
+        CLod::MeshMetadata,
+        CLod::AssemblyTransforms,
+        CLod::AssemblyBoneRemaps,
+        CLod::AssemblyBoneRemapIndices);
+    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
+    builder.ConstantBuffer(CLod::Frame);
     clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterial });
     ReyesBuildRasterWorkBindings bindings{
         clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/reyesBuildRasterWork.hlsl",

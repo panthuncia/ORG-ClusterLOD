@@ -1,7 +1,7 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/vertex.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
@@ -95,9 +95,9 @@ bool DWLoadCluster(uint sortedClusterIndex, out uint4 packedCluster,
     slabOffset = CLodVisibleClusterPageSlabByteOffset(packedCluster);
 
     const ClodDrawRecord instanceDrawRecord = ClodHostLoadDrawRecord(drawRecordIndex);
-    const ClodMeshTemplate instanceData = ClodHostLoadMeshTemplate(instanceDrawRecord);
+    const ClodMeshTemplate instanceData = ClodLoadMeshTemplate(instanceDrawRecord);
     StructuredBuffer<CLodMeshMetadata> metadata = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-    const CLodMeshMetadata mesh = metadata[LoadCLodOffsetsForDrawRecord(instanceDrawRecord).clodMeshMetadataIndex];
+    const CLodMeshMetadata mesh = metadata[ClodLoadMeshMetadataIndex(instanceDrawRecord)];
     if ((mesh.vertexFlags & VERTEX_SKINNED) == 0u ||
         !ClodHostIsValidSkinningSlot(instanceData.skinningInstanceSlot)) return false;
     const ClodSkinningInfo sourceInfo = ClodHostLoadSkinningInfo(instanceData.skinningInstanceSlot);
@@ -110,10 +110,10 @@ bool DWLoadCluster(uint sortedClusterIndex, out uint4 packedCluster,
     if (!ClodHostIsValidSkinningSlot(skinningSlot) ||
         ClodHostSkinBoneCount(ClodHostLoadSkinningInfo(skinningSlot)) == 0u) return false;
 
-    const MeshInstanceClodOffsets offsets = LoadCLodOffsetsForDraw(drawRecordIndex);
+    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(drawRecordIndex);
     StructuredBuffer<CLodMeshMetadata> metadataBuffer =
         ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-    metadata = metadataBuffer[offsets.clodMeshMetadataIndex];
+    metadata = metadataBuffer[clodMeshMetadataIndex];
     pageHeader = LoadPageHeader(slabDescriptor, slabOffset);
     meshletDescriptor = LoadMeshletDescriptor(
         slabDescriptor, slabOffset, pageHeader.descriptorOffset, localMeshletIndex);

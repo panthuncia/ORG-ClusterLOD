@@ -95,11 +95,9 @@ RasterBucketCompactAndArgsBindings RasterBucketCompactAndArgsPass::Declare(org::
         builder.ShaderResource(m_visibleClustersCounterBuffer),
         builder.ShaderResource(m_compactedBaseCounterBuffer)};
     builder.ShaderResource(
-            CLodIn::Scene::MeshTemplates,
-            CLodIn::Scene::DrawRecords,
-            CLodIn::Scene::InstanceTransforms,
-            CLodIn::Deformation::SkinningInstanceInfo,
-            CLodIn::Scene::MeshRecords, CLod::AssemblyMaterialBases);
+        CLod::MeshTemplates,
+        CLod::AssemblyMaterialBases);
+    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
     clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster });
     bindings.indirectCommand = builder.IndirectArguments(m_indirectCommand);
     bindings.histogram = builder.ShaderResource(m_histogramBuffer);
@@ -119,7 +117,7 @@ RasterBucketCompactAndArgsBindings RasterBucketCompactAndArgsPass::Declare(org::
         bindings.telemetry = builder.UnorderedAccess(m_telemetryBuffer);
     }
 
-    builder.ConstantBuffer(CLodIn::View::FrameConstants);
+    builder.ConstantBuffer(CLod::Frame);
     bindings.maxVisibleClusters = static_cast<uint32_t>(m_maxVisibleClusters);
     bindings.appendToExisting = m_appendToExisting;
     bindings.readReverse = m_readReverse;

@@ -31,6 +31,9 @@ struct CLodStreamingGraphBinding {
     std::shared_ptr<org::Buffer> usedGroupsBits;
     std::shared_ptr<org::Buffer> sourceGroupMismatchCounter;
     std::shared_ptr<org::Buffer> sourceGroupMismatchDetails;
+    // CLod::Frame (clod::AcquireCLodFrameConstantsBuffer), which the streaming begin pass writes each frame. The geometry store
+    // registers it, not the binding: graphs without CLod streaming read it too.
+    std::shared_ptr<org::Buffer> frameConstants;
 
     // Scratch of the feedback sort (a radix sort of the load requests by priority).
     struct SortBuffers {

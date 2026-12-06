@@ -6,7 +6,7 @@
 #include "CLodShaders/include/clodRayTracingScene.hlsli"
 #include "CLodShaders/include/clodRasterCluster.hlsli"
 #include "host/clod_material_ray.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 
 // RAYQUERY_FLAG_ALLOW_CLUSTERED_GEOMETRY. The current preview DXC has the behaviour but not the name, and a query
 // must opt in to touch clusters.
@@ -66,7 +66,7 @@ bool CLodRtTriangleIsTransparentAt(CLodRtClasInfo info, uint drawRecord, uint tr
     const float2 uv2 = CLodDecodeUv(slab, uvStream, indices.z);
     const float2 uv = uv0 * (1.0f - barycentrics.x - barycentrics.y) + uv1 * barycentrics.x + uv2 * barycentrics.y;
 
-    const row_major matrix model = ClodHostLoadAssemblyInstanceTransform(
+    const row_major matrix model = ClodLoadAssemblyInstanceTransform(
         ClodHostLoadDrawRecord(drawRecord), transformIndex).model;
     const float3 p0 = mul(float4(CLodRasterLoadPosition(cluster, slab, indices.x), 1.0f), model).xyz;
     const float3 edge1 = mul(float4(CLodRasterLoadPosition(cluster, slab, indices.y), 1.0f), model).xyz - p0;

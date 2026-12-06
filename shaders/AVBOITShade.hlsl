@@ -3,7 +3,7 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "host/clod_material_raster.hlsli"
 #include "CLodShaders/include/visibilityPacking.hlsli"
 #include "OitShaders/include/oitFragment.hlsli"
@@ -34,7 +34,9 @@ AVBOITShadeOutput AVBOITShadePSMain(VisBufferPSInput input, bool isFrontFace : S
 AVBOITShadeOutput AVBOITShadePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFace, uint primID : SV_PrimitiveID)
 #endif
 {
-    ConstantBuffer<ClodFrameConstants> perFrameBuffer = ClodHostFrameConstants();
+    ConstantBuffer<ClodFrameConstants> perFrameBuffer = ClodFrame();
+    ConstantBuffer<OitViewConstants> oitView = OitHostViewConstants();
+    OitShadingContext oitContext = OitHostLoadShadingContext();
     StructuredBuffer<ClodViewRasterInfo> viewRasterInfoBuffer = ResourceDescriptorHeap[CLOD_RASTER_VIEW_RASTER_INFO_BUFFER_DESCRIPTOR_INDEX];
     StructuredBuffer<CLodAVBOITConfig> configBuffer = ResourceDescriptorHeap[CLOD_RASTER_AVBOIT_VBOIT_CONFIG_DESCRIPTOR_INDEX];
 
@@ -110,12 +112,12 @@ AVBOITShadeOutput AVBOITShadePSMain(VisBufferPSInput input, bool isFrontFace : S
     }
 
     float3 transmittance;
-    if (!OitShadeTransmittance(config, perFrameBuffer, pixel, linearDepth, transmittance))
+    if (!OitShadeTransmittance(config, oitView, pixel, linearDepth, transmittance))
     {
         return MakeAVBOITShadeOutput(0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx);
     }
 
-    const float3 lighting = OitHostShade(shadingPoint, mainCamera, perFrameBuffer);
+    const float3 lighting = OitHostShade(shadingPoint, mainCamera, oitContext);
     float4 accumulation;
     float4 normalization;
     float4 shadingExtinction;

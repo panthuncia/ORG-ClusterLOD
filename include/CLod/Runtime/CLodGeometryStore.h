@@ -25,7 +25,7 @@
 #include <CLod/CLodCache.h>
 #include <CLod/Runtime/CLodDiskStreaming.h>
 
-namespace org { class DynamicBuffer; class ResourceGroup; class BufferView; class Resource; }
+namespace org { class Buffer; class DynamicBuffer; class ResourceGroup; class BufferView; class Resource; }
 
 // CLod's geometry store: the GPU tables of every registered CLod mesh asset and of the mesh templates that draw them, and the
 // streaming state over them (group residency, the page pool and disk streaming). It knows CLod mesh assets
@@ -80,17 +80,21 @@ namespace clod {
 	};
 
 	// A static template: a mesh template row shared by every instance that draws the asset with one material binding.
+	// CLod::Frame: CLod's per-frame constants (CLodFrameConstants), one constant buffer for the process. The geometry store
+	// lists it among its resources, so it reaches every graph the host's providers do (the renderer's own passes that run CLod
+	// fetch code read it too); the streaming begin pass writes it each frame. Made on first use; it lives while anything holds
+	// it.
+	std::shared_ptr<org::Buffer> AcquireCLodFrameConstantsBuffer();
+
 	struct CLodStaticTemplateDesc {
 		const CLodMeshAsset* asset = nullptr;
-		uint64_t meshIdentity = 0;
-		CLodMeshTemplate row{};  // host fields filled; the store sets the CLod identity checks
+		CLodMeshTemplate row{};  // host fields filled; the store sets clodMeshMetadataIndex
 		// The parts the asset's portals open: the template keeps their streaming active.
 		std::vector<const CLodMeshAsset*> portalParts;
 	};
 
 	struct CLodTemplateRegistration {
 		uint32_t meshTemplateIndex = 0;
-		uint32_t clodOffsetIndex = 0;
 		bool valid = false;
 		bool pendingResources = false;  // the tables are growing: retry later
 	};
@@ -143,8 +147,6 @@ namespace clod {
 		void ReleaseTemplateRow(const org::BufferView* view);
 		// Counts one more template drawing asset (its streaming becomes active with the first).
 		CLodMeshActivation ActivateMesh(const CLodMeshAsset* asset);
-		std::unique_ptr<org::BufferView> AddOffsetsRow(uint32_t clodMeshMetadataIndex);
-		void ReleaseOffsetsRow(const org::BufferView* view);
 		// Streams the asset's groups for the template at meshTemplateIndex until UntrackInstance. False when the asset has
 		// no groups to stream (nothing to untrack).
 		bool TrackInstance(uint32_t meshTemplateIndex, const CLodMeshAsset* asset, bool wasInactive);
@@ -329,7 +331,7 @@ namespace clod {
 		std::unordered_map<org::ResourceIdentifier, std::shared_ptr<org::Resource>, org::ResourceIdentifier::Hasher> m_resources;
 
 		std::shared_ptr<org::DynamicBuffer> m_meshTemplates;
-		std::shared_ptr<org::DynamicBuffer> m_perMeshInstanceClodOffsets;
+		std::shared_ptr<org::Buffer> m_frameConstants;  // CLod::Frame (AcquireCLodFrameConstantsBuffer)
 		std::shared_ptr<org::DynamicBuffer> m_clodSharedGroupChunks;
 		std::shared_ptr<org::DynamicBuffer> m_clodMeshMetadata;
 		std::shared_ptr<org::DynamicBuffer> m_clodHierarchyLevelInfos;

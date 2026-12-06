@@ -8,6 +8,7 @@
 #include <rhi.h>
 
 #include <CLod/Runtime/CLodResourceNames.h>
+#include <CLod/Runtime/CLodShaderInterfaces.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include <CLod/Runtime/CLodHost.h>
 #include <CLod/Runtime/CLodFrame.h>
@@ -91,19 +92,14 @@ public:
         declaration.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
         auto* builder = &declaration;
         builder->ShaderResource(
-                CLodIn::Scene::MeshTemplates,
-                CLodIn::Scene::DrawRecords,
-                CLodIn::Scene::InstanceTransforms,
-                CLodIn::Scene::ObjectTransforms,
-                CLod::Offsets,
-                CLod::MeshMetadata,
-                CLod::AssemblyTransforms,
-                CLod::AssemblyBoneRemaps,
-                CLod::AssemblyBoneRemapIndices,
-                CLodIn::View::CullingCameras,
-                CLodIn::Deformation::BoneTransforms,
-                CLodIn::Deformation::SkinningInstanceInfo);
-        builder->ConstantBuffer(CLodIn::View::FrameConstants);
+            CLod::MeshTemplates,
+            CLod::MeshMetadata,
+            CLod::AssemblyTransforms,
+            CLod::AssemblyBoneRemaps,
+            CLod::AssemblyBoneRemapIndices,
+            CLodIn::View::Cameras);
+        clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
+        builder->ConstantBuffer(CLod::Frame);
 
         if (m_slabResourceGroup) {
             builder->ShaderResource(org::modules::ResourceGroupResolver(m_slabResourceGroup));

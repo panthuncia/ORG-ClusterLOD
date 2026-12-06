@@ -73,10 +73,9 @@ RasterBucketHistogramBindings RasterBucketHistogramPass::Declare(org::PassBuilde
         builder.ShaderResource(m_visibleClustersBuffer), builder.ShaderResource(m_visibleClustersCounterBuffer),
         builder.IndirectArguments(m_histogramIndirectCommand), builder.UnorderedAccess(m_histogramBuffer)};
     builder.ShaderResource(
-            CLodIn::Scene::MeshRecords, CLod::AssemblyMaterialBases,
-            CLodIn::Scene::MeshTemplates,
-            CLodIn::Scene::DrawRecords,
-            CLodIn::Scene::InstanceTransforms);
+        CLod::AssemblyMaterialBases,
+        CLod::MeshTemplates);
+    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene });
     clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster });
     if (m_reyesOwnershipBitsetBuffer) {
         bindings.reyesOwnership = builder.ShaderResource(m_reyesOwnershipBitsetBuffer);
@@ -92,7 +91,7 @@ RasterBucketHistogramBindings RasterBucketHistogramPass::Declare(org::PassBuilde
         bindings.hasSideBand = true;
     }
 
-    builder.ConstantBuffer(CLodIn::View::FrameConstants);
+    builder.ConstantBuffer(CLod::Frame);
     bindings.visibleCapacity = m_visibleClustersCapacity;
     bindings.readReverse = m_readReverse;
     bindings.hasReyesOwnership = static_cast<bool>(m_reyesOwnershipBitsetBuffer);

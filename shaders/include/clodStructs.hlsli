@@ -1,23 +1,6 @@
 #ifndef CLOD_STRUCTS_HLSLI
 #define CLOD_STRUCTS_HLSLI
 
-struct MeshInstanceClodOffsets
-{
-    uint clodMeshMetadataIndex;
-};
-
-MeshInstanceClodOffsets LoadCLodOffsetsForDrawRecord(InstanceDrawRecordBuffer record)
-{
-    StructuredBuffer<MeshInstanceClodOffsets> clodOffsets =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Offsets)];
-    return clodOffsets[record.clodOffsetIndex];
-}
-
-MeshInstanceClodOffsets LoadCLodOffsetsForDraw(uint drawRecordIndex)
-{
-    return LoadCLodOffsetsForDrawRecord(LoadInstanceDrawRecord(drawRecordIndex));
-}
-
 struct CLodMeshMetadata
 {
     uint groupsBase;

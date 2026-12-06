@@ -5,6 +5,7 @@
 
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include <CLod/Runtime/CLodHost.h>
+#include <CLod/Runtime/CLodShaderInterfaces.h>
 #include <CLod/Runtime/CLodResourceNames.h>
 #include <CLod/Runtime/CLodCommon.h>
 #include "Render/Runtime/UploadTypes.h"
@@ -41,12 +42,10 @@ CLodVirtualShadowInvalidateMovedInstancesBindings CLodVirtualShadowInvalidateMov
 {
     builder.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     builder.ShaderResource(
-            Vsm::CompactShadowCameras,
-            CLodIn::Scene::MeshTemplates,
-            CLodIn::Scene::DrawRecords,
-            CLodIn::Scene::InstanceTransforms,
-            CLodIn::Scene::ObjectTransforms);
-    builder.ConstantBuffer(CLodIn::View::FrameConstants);
+        Vsm::CompactShadowCameras,
+        CLod::MeshTemplates);
+    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene });
+    builder.ConstantBuffer(CLod::Frame);
     return {clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodVsmWriter.hlsl",
                 L"CLodVirtualShadowInvalidatePagesCSMain", "CLod.VirtualShadow.InvalidatePages.PSO")),
         builder.ShaderResource(m_invalidationInputsBuffer), builder.ShaderResource(m_invalidationCountBuffer),

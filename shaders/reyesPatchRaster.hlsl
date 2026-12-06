@@ -1,7 +1,7 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/vertexFlags.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
@@ -587,8 +587,7 @@ void ReyesPatchRasterCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     RWStructuredBuffer<CLodReyesTelemetry> telemetryBuffer = ResourceDescriptorHeap[CLOD_REYES_PATCH_RASTER_TELEMETRY_DESCRIPTOR_INDEX];
     StructuredBuffer<ClodViewRasterInfo> viewRasterInfoBuffer = ResourceDescriptorHeap[CLOD_REYES_PATCH_RASTER_VIEW_RASTER_INFO_DESCRIPTOR_INDEX];
     ByteAddressBuffer visibleClusters = ResourceDescriptorHeap[CLOD_REYES_PATCH_RASTER_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX];
-    StructuredBuffer<ClodCullingCamera> cameras = ClodHostCullingCameras();
-    ConstantBuffer<ClodFrameConstants> perFrame = ClodHostFrameConstants();
+    ConstantBuffer<ClodFrameConstants> perFrame = ClodFrame();
 
     const uint rasterWorkCount = rasterWorkCounter[0];
     if (rasterWorkIndex >= rasterWorkCount)
@@ -626,19 +625,19 @@ void ReyesPatchRasterCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     const CLodPageHeader hdr = LoadPageHeader(pageSlabDescriptorIndex, pageSlabByteOffset);
     const CLodMeshletDescriptor meshletDesc = LoadMeshletDescriptor(pageSlabDescriptorIndex, pageSlabByteOffset, hdr.descriptorOffset, localMeshletIndex);
 
-    const ClodMeshTemplate meshInstance = ClodHostLoadMeshTemplateForDraw(diceEntry.instanceID);
+    const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(diceEntry.instanceID);
     const uint meshVertexFlags = CLodLoadDrawMeshMetadataForDraw(diceEntry.instanceID).vertexFlags;
     const uint meshRasterMaterial = CLodTemplateMeshRasterMaterial(meshInstance);
     StructuredBuffer<uint2> visibleClusterTransformIndices = ResourceDescriptorHeap[
         CLOD_REYES_PATCH_RASTER_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
     const uint assemblyTransformIndex = visibleClusterTransformIndices[diceEntry.visibleClusterIndex].x;
-    const MeshInstanceClodOffsets clodOffsets = LoadCLodOffsetsForDraw(diceEntry.instanceID);
+    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(diceEntry.instanceID);
     StructuredBuffer<CLodMeshMetadata> clodMetadataBuffer =
         ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-    const CLodMeshMetadata clodMetadata = clodMetadataBuffer[clodOffsets.clodMeshMetadataIndex];
-    const ClodInstanceTransform objectData = ClodHostLoadAssemblyInstanceTransformForDraw(
+    const CLodMeshMetadata clodMetadata = clodMetadataBuffer[clodMeshMetadataIndex];
+    const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(
         diceEntry.instanceID, assemblyTransformIndex);
-    const ClodCullingCamera camera = cameras[diceEntry.viewID];
+    const ClodCullingCamera camera = ClodLoadCullingCamera(diceEntry.viewID);
     const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(meshRasterMaterial);
     const uint displacementUvSet = ClodHostDisplacementUvSet(displacementMaterial);
 #if CLOD_REYES_PATCH_RASTER_ATLAS_DEBUG_TELEMETRY
@@ -801,8 +800,8 @@ void ReyesPatchRasterCS(uint3 dispatchThreadId : SV_DispatchThreadID)
             displacementMaterial,
             displacementEnabled,
             camera,
-            ClodHostDisplacementFadeStart(perFrame),
-            ClodHostDisplacementFadeEnd(perFrame),
+            ClodHostDisplacementFadeStart(),
+            ClodHostDisplacementFadeEnd(),
             objectData.model,
             patchDepth,
             patchSourcePosition0,

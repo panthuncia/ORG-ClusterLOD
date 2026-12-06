@@ -3,7 +3,7 @@
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "host/clod_material_raster.hlsli"
 #include "CLodShaders/include/visibilityPacking.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "OitShaders/include/oitFragment.hlsli"
 #include "CLodShaders/include/clodTransparentSurface.hlsli"
 #include "host/oit_shading.hlsli"
@@ -16,7 +16,7 @@ void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFa
 void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFace, uint primID : SV_PrimitiveID)
 #endif
 {
-    ConstantBuffer<ClodFrameConstants> perFrameBuffer = ClodHostFrameConstants();
+    ConstantBuffer<ClodFrameConstants> perFrameBuffer = ClodFrame();
     StructuredBuffer<ClodViewRasterInfo> viewRasterInfoBuffer = ResourceDescriptorHeap[CLOD_RASTER_VIEW_RASTER_INFO_BUFFER_DESCRIPTOR_INDEX];
     StructuredBuffer<CLodAVBOITConfig> configBuffer = ResourceDescriptorHeap[CLOD_RASTER_AVBOIT_VBOIT_CONFIG_DESCRIPTOR_INDEX];
 

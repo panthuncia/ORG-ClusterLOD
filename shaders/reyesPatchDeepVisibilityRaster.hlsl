@@ -500,10 +500,7 @@ void ReyesPatchDeepVisibilityRasterCS(uint3 dispatchThreadId : SV_DispatchThread
     RWStructuredBuffer<uint> deepVisibilityNodeCounter = ResourceDescriptorHeap[CLOD_REYES_DEEP_VISIBILITY_RASTER_NODE_COUNTER_DESCRIPTOR_INDEX];
     RWStructuredBuffer<uint> deepVisibilityOverflowCounter = ResourceDescriptorHeap[CLOD_REYES_DEEP_VISIBILITY_RASTER_OVERFLOW_COUNTER_DESCRIPTOR_INDEX];
     ByteAddressBuffer visibleClusters = ResourceDescriptorHeap[CLOD_REYES_PATCH_RASTER_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX];
-    StructuredBuffer<ClodMeshTemplate> perMeshInstances = ClodHostMeshTemplates();
-    StructuredBuffer<ClodInstanceTransform> perObjects = ClodHostObjectTransforms();
-    StructuredBuffer<ClodCullingCamera> cameras = ClodHostCullingCameras();
-    ConstantBuffer<ClodFrameConstants> perFrame = ClodHostFrameConstants();
+    ConstantBuffer<ClodFrameConstants> perFrame = ClodFrame();
 
     const uint rasterWorkCount = rasterWorkCounter[0];
     if (rasterWorkIndex >= rasterWorkCount)
@@ -547,11 +544,11 @@ void ReyesPatchDeepVisibilityRasterCS(uint3 dispatchThreadId : SV_DispatchThread
     const CLodPageHeader hdr = LoadPageHeader(pageSlabDescriptorIndex, pageSlabByteOffset);
     const CLodMeshletDescriptor meshletDesc = LoadMeshletDescriptor(pageSlabDescriptorIndex, pageSlabByteOffset, hdr.descriptorOffset, localMeshletIndex);
 
-    const ClodMeshTemplate meshInstance = ClodHostLoadMeshTemplateForDraw(diceEntry.instanceID);
+    const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(diceEntry.instanceID);
     const uint meshVertexFlags = CLodLoadDrawMeshMetadataForDraw(diceEntry.instanceID).vertexFlags;
     const uint meshRasterMaterial = CLodTemplateMeshRasterMaterial(meshInstance);
-    const ClodInstanceTransform objectData = ClodHostLoadInstanceTransformForDraw(diceEntry.instanceID);
-    const ClodCullingCamera camera = cameras[diceEntry.viewID];
+    const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(diceEntry.instanceID);
+    const ClodCullingCamera camera = ClodLoadCullingCamera(diceEntry.viewID);
     const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(meshRasterMaterial);
     const uint displacementUvSet = ClodHostDisplacementUvSet(displacementMaterial);
 
@@ -629,8 +626,8 @@ void ReyesPatchDeepVisibilityRasterCS(uint3 dispatchThreadId : SV_DispatchThread
             displacementMaterial,
             displacementEnabled,
             camera,
-            ClodHostDisplacementFadeStart(perFrame),
-            ClodHostDisplacementFadeEnd(perFrame),
+            ClodHostDisplacementFadeStart(),
+            ClodHostDisplacementFadeEnd(),
             objectData.model,
             patchDepth,
             sourcePosition0,

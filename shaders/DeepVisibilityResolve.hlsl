@@ -4,7 +4,7 @@
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "host/clod_material_resolve.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "host/oit_shading.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodDeepVisibilityResolveRootConstants.h"
 
@@ -111,7 +111,8 @@ void CommitDeepVisibilityStatsWave(
 [numthreads(8, 8, 1)]
 void CLodDeepVisibilityResolveCS(uint3 dispatchThreadId : SV_DispatchThreadID)
 {
-    ConstantBuffer<ClodFrameConstants> perFrameBuffer = ClodHostFrameConstants();
+    ConstantBuffer<ClodFrameConstants> perFrameBuffer = ClodFrame();
+    OitShadingContext oitContext = OitHostLoadShadingContext();
 
     Texture2D<uint> headPointers = ResourceDescriptorHeap[CLOD_DEEP_VISIBILITY_RESOLVE_HEAD_POINTER_DESCRIPTOR_INDEX];
     RWTexture2D<float4> hdrTarget = ResourceDescriptorHeap[ResourceDescriptorIndex(CLodIn::Outputs::HDRColor)];
@@ -124,7 +125,7 @@ void CLodDeepVisibilityResolveCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
 
     uint2 pixel = dispatchThreadId.xy;
-    uint outputType = OitHostDebugMode(perFrameBuffer);
+    uint outputType = OitHostDebugMode(oitContext);
     bool transparentDebugOutput = IsTransparentDebugOutput(outputType);
     uint head = headPointers[pixel];
     if (head == CLOD_DEEP_VISIBILITY_LIST_NULL)
@@ -193,7 +194,7 @@ void CLodDeepVisibilityResolveCS(uint3 dispatchThreadId : SV_DispatchThreadID)
             OitShadingPoint shadingPoint;
             OitHostPrepareShadingPoint(sample, mainCamera, pixel, !isBackface, shadingPoint);
 
-            const float3 lighting = OitHostShade(shadingPoint, mainCamera, perFrameBuffer);
+            const float3 lighting = OitHostShade(shadingPoint, mainCamera, oitContext);
 
             float alpha = saturate(OitHostAlpha(shadingPoint));
             float remaining = 1.0f - accumulatedAlpha;

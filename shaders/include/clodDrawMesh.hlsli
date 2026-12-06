@@ -4,7 +4,7 @@
 // A draw's mesh as CLod reads it: its geometry (vertex layout flags, vertex size and count) from the mesh's CLod metadata,
 // and the material of its own mesh record through the host material interface. CLod reads no host mesh record itself.
 
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "host/clod_material.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodMaterialSlot.hlsli"
@@ -18,7 +18,7 @@ CLodMeshMetadata CLodLoadMeshMetadata(uint metadataIndex)
 // The metadata of the mesh a draw record draws (its CLod::Offsets row).
 CLodMeshMetadata CLodLoadDrawMeshMetadata(ClodDrawRecord record)
 {
-    return CLodLoadMeshMetadata(LoadCLodOffsetsForDrawRecord(record).clodMeshMetadataIndex);
+    return CLodLoadMeshMetadata(ClodLoadMeshMetadataIndex(record));
 }
 
 CLodMeshMetadata CLodLoadDrawMeshMetadataForDraw(uint drawRecordIndex)

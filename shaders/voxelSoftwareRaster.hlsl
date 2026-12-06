@@ -3,7 +3,7 @@
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodShaders/include/clodVirtualShadowDepth.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/visibilityPacking.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
@@ -1269,11 +1269,10 @@ bool VoxelRasterTryLoadWorkInputs(
 #endif
     }
 
-    StructuredBuffer<ClodCullingCamera> cameras = ClodHostCullingCameras();
     StructuredBuffer<ClodViewRasterInfo> viewRasterInfoBuffer = ResourceDescriptorHeap[CLOD_RASTER_VIEW_RASTER_INFO_BUFFER_DESCRIPTOR_INDEX];
-    const ClodCullingCamera camera = cameras[work.viewId];
+    const ClodCullingCamera camera = ClodLoadCullingCamera(work.viewId);
     const ClodViewRasterInfo rasterInfo = viewRasterInfoBuffer[work.viewId];
-    const ClodInstanceTransform objectData = ClodHostLoadAssemblyInstanceTransformForDraw(
+    const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(
         work.instanceIndex,
         work.assemblyTransformIndex);
     objectInputs.model = objectData.model;
@@ -1925,7 +1924,7 @@ void VoxelRasterBuildDeferredTraceBases(
     if (loadDeferredObjectInputs && GI == 0u)
     {
         gs_voxelRasterDeferredModelInverse =
-            ClodHostLoadAssemblyInstanceTransformForDraw(
+            ClodLoadAssemblyInstanceTransformForDraw(
                 instanceIndex,
                 assemblyTransformIndex).modelInverse;
     }
@@ -2302,8 +2301,8 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
 
 #if CLOD_VOXEL_RASTER_DEBUG_VIS
     RWTexture2D<uint2> debugVisTex = ClodHostDebugTarget();
-    ConstantBuffer<ClodFrameConstants> perFrameBuffer = ClodHostFrameConstants();
-    const bool debugMode = ClodHostDebugMode(perFrameBuffer) == CLOD_DEBUG_MODE_SW_RASTER;
+    ConstantBuffer<ClodFrameConstants> perFrameBuffer = ClodFrame();
+    const bool debugMode = perFrameBuffer.debugMode == CLOD_DEBUG_MODE_SW_RASTER;
 #endif
 #if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
     const float2 targetDimsInv = rcp(max(float2(targetDims), float2(1.0f, 1.0f)));

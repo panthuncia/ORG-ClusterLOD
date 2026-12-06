@@ -3,11 +3,10 @@
 
 // CLod's merge-hierarchy assembly code (docs/merge_hierarchies.md): material palettes (clodMaterialPalette.hlsli) and
 // assembly transform composition (clodAssemblyTransforms.hlsli). Both read CLod's own tables and reach host data only
-// through host/clod_scene.hlsli. The host's scene implementation includes the two parts itself, each at the point its
-// text has always had in the preprocessed output (the engine numbers descriptor slots by first appearance), so including
-// this header after host/clod_scene.hlsli adds nothing; it names the unit CLod owns.
+// through host/clod_scene.hlsli. clodScene.hlsli includes both parts, so including this after it adds nothing; it names
+// the unit CLod owns.
 
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodMaterialPalette.hlsli"
 #include "CLodShaders/include/clodAssemblyTransforms.hlsli"
 

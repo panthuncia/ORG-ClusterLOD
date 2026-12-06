@@ -14,7 +14,7 @@
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodShaders/include/vertex.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
@@ -103,10 +103,10 @@ void CLodRasterLoadAssemblyBoneRemap(uint drawRecordIndex, inout CLodRasterClust
         return;
     }
 
-    const MeshInstanceClodOffsets offsets = LoadCLodOffsetsForDraw(drawRecordIndex);
+    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(drawRecordIndex);
     StructuredBuffer<CLodMeshMetadata> metadataBuffer =
         ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-    const CLodMeshMetadata metadata = metadataBuffer[offsets.clodMeshMetadataIndex];
+    const CLodMeshMetadata metadata = metadataBuffer[clodMeshMetadataIndex];
     if (cluster.assemblyTransformIndex < metadata.assemblyTransformBase)
     {
         return;
@@ -190,11 +190,11 @@ uint CLodLoadRasterCluster(CLodRasterClusterSource source, out CLodRasterCluster
 
     // Mesh and skinning.
     const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(cluster.drawRecordIndex);
-    const ClodMeshTemplate meshInstance = ClodHostLoadMeshTemplate(drawRecord);
+    const ClodMeshTemplate meshInstance = ClodLoadMeshTemplate(drawRecord);
     StructuredBuffer<CLodMeshMetadata> metadataBuffer =
         ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
     const CLodMeshMetadata geometryData = metadataBuffer[CLodClusterGeometryMetadataIndex(
-        LoadCLodOffsetsForDrawRecord(drawRecord).clodMeshMetadataIndex, CLodVisibleClusterGroupID(packedCluster),
+        ClodLoadMeshMetadataIndex(drawRecord), CLodVisibleClusterGroupID(packedCluster),
         source.assemblyTransformIndex)];
     const uint paletteIndex = source.paletteIndex != CLOD_PALETTE_INDEX_FROM_PAGE
         ? source.paletteIndex
@@ -222,10 +222,8 @@ uint CLodLoadRasterCluster(CLodRasterClusterSource source, out CLodRasterCluster
     // Transform.
     row_major float4x4 model;
     uint objectFlags;
-    ClodHostLoadRasterTransform(drawRecord, source.assemblyTransformIndex, model, objectFlags);
-    StructuredBuffer<ClodCullingCamera> cameras =
-        ClodHostCullingCameras();
-    const ClodCullingCamera camera = cameras[cluster.viewID];
+    ClodLoadRasterTransform(drawRecord, source.assemblyTransformIndex, model, objectFlags);
+    const ClodCullingCamera camera = ClodLoadCullingCamera(cluster.viewID);
     const row_major float4x4 modelViewProjection = mul(model, camera.viewProjection);
     cluster.modelViewProjectionX = float4(
         modelViewProjection[0][0], modelViewProjection[1][0], modelViewProjection[2][0], modelViewProjection[3][0]);
@@ -236,7 +234,7 @@ uint CLodLoadRasterCluster(CLodRasterClusterSource source, out CLodRasterCluster
     cluster.modelViewProjectionW = float4(
         modelViewProjection[0][3], modelViewProjection[1][3], modelViewProjection[2][3], modelViewProjection[3][3]);
     cluster.modelViewZ = mul(model, camera.viewZ);
-    cluster.reverseWinding = (objectFlags & OBJECT_FLAG_REVERSE_WINDING) != 0u ? 1u : 0u;
+    cluster.reverseWinding = (objectFlags & CLOD_INSTANCE_FLAG_REVERSE_WINDING) != 0u ? 1u : 0u;
 
     return cluster.vertexCount <= MS_MESHLET_SIZE && cluster.triangleCount <= MS_MESHLET_SIZE
         ? CLOD_RASTER_CLUSTER_OK

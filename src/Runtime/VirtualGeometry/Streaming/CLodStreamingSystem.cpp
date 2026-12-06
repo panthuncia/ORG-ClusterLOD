@@ -23,6 +23,7 @@
 
 #include <CLod/Runtime/CLodRuntime.h>
 #include <CLod/Runtime/CLodHost.h>
+#include <CLod/Runtime/CLodGeometryStore.h>
 #include "VirtualGeometry/Streaming/RenderPasses/CLodStreamingBeginFramePass.h"
 #include "VirtualGeometry/Streaming/RenderPasses/CLodStreamingFeedbackSortPass.h"
 #include "VirtualGeometry/Streaming/CLodStreamingReadbackSources.h"
@@ -681,6 +682,7 @@ std::shared_ptr<CLodStreamingGraphBinding> CLodStreamingGraphBinding::CreateShar
     binding->usedGroupsBits = previous.usedGroupsBits;
     binding->sourceGroupMismatchCounter = previous.sourceGroupMismatchCounter;
     binding->sourceGroupMismatchDetails = previous.sourceGroupMismatchDetails;
+    binding->frameConstants = previous.frameConstants;
     binding->sort = previous.sort;
     return binding;
 }
@@ -721,6 +723,8 @@ std::shared_ptr<CLodStreamingGraphBinding> CLodStreamingGraphBinding::Create() {
     binding->runtimeState = CreateAliasedUnmaterializedStructuredBuffer(1, sizeof(CLodStreamingRuntimeState), true, false, false, false);
     binding->runtimeState->SetName("CLod Streaming Runtime State");
     tagBufferUsage(binding->runtimeState, "Cluster LOD streaming");
+
+    binding->frameConstants = clod::AcquireCLodFrameConstantsBuffer();
 
     binding->usedGroupsCounter = CreateAliasedUnmaterializedStructuredBuffer(1, sizeof(uint32_t), true, false, false, false);
     binding->usedGroupsCounter->SetName("CLod Used Groups Counter");
@@ -1580,6 +1584,7 @@ void CLodStreamingSystem::GatherStructuralPasses(
 		binding.usedGroupsBits,
         binding.sourceGroupMismatchCounter,
 		binding.runtimeState,
+		binding.frameConstants,
 		[](std::vector<uint32_t>& outBits, uint32_t& outFirstWord, org::UploadInstance*) {
             // Non-resident data is sealed by the single streaming writer into
             // the same ticketed batch as page payload and page-map changes.

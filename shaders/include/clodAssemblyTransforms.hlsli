@@ -2,14 +2,9 @@
 #define CLOD_ASSEMBLY_TRANSFORMS_HLSLI
 
 // CLod's assembly transforms (docs/merge_hierarchies.md): a part reached through a portal occurrence draws with that
-// occurrence's transform (CLod::AssemblyTransforms) composed onto its drawing instance's transform. These are CLod's
-// own functions, not host interface; they read the host's draw records and instance transforms only through
-// host/clod_scene.hlsli's ClodHostLoadDrawRecord, ClodHostLoadInstanceTransform and ClodHostInstanceTransforms().
-//
-// Part of clod/clodAssembly.hlsli. The host's scene implementation includes it (once those three names are defined and its
-// draw record helpers are declared), so CLod code reaches it through host/clod_scene.hlsli. Until the host's scene typedefs
-// can come first without moving text, the bodies name BasicRenderer's types (ClodInstanceTransform for ClodInstanceTransform,
-// ClodDrawRecord for ClodDrawRecord).
+// occurrence's transform (CLod::AssemblyTransforms) composed onto its drawing instance's transform. They read the host's
+// instance transforms through host/clod_scene.hlsli's ClodHostLoadInstanceTransform. Part of clod/clodAssembly.hlsli;
+// clodScene.hlsli includes it.
 
 row_major float4x4 CLodAssemblyTransformToMatrix(ClusterLODAssemblyTransform transform)
 {
@@ -53,7 +48,7 @@ ClusterLODAssemblyTransform CLodInvertAssemblyTransform(ClusterLODAssemblyTransf
 
 ClodInstanceTransform ComposeAssemblyTransformForDrawRecord(ClodDrawRecord record, uint assemblyTransformIndex)
 {
-    ClodInstanceTransform objectData = ClodHostLoadInstanceTransform(record);
+    ClodInstanceTransform objectData = ClodLoadInstanceTransform(record);
     if (assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
     {
         return objectData;
@@ -72,10 +67,9 @@ ClodInstanceTransform ComposeAssemblyTransformForDrawRecord(ClodDrawRecord recor
 
 // ComposeAssemblyTransformForDrawRecord's pieces one at a time, from the instance transform's index, so a caller composes
 // each where it uses it rather than holding all three and their inputs at once.
-row_major float4x4 ComposeAssemblyModel(uint instanceTransformIndex, uint assemblyTransformIndex)
+row_major float4x4 ClodComposeAssemblyModel(uint instanceTransformIndex, uint assemblyTransformIndex)
 {
-    StructuredBuffer<ClodInstanceTransform> instanceTransforms = ClodHostInstanceTransforms();
-    const row_major float4x4 model = instanceTransforms[instanceTransformIndex].model;
+    const row_major float4x4 model = ClodHostLoadInstanceTransform(instanceTransformIndex).model;
     if (assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
     {
         return model;
@@ -84,11 +78,10 @@ row_major float4x4 ComposeAssemblyModel(uint instanceTransformIndex, uint assemb
     return mul(CLodAssemblyTransformToMatrix(assemblyTransforms[assemblyTransformIndex]), model);
 }
 
-// ComposeAssemblyModel for the previous frame's model.
-row_major float4x4 ComposeAssemblyPrevModel(uint instanceTransformIndex, uint assemblyTransformIndex)
+// ClodComposeAssemblyModel for the previous frame's model.
+row_major float4x4 ClodComposeAssemblyPrevModel(uint instanceTransformIndex, uint assemblyTransformIndex)
 {
-    StructuredBuffer<ClodInstanceTransform> instanceTransforms = ClodHostInstanceTransforms();
-    const row_major float4x4 prevModel = instanceTransforms[instanceTransformIndex].prevModel;
+    const row_major float4x4 prevModel = ClodHostLoadInstanceTransform(instanceTransformIndex).prevModel;
     if (assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
     {
         return prevModel;
@@ -115,18 +108,16 @@ ClusterLODAssemblyTransform LoadAssemblyTransformOrIdentity(uint assemblyTransfo
 // Last frame's world position of a point in the part's space: the assembly (from LoadAssemblyTransformOrIdentity), then
 // the previous model, as two vector-matrix products. Composing the matrices, or loading the assembly again here inside a
 // branch, cost material evaluation ~35 registers on Zorah (129 against 94 without).
-float3 AssemblyPrevWorldPosition(uint instanceTransformIndex, ClusterLODAssemblyTransform assembly, float3 positionLocal)
+float3 ClodAssemblyPrevWorldPosition(uint instanceTransformIndex, ClusterLODAssemblyTransform assembly, float3 positionLocal)
 {
-    StructuredBuffer<ClodInstanceTransform> instanceTransforms = ClodHostInstanceTransforms();
     const float4 p = float4(positionLocal, 1.0f);
     const float3 positionObject = float3(dot(assembly.row0, p), dot(assembly.row1, p), dot(assembly.row2, p));
-    return mul(float4(positionObject, 1.0f), instanceTransforms[instanceTransformIndex].prevModel).xyz;
+    return mul(float4(positionObject, 1.0f), ClodHostLoadInstanceTransform(instanceTransformIndex).prevModel).xyz;
 }
 
-row_major float4x4 ComposeAssemblyModelInverse(uint instanceTransformIndex, uint assemblyTransformIndex)
+row_major float4x4 ClodComposeAssemblyModelInverse(uint instanceTransformIndex, uint assemblyTransformIndex)
 {
-    StructuredBuffer<ClodInstanceTransform> instanceTransforms = ClodHostInstanceTransforms();
-    const row_major float4x4 modelInverse = instanceTransforms[instanceTransformIndex].modelInverse;
+    const row_major float4x4 modelInverse = ClodHostLoadInstanceTransform(instanceTransformIndex).modelInverse;
     if (assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
     {
         return modelInverse;
@@ -135,21 +126,20 @@ row_major float4x4 ComposeAssemblyModelInverse(uint instanceTransformIndex, uint
     return mul(modelInverse, CLodAssemblyTransformToMatrix(CLodInvertAssemblyTransform(assemblyTransforms[assemblyTransformIndex])));
 }
 
-ClodInstanceTransform LoadInstanceTransformForDrawRecordWithAssemblyTransform(ClodDrawRecord record, uint assemblyTransformIndex)
+ClodInstanceTransform ClodLoadAssemblyInstanceTransform(ClodDrawRecord record, uint assemblyTransformIndex)
 {
     return ComposeAssemblyTransformForDrawRecord(record, assemblyTransformIndex);
 }
 
-void LoadClodRasterTransformForDrawRecord(
+void ClodLoadRasterTransform(
     ClodDrawRecord record,
     uint assemblyTransformIndex,
     out row_major float4x4 model,
     out uint objectFlags)
 {
-    StructuredBuffer<ClodInstanceTransform> instanceTransforms = ClodHostInstanceTransforms();
-    const ClodInstanceTransform objectData = instanceTransforms[record.instanceTransformIndex];
+    const ClodInstanceTransform objectData = ClodHostLoadInstanceTransform(record.instanceTransformIndex);
     model = objectData.model;
-    objectFlags = objectData.objectFlags;
+    objectFlags = objectData.flags;
 
     if (assemblyTransformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
     {
@@ -162,28 +152,14 @@ void LoadClodRasterTransformForDrawRecord(
         const float3x3 linearPart = float3x3(assemblyTransform.row0.xyz, assemblyTransform.row1.xyz, assemblyTransform.row2.xyz);
         if (determinant(linearPart) < 0.0f)
         {
-            objectFlags ^= 1u; // OBJECT_FLAG_REVERSE_WINDING (vertex.hlsli)
+            objectFlags ^= CLOD_INSTANCE_FLAG_REVERSE_WINDING;
         }
     }
 }
 
-ClodInstanceTransform LoadInstanceTransformForDrawWithAssemblyTransform(uint drawRecordIndex, uint assemblyTransformIndex)
+ClodInstanceTransform ClodLoadAssemblyInstanceTransformForDraw(uint drawRecordIndex, uint assemblyTransformIndex)
 {
-    return LoadInstanceTransformForDrawRecordWithAssemblyTransform(ClodHostLoadDrawRecord(drawRecordIndex), assemblyTransformIndex);
+    return ClodLoadAssemblyInstanceTransform(ClodHostLoadDrawRecord(drawRecordIndex), assemblyTransformIndex);
 }
-
-// Transitional: CLod call sites still use these host-style names from when the composition was host interface. They alias
-// the functions above until those call sites are renamed.
-#define ClodHostLoadAssemblyInstanceTransform LoadInstanceTransformForDrawRecordWithAssemblyTransform
-
-#define ClodHostLoadAssemblyInstanceTransformForDraw LoadInstanceTransformForDrawWithAssemblyTransform
-
-#define ClodHostLoadRasterTransform LoadClodRasterTransformForDrawRecord
-
-#define ClodHostComposeAssemblyModel ComposeAssemblyModel
-
-#define ClodHostComposeAssemblyPrevModel ComposeAssemblyPrevModel
-
-#define ClodHostAssemblyPrevWorldPosition AssemblyPrevWorldPosition
 
 #endif // CLOD_ASSEMBLY_TRANSFORMS_HLSLI

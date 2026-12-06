@@ -1,15 +1,23 @@
 #ifndef CLOD_SOURCE_GROUP_VALIDATION_HLSLI
 #define CLOD_SOURCE_GROUP_VALIDATION_HLSLI
 
-// Diagnostic for page addressing bugs: checks that a visible cluster's encoded source group,
-// page owner and mesh identity agree with what its draw record says it should be, and records
-// the exact page and segment of any mismatch. Compiled in with
-// CLOD_ENABLE_SOURCE_GROUP_VALIDATION. Requires clodRasterizationRootConstants.h.
+// Diagnostic for page addressing bugs: checks that a visible cluster's encoded source group and
+// page owner agree with what its draw record says it should be, and records the exact page and
+// segment of any mismatch. Compiled in with CLOD_ENABLE_SOURCE_GROUP_VALIDATION. Requires
+// clodRasterizationRootConstants.h.
+//
+// Validation builds (CLOD_MESH_IDENTITY_VALIDATION, the CMake option of the same name) also check the
+// mesh identity the host gives for the draw (ClodHostDrawMeshIdentity) against the mesh the draw's
+// template reached, which covers the whole draw, template, metadata chain.
 
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
+
+#ifndef CLOD_MESH_IDENTITY_VALIDATION
+#define CLOD_MESH_IDENTITY_VALIDATION 0
+#endif
 
 static const uint CLOD_SOURCE_GROUP_MISMATCH_DETAIL_CAPACITY = 1024u;
 
@@ -64,12 +72,12 @@ bool CLodValidateSourceGroup(
     const uint foundGroupLocalIndex = descriptor.sourceGroupLocalIndex;
 
     const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(instanceId);
-    const MeshInstanceClodOffsets offsets = LoadCLodOffsetsForDraw(instanceId);
-    const ClodMeshTemplate meshTemplate = ClodHostLoadMeshTemplate(drawRecord);
-    const uint expectedTemplateMeshMetadataIndex = meshTemplate.expectedClodMeshMetadataIndex;
+    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(instanceId);
+    const ClodMeshTemplate meshTemplate = ClodLoadMeshTemplate(drawRecord);
+    const uint expectedTemplateMeshMetadataIndex = meshTemplate.clodMeshMetadataIndex;
     StructuredBuffer<CLodMeshMetadata> metadataBuffer =
         ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-    const CLodMeshMetadata metadata = metadataBuffer[offsets.clodMeshMetadataIndex];
+    const CLodMeshMetadata metadata = metadataBuffer[clodMeshMetadataIndex];
     StructuredBuffer<ClusterLODGroup> groups =
         ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Groups)];
     StructuredBuffer<ClusterLODGroupSegment> segments =
@@ -114,19 +122,14 @@ bool CLodValidateSourceGroup(
     }
 
     bool mismatch = foundGroupLocalIndex != 0xFFFFFFFFu && foundGroupLocalIndex != expectedGroupLocalIndex;
-    mismatch = mismatch || actualOwnerMeshMetadataIndex != offsets.clodMeshMetadataIndex;
-    mismatch = mismatch || (expectedTemplateMeshMetadataIndex != 0xFFFFFFFFu &&
-        expectedTemplateMeshMetadataIndex != offsets.clodMeshMetadataIndex);
-    const bool templateIdentityTagged =
-        (meshTemplate.expectedClodMeshIdentityLo | meshTemplate.expectedClodMeshIdentityHi) != 0u;
-    mismatch = mismatch || (templateIdentityTagged &&
-        (meshTemplate.expectedClodMeshIdentityLo != metadata.meshIdentityLo ||
-         meshTemplate.expectedClodMeshIdentityHi != metadata.meshIdentityHi));
-    const bool drawRecordIdentityTagged =
-        (drawRecord.expectedMeshIdentityLo | drawRecord.expectedMeshIdentityHi) != 0u;
-    mismatch = mismatch || (drawRecordIdentityTagged &&
-        (drawRecord.expectedMeshIdentityLo != metadata.meshIdentityLo ||
-         drawRecord.expectedMeshIdentityHi != metadata.meshIdentityHi));
+    mismatch = mismatch || actualOwnerMeshMetadataIndex != clodMeshMetadataIndex;
+    uint2 drawMeshIdentity = uint2(0u, 0u);
+#if CLOD_MESH_IDENTITY_VALIDATION
+    // A zero identity is untagged.
+    const uint2 actualMeshIdentity = uint2(metadata.meshIdentityLo, metadata.meshIdentityHi);
+    drawMeshIdentity = ClodHostDrawMeshIdentity(instanceId);
+    mismatch = mismatch || (any(drawMeshIdentity != 0u) && any(drawMeshIdentity != actualMeshIdentity));
+#endif
     if (!mismatch)
     {
         return false;
@@ -151,7 +154,7 @@ bool CLodValidateSourceGroup(
     detail.foundGroupLocalIndex = foundGroupLocalIndex;
     detail.expectedGroupGlobalIndex = metadata.groupsBase + expectedGroupLocalIndex;
     detail.foundGroupGlobalIndex = foundGroupLocalIndex != 0xFFFFFFFFu ? metadata.groupsBase + foundGroupLocalIndex : 0xFFFFFFFFu;
-    detail.clodMeshMetadataIndex = offsets.clodMeshMetadataIndex;
+    detail.clodMeshMetadataIndex = clodMeshMetadataIndex;
     detail.groupsBase = metadata.groupsBase;
     detail.expectedSegmentGlobalIndex = expectedSegmentGlobalIndex;
     detail.expectedSegmentPageIndex = expectedSegmentPageIndex;
@@ -170,8 +173,8 @@ bool CLodValidateSourceGroup(
     detail.bucketCount = bucketCount;
     detail.actualOwnerMeshMetadataIndex = actualOwnerMeshMetadataIndex;
     detail.expectedTemplateMeshMetadataIndex = expectedTemplateMeshMetadataIndex;
-    detail.expectedMeshIdentityLo = drawRecord.expectedMeshIdentityLo;
-    detail.expectedMeshIdentityHi = drawRecord.expectedMeshIdentityHi;
+    detail.expectedMeshIdentityLo = drawMeshIdentity.x;
+    detail.expectedMeshIdentityHi = drawMeshIdentity.y;
     detail.actualMeshIdentityLo = metadata.meshIdentityLo;
     detail.actualMeshIdentityHi = metadata.meshIdentityHi;
 

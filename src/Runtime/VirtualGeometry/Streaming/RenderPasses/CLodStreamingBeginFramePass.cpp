@@ -6,11 +6,41 @@
 #include <CLod/Runtime/CLodCommon.h>
 #include <CLod/Runtime/CLodHost.h>
 #include <CLod/Runtime/CLodFrame.h>
+#include <CLod/Runtime/CLodSceneInput.h>
+#include <CLod/Runtime/CLodSceneLayouts.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include "Render/PassBuilders.h"
 #include "Render/Runtime/UploadTypes.h"
 #include "Managers/UploadInstance.h"
 #include <CLod/RootConstants/clodClearUintBufferRootConstants.h>
+
+namespace {
+    // CLod::Frame's contents: the frame's scalars, the primary view's camera row and CLod's frame-wide LOD settings.
+    clod::CLodFrameConstants BuildFrameConstants(const clod::CLodFrame& frame) {
+        clod::CLodFrameConstants constants{};
+        const clod::CLodViewInput* mainView = frame.views.size() ? frame.views.begin() : nullptr;
+        if (frame.scalars.hasPrimaryView) {
+            for (const clod::CLodViewInput& view : frame.views) {
+                if (view.id == frame.scalars.primaryViewId) {
+                    mainView = &view;
+                    break;
+                }
+            }
+        }
+        constants.mainCameraIndex = mainView ? mainView->cameraBufferIndex : 0u;
+        constants.frameIndex = static_cast<uint32_t>(frame.scalars.frameNumber);
+        constants.screenResX = frame.scalars.renderSize.width;
+        constants.screenResY = frame.scalars.renderSize.height;
+        constants.debugMode = frame.debugMode;
+        constants.lodErrorPixels = static_cast<float>(clod::CLodTryGetFloatSetting(CLodLodErrorPixelsSettingName).value_or(1.0));
+        constants.lodAppearanceWeight =
+            (std::max)(0.0f, static_cast<float>(clod::CLodTryGetFloatSetting(CLodLodAppearanceWeightSettingName).value_or(0.0)));
+        constants.lodGeometricChannel = static_cast<uint32_t>((std::min<int64_t>)(
+            (std::max<int64_t>)(clod::CLodTryGetIntSetting(CLodLodGeometricChannelSettingName).value_or(0), 0), CLodLodGeometricChannelMax));
+        constants.reyesDiceRatePixels = CLodReyesDiceRatePixels();
+        return constants;
+    }
+}
 
 CLodStreamingBeginFramePass::CLodStreamingBeginFramePass(
     std::function<org::UploadInstance*()> getUploadInstance,
@@ -20,6 +50,7 @@ CLodStreamingBeginFramePass::CLodStreamingBeginFramePass(
     std::shared_ptr<org::Buffer> usedGroupsBits,
     std::shared_ptr<org::Buffer> sourceGroupMismatchCounter,
     std::shared_ptr<org::Buffer> runtimeState,
+    std::shared_ptr<org::Buffer> frameConstants,
     std::function<bool(std::vector<uint32_t>&, uint32_t&, org::UploadInstance*)> queueNonResidentBitsUpload,
     std::function<uint32_t(const clod::CLodFrame&)> getActiveGroupScanCount,
     std::function<void()> scheduleStreamingReadbacks,
@@ -30,6 +61,7 @@ CLodStreamingBeginFramePass::CLodStreamingBeginFramePass(
     , m_usedGroupsBits(std::move(usedGroupsBits))
     , m_sourceGroupMismatchCounter(std::move(sourceGroupMismatchCounter))
     , m_runtimeState(std::move(runtimeState))
+    , m_frameConstants(std::move(frameConstants))
     , m_queueNonResidentBitsUpload(std::move(queueNonResidentBitsUpload))
     , m_getActiveGroupScanCount(std::move(getActiveGroupScanCount))
     , m_scheduleStreamingReadbacks(std::move(scheduleStreamingReadbacks))
@@ -47,6 +79,7 @@ CLodStreamingBeginFrameBindings CLodStreamingBeginFramePass::Declare(org::PassBu
         builder.UnorderedAccess(m_loadRequestKeys), builder.UnorderedAccess(m_usedGroupsCounter),
         builder.UnorderedAccess(m_usedGroupsBits)};
     builder.UnorderedAccess(m_runtimeState);
+    builder.ConstantBuffer(m_frameConstants);
     if (m_sourceGroupMismatchCounter) {
         bindings.sourceMismatchCounter = builder.UnorderedAccess(m_sourceGroupMismatchCounter);
         bindings.hasSourceMismatchCounter = true;
@@ -94,6 +127,13 @@ void CLodStreamingBeginFramePass::Update(const org::UpdateExecutionContext& exec
             sizeof(CLodStreamingRuntimeState),
             org::runtime::UploadTarget::FromShared(m_runtimeState),
             0);
+    }
+
+    {
+        ZoneScopedN("CLodStreamingBeginFramePass::UploadFrameConstants");
+        const clod::CLodFrameConstants constants = BuildFrameConstants(*frame);
+        UploadBufferData(&constants, sizeof(clod::CLodFrameConstants),
+            org::runtime::UploadTarget::FromShared(m_frameConstants), 0);
     }
 
     // nonResidentBits stays on UploadInstance so it arrives in the same copy

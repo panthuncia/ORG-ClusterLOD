@@ -13,7 +13,7 @@
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodShaders/include/clodVirtualShadowDepth.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/vertex.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodWorkGraphRootConstants.h"
@@ -155,14 +155,14 @@ void SWLoadClusterSetup(SWClusterWork work, uint slot)
 
     SWClusterFlags flags;
     ConstantBuffer<ClodFrameConstants> perFrameBuffer =
-        ClodHostFrameConstants();
-    flags.debugOutputType = ClodHostDebugMode(perFrameBuffer);
+        ClodFrame();
+    flags.debugOutputType = perFrameBuffer.debugMode;
 
     flags.groupFlags = 0u;
     if (flags.debugOutputType == CLOD_DEBUG_MODE_ASSEMBLY_VOXEL_INHERITANCE ||
         flags.debugOutputType == CLOD_DEBUG_MODE_ASSEMBLY_PARTS)
     {
-        const MeshInstanceClodOffsets offsets = LoadCLodOffsetsForDraw(cluster.drawRecordIndex);
+        const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(cluster.drawRecordIndex);
         StructuredBuffer<CLodMeshMetadata> metadataBuffer =
             ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
         StructuredBuffer<ClusterLODGroup> groups =

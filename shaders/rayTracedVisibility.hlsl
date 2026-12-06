@@ -3,7 +3,7 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
@@ -33,7 +33,7 @@ uint CLodRtHash(uint drawRecord, uint slot, uint transformIndex)
 // The palette index culling would have put in the side band for this cluster.
 uint CLodRtHitPaletteIndex(uint drawRecord, uint transformIndex, CLodRtClasInfo info)
 {
-    const ClodMeshTemplate meshTemplate = ClodHostLoadMeshTemplate(ClodHostLoadDrawRecord(drawRecord));
+    const ClodMeshTemplate meshTemplate = ClodLoadMeshTemplate(ClodHostLoadDrawRecord(drawRecord));
     if (!CLodTemplateHasPalette(meshTemplate)) {
         return 0u;
     }
@@ -99,7 +99,7 @@ void CLodRtCompare(uint2 pixel, CLodRtHit hit, float hitDepth, CLodRtClasInfo in
     }
     const uint rasterDraw = CLodVisibleClusterInstanceID(rasterRecord);
     const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(rasterDraw);
-    const ClodMeshTemplate meshTemplate = ClodHostLoadMeshTemplate(drawRecord);
+    const ClodMeshTemplate meshTemplate = ClodLoadMeshTemplate(drawRecord);
     if (!CLodDrawIsRayTracingCovered(meshTemplate, CLodLoadDrawMeshMetadata(drawRecord))) {
         CLodRtAddStat(CLOD_RT_STAT_RASTER_NOT_COVERED);
         return;
@@ -143,7 +143,7 @@ void CLodRtCompare(uint2 pixel, CLodRtHit hit, float hitDepth, CLodRtClasInfo in
 [numthreads(8, 8, 1)]
 void CLodRtVisibilityCS(uint3 id : SV_DispatchThreadID)
 {
-    ConstantBuffer<ClodFrameConstants> perFrame = ClodHostFrameConstants();
+    ConstantBuffer<ClodFrameConstants> perFrame = ClodFrame();
     const float2 resolution = float2(perFrame.screenResX, perFrame.screenResY);
     if (id.x >= perFrame.screenResX || id.y >= perFrame.screenResY) {
         return;

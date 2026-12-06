@@ -10,6 +10,8 @@
 #include <ORGModuleServices/Modules/FileReadService.h>
 #include <ORGModuleServices/Modules/ModuleHost.h>
 #include "Render/MemoryIntrospectionAPI.h"
+#include "Resources/Buffers/Buffer.h"
+#include <mutex>
 #include <BasicTelemetry/Telemetry.h>
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
@@ -24,6 +26,24 @@
 #include <unordered_set>
 
 namespace clod {
+
+std::shared_ptr<org::Buffer> AcquireCLodFrameConstantsBuffer() {
+	static std::mutex mutex;
+	static std::weak_ptr<org::Buffer> cached;
+	std::lock_guard lock(mutex);
+	if (auto buffer = cached.lock()) return buffer;
+	constexpr uint32_t size = (sizeof(CLodFrameConstants) + 255u) & ~255u;
+	auto buffer = org::Buffer::CreateShared(rhi::HeapType::DeviceLocal, size, false);
+	buffer->SetName("CLod Frame Constants");
+	org::BufferBase::DescriptorRequirements views{};
+	views.createCBV = true;
+	views.cbvDesc = { .byteOffset = 0, .byteSize = size };
+	buffer->SetDescriptorRequirements(views);
+	buffer->RefreshDescriptorContents();
+	org::memory::SetResourceUsageHint(*buffer, "Cluster LOD");
+	cached = buffer;
+	return buffer;
+}
 
 namespace {
 
@@ -85,7 +105,6 @@ CLodGeometryStore::CLodGeometryStore() {
 	m_meshTemplates = org::DynamicBuffer::CreateShared(sizeof(CLodMeshTemplate), 1, "perMeshInstanceBuffers");
 
 	// Cluster LOD data
-	m_perMeshInstanceClodOffsets = org::DynamicBuffer::CreateShared(sizeof(MeshInstanceClodOffsets), 10000, "perMeshInstanceClodOffsets");
 	m_clodSharedGroupChunks = org::DynamicBuffer::CreateShared(sizeof(ClusterLODGroupChunk), 10000, "clodSharedGroupChunks");
 	m_clodMeshMetadata = org::DynamicBuffer::CreateShared(sizeof(CLodMeshMetadata), 10000, "clodMeshMetadata");
 	m_clodHierarchyLevelInfos = org::DynamicBuffer::CreateShared(sizeof(CLodHierarchyLevelInfo), 10000, "clodHierarchyLevelInfos");
@@ -106,7 +125,6 @@ CLodGeometryStore::CLodGeometryStore() {
 
 	// Tag resources for memory statistics
 	org::memory::SetResourceUsageHint(*m_meshTemplates, "PerMesh, PerMeshInstance, PerObject");
-	org::memory::SetResourceUsageHint(*m_perMeshInstanceClodOffsets, "Cluster LOD data");
 	org::memory::SetResourceUsageHint(*m_clodSharedGroupChunks, "Cluster LOD data");
 	org::memory::SetResourceUsageHint(*m_clodMeshMetadata, "Cluster LOD data");
 	org::memory::SetResourceUsageHint(*m_clodHierarchyLevelInfos, "Cluster LOD data");
@@ -121,9 +139,9 @@ CLodGeometryStore::CLodGeometryStore() {
 	org::memory::SetResourceUsageHint(*m_clusterLODAssemblyBoneRemapIndices, "Cluster LOD data");
 	org::memory::SetResourceUsageHint(*m_clodGroupPageMap, "Cluster LOD streaming");
 
-	m_resources[CLodIn::Scene::MeshTemplates] = m_meshTemplates;
-
-	m_resources[CLod::Offsets] = m_perMeshInstanceClodOffsets;
+	m_resources[CLod::MeshTemplates] = m_meshTemplates;
+	m_frameConstants = AcquireCLodFrameConstantsBuffer();
+	m_resources[CLod::Frame] = m_frameConstants;
 	m_resources[CLod::GroupChunks] = m_clodSharedGroupChunks;
 	m_resources[CLod::MeshMetadata] = m_clodMeshMetadata;
 	m_resources[CLod::LevelInfos] = m_clodHierarchyLevelInfos;
@@ -172,8 +190,7 @@ std::vector<CLodStoreTable> CLodGeometryStore::PublishedTables() const {
 	// them makes the upload stream write one resource while render passes resolve
 	// another, and can leave captured copy offsets beyond the stale backing size.
 	return {
-		{ org::ResourceIdentifier{ CLodIn::Scene::MeshTemplates }, m_meshTemplates, 2ull, uint32_t(sizeof(CLodMeshTemplate)) },
-		{ org::ResourceIdentifier{ CLod::Offsets }, m_perMeshInstanceClodOffsets, 3ull, uint32_t(sizeof(MeshInstanceClodOffsets)) },
+		{ org::ResourceIdentifier{ CLod::MeshTemplates }, m_meshTemplates, 2ull, uint32_t(sizeof(CLodMeshTemplate)) },
 		{ org::ResourceIdentifier{ CLod::MeshMetadata }, m_clodMeshMetadata, 5ull, uint32_t(sizeof(CLodMeshMetadata)) },
 		{ org::ResourceIdentifier{ CLod::LevelInfos }, m_clodHierarchyLevelInfos, 6ull, uint32_t(sizeof(CLodHierarchyLevelInfo)) },
 		{ org::ResourceIdentifier{ CLod::Groups }, m_clusterLODGroups, 7ull, uint32_t(sizeof(ClusterLODGroup)) },
@@ -319,7 +336,6 @@ void CLodGeometryStore::RequestTemplateReserve(size_t templateRows) {
 		return;
 	}
 	m_meshTemplates->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(templateRows * sizeof(CLodMeshTemplate), 256ull * 1024ull));
-	m_perMeshInstanceClodOffsets->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(templateRows * sizeof(MeshInstanceClodOffsets), 256ull * 1024ull));
 }
 
 void CLodGeometryStore::PrepareContainers(std::span<const std::shared_ptr<CLodMeshAsset>> assets) {
@@ -401,37 +417,24 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 	}
 
 	std::vector<CLodMeshTemplate> templateRows;
-	std::vector<MeshInstanceClodOffsets> clodOffsetRows;
 	std::vector<std::shared_ptr<CLodSharedStreamingState>> sharedStates;
 	templateRows.reserve(descs.size());
-	clodOffsetRows.reserve(descs.size());
 	sharedStates.reserve(descs.size());
 	for (const CLodStaticTemplateDesc& desc : descs) {
 		CLodMeshTemplate row = desc.row;
 		std::shared_ptr<CLodSharedStreamingState> sharedState = FindSharedState(desc.asset);
-
-		MeshInstanceClodOffsets clodOffsets{};
-		clodOffsets.clodMeshMetadataIndex = sharedState ? sharedState->clodMeshMetadataIndex : 0u;
-		row.expectedClodMeshMetadataIndex = clodOffsets.clodMeshMetadataIndex;
-		row.expectedClodMeshIdentityLo = static_cast<uint32_t>(desc.meshIdentity);
-		row.expectedClodMeshIdentityHi = static_cast<uint32_t>(desc.meshIdentity >> 32u);
-
+		row.clodMeshMetadataIndex = sharedState ? sharedState->clodMeshMetadataIndex : 0u;
 		templateRows.push_back(row);
-		clodOffsetRows.push_back(clodOffsets);
 		sharedStates.push_back(std::move(sharedState));
 	}
 
 	const auto templateBytes = templateRows.size() * sizeof(CLodMeshTemplate);
-	const auto clodOffsetBytes = clodOffsetRows.size() * sizeof(MeshInstanceClodOffsets);
 	{
 		ZoneScopedN("MeshManager::AddStaticMeshTemplatesBulk::CheckAsyncCapacity");
-		const bool capacityReady =
-			m_meshTemplates->CanAllocateBytes(templateBytes) &&
-			m_perMeshInstanceClodOffsets->CanAllocateBytes(clodOffsetBytes);
+		const bool capacityReady = m_meshTemplates->CanAllocateBytes(templateBytes);
 		TracyPlot("MeshManager.StaticTemplate.AsyncCapacityReady", capacityReady ? int64_t{ 1 } : int64_t{ 0 });
 		if (!capacityReady) {
 			m_meshTemplates->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(templateBytes, 256ull * 1024ull));
-			m_perMeshInstanceClodOffsets->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(clodOffsetBytes, 256ull * 1024ull));
 			for (auto& registration : registrations) {
 				registration.pendingResources = true;
 			}
@@ -440,7 +443,6 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 	}
 
 	std::pair<size_t, size_t> templateRange;
-	std::pair<size_t, size_t> clodOffsetRange;
 	{
 		ZoneScopedN("MeshManager::AddStaticMeshTemplatesBulk::UploadInstanceRows");
 		templateRange = m_meshTemplates->AddDataRange(
@@ -448,24 +450,14 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 			templateRows.size(),
 			sizeof(CLodMeshTemplate));
 	}
-	{
-		ZoneScopedN("MeshManager::AddStaticMeshTemplatesBulk::UploadClodOffsetRows");
-		clodOffsetRange = m_perMeshInstanceClodOffsets->AddDataRange(
-			clodOffsetRows.data(),
-			clodOffsetRows.size(),
-			sizeof(MeshInstanceClodOffsets));
-	}
 
 	{
 		ZoneScopedN("MeshManager::AddStaticMeshTemplatesBulk::BuildRegistrations");
 		for (size_t rowIndex = 0; rowIndex < descs.size(); ++rowIndex) {
 			const auto meshTemplateIndex = static_cast<uint32_t>(
 				(templateRange.first + rowIndex * sizeof(CLodMeshTemplate)) / sizeof(CLodMeshTemplate));
-			const auto clodOffsetIndex = static_cast<uint32_t>(
-				(clodOffsetRange.first + rowIndex * sizeof(MeshInstanceClodOffsets)) / sizeof(MeshInstanceClodOffsets));
 
 			registrations[rowIndex].meshTemplateIndex = meshTemplateIndex;
-			registrations[rowIndex].clodOffsetIndex = clodOffsetIndex;
 			registrations[rowIndex].valid = true;
 
 			auto& sharedState = sharedStates[rowIndex];
@@ -526,18 +518,6 @@ CLodMeshActivation CLodGeometryStore::ActivateMesh(const CLodMeshAsset* asset) {
 	}
 	activation.clodMeshMetadataIndex = sharedState->clodMeshMetadataIndex;
 	return activation;
-}
-
-std::unique_ptr<org::BufferView> CLodGeometryStore::AddOffsetsRow(uint32_t clodMeshMetadataIndex) {
-	MeshInstanceClodOffsets clodOffsets = {};
-	clodOffsets.clodMeshMetadataIndex = clodMeshMetadataIndex;
-	return m_perMeshInstanceClodOffsets->AddData(&clodOffsets, sizeof(MeshInstanceClodOffsets), sizeof(MeshInstanceClodOffsets)); // Indexable by mesh instance
-}
-
-void CLodGeometryStore::ReleaseOffsetsRow(const org::BufferView* view) {
-	if (view != nullptr) {
-		m_perMeshInstanceClodOffsets->Deallocate(view);
-	}
 }
 
 bool CLodGeometryStore::TrackInstance(uint32_t meshTemplateIndex, const CLodMeshAsset* asset, bool wasInactive) {

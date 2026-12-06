@@ -34,7 +34,7 @@ ReyesCreateDispatchArgsBindings ReyesCreateDispatchArgsPass::Declare(org::PassBu
         bindings.hasSourceBaseCounter = true;
     }
 
-    builder.ConstantBuffer(CLodIn::View::FrameConstants);
+    builder.ConstantBuffer(CLod::Frame);
     bindings.threadsPerGroup = m_threadsPerGroup;
     bindings.maxWorkItemCount = m_maxWorkItemCount;
     m_pipelines.Clear();

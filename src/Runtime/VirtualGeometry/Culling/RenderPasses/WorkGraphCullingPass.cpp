@@ -164,7 +164,7 @@ org::ResourceBindingToken WorkGraphCullingPass::DeclareSceneInputs(org::PassBuil
         CLod::StreamingTouchedGroups,
         CLod::StreamingTouchedGroupsBits);
     builder.ShaderResource(
-        CLod::Offsets,
+        CLod::MeshTemplates,
         CLod::GroupChunks,
         CLod::Groups,
         CLod::Segments,
@@ -179,17 +179,9 @@ org::ResourceBindingToken WorkGraphCullingPass::DeclareSceneInputs(org::PassBuil
         CLod::MeshMetadata,
         CLod::LevelInfos,
         CLod::GroupPageMap,
-        CLodIn::View::CullingCameras,
-        CLodIn::Scene::MeshTemplates,
-        CLodIn::Scene::DrawRecords,
-        CLodIn::Scene::SkinnedAssemblyPlacements,
-        CLodIn::Scene::InstanceTransforms,
-        CLodIn::Scene::ObjectTransforms,
         CLodIn::View::Cameras,
-        CLodIn::Scene::MeshRecords, CLod::AssemblyMaterialBases,
-        CLodIn::Deformation::InverseSkinMatrices,
-        CLodIn::Deformation::BoneTransforms,
-        CLodIn::Deformation::SkinningInstanceInfo);
+        CLod::AssemblyMaterialBases);
+    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
     // The host's material data: the alpha tests', and with Reyes the displacement's, terrain's included.
     if (m_resources.reyes.enabled) {
         clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster, clod::kShaderInterfaceMaterialDisplacement,
@@ -330,7 +322,7 @@ WorkGraphCullingBindings WorkGraphCullingPass::Declare(org::PassBuilder& builder
     };
     builder.InternalTransition(outputs.visibleClustersCounter, computeReadState)
         .InternalTransition(replay.state, computeReadState);
-    builder.ConstantBuffer(CLodIn::View::FrameConstants);
+    builder.ConstantBuffer(CLod::Frame);
     return bindings;
 }
 

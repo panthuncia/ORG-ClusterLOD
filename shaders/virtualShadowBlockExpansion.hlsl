@@ -2,7 +2,7 @@
 #include "CLodShaders/include/clodVirtualShadowClipmap.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
@@ -106,17 +106,17 @@ void VsmLoadClusterScreenCoverage(
     const uint shadowClipmapIndex = CLodVisibleClusterShadowClipmapIndex(packedCluster);
 
     const ClodInstanceTransform objData =
-        ClodHostLoadAssemblyInstanceTransformForDraw(instanceID, assemblyTransformIndex);
+        ClodLoadAssemblyInstanceTransformForDraw(instanceID, assemblyTransformIndex);
 #if defined(PSO_SKINNED)
-    ClodMeshTemplate meshInst = ClodHostLoadMeshTemplateForDraw(instanceID);
+    ClodMeshTemplate meshInst = ClodLoadMeshTemplateForDraw(instanceID);
     // Keep virtual-shadow deformation on the same transient wind palette as visibility rasterization.
     meshInst.skinningInstanceSlot = CLodVisibleClusterUsesDynamicShadowLayer(packedCluster)
         ? ClodHostResolveSkinningSlot(instanceID, meshInst.skinningInstanceSlot)
         : 0xFFFFFFFFu;
-    const MeshInstanceClodOffsets offsets = LoadCLodOffsetsForDraw(instanceID);
+    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(instanceID);
     StructuredBuffer<CLodMeshMetadata> metadataBuffer =
         ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-    const CLodMeshMetadata metadata = metadataBuffer[offsets.clodMeshMetadataIndex];
+    const CLodMeshMetadata metadata = metadataBuffer[clodMeshMetadataIndex];
 #endif
 
     StructuredBuffer<CLodVirtualShadowClipmapInfo> clipmapInfos =
@@ -146,9 +146,7 @@ void VsmLoadClusterScreenCoverage(
         localMeshletIndex);
     const uint vertCount = CLodDescVertexCount(desc);
 
-    StructuredBuffer<ClodCullingCamera> cullingCameras =
-        ClodHostCullingCameras();
-    const ClodCullingCamera cam = cullingCameras[viewID];
+    const ClodCullingCamera cam = ClodLoadCullingCamera(viewID);
     const row_major matrix modelViewProjection = mul(objData.model, cam.viewProjection);
 #if !defined(PSO_SKINNED)
     if (GI == 0u)

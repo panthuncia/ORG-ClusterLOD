@@ -1,7 +1,7 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/vertexFlags.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
@@ -335,13 +335,13 @@ void BuildReyesRasterWorkCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     StructuredBuffer<ClodCamera> cameras = ClodHostCameras();
 
     const CLodReyesDiceQueueEntry diceEntry = diceQueue[diceIndex];
-    const ClodMeshTemplate meshInstance = ClodHostLoadMeshTemplateForDraw(diceEntry.instanceID);
+    const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(diceEntry.instanceID);
     const uint meshVertexFlags = CLodLoadDrawMeshMetadataForDraw(diceEntry.instanceID).vertexFlags;
     const uint meshRasterMaterial = CLodTemplateMeshRasterMaterial(meshInstance);
-    const MeshInstanceClodOffsets clodOffsets = LoadCLodOffsetsForDraw(diceEntry.instanceID);
+    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(diceEntry.instanceID);
     StructuredBuffer<CLodMeshMetadata> clodMetadataBuffer =
         ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-    const CLodMeshMetadata clodMetadata = clodMetadataBuffer[clodOffsets.clodMeshMetadataIndex];
+    const CLodMeshMetadata clodMetadata = clodMetadataBuffer[clodMeshMetadataIndex];
     uint assemblyTransformIndex = CLOD_ASSEMBLY_TRANSFORM_SENTINEL;
     if (CLOD_REYES_BUILD_RASTER_WORK_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX != 0xFFFFFFFFu)
     {
@@ -370,7 +370,7 @@ void BuildReyesRasterWorkCS(uint3 dispatchThreadId : SV_DispatchThreadID)
             const float3 sourcePosition2 = ReyesBuildRasterDecodeSkinnedPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
             const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(meshRasterMaterial);
             const float displacementMagnitude = ClodHostDisplacementMagnitude(displacementMaterial);
-            const ClodInstanceTransform objectData = ClodHostLoadAssemblyInstanceTransformForDraw(
+            const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(
                 diceEntry.instanceID, assemblyTransformIndex);
 
             if (CLOD_REYES_BUILD_RASTER_WORK_ENABLE_PATCH_OCCLUSION != 0u)

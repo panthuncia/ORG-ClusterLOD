@@ -94,7 +94,7 @@ namespace clod {
 		std::uint32_t reyesPatchIndexBase = kCLodDiagnosticInvalid;  // key clusters at or above this are dice queue entries
 		std::span<const std::byte> groups;                  // cluster groups (GPU copy: firstGroupVertex carries the part index)
 		std::span<const std::byte> meshMetadata;            // per-mesh metadata rows
-		std::span<const std::byte> clodOffsets;             // per-draw CLod offsets rows
+		std::span<const std::byte> meshTemplates;           // mesh template rows (CLodMeshTemplate)
 		std::span<const std::byte> materialRecords;         // host material records by slot (palette rows among them)
 	};
 
@@ -134,7 +134,7 @@ namespace clod {
 		std::uint32_t partMaterialSlotCount = 0;
 		std::uint32_t partVertexFlags = 0;
 	};
-	CLodClusterMeshDescription DescribeCLodClusterMeshes(std::uint32_t clodOffsetIndex, std::uint32_t globalGroup, const CLodVisKeyTables& tables);
+	CLodClusterMeshDescription DescribeCLodClusterMeshes(std::uint32_t meshTemplateIndex, std::uint32_t globalGroup, const CLodVisKeyTables& tables);
 
 	struct CLodPaletteEntryDescription {
 		std::uint32_t materialDataIndex = 0;

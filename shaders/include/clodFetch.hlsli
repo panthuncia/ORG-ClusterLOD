@@ -30,7 +30,7 @@
 #include "CLodShaders/include/vertexLayout.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/visibilityPacking.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
@@ -502,9 +502,8 @@ ClodUvSample ClodFetchUvSet(ClodGeometrySample geo, uint uvSetIndex)
 // texture sampling rather than hold it across it.
 uint2 ClodFetchStableSceneId(ClodGeometrySample geo)
 {
-    StructuredBuffer<ClodInstanceTransform> sceneIdTransforms = ClodHostInstanceTransforms();
-    return uint2(sceneIdTransforms[geo.instanceTransformIndex].stableSceneIdLo,
-        sceneIdTransforms[geo.instanceTransformIndex].stableSceneIdHi);
+    const ClodInstanceTransform transform = ClodHostLoadInstanceTransform(geo.instanceTransformIndex);
+    return uint2(transform.stableSceneIdLo, transform.stableSceneIdHi);
 }
 
 // Re-traces a pixel the voxel rasterizer wrote and fills geo with the voxel's surface. linearDepth and primID are the key's.
@@ -532,14 +531,14 @@ bool ClodFetchVoxel(
         ResourceDescriptorHeap[VISBUF_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
     const uint assemblyTransformIndex = visibleClusterTransformIndices[visibleClusterIndex].x;
 
-    ClodMeshTemplate instanceData = ClodHostLoadMeshTemplateForDraw(instanceIndex);
+    ClodMeshTemplate instanceData = ClodLoadMeshTemplateForDraw(instanceIndex);
     // Match voxel rasterization: reconstruct the hit using the same transient
     // procedural-wind palette that positioned the cube in the visibility pass.
     instanceData.skinningInstanceSlot = ClodHostResolveSkinningSlot(
         instanceIndex, instanceData.skinningInstanceSlot);
-    const ClodInstanceTransform obj = ClodHostLoadAssemblyInstanceTransformForDraw(instanceIndex, assemblyTransformIndex);
-    const MeshInstanceClodOffsets offsets = LoadCLodOffsetsForDraw(instanceIndex);
-    const CLodMeshMetadata metadata = metadataBuffer[offsets.clodMeshMetadataIndex];
+    const ClodInstanceTransform obj = ClodLoadAssemblyInstanceTransformForDraw(instanceIndex, assemblyTransformIndex);
+    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(instanceIndex);
+    const CLodMeshMetadata metadata = metadataBuffer[clodMeshMetadataIndex];
 
     StructuredBuffer<ClusterLODGroup> groups = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Groups)];
     const ClusterLODGroup group = groups[localGroupId];
@@ -600,7 +599,7 @@ bool ClodFetchVoxel(
     const row_major matrix localToWorld = mul(skinMatrix, obj.model);
     const row_major matrix worldToLocal = mul(obj.modelInverse, inverseSkinMatrix);
 
-    ConstantBuffer<ClodFrameConstants> perFrame = ClodHostFrameConstants();
+    ConstantBuffer<ClodFrameConstants> perFrame = ClodFrame();
     const float2 winSize = float2(perFrame.screenResX, perFrame.screenResY);
     const float2 pixelUv = (float2(pixel) + 0.5f) / winSize;
     const float2 ndc = float2(pixelUv.x * 2.0f - 1.0f, 1.0f - pixelUv.y * 2.0f);
@@ -833,10 +832,10 @@ bool ClodFetchVisKey(uint64_t vis, uint2 pixel, bool isBackface, ClodCamera cam,
     const ClodResolvedTriangle tri = CLodResolveLoadTriangle(triIdx, md, assemblyTransformIndex);
 
     // Only the model up front: the normal matrix's inverse is composed just before the surface, the previous model at the
-    // motion vector, and the scene IDs are read at the end (ClodHostComposeAssemblyModel).
+    // motion vector, and the scene IDs are read at the end (ClodComposeAssemblyModel).
     const uint instanceTransformIndex = ClodHostLoadDrawRecord(md.objAndMesh.x).instanceTransformIndex;
     ClodInstanceTransform obj = (ClodInstanceTransform)0;
-    obj.model = ClodHostComposeAssemblyModel(instanceTransformIndex, assemblyTransformIndex);
+    obj.model = ClodComposeAssemblyModel(instanceTransformIndex, assemblyTransformIndex);
 
     geo.linearDepth = depth;
     geo.pixel = pixel;
@@ -895,7 +894,7 @@ void ClodFetchSurface(
 #else
     const bool isReyesPatch = false;
 #endif
-    ConstantBuffer<ClodFrameConstants> perFrame = ClodHostFrameConstants();
+    ConstantBuffer<ClodFrameConstants> perFrame = ClodFrame();
 
     float4x4 objectToClip = mul(geo.obj.model, cam.viewProjection);
     float4 clip0 = mul(float4(evalPos0, 1.0f), objectToClip);
@@ -969,7 +968,7 @@ void ClodFetchSurface(
         // scheduler to four).
         const ClusterLODAssemblyTransform motionAssembly = LoadAssemblyTransformOrIdentity(geo.assemblyTransformIndex);
         geo.motionVector = ComputeClodMotionVectorFromPrevWorld(
-            ClodHostAssemblyPrevWorldPosition(geo.instanceTransformIndex, motionAssembly, geo.previousPosOS),
+            ClodAssemblyPrevWorldPosition(geo.instanceTransformIndex, motionAssembly, geo.previousPosOS),
             geo.positionWS,
             cameraView,
             motionCameras[motionCameraIndex].unjitteredProjection,

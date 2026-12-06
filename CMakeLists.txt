@@ -292,6 +292,8 @@ set(CLOD_SHADER_INCLUDE_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodReyesPatchCamera.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodReyesPatchScreenDerivatives.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodReyesTransition.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodScene.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSceneTypes.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSkinning.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSkinningBlend.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSkinningRemap.hlsli"
@@ -447,6 +449,13 @@ if(CLOD_BUILD_RUNTIME)
     )
     if(CLOD_TBB_LINK_LIBRARY)
         target_link_libraries(CLodRuntime PUBLIC "${CLOD_TBB_LINK_LIBRARY}")
+    endif()
+    # Validation builds: the hardware raster's source group validation (BASICRENDERER_CLOD_SOURCE_GROUP_VALIDATION) also checks
+    # each draw's mesh identity (the host's ClodHostDrawMeshIdentity) against the CLod mesh it reads. Off: the check is not
+    # compiled into the shaders, and hosts need not implement ClodHostDrawMeshIdentity.
+    option(CLOD_MESH_IDENTITY_VALIDATION "Compile the per-draw mesh identity check into CLod's source group validation shaders" OFF)
+    if(CLOD_MESH_IDENTITY_VALIDATION)
+        target_compile_definitions(CLodRuntime PRIVATE CLOD_MESH_IDENTITY_VALIDATION=1)
     endif()
 endif()
 

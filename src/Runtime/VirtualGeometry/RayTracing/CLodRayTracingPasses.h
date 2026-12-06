@@ -144,16 +144,16 @@ public:
         }
         // What each stage reads and writes, and nothing else: the graph orders the stages, and makes the barriers between
         // them, from it. The system's own buffers it declares itself.
-        builder.ConstantBuffer(CLodIn::View::FrameConstants); // The texture image table's index (materialTextureBinding.hlsli).
+        builder.ConstantBuffer(CLod::Frame); // The texture image table's index (materialTextureBinding.hlsli).
         switch (m_stage) {
         case Stage::Clas:
             m_system->DeclareSceneClas(builder);
             // Read by the cache's shaders, and by the CLAS build, which builds from the pages' vertices and indices.
             if (m_slabs) builder.AccelerationStructureBuildInput(org::modules::ResourceGroupResolver(m_slabs));
-            builder.ShaderResource(CLodIn::Scene::MeshRecords, CLodIn::Scene::MeshTemplates, CLodIn::Scene::DrawRecords,
-                CLod::AssemblyMaterialBases, CLod::MeshMetadata, CLod::Groups,
+            builder.ShaderResource(CLod::MeshTemplates, CLod::AssemblyMaterialBases, CLod::MeshMetadata, CLod::Groups,
                 CLod::Segments, CLod::GroupPageMap, // The cache finds a group's pages, to build it.
                 CLod::StreamingRuntimeState, CLod::StreamingNonResidentBits); // And builds again only resident groups.
+            clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene });
             clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterial }); // The slots' host material rows.
             break;
         case Stage::Blas:
@@ -162,9 +162,13 @@ public:
             break;
         case Stage::Tlas:
             bindings.tlasInstances = m_system->DeclareSceneTlas(builder, Kept);
-            builder.ShaderResource(CLodIn::Scene::MeshRecords, CLodIn::Scene::MeshTemplates, CLodIn::Scene::DrawRecords, CLodIn::Scene::InstanceTransforms,
-                CLod::AssemblyMaterialBases, CLod::MeshMetadata,
-                CLod::Groups, CLod::AssemblyTransforms);
+            builder.ShaderResource(
+                CLod::MeshTemplates,
+                CLod::AssemblyMaterialBases,
+                CLod::MeshMetadata,
+                CLod::Groups,
+                CLod::AssemblyTransforms);
+            clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene });
             // The instance check reads alpha textures' residency, and keeps them resident at their test mip.
             clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRay });
             break;
@@ -275,7 +279,7 @@ public:
         };
         bindings.pipelines.clear = make(L"CLodRtClearCS", "CLod.RayTracing.Clear.PSO");
         bindings.pipelines.cacheEnd = make(L"CLodRtCacheEndCS", "CLod.RayTracing.CacheEnd.PSO");
-        builder.ConstantBuffer(CLodIn::View::FrameConstants);
+        builder.ConstantBuffer(CLod::Frame);
         m_system->DeclareSceneEnd(builder);
         builder.RecordAtExecution();
         return bindings;
@@ -334,13 +338,19 @@ public:
         // Far from where raster's lists grow: hardware from the bottom, Reyes from the top.
         bindings.recordBase = bindings.capacity / 2u;
         if (m_slabs) builder.ShaderResource(org::modules::ResourceGroupResolver(m_slabs));
-        builder.ShaderResource(CLodIn::View::Cameras, CLodIn::Scene::MeshRecords, CLod::AssemblyMaterialBases, CLodIn::Scene::MeshTemplates,
-            CLodIn::Scene::DrawRecords, CLodIn::Scene::InstanceTransforms, CLodIn::Scene::ObjectTransforms, CLodIn::View::CullingCameras,
-            CLod::Offsets, CLod::MeshMetadata, CLod::Groups, CLod::AssemblyTransforms,
-            CLod::AssemblyBoneRemaps, CLod::AssemblyBoneRemapIndices, CLodIn::Deformation::SkinningInstanceInfo);
+        builder.ShaderResource(
+            CLodIn::View::Cameras,
+            CLod::AssemblyMaterialBases,
+            CLod::MeshTemplates,
+            CLod::MeshMetadata,
+            CLod::Groups,
+            CLod::AssemblyTransforms,
+            CLod::AssemblyBoneRemaps,
+            CLod::AssemblyBoneRemapIndices);
+        clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
         // The alpha coverage test's material reads. Reads only: this pass has never declared the texture streaming feedback.
         clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster }, clod::CLodShaderInterfaceUse::ReadsOnly);
-        builder.ConstantBuffer(CLodIn::View::FrameConstants);
+        builder.ConstantBuffer(CLod::Frame);
         return bindings;
     }
 

@@ -7,7 +7,7 @@
 
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/vertex.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "host/clod_deformation.hlsli"
 #include "CLodShaders/include/clodSkinningRemap.hlsli"
 #include "CLodShaders/include/clodSkinningBlend.hlsli"

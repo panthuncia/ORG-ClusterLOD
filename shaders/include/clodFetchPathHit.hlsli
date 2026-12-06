@@ -11,7 +11,7 @@
 #include "CLodShaders/include/clodFetch.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRayTracingSetupRootConstants.h"
 #include "CLodShaders/include/clodRayTracingScene.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 
 // Barycentric derivatives for a footprint on the triangle's plane: coneWidth across the ray and stretched along it where the
 // ray comes in at a grazing angle. Raster's screen derivatives have this shape, so a pixel-sized cone picks the mips it would.
@@ -90,7 +90,7 @@ void ClodFetchPathHitSurface(
     const uint3 triIdx = DecodeTriangleCompact(primitive, geo.md);
     g_clodUvRemapTriangle = primitive; // stage 6 step 2: the triangle a UV remap is read for (clodUvRemap.hlsli)
     const ClodResolvedTriangle tri = CLodResolveLoadTriangle(triIdx, geo.md, g_clodRtHitTransformIndex);
-    const ClodInstanceTransform obj = ClodHostLoadAssemblyInstanceTransformForDraw(geo.md.objAndMesh.x, g_clodRtHitTransformIndex);
+    const ClodInstanceTransform obj = ClodLoadAssemblyInstanceTransformForDraw(geo.md.objAndMesh.x, g_clodRtHitTransformIndex);
     const float3 edge1WS = mul(float4(tri.p1 - tri.p0, 0.0f), obj.model).xyz;
     const float3 edge2WS = mul(float4(tri.p2 - tri.p0, 0.0f), obj.model).xyz;
     float3 windingNormalWS;
@@ -122,7 +122,7 @@ void ClodFetchPathHitSurface(
 // position then differ by object motion alone, where the ray's position would add its own rounding at distance.
 float2 ClodFetchPathHitMotionVector(ClodGeometrySample geo)
 {
-    ConstantBuffer<ClodFrameConstants> perFrame = ClodHostFrameConstants();
+    ConstantBuffer<ClodFrameConstants> perFrame = ClodFrame();
     StructuredBuffer<ClodCamera> cameras = ClodHostCameras();
     const ClodCamera camera = cameras[perFrame.mainCameraIndex];
     return ComputeClodMotionVector(

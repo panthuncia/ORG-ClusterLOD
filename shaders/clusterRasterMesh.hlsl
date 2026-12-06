@@ -23,7 +23,7 @@
 #define CLOD_RASTER_CLUSTER_VIRTUAL_SHADOW CLOD_RASTER_OUTPUT_VIRTUAL_SHADOW
 
 #include "CLodShaders/include/clodRasterCluster.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodClusterFormat.hlsli"
 
 #ifndef CLOD_ENABLE_SOURCE_GROUP_VALIDATION
@@ -154,9 +154,7 @@ VisBufferPSInput MSBuildVertex(CLodRasterCluster cluster, MSVertexContext contex
         vertex);
 #endif
 
-    StructuredBuffer<ClodNormalMatrix> normalMatrixBuffer =
-        ClodHostNormalMatrices();
-    const float3x3 normalMatrix = (float3x3)normalMatrixBuffer[context.objectBuffer.normalMatrixBufferIndex].value;
+    const float3x3 normalMatrix = ClodNormalMatrix(context.objectBuffer);
 
     VisBufferPSInput result = (VisBufferPSInput)0;
     result.position = MSApplyViewportScale(CLodRasterClipPosition(cluster, vertex.position), context.viewportScale, context.viewportOffset);
@@ -244,7 +242,7 @@ MSVertexContext MSLoadVertexContext(
     context.uvStream0 = CLodRasterLoadUvStream(cluster, 0u);
 #endif
 #if defined(CLOD_AVBOIT_FORWARD_TRANSPARENT)
-    context.objectBuffer = ClodHostLoadAssemblyInstanceTransform(
+    context.objectBuffer = ClodLoadAssemblyInstanceTransform(
         ClodHostLoadDrawRecord(cluster.drawRecordIndex),
         cluster.assemblyTransformIndex);
 #endif
