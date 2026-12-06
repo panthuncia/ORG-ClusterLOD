@@ -80,6 +80,11 @@ The defaults are `external/BasicTelemetry` and `external/meshoptimizer`; without
 package is used. The libraries also need Boost (container_hash), DirectX-Headers, DirectXTex, KTX, Tracy, Embree, lz4,
 nlohmann_json, spdlog and oneTBB, from vcpkg or another package source.
 
+With `-DCLOD_BUILD_RUNTIME=ON`, a standalone build also builds `CLodRuntime`, from the source trees named by
+`ORGCLUSTERLOD_OPENRENDERGRAPH_DIR` (OpenRenderGraph, with BasicRHI), `ORGCLUSTERLOD_MODULE_SERVICES_DIR`,
+`ORGCLUSTERLOD_VIRTUAL_SHADOWS_DIR` and `ORGCLUSTERLOD_TRANSPARENCY_DIR` (defaults: `external/<name>`). The library builds on
+its own; an executable that links it also needs the host's link-time definitions (above).
+
 A host may set, before adding this directory:
 
 | Variable | Default | Meaning |
