@@ -1,6 +1,10 @@
 #ifndef CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_ROOT_CONSTANTS_H
 #define CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_ROOT_CONSTANTS_H
 
+#ifdef __cplusplus
+#include "clodRootConstantSlots.h"
+#endif
+
 // The CLod writer's completion report: the culling replay state, and Reyes's split and dice queue overflow counters
 // (0xFFFFFFFF where the variant has no Reyes queues reset each frame), into the VSM's writers-incomplete flag.
 #define CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_REPLAY_STATE_DESCRIPTOR_INDEX UintRootConstant0

@@ -1,6 +1,10 @@
 #ifndef CLOD_RAY_TRACING_SETUP_ROOT_CONSTANTS_H
 #define CLOD_RAY_TRACING_SETUP_ROOT_CONSTANTS_H
 
+#ifdef __cplusplus
+#include "clodRootConstantSlots.h"
+#endif
+
 // ---- Scene build (rayTracingSceneBuild.hlsl)
 #define CLOD_RT_CLEAR_UAV UintRootConstant0
 #define CLOD_RT_CLEAR_WORD_COUNT UintRootConstant1

@@ -1,6 +1,10 @@
 #ifndef CLOD_REYES_SPLIT_ROOT_CONSTANTS_H
 #define CLOD_REYES_SPLIT_ROOT_CONSTANTS_H
 
+#ifdef __cplusplus
+#include "clodRootConstantSlots.h"
+#endif
+
 #define CLOD_REYES_SPLIT_VISIBLE_CLUSTERS_BUFFER_DESCRIPTOR_INDEX UintRootConstant0
 #define CLOD_REYES_SPLIT_MAX_PASS_COUNT UintRootConstant1
 #define CLOD_REYES_SPLIT_INPUT_QUEUE_DESCRIPTOR_INDEX UintRootConstant2

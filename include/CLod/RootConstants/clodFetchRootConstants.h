@@ -1,6 +1,10 @@
 #ifndef CLOD_FETCH_ROOT_CONSTANTS_H
 #define CLOD_FETCH_ROOT_CONSTANTS_H
 
+#ifdef __cplusplus
+#include "clodRootConstantSlots.h"
+#endif
+
 // Root constants read by the CLod visibility fetch (include/clod/clodFetch.hlsli and its helpers): the visible
 // cluster list and the REYES dice queue / tessellation tables that decode patch pixels. A pass that fetches CLod
 // visibility sets these slots; visUtilRootConstants.h includes this file, so its names and indices are unchanged.

@@ -1,6 +1,10 @@
 #ifndef CLOD_CLEAR_UINT_BUFFER_ROOT_CONSTANTS_H
 #define CLOD_CLEAR_UINT_BUFFER_ROOT_CONSTANTS_H
 
+#ifdef __cplusplus
+#include "clodRootConstantSlots.h"
+#endif
+
 #define CLOD_CLEAR_UINT_BUFFER_DESCRIPTOR_INDEX UintRootConstant0
 #define CLOD_CLEAR_UINT_BUFFER_VALUE UintRootConstant1
 #define CLOD_CLEAR_UINT_BUFFER_COUNT UintRootConstant2

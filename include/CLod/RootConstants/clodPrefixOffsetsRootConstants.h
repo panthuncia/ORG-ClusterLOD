@@ -1,6 +1,10 @@
 #ifndef CLOD_PREFIX_OFFSETS_ROOT_CONSTANTS_H
 #define CLOD_PREFIX_OFFSETS_ROOT_CONSTANTS_H
 
+#ifdef __cplusplus
+#include "clodRootConstantSlots.h"
+#endif
+
 #define CLOD_PREFIX_OFFSETS_NUM_BUCKETS UintRootConstant0
 #define CLOD_PREFIX_OFFSETS_NUM_BLOCKS UintRootConstant1
 #define CLOD_PREFIX_OFFSETS_RASTER_BUCKETS_OFFSETS_DESCRIPTOR_INDEX UintRootConstant6

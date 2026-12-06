@@ -1,6 +1,10 @@
 #ifndef CLOD_ROOT_CONSTANTS_H
 #define CLOD_ROOT_CONSTANTS_H
 
+#ifdef __cplusplus
+#include "clodRootConstantSlots.h"
+#endif
+
 // Note: indices are aliased for different passes. Aliases must only be reused when
 // the corresponding names are not read in the same pass.
 

@@ -25,7 +25,17 @@ BasicRenderer and moves here in steps. Moved so far:
   (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional), a frame source, a task
   runner, a device, and optionally the host's shading defines and moved shadow caster query. The accessors read only what was
   installed; there is no fallback to a particular host. Until the runtime is a target of its own, the host compiles these
-  sources into its renderer library (`CLOD_RUNTIME_SOURCES`).
+  sources into its renderer library (`CLOD_RUNTIME_SOURCES`);
+- the runtime's own contract types:
+  - the scene rows it owns (`CLod/Runtime/CLodSceneLayouts.h`): the draw record, the mesh template and the culling camera,
+    which a host writes in these layouts (BasicRenderer aliases them as `InstanceDrawRecordCB`, `PerMeshInstanceCB` and
+    `CullingCameraInfo`);
+  - the camera, which is ORGModuleServices' scene contract `Camera`;
+  - the strides and offsets at which it reads the host's instance transform and frame constant rows;
+  - the phase key its draw lists are found by (`CLod/Runtime/CLodPhase.h`, a phase name).
+
+  Its pipelines are ORGModuleServices pipeline descriptions declared through the module host. The root-constant headers
+  bring the module ABI's slot names into scope in C++ (`clodRootConstantSlots.h`), so each stands alone.
 
 A host compiles the shaders at run time and reaches them through the `CLodShaders/` include prefix:
 `clod_stage_module_shaders(<target> <dir>)` stages the headers under `<dir>/include/`, the constant layouts under

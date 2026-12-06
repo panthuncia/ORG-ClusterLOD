@@ -10,8 +10,7 @@
 // CLod's ray tracing scene, as a host sees it: the BVH over CLod geometry (CLAS, BLASes, TLAS) that the host's own passes trace
 // (path tracing, ray traced shadows and reflections, stochastic lighting, lens flare ray queries), and the calls that keep it.
 // The system itself is VirtualGeometry/RayTracing/CLodRayTracingSystem.h, CLod's; a host holds it through these interfaces.
-namespace org { class RecordingContext; class RenderGraph; class RenderPassBuilder; }
-namespace br { class PipelineState; }
+namespace org { class RecordingContext; class RenderGraph; class RenderPassBuilder; struct PipelineStatePayload; }
 namespace clod { class CLodGeometryStore; }
 
 namespace br::render {
@@ -175,7 +174,9 @@ public:
     virtual uint32_t GetPixelWatchUav() const noexcept = 0;
     virtual float GetPixelWatchBright() const noexcept = 0;
     virtual void DeclarePixelWatch(org::RenderPassBuilder& builder) const = 0;
-    virtual void RecordPixelWatchBegin(org::RecordingContext& recording, const br::PipelineState& clearPipeline) = 0;
+    // clearPipeline: the host's build of CLodShaders/rayTracingSceneBuild.hlsl's CLodRtClearCS.
+    virtual void RecordPixelWatchBegin(org::RecordingContext& recording,
+        const std::shared_ptr<const org::PipelineStatePayload>& clearPipeline) = 0;
     virtual void RecordPixelWatchEnd(org::RecordingContext& recording) = 0;
 };
 

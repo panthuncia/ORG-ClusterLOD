@@ -1,6 +1,10 @@
 #ifndef CLOD_REYES_DICE_ROOT_CONSTANTS_H
 #define CLOD_REYES_DICE_ROOT_CONSTANTS_H
 
+#ifdef __cplusplus
+#include "clodRootConstantSlots.h"
+#endif
+
 #define CLOD_REYES_DICE_QUEUE_READ_OFFSET_DESCRIPTOR_INDEX UintRootConstant0
 #define CLOD_REYES_DICE_QUEUE_DESCRIPTOR_INDEX UintRootConstant2
 #define CLOD_REYES_DICE_QUEUE_COUNTER_DESCRIPTOR_INDEX UintRootConstant3
