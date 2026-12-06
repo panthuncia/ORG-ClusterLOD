@@ -12,6 +12,10 @@ Cluster level-of-detail geometry for OpenRenderGraph hosts. This repository hold
 The runtime (streaming, culling, rasterization, ray tracing, its writer of the virtual shadow map) still lives in
 BasicRenderer and moves here in steps. Moved so far:
 
+- the runtime's public headers that need nothing from a host (`include/CLod/Runtime/`): its options, settings, anchors,
+  diagnostics and telemetry records, GPU record layouts, ray-tracing and runtime interfaces, shader interface names, the
+  visibility key space and the raster bucket traits. The rest of the public API still names host types and stays in the host
+  (BasicRenderer: `Extensions/VirtualGeometry/`, which forwards the moved headers);
 - the runtime passes' root-constant layouts (`include/CLod/RootConstants/`), plain macros shared by the passes (C++) and the
   shaders;
 - the shaders' headers (`shaders/include/`: geometry fetch, skinning, Reyes patches, visibility packing). They still include
