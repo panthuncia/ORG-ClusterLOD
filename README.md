@@ -9,8 +9,13 @@ Cluster level-of-detail geometry for OpenRenderGraph hosts. This repository hold
 - `CLodEval` (`tools/CLodEval`): CPU-only measurement of CLod hierarchies. It runs the host's cache builder as a child
   process.
 
-The runtime (streaming, culling, rasterization, ray tracing, virtual shadow maps) still lives in BasicRenderer and moves
-here in later steps.
+The runtime (streaming, culling, rasterization, ray tracing, its writer of the virtual shadow map) still lives in
+BasicRenderer and moves here in steps. Moved so far:
+
+- the runtime passes' root-constant layouts (`include/CLod/RootConstants/`), plain macros shared by the passes (C++) and the
+  shaders. A host compiles the shaders at run time and reaches these through the `CLodShaders/` include prefix:
+  `clod_stage_module_shaders(<target> <dir>)` stages them under `<dir>/CLod/RootConstants/`, and the host registers `<dir>` as
+  `CLodShaders/` (BasicRenderer: `PSOManager`).
 
 Public headers are `include/CLod/`. What the libraries ask of their host is `CLod/CLodBuildHost.h`: a task runner for the
 generator's parallel loops and a check of cached skeleton references, both optional. `CLodModuleBoundaryAudit` (ctest)

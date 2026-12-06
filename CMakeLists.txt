@@ -203,6 +203,59 @@ endif()
 
 add_subdirectory(tools/CLodEval)
 
+# The runtime's shaders are compiled at run time by the host, from a directory it chooses and registers as the "CLodShaders/"
+# include prefix; every include of them is spelled through that prefix:
+#   <dir>/CLod/RootConstants/   the pass constant headers the shaders share with the passes (include/CLod/RootConstants)
+# The rest of the runtime's shaders still live in the host's shader tree (BasicRenderer: shaders/ClusterLOD, shaders/Include/clod)
+# and move here next.
+set(CLOD_SHADER_ROOT_CONSTANT_HEADERS
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodClearUintBufferRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodCompactionRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodCreateCommandRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodDeepVisibilityResolveRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodFetchRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodHistogramRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodPrefixOffsetsRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodPrefixScanRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodPureComputeCullingRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodRasterizationRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodRayTracingSetupRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesBuildRasterWorkRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesCreateDispatchArgsRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesDeepVisibilityRasterRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesDiceRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesPatchRasterRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesReplayMergeRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesResetRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesSeedRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesSplitRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodStreamingFeedbackSortRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodVirtualShadowBlockExpandRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodVirtualShadowBuildArgsRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodVirtualShadowReportCompletionRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodWorkGraphRootConstants.h")
+# Kept as a global property, because hosts call clod_stage_module_shaders from their own directories.
+set_property(GLOBAL PROPERTY CLOD_SHADER_ROOT_CONSTANT_HEADERS ${CLOD_SHADER_ROOT_CONSTANT_HEADERS})
+
+# clod_stage_module_shaders(<target> <stage dir>): stages the runtime's shaders into <stage dir> before <target> builds.
+function(clod_stage_module_shaders target stage_dir)
+    get_property(CLOD_SHADER_ROOT_CONSTANT_HEADERS GLOBAL PROPERTY CLOD_SHADER_ROOT_CONSTANT_HEADERS)
+    string(MAKE_C_IDENTIFIER "${target}" _id)
+    set(_stamp "${CMAKE_CURRENT_BINARY_DIR}/${_id}_CLodShaders.stamp")
+    add_custom_command(
+        OUTPUT "${_stamp}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${stage_dir}/CLod/RootConstants"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${CLOD_SHADER_ROOT_CONSTANT_HEADERS} "${stage_dir}/CLod/RootConstants"
+        COMMAND "${CMAKE_COMMAND}" -E touch "${_stamp}"
+        DEPENDS ${CLOD_SHADER_ROOT_CONSTANT_HEADERS}
+        COMMENT "Staging the CLod runtime's shaders for ${target}"
+        VERBATIM)
+    add_custom_target(${_id}_CLodShaders DEPENDS "${_stamp}")
+    add_dependencies(${target} ${_id}_CLodShaders)
+endfunction()
+
 # The boundary: every file the libraries and CLodEval compile, and every header they include from this tree, stays in this
 # tree; an include that resolves into a host's tree fails (cmake/CLodModuleBoundaryAudit.cmake).
 add_test(NAME CLodModuleBoundaryAudit
