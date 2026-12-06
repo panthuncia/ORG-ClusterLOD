@@ -1,6 +1,7 @@
 // CLod's host services (CLod/Runtime/CLodHost.h): one installed CLodHostServices, read through the accessors, with no fallback to
 // any particular host.
 #include <CLod/Runtime/CLodHost.h>
+#include <CLod/Runtime/CLodPublishedState.h>
 
 #include <atomic>
 #include <memory>
@@ -113,6 +114,7 @@ namespace clod {
 		if (!services.frameSource) missing += " frameSource";
 		if (!services.taskRunner) missing += " taskRunner";
 		if (!services.device) missing += " device";
+		if (!services.publishedState) missing += " publishedState";
 		if (services.moduleHost) {
 			installed->pipelines = services.moduleHost->GetService<modules::IModulePipelineService>();
 			installed->shaderInterfaces = services.moduleHost->GetService<modules::IShaderInterfaceService>();
@@ -149,6 +151,8 @@ namespace clod {
 	}
 
 	const ICLodFrameSource& CLodFrameSource() { return *Required().services.frameSource; }
+
+	const ICLodPublishedState& CLodPublishedState() { return *Required().services.publishedState; }
 
 	std::vector<org::modules::PipelineShaderDefine> CLodHostShadingDefines(uint32_t hostPipelineFlags) {
 		const auto& provider = Required().services.shadingDefines;

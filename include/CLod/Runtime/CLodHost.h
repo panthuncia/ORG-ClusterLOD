@@ -26,6 +26,7 @@ namespace clod {
 
 	class ICLodFrameSource;
 	class ICLodInstanceChanges;
+	class ICLodPublishedState;
 
 	struct CLodHostServices {
 		// Required. The module host CLod reaches its services through (ORGModuleServices/Modules/):
@@ -44,6 +45,9 @@ namespace clod {
 		std::shared_ptr<ICLodTaskRunner> taskRunner;
 		// Required. The device CLod creates its objects on (timelines, the disk streaming pipeline).
 		std::function<rhi::Device()> device;
+		// Required. How streaming's residency bitset reaches frames, and the host's published buffers culling declares
+		// (CLodPublishedState.h).
+		std::shared_ptr<const ICLodPublishedState> publishedState;
 		// The defines the host's implementations of CLod's shading interfaces compile with (the AVBOIT shading pass's oit.shading
 		// and the deep visibility resolve's lighting), for a frame's host pipeline flags (CLodFrame::hostPipelineFlags). They are
 		// part of the pipelines CLod requests, so they must depend on nothing but the flags. Empty: no defines.
@@ -69,6 +73,7 @@ namespace clod {
 	// The host's debug panel service, or CLod's own (an ORGModuleServices DefaultDebugPanelService) when the host offers none.
 	org::modules::IDebugPanelService& CLodDebugPanelService();
 	const ICLodFrameSource& CLodFrameSource();
+	const ICLodPublishedState& CLodPublishedState();
 	// CLodHostServices::shadingDefines for the flags; empty without a provider.
 	std::vector<org::modules::PipelineShaderDefine> CLodHostShadingDefines(uint32_t hostPipelineFlags);
 	// CLodHostServices::movedShadowCasters; null without a provider.
