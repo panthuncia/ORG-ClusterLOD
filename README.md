@@ -1,6 +1,6 @@
 # ORGClusterLOD
 
-Cluster level-of-detail geometry for OpenRenderGraph hosts. This repository holds, so far, the part that needs no GPU:
+Cluster level-of-detail geometry for OpenRenderGraph hosts. The part that needs no GPU:
 
 - `CLodCacheFormat`: the `.clodmeta`/`.clodbin`/`.clodomm` cache format, its page decoder, the cache pack, and the cache
   root (`CLod/CachePaths.h`).
@@ -9,13 +9,18 @@ Cluster level-of-detail geometry for OpenRenderGraph hosts. This repository hold
 - `CLodEval` (`tools/CLodEval`): CPU-only measurement of CLod hierarchies. It runs the host's cache builder as a child
   process.
 
-The runtime (streaming, culling, rasterization, ray tracing, its writer of the virtual shadow map) still lives in
-BasicRenderer and moves here in steps. Moved so far:
+The runtime is `CLodRuntime` (`src/Runtime/`, built when `CLOD_BUILD_RUNTIME` is on): streaming, culling, rasterization,
+Reyes, voxels, ray tracing, its writer of the virtual shadow map (`src/Runtime/VirtualShadows/`) and its transparent output
+(`src/Runtime/Transparency/`). It links OpenRenderGraph, BasicRHI, ORGModuleServices, the virtual shadow map's core library
+and the transparency module's contract. A host links it and installs its services (below); at link time the host still
+supplies the raster bucket defines (`CLodHostRasterBucketDefines`) and the Reyes tessellation tables. It is made of:
 
-- the runtime's public headers that need nothing from a host (`include/CLod/Runtime/`): its options, settings, anchors,
-  diagnostics and telemetry records, GPU record layouts, ray-tracing and runtime interfaces, shader interface names, the
-  visibility key space and the raster bucket traits. The rest of the public API still names host types and stays in the host
-  (BasicRenderer: `Extensions/VirtualGeometry/`, which forwards the moved headers);
+- its public headers (`include/CLod/Runtime/`): the module and its extensions (`CLodModule.h`), options, settings, anchors,
+  diagnostics and telemetry records, GPU record layouts, the frame and scene inputs, geometry, page pool and instance types,
+  raster pipelines, ray-tracing and runtime interfaces, shader interface and resource names, the visibility key space and the
+  raster bucket traits (BasicRenderer forwards them from `Extensions/VirtualGeometry/`). Its private headers stay beside the
+  sources in `src/Runtime/`, which is also an include root of `CLodRuntime` while the host's integration still reaches
+  into them;
 - the runtime passes' root-constant layouts (`include/CLod/RootConstants/`), plain macros shared by the passes (C++) and the
   shaders;
 - the shaders (`shaders/`: the entry shaders, and in `shaders/include/` geometry fetch, skinning, Reyes patches, visibility
@@ -36,8 +41,7 @@ BasicRenderer and moves here in steps. Moved so far:
   optionally: the host's shading defines and lighting constants (`writeShadingConstants`), its moved shadow caster query, the
   descriptor service CLod's own views come from (required for ray tracing), per-pipeline debug defines and what a measurement
   holds of streaming (`streamingHold`). The accessors read only what was
-  installed; there is no fallback to a particular host. Until the runtime is a target of its own, the host compiles these
-  sources into its renderer library (`CLOD_RUNTIME_SOURCES`);
+  installed; there is no fallback to a particular host.;
 - the runtime's own contract types:
   - the scene rows it owns (`CLod/Runtime/CLodSceneLayouts.h`): the draw record, the mesh template and the culling camera,
     which a host writes in these layouts (BasicRenderer aliases them as `InstanceDrawRecordCB`, `PerMeshInstanceCB` and
@@ -85,5 +89,6 @@ A host may set, before adding this directory:
 | `CLOD_TBB_LINK_LIBRARY` | (none) | an extra oneTBB import library |
 | `CLOD_EVAL_PROVENANCE_DIR` | this directory | the git checkout CLodEval records as provenance |
 | `CLOD_EVAL_RUNTIME_DIR` | the build root | where `CLodEval.exe` goes (beside the host's cache builder) |
+| `CLOD_BUILD_RUNTIME` | `OFF` | build `CLodRuntime`; it needs the host's OpenRenderGraph, BasicRHI, ORGModuleServices, ORGVirtualShadows and ORGTransparency targets |
 
 The evaluation workflow is documented in BasicRenderer's `docs/clod-evaluation.md`.

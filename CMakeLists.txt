@@ -299,11 +299,115 @@ set(CLOD_SHADER_ROOT_CONSTANT_HEADERS
     "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodWorkGraphRootConstants.h")
 target_sources(CLodCacheFormat PRIVATE ${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES})
 set_source_files_properties(${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES} PROPERTIES HEADER_FILE_ONLY ON)
-# The runtime's C++ that has moved here so far, compiled by the host into its renderer library until the runtime is a target of
-# its own (it still links the host's renderer): the host services (CLod/Runtime/CLodHost.h), over ORGModuleServices.
+# The runtime's C++ (src/Runtime/: the host services, geometry storage and streaming, culling, rasterization, Reyes, ray tracing,
+# the virtual shadow map writer and the transparent output), compiled by the host into its renderer library until the runtime is
+# a target of its own. Its sources include each other from src/Runtime (VirtualGeometry/..., VirtualShadows/...). The Reyes
+# tessellation tables (src/Runtime/VirtualGeometry/Reyes/Tessellation/ReyesTessellation{Table,GeneratedReferenceSource}.cpp)
+# are compiled by the host's CLod support library instead, which its CLod tests share.
 set(CLOD_RUNTIME_SOURCES
-    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/CLodHost.cpp")
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/CLodHost.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/Transparency/GraphIntegration/CLodAlphaVariant.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/CLodCullingWorkloads.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/RenderPasses/ComputeCullingCommands.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/RenderPasses/ComputeCullingPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/RenderPasses/CullingPassCommon.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/RenderPasses/WorkGraphCullingPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GeometryStorage/CLodDiskStreaming.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GeometryStorage/CLodGeometryStore.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GeometryStorage/CLodPagePool.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodBuildContext.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodDiagnosticsRegistry.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodExtension.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodExtensionShared.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodManifest.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodModule.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodRasterPipeline.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodRayTracingVariant.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodShaderInterfaces.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodStreamingShadowEvents.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodViewTables.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodVisKeySpace.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodVisibilityVariant.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Integration/CLodDiagnostics.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Integration/CLodSettings.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Rasterization/CLodRasterPipelines.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Rasterization/RenderPasses/ClearDeepVisibilityPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Rasterization/RenderPasses/ClusterRasterizationPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Rasterization/RenderPasses/ClusterSoftwareRasterizationPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Rasterization/RenderPasses/DeepVisibilityResolvePass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Rasterization/RenderPasses/PerViewLinearDepthCopyPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Rasterization/RenderPasses/RasterBucketBlockOffsetsPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Rasterization/RenderPasses/RasterBucketBlockScanPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Rasterization/RenderPasses/RasterBucketCompactAndArgsPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Rasterization/RenderPasses/RasterBucketCreateCommandPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Rasterization/RenderPasses/RasterBucketHistogramPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/RayTracing/CLodRayTracingSystem.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesBuildRasterWorkPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesClassifyPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesCreateDispatchArgsPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesDeepVisibilityRasterizationPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesDicePass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesPatchRasterizationPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesQueueResetPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesReplayMergePass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesSeedPatchesPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesSplitPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesTessellationTableUploadPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodPageLRU.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingAdmission.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingCompletions.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingDomain.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingFeedback.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingPageResidency.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingPageWaiters.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingResidencyCommit.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingShadowNotifications.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingSystem.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingTrace.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodUploadStream.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/RenderPasses/CLodStreamingBeginFramePass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/RenderPasses/CLodStreamingFeedbackSortPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Voxels/RenderPasses/VoxelSoftwareRasterizationPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualShadows/CLodWriter/CLodVirtualShadowInvalidateMovedInstancesPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualShadows/CLodWriter/CLodVirtualShadowReportCompletionPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualShadows/GraphIntegration/CLodShadowVariant.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualShadows/Rasterization/RenderPasses/ReyesVirtualShadowRasterizationPass.cpp")
 set_property(GLOBAL PROPERTY CLOD_RUNTIME_SOURCES ${CLOD_RUNTIME_SOURCES})
+
+# CLodRuntime: the runtime as a library of its own, compiled from this tree and the libraries below only, without the host's
+# headers or precompiled header. It needs OpenRenderGraph, BasicRHI, ORGModuleServices, the virtual shadow map library
+# (ORGVirtualShadows::Core) and the transparency contract (ORGTransparency::Contract), which a host provides as targets; a host
+# turns it on with CLOD_BUILD_RUNTIME and links it. What it asks of the host at run time goes through CLodHostServices; at link
+# time the host also defines CLodHostRasterBucketDefines (CLod/Runtime/CLodRasterBucketTraits.h) and the Reyes tessellation
+# tables (src/Runtime/VirtualGeometry/Reyes/Tessellation/, compiled by the host's CLod support library).
+option(CLOD_BUILD_RUNTIME "Build the CLod runtime library (needs the host's OpenRenderGraph, BasicRHI, ORGModuleServices, VSM and transparency targets)" OFF)
+if(CLOD_BUILD_RUNTIME)
+    add_library(CLodRuntime STATIC ${CLOD_RUNTIME_SOURCES})
+    add_library(ORGClusterLOD::Runtime ALIAS CLodRuntime)
+    clod_core_configure(CLodRuntime)
+    # src/Runtime is public while the host's CLod integration still includes runtime internals (its mesh registry's geometry store).
+    target_include_directories(CLodRuntime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src/Runtime")
+    target_link_libraries(CLodRuntime
+        PUBLIC
+            CLodCacheFormat
+            OpenRenderGraph::OpenRenderGraph
+            BasicRHI::BasicRHI
+            ORGModuleServices::ORGModuleServices
+            ORGVirtualShadows::Core
+            ORGTransparency::Contract
+            BasicTelemetry::Core
+            ${CLOD_SPDLOG_TARGET}
+            Microsoft::DirectX-Headers
+            nlohmann_json::nlohmann_json
+        PRIVATE
+            Boost::container_hash
+            TBB::tbb
+            Tracy::TracyClient
+    )
+    if(CLOD_TBB_LINK_LIBRARY)
+        target_link_libraries(CLodRuntime PUBLIC "${CLOD_TBB_LINK_LIBRARY}")
+    endif()
+endif()
 
 # Kept as global properties, because hosts call clod_stage_module_shaders from their own directories.
 foreach(_clodList CLOD_SHADER_FILES CLOD_SHADER_INCLUDE_FILES CLOD_SHADER_ROOT_CONSTANT_HEADERS CLOD_SHADER_PAGE_FORMAT_HEADER)
