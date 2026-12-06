@@ -22,16 +22,17 @@ time. It is made of:
   sources in `src/Runtime/`, a private include directory of `CLodRuntime`;
 - the runtime passes' root-constant layouts (`include/CLod/RootConstants/`), plain macros shared by the passes (C++) and the
   shaders;
-- the shaders (`shaders/`: the entry shaders, and in `shaders/include/` geometry fetch, skinning, Reyes patches, visibility
-  packing, the raster and cluster types, occlusion culling). They take the module ABI from ORGModuleServices
+- the shaders (`shaders/`: the entry shaders, and in `shaders/include/` geometry fetch, page access and decode, skinning, Reyes
+  patches, visibility packing, the raster and cluster types, occlusion culling, cluster rasterization, ray-tracing hits and
+  caches, meshlet and Reyes resolve, and CLod's names for the virtual shadow map's clipmap and depth helpers). They take the module ABI from ORGModuleServices
   (`ORGModuleServices/Modules/orgModuleAbi.hlsli`, plus its loading, wave and RTAS-argument helpers), their own types from
   `clodRasterTypes.hlsli` and `clodClusterTypes.hlsli`, the virtual shadow map's writer contract from `VsmShaders/`, and the
   host's scene, materials, deformation and debug output through the `host/` interfaces. The host's scene rows have
   CLod names (`ClodDrawRecord`, `ClodMeshTemplate`, `ClodInstanceTransform`, `ClodCamera`, `ClodFrameConstants`, ...), which
-  `host/clod_scene.hlsli` defines. Still in the host: the `clod*.hlsli` headers under BasicRenderer's `shaders/Include/` (page
-  access, resolve, the virtual shadow map's clipmap and depth helpers). The transparent output draws through the transparency
+  `host/clod_scene.hlsli` defines. Every include is spelled through a prefix (`CLodShaders/`, `host/`, `ORGModuleServices/`,
+  `VsmShaders/`, `OitShaders/`); `CLodModuleBoundaryAudit` fails on a bare path. The transparent output draws through the transparency
   module's contract (`OitShaders/include/oitFragment.hlsli`; C++ `OIT/...`) and shades through the host's
-  `host/oit_shading.hlsli`. `CLodShaderBoundaryAudit` counts the includes left (one);
+  `host/oit_shading.hlsli`. BasicRenderer's `CLodShaderBoundaryAudit` counts its own CLod headers' includes into its tree (one, the normal-spread apply);
 - the host services (`CLod/Runtime/CLodHost.h`, `src/Runtime/CLodHost.cpp`): what the runtime asks of its host, in one
   `clod::CLodHostServices` the host installs before CLod runs (`InstallCLodHostServices`): an ORGModuleServices module host
   (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional), a frame source, a task

@@ -9,13 +9,13 @@
 #ifdef CLOD_COMPUTE_INCLUDE_ONLY
 #include "CLodShaders/CLod/RootConstants/clodPureComputeCullingRootConstants.h"
 #endif
-#include "include/clodVirtualShadowClipmap.hlsli"
-#include "include/clodStructs.hlsli"
-#include "include/clodPageAccess.hlsli"
+#include "CLodShaders/include/clodVirtualShadowClipmap.hlsli"
+#include "CLodShaders/include/clodStructs.hlsli"
+#include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/include/vertex.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
-#include "include/clodReyesTransition.hlsli"
+#include "CLodShaders/include/clodReyesTransition.hlsli"
 #include "host/clod_material_displacement.hlsli"
 
 #ifndef CLOD_WG_VOXEL_RASTER_QUEUE_DESCRIPTOR_BUFFER_ID
@@ -2836,7 +2836,7 @@ bool CLodInstanceRootWantsTraversal(
     return false;
 }
 
-#include "include/clodRayTracingCoverage.hlsli"
+#include "CLodShaders/include/clodRayTracingCoverage.hlsli"
 
 // Unified main view, per thread: whether the record being culled is of a draw the BVH covers, and whether its work may
 // touch and request groups. Off screen, as in the ray tracing view, it uses what raster keeps resident.
@@ -2941,7 +2941,7 @@ void CLodRequestGroupLoad(
 }
 
 #if CLOD_RT_VIEW || CLOD_UNIFIED_RT
-#include "include/clodRayTracingGroups.hlsli"
+#include "CLodShaders/include/clodRayTracingGroups.hlsli"
 
 // Whether a CLAS can be built from a resident group at all: a property of the group, not of the CLAS cache, which this
 // view never consults. The cache builds what this view's cluster list ends up naming (rayTracingSceneBuild.hlsl), so a

@@ -10,7 +10,7 @@
 
 #include "CLodShaders/include/clodFetch.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRayTracingSetupRootConstants.h"
-#include "include/clodRayTracingScene.hlsli"
+#include "CLodShaders/include/clodRayTracingScene.hlsli"
 #include "host/clod_scene.hlsli"
 
 // Barycentric derivatives for a footprint on the triangle's plane: coneWidth across the ray and stretched along it where the

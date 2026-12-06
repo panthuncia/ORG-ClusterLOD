@@ -3,6 +3,11 @@
 # Every C++ file under include/, src/, tests/ and tools/ may include its own tree's headers and outside libraries (the standard
 # library, meshoptimizer, oneTBB, spdlog, Tracy, BasicTelemetry, ...). It may not include a host's headers: a name under
 # BasicRenderer/ or a path that climbs out of this tree. What CLod needs from a host it asks through CLod/CLodBuildHost.h.
+#
+# Every shader under shaders/ includes only a file beside it, its own tree through the CLodShaders/ prefix, the host
+# interfaces it declares (host/clod_*.hlsli) or the transparency module declares (host/oit_*.hlsli), and the libraries it
+# draws on through their prefixes (ORGModuleServices/, VsmShaders/, OitShaders/). A bare path such as include/x.hlsli would
+# resolve in the host's shader tree.
 if(NOT CLOD_MODULE_ROOT)
     message(FATAL_ERROR "CLOD_MODULE_ROOT is not set")
 endif()
@@ -42,8 +47,30 @@ foreach(_file IN LISTS _files)
     endforeach()
 endforeach()
 
+file(GLOB_RECURSE _shaders "${_root}/shaders/*.hlsl" "${_root}/shaders/*.hlsli")
+foreach(_file IN LISTS _shaders)
+    get_filename_component(_dir "${_file}" DIRECTORY)
+    file(STRINGS "${_file}" _includes REGEX "^[ 	]*#[ 	]*include[ 	]*[<\"]")
+    foreach(_line IN LISTS _includes)
+        if(NOT _line MATCHES "^[ 	]*#[ 	]*include[ 	]*[<\"]([^>\"]+)[>\"]")
+            continue()
+        endif()
+        set(_name "${CMAKE_MATCH_1}")
+        if(_name MATCHES "^(CLodShaders|ORGModuleServices|VsmShaders|OitShaders)/" OR _name MATCHES "^host/(clod|oit)_")
+            continue()
+        endif()
+        if(NOT _name MATCHES "/" AND EXISTS "${_dir}/${_name}")
+            continue()
+        endif()
+        file(RELATIVE_PATH _fileRel "${_root}" "${_file}")
+        string(APPEND _violations "  ${_fileRel}: ${_line}
+")
+    endforeach()
+endforeach()
+list(LENGTH _shaders _shaderCount)
+
 list(LENGTH _files _count)
 if(_violations)
     message(FATAL_ERROR "The CLod module includes a host's headers:\n${_violations}")
 endif()
-message(STATUS "CLod module boundary: ${_count} files checked, no host includes")
+message(STATUS "CLod module boundary: ${_count} C++ files and ${_shaderCount} shaders checked, no host includes")

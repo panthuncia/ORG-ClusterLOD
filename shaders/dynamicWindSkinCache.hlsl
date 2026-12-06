@@ -5,9 +5,9 @@
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/vertex.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
-#include "include/clodStructs.hlsli"
-#include "include/clodPageAccess.hlsli"
-#include "include/clodPageVertexDecode.hlsli"
+#include "CLodShaders/include/clodStructs.hlsli"
+#include "CLodShaders/include/clodPageAccess.hlsli"
+#include "CLodShaders/include/clodPageVertexDecode.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 
 #define SW_CLUSTER_RASTER_THREADS 32

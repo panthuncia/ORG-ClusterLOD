@@ -2,8 +2,8 @@
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
-#include "include/clodPageAccess.hlsli"
-#include "include/clodStructs.hlsli"
+#include "CLodShaders/include/clodPageAccess.hlsli"
+#include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodReyesPatch.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodReyesSeedRootConstants.h"
 

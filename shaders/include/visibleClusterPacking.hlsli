@@ -1,7 +1,7 @@
 #ifndef CLOD_VISIBLE_CLUSTER_PACKING_HLSLI
 #define CLOD_VISIBLE_CLUSTER_PACKING_HLSLI
 
-#include "include/clodVirtualShadowClipmap.hlsli"
+#include "CLodShaders/include/clodVirtualShadowClipmap.hlsli"
 
 static const uint CLOD_PACKED_VISIBLE_CLUSTER_STRIDE = 16u;
 // Word 0: view ID (camera buffer index) in the low 10 bits, draw record index in the high 22.

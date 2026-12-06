@@ -5,7 +5,7 @@
 // host deformation interface (host/clod_deformation.hlsli) and the host scene interface (host/clod_scene.hlsli, for
 // assembly transforms). The code lives in two parts, clodSkinningRemap.hlsli and clodSkinningBlend.hlsli.
 
-#include "include/clodStructs.hlsli"
+#include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/vertex.hlsli"
 #include "host/clod_scene.hlsli"
 #include "host/clod_deformation.hlsli"

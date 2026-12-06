@@ -9,18 +9,18 @@
 // node, embedded in workGraphCulling.hlsl). They only differ in how they find their cluster.
 
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
-#include "include/clodVirtualShadowClipmap.hlsli"
+#include "CLodShaders/include/clodVirtualShadowClipmap.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "include/clodVirtualShadowDepth.hlsli"
+#include "CLodShaders/include/clodVirtualShadowDepth.hlsli"
 #include "host/clod_scene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/vertex.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodWorkGraphRootConstants.h"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
-#include "include/clodStructs.hlsli"
-#include "include/clodPageAccess.hlsli"
-#include "include/clodClusterFormat.hlsli"
+#include "CLodShaders/include/clodStructs.hlsli"
+#include "CLodShaders/include/clodPageAccess.hlsli"
+#include "CLodShaders/include/clodClusterFormat.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/include/visibilityPacking.hlsli"
 #include "host/clod_debug.hlsli"
@@ -40,7 +40,7 @@
 
 #define CLOD_RASTER_CLUSTER_VIRTUAL_SHADOW CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
 #define CLOD_RASTER_CLUSTER_RIGID_ONLY CLOD_WG_RIGID_SW_RASTER
-#include "include/clodRasterCluster.hlsli"
+#include "CLodShaders/include/clodRasterCluster.hlsli"
 #include "host/clod_material_raster.hlsli"
 
 #if defined(PSO_ALPHA_TEST) || defined(CLOD_SW_RASTER_DYNAMIC_ALPHA_TEST)
@@ -50,7 +50,7 @@
 #endif
 
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
-#include "include/clodSwRasterVirtualShadow.hlsli"
+#include "CLodShaders/include/clodSwRasterVirtualShadow.hlsli"
 #endif
 
 // Work counters, compiled in only on request because they cost atomics per pixel. Enable them

@@ -6,7 +6,7 @@
 
 #include "host/clod_scene.hlsli"
 #include "host/clod_material.hlsli"
-#include "include/clodStructs.hlsli"
+#include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodMaterialSlot.hlsli"
 
 CLodMeshMetadata CLodLoadMeshMetadata(uint metadataIndex)

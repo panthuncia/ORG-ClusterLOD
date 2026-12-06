@@ -227,11 +227,12 @@ add_subdirectory(tools/CLodEval)
 # include prefix; every include of them is spelled through that prefix:
 #   <dir>/                      the entry shaders (shaders/*.hlsl): culling, rasterization, Reyes, ray tracing, the CLod
 #                               writer of the virtual shadow map, deep visibility and AVBOIT, streaming feedback helpers
-#   <dir>/include/              the shaders' headers (shaders/include): geometry fetch, skinning, Reyes patches, packing
+#   <dir>/include/              the shaders' headers (shaders/include): geometry fetch, page access, skinning, Reyes patches,
+#                               packing, cluster rasterization, ray-tracing hits, resolve
 #   <dir>/CLod/RootConstants/   the pass constant headers the shaders share with the passes (include/CLod/RootConstants)
 #   <dir>/CLod/clodPageFormat.h the cache's meshlet and page sizes (include/CLod/clodPageFormat.h), read by C++ and HLSL alike
-# The shaders still include the host's shader headers (structs.hlsli, cbuffers.hlsli, ...) from its shader root, and its
-# implementations of CLod's interfaces (host/clod_*.hlsli).
+# Beyond their own tree, the shaders include only the host's implementations of CLod's interfaces (host/clod_*.hlsli), the
+# transparency module's host interface (host/oit_*.hlsli) and the ORGModuleServices, VsmShaders and OitShaders prefixes.
 set(CLOD_SHADER_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/AVBOITCapture.hlsl"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/AVBOITShade.hlsl"
@@ -260,8 +261,11 @@ set(CLOD_SHADER_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/voxelSoftwareRaster.hlsl"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/workGraphCulling.hlsl")
 set(CLOD_SHADER_INCLUDE_FILES
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodAlphaCutoff.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodAssembly.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodAssemblyTransforms.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodBarycentrics.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodClusterFormat.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodClusterTypes.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodDrawMesh.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodFetch.hlsli"
@@ -271,15 +275,34 @@ set(CLOD_SHADER_INCLUDE_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodMaterialPalette.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodMaterialSlot.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodOcclusionCulling.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodOpacityMicromap.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodPageAccess.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodPageVertexDecode.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRasterCluster.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRasterTypes.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRasterVirtualShadow.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRayTracingCache.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRayTracingCoverage.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRayTracingGroups.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRayTracingHits.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRayTracingScene.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodResolveMeshlet.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodResolveReyes.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodReyesPatch.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodReyesPatchCamera.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodReyesPatchScreenDerivatives.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodReyesTransition.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSkinning.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSkinningBlend.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSkinningRemap.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSourceGroupValidation.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSphereScreenExtents.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodStructs.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSwRasterVirtualShadow.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodTransparentSurface.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodUvRemap.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodVirtualShadowClipmap.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodVirtualShadowDepth.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodVisKeySpace.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/sggxCommon.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/vertex.hlsli"

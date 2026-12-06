@@ -20,10 +20,10 @@
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "host/clod_scene.hlsli"
-#include "include/clodStructs.hlsli"
-#include "include/clodPageAccess.hlsli"
-#include "include/clodClusterFormat.hlsli"
-#include "include/clodOpacityMicromap.hlsli"
+#include "CLodShaders/include/clodStructs.hlsli"
+#include "CLodShaders/include/clodPageAccess.hlsli"
+#include "CLodShaders/include/clodClusterFormat.hlsli"
+#include "CLodShaders/include/clodOpacityMicromap.hlsli"
 
 struct CLodOmmOfflineConstants
 {

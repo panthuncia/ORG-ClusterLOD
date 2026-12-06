@@ -1,11 +1,11 @@
-#include "include/clodVirtualShadowClipmap.hlsli"
+#include "CLodShaders/include/clodVirtualShadowClipmap.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 #include "CLodShaders/include/clodDrawMesh.hlsli"
 
 #define ReyesPatchRasterCS ReyesPatchRasterOpaqueUnusedCS
 #include "CLodShaders/reyesPatchRaster.hlsl"
 #undef ReyesPatchRasterCS
-#include "include/clodVirtualShadowDepth.hlsli"
+#include "CLodShaders/include/clodVirtualShadowDepth.hlsli"
 
 // The virtual-shadow Reyes graph does not guarantee that assembly-remap
 // buffers exist. Keep its historical non-assembly skinning contract explicit

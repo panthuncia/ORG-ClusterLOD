@@ -4,14 +4,14 @@
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "host/clod_scene.hlsli"
-#include "include/clodStructs.hlsli"
-#include "include/clodPageAccess.hlsli"
+#include "CLodShaders/include/clodStructs.hlsli"
+#include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/include/visibilityPacking.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRayTracingSetupRootConstants.h"
 #define CLOD_RT_INSTANCE_ROWS_SRV CLOD_RT_VIS_INSTANCE_ROWS_SRV
-#include "include/clodRayTracingHits.hlsli"
-#include "include/clodRayTracingCoverage.hlsli"
+#include "CLodShaders/include/clodRayTracingHits.hlsli"
+#include "CLodShaders/include/clodRayTracingCoverage.hlsli"
 #include "host/clod_material_raster.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRayTracingSetupRootConstants.h"
 

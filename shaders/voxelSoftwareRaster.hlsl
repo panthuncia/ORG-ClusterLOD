@@ -1,15 +1,15 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
-#include "include/clodVirtualShadowClipmap.hlsli"
+#include "CLodShaders/include/clodVirtualShadowClipmap.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "include/clodVirtualShadowDepth.hlsli"
+#include "CLodShaders/include/clodVirtualShadowDepth.hlsli"
 #include "host/clod_scene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/visibilityPacking.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "host/clod_debug.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
-#include "include/clodStructs.hlsli"
+#include "CLodShaders/include/clodStructs.hlsli"
 
 #ifndef CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
 #define CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW 0

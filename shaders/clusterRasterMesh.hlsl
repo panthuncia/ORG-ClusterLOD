@@ -22,19 +22,19 @@
 #endif
 #define CLOD_RASTER_CLUSTER_VIRTUAL_SHADOW CLOD_RASTER_OUTPUT_VIRTUAL_SHADOW
 
-#include "include/clodRasterCluster.hlsli"
+#include "CLodShaders/include/clodRasterCluster.hlsli"
 #include "host/clod_scene.hlsli"
-#include "include/clodClusterFormat.hlsli"
+#include "CLodShaders/include/clodClusterFormat.hlsli"
 
 #ifndef CLOD_ENABLE_SOURCE_GROUP_VALIDATION
 #define CLOD_ENABLE_SOURCE_GROUP_VALIDATION 0
 #endif
 #if CLOD_ENABLE_SOURCE_GROUP_VALIDATION
-#include "include/clodSourceGroupValidation.hlsli"
+#include "CLodShaders/include/clodSourceGroupValidation.hlsli"
 #endif
 
 #if CLOD_RASTER_OUTPUT_VIRTUAL_SHADOW
-#include "include/clodRasterVirtualShadow.hlsli"
+#include "CLodShaders/include/clodRasterVirtualShadow.hlsli"
 #endif
 
 static const uint WG_COUNTER_RASTER_MESH_SHADER_GROUPS = 88u;
