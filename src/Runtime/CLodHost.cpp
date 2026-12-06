@@ -1,0 +1,198 @@
+// CLod's host services (CLod/Runtime/CLodHost.h): one installed CLodHostServices, read through the accessors, with no fallback to
+// any particular host.
+#include <CLod/Runtime/CLodHost.h>
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <ORGModuleServices/Modules/DebugPanelService.h>
+#include <ORGModuleServices/Modules/DefaultModuleHost.h>
+#include <ORGModuleServices/Modules/ModuleHost.h>
+#include <ORGModuleServices/Modules/ModulePipelineService.h>
+#include <ORGModuleServices/Modules/SettingsService.h>
+#include <ORGModuleServices/Modules/ShaderInterfaceService.h>
+#include <ORGModuleServices/Modules/TelemetryService.h>
+
+namespace clod {
+
+	namespace {
+
+		namespace modules = org::modules;
+
+		// The services as installed, with the host's services looked up once.
+		struct Installed {
+			CLodHostServices services;
+			modules::IModulePipelineService* pipelines = nullptr;
+			modules::IShaderInterfaceService* shaderInterfaces = nullptr;
+			modules::ISettingsService* settings = nullptr;
+			modules::ITelemetryService* telemetry = nullptr;
+			modules::IDebugPanelService* panels = nullptr;
+		};
+
+		// Readers load the pointer; every installed set stays alive until exit, so a reference an accessor returned stays valid
+		// across a later install.
+		std::atomic<const Installed*> g_installed{ nullptr };
+		std::mutex g_installMutex;
+		std::vector<std::unique_ptr<const Installed>>& Retained() {
+			static std::vector<std::unique_ptr<const Installed>> retained;
+			return retained;
+		}
+
+		const Installed* TryInstalled() { return g_installed.load(std::memory_order_acquire); }
+
+		const Installed& Required() {
+			if (const auto* installed = TryInstalled()) return *installed;
+			throw std::logic_error("CLod's host services are not installed (clod::InstallCLodHostServices)");
+		}
+
+		// CLod's own panel service, for a host that offers none. Never destroyed before exit, so a registration that outlives a
+		// host still points somewhere valid.
+		modules::DefaultDebugPanelService& OwnDebugPanels() {
+			static modules::DefaultDebugPanelService panels;
+			return panels;
+		}
+
+		modules::ISettingsService* Settings() {
+			const auto* installed = TryInstalled();
+			return installed ? installed->settings : nullptr;
+		}
+
+		modules::ITelemetryService* Telemetry() {
+			const auto* installed = TryInstalled();
+			return installed ? installed->telemetry : nullptr;
+		}
+
+		std::optional<bool> ToBool(const modules::SettingValue& value) {
+			if (const auto* b = std::get_if<bool>(&value)) return *b;
+			return std::nullopt;
+		}
+
+		std::optional<int64_t> ToInt(const modules::SettingValue& value) {
+			if (const auto* i = std::get_if<int64_t>(&value)) return *i;
+			return std::nullopt;
+		}
+
+		std::optional<double> ToFloat(const modules::SettingValue& value) {
+			if (const auto* d = std::get_if<double>(&value)) return *d;
+			return std::nullopt;
+		}
+
+		template<class T, class Convert>
+		std::optional<T> TryGet(std::string_view name, Convert convert) {
+			auto* settings = Settings();
+			if (!settings) return std::nullopt;
+			const auto value = settings->GetSetting(name);
+			return value ? convert(*value) : std::nullopt;
+		}
+
+		template<class T, class Convert>
+		std::function<T()> Getter(std::string_view name, Convert convert, T otherwise) {
+			auto* settings = Settings();
+			if (!settings) return {};
+			auto reader = settings->MakeSettingReader(name);
+			if (!reader) return {};
+			return [reader = std::move(reader), convert, otherwise]() -> T {
+				const auto value = reader();
+				const std::optional<T> converted = value ? convert(*value) : std::nullopt;
+				return converted.value_or(otherwise);
+			};
+		}
+
+	} // namespace
+
+	void InstallCLodHostServices(CLodHostServices services) {
+		auto installed = std::make_unique<Installed>();
+		std::string missing;
+		if (!services.moduleHost) missing += " moduleHost";
+		if (!services.frameSource) missing += " frameSource";
+		if (!services.taskRunner) missing += " taskRunner";
+		if (!services.device) missing += " device";
+		if (services.moduleHost) {
+			installed->pipelines = services.moduleHost->GetService<modules::IModulePipelineService>();
+			installed->shaderInterfaces = services.moduleHost->GetService<modules::IShaderInterfaceService>();
+			installed->settings = services.moduleHost->GetService<modules::ISettingsService>();
+			installed->telemetry = services.moduleHost->GetService<modules::ITelemetryService>();
+			installed->panels = services.moduleHost->GetService<modules::IDebugPanelService>();
+			if (!installed->pipelines) missing += " IModulePipelineService";
+			if (!installed->shaderInterfaces) missing += " IShaderInterfaceService";
+		}
+		if (!missing.empty()) throw std::invalid_argument("CLod's host services lack required services:" + missing);
+		installed->services = std::move(services);
+
+		std::lock_guard lock(g_installMutex);
+		g_installed.store(installed.get(), std::memory_order_release);
+		Retained().push_back(std::move(installed));
+	}
+
+	bool CLodHostServicesInstalled() { return TryInstalled() != nullptr; }
+
+	const CLodHostServices& InstalledCLodHostServices() { return Required().services; }
+
+	org::modules::IModuleHost* CLodModuleHost() {
+		const auto* installed = TryInstalled();
+		return installed ? installed->services.moduleHost : nullptr;
+	}
+
+	org::modules::IModulePipelineService& CLodPipelineService() { return *Required().pipelines; }
+
+	org::modules::IShaderInterfaceService& CLodShaderInterfaceService() { return *Required().shaderInterfaces; }
+
+	org::modules::IDebugPanelService& CLodDebugPanelService() {
+		if (const auto* installed = TryInstalled(); installed && installed->panels) return *installed->panels;
+		return OwnDebugPanels();
+	}
+
+	const ICLodFrameSource& CLodFrameSource() { return *Required().services.frameSource; }
+
+	std::vector<org::modules::PipelineShaderDefine> CLodHostShadingDefines(uint32_t hostPipelineFlags) {
+		const auto& provider = Required().services.shadingDefines;
+		return provider ? provider(hostPipelineFlags) : std::vector<org::modules::PipelineShaderDefine>{};
+	}
+
+	std::shared_ptr<const ICLodInstanceChanges> CLodDefaultMovedShadowCasters() {
+		const auto& provider = Required().services.movedShadowCasters;
+		return provider ? provider() : nullptr;
+	}
+
+	ICLodTaskRunner& CLodTaskRunner() { return *Required().services.taskRunner; }
+
+	rhi::Device CLodDevice() { return Required().services.device(); }
+
+	void CLodSetGauge(std::string_view name, int64_t value) {
+		if (auto* telemetry = Telemetry()) telemetry->SetGauge(name, value);
+	}
+
+	void CLodAddCounter(std::string_view name, int64_t delta) {
+		if (auto* telemetry = Telemetry()) telemetry->AddCounter(name, delta);
+	}
+
+	void CLodMaxGauge(std::string_view name, int64_t value) {
+		if (auto* telemetry = Telemetry()) telemetry->MaxGauge(name, value);
+	}
+
+	void CLodRecord(std::string_view name, uint64_t value) {
+		if (auto* telemetry = Telemetry()) telemetry->Record(name, value);
+	}
+
+	bool CLodTelemetryEnabled() {
+		auto* telemetry = Telemetry();
+		return telemetry && telemetry->Enabled();
+	}
+
+	std::optional<bool> CLodTryGetBoolSetting(std::string_view name) { return TryGet<bool>(name, ToBool); }
+	std::optional<int64_t> CLodTryGetIntSetting(std::string_view name) { return TryGet<int64_t>(name, ToInt); }
+	std::optional<double> CLodTryGetFloatSetting(std::string_view name) { return TryGet<double>(name, ToFloat); }
+	std::optional<int64_t> CLodTryGetEnumSettingValue(std::string_view name) { return TryGet<int64_t>(name, ToInt); }
+
+	std::function<bool()> CLodBoolSettingGetter(std::string_view name) { return Getter<bool>(name, ToBool, false); }
+	std::function<int64_t()> CLodIntSettingGetter(std::string_view name) { return Getter<int64_t>(name, ToInt, int64_t{ 0 }); }
+	std::function<double()> CLodFloatSettingGetter(std::string_view name) { return Getter<double>(name, ToFloat, 0.0); }
+	std::function<int64_t()> CLodEnumSettingValueGetter(std::string_view name) { return Getter<int64_t>(name, ToInt, int64_t{ 0 }); }
+
+} // namespace clod

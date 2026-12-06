@@ -8,9 +8,9 @@
 
 #include <rhi.h>
 
-// What CLod's CPU work runs on and the device it creates objects on, both from its host. BasicRenderer's own (its unified task
-// scheduler and DeviceManager's device) unless SetCLodTaskRunner / SetCLodDevice set others. CLod names its tasks by lane (how
-// urgent) and kind (which budget they draw on); a host maps both onto its scheduler.
+// What CLod's CPU work runs on and the device it creates objects on, both from its host's installed services
+// (CLodHost.h: CLodHostServices::taskRunner and device). CLod names its tasks by lane (how urgent) and kind (which budget they
+// draw on); a host maps both onto its scheduler.
 namespace clod {
 
 	enum class CLodTaskLane : uint8_t { FrameCritical, Streaming, Background };
@@ -52,15 +52,11 @@ namespace clod {
 		virtual uint32_t BlockingThreadCount() const noexcept = 0;
 	};
 
-	// The runner CLod uses: the one SetCLodTaskRunner set, or BasicRenderer's. Process-wide, any thread.
+	// The installed services' runner (CLodHostServices::taskRunner). Any thread; throws std::logic_error when none are installed.
 	ICLodTaskRunner& CLodTaskRunner();
-	// Set it before the renderer runs, and replace or clear (null: BasicRenderer's) only after it stopped.
-	void SetCLodTaskRunner(std::shared_ptr<ICLodTaskRunner> runner);
 
-	// The device CLod creates its objects on (timelines, the disk streaming pipeline): the one SetCLodDevice set, or
-	// BasicRenderer's primary device.
+	// The device CLod creates its objects on (timelines, the disk streaming pipeline): CLodHostServices::device's. Throws
+	// std::logic_error when none are installed.
 	rhi::Device CLodDevice();
-	// An empty provider returns to BasicRenderer's. Set it before the renderer runs.
-	void SetCLodDevice(std::function<rhi::Device()> provider);
 
 } // namespace clod

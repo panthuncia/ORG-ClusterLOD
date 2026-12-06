@@ -19,7 +19,13 @@ BasicRenderer and moves here in steps. Moved so far:
 - the runtime passes' root-constant layouts (`include/CLod/RootConstants/`), plain macros shared by the passes (C++) and the
   shaders;
 - the shaders' headers (`shaders/include/`: geometry fetch, skinning, Reyes patches, visibility packing). They still include
-  the host's shader headers from its shader root, as the entry shaders, still in the host, do.
+  the host's shader headers from its shader root, as the entry shaders, still in the host, do;
+- the host services (`CLod/Runtime/CLodHost.h`, `src/Runtime/CLodHost.cpp`): what the runtime asks of its host, in one
+  `clod::CLodHostServices` the host installs before CLod runs (`InstallCLodHostServices`): an ORGModuleServices module host
+  (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional), a frame source, a task
+  runner, a device, and optionally the host's shading defines and moved shadow caster query. The accessors read only what was
+  installed; there is no fallback to a particular host. Until the runtime is a target of its own, the host compiles these
+  sources into its renderer library (`CLOD_RUNTIME_SOURCES`).
 
 A host compiles the shaders at run time and reaches them through the `CLodShaders/` include prefix:
 `clod_stage_module_shaders(<target> <dir>)` stages the headers under `<dir>/include/`, the constant layouts under

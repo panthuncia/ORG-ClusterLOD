@@ -1,0 +1,116 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#include <CLod/Runtime/CLodRuntime.h>
+
+namespace org::modules {
+	class IModuleHost;
+	class IDebugPanelService;
+	class IModulePipelineService;
+	class IShaderInterfaceService;
+	struct PipelineShaderDefine;
+}
+
+// What CLod's runtime asks of its host, in one object the host installs before CLod runs (CLodHostServices), and the accessors
+// CLod's code reads it through. Nothing here falls back to a particular host: a host that installed nothing gets an exception
+// from the first accessor that needs a service. Every function here is safe to call from any thread.
+namespace clod {
+
+	class ICLodFrameSource;
+	class ICLodInstanceChanges;
+
+	struct CLodHostServices {
+		// Required. The module host CLod reaches its services through (ORGModuleServices/Modules/):
+		// - IModulePipelineService (required): the pipelines and command signatures CLod's passes declare;
+		// - IShaderInterfaceService (required): the host's implementations of CLod's shader interfaces (CLodShaderInterfaces.h,
+		//   clod.material.v1 and the optional ones), registered by the host;
+		// - ISettingsService: CLod's settings (none without it);
+		// - ITelemetryService: gauges and counters (dropped without it);
+		// - IDebugPanelService: CLod's debug panels (CLod keeps its own without it);
+		// - IFileReadService: disk streaming's reads.
+		// The host must outlive its use.
+		org::modules::IModuleHost* moduleHost = nullptr;
+		// Required. Where CLod's passes read their frames from (the host's CLodFrame.h).
+		std::shared_ptr<const ICLodFrameSource> frameSource;
+		// Required. What CLod's CPU work runs on (CLodRuntime.h).
+		std::shared_ptr<ICLodTaskRunner> taskRunner;
+		// Required. The device CLod creates its objects on (timelines, the disk streaming pipeline).
+		std::function<rhi::Device()> device;
+		// The defines the host's implementations of CLod's shading interfaces compile with (the AVBOIT shading pass's oit.shading
+		// and the deep visibility resolve's lighting), for a frame's host pipeline flags (CLodFrame::hostPipelineFlags). They are
+		// part of the pipelines CLod requests, so they must depend on nothing but the flags. Empty: no defines.
+		std::function<std::vector<org::modules::PipelineShaderDefine>(uint32_t hostPipelineFlags)> shadingDefines;
+		// The instance changes the shadow writer reads when its build gave none (CLodBuildContext::Inputs::movedShadowCasters): the
+		// host's own query over this frame's moved shadow casters, made on the host's render thread. Empty: none.
+		std::function<std::shared_ptr<const ICLodInstanceChanges>()> movedShadowCasters;
+	};
+
+	// Installs the services CLod uses from now on. Throws std::invalid_argument when a required one is missing. Install before
+	// CLod runs; a later install (a host replacing another) must happen while CLod is idle, and the services it replaces stay
+	// readable until exit.
+	void InstallCLodHostServices(CLodHostServices services);
+	bool CLodHostServicesInstalled();
+	// The installed services. Throws std::logic_error when none are installed.
+	const CLodHostServices& InstalledCLodHostServices();
+
+	// The installed module host; null when none is installed.
+	org::modules::IModuleHost* CLodModuleHost();
+	// The services CLod's code uses, from the installed host. Each throws std::logic_error when none are installed.
+	org::modules::IModulePipelineService& CLodPipelineService();
+	org::modules::IShaderInterfaceService& CLodShaderInterfaceService();
+	// The host's debug panel service, or CLod's own (an ORGModuleServices DefaultDebugPanelService) when the host offers none.
+	org::modules::IDebugPanelService& CLodDebugPanelService();
+	const ICLodFrameSource& CLodFrameSource();
+	// CLodHostServices::shadingDefines for the flags; empty without a provider.
+	std::vector<org::modules::PipelineShaderDefine> CLodHostShadingDefines(uint32_t hostPipelineFlags);
+	// CLodHostServices::movedShadowCasters; null without a provider.
+	std::shared_ptr<const ICLodInstanceChanges> CLodDefaultMovedShadowCasters();
+
+	// The host's telemetry service's SetGauge / AddCounter / MaxGauge / Record / Enabled, by the same names; nothing (false)
+	// when the host offers none. Profiling scopes and zones (BASIC_TELEMETRY_SCOPE, BT_ZONE_SCOPE) stay on BasicTelemetry.
+	void CLodSetGauge(std::string_view name, int64_t value);
+	void CLodAddCounter(std::string_view name, int64_t delta = 1);
+	void CLodMaxGauge(std::string_view name, int64_t value);
+	void CLodRecord(std::string_view name, uint64_t value);
+	bool CLodTelemetryEnabled();
+
+	// A setting's current value, through the host's settings service. None when there is no such setting, it is of another kind
+	// or the host offers no settings. Integers of any width come back as int64_t, floats as double, enums as their integer.
+	std::optional<bool> CLodTryGetBoolSetting(std::string_view name);
+	std::optional<int64_t> CLodTryGetIntSetting(std::string_view name);
+	std::optional<double> CLodTryGetFloatSetting(std::string_view name);
+	std::optional<int64_t> CLodTryGetEnumSettingValue(std::string_view name);
+
+	// For a setting read again and again (each frame): the host's ISettingsService::MakeSettingReader, made once. Empty when
+	// there is no such setting or the host offers no settings; a value of another kind reads as false / 0.
+	std::function<bool()> CLodBoolSettingGetter(std::string_view name);
+	std::function<int64_t()> CLodIntSettingGetter(std::string_view name);
+	std::function<double()> CLodFloatSettingGetter(std::string_view name);
+	std::function<int64_t()> CLodEnumSettingValueGetter(std::string_view name);
+
+	// Typed forms of the two enum reads. E must be the setting's own enum type: the integer is cast to it unchecked.
+	template<class E>
+	std::optional<E> CLodTryGetEnumSetting(std::string_view name) {
+		static_assert(std::is_enum_v<E>, "CLodTryGetEnumSetting reads enum settings");
+		const auto value = CLodTryGetEnumSettingValue(name);
+		if (!value) return std::nullopt;
+		return static_cast<E>(*value);
+	}
+
+	template<class E>
+	std::function<E()> CLodEnumSettingGetter(std::string_view name) {
+		static_assert(std::is_enum_v<E>, "CLodEnumSettingGetter reads enum settings");
+		auto getter = CLodEnumSettingValueGetter(name);
+		if (!getter) return {};
+		return [getter = std::move(getter)]() -> E { return static_cast<E>(getter()); };
+	}
+
+} // namespace clod

@@ -296,6 +296,12 @@ set(CLOD_SHADER_ROOT_CONSTANT_HEADERS
     "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodWorkGraphRootConstants.h")
 target_sources(CLodCacheFormat PRIVATE ${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES})
 set_source_files_properties(${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES} PROPERTIES HEADER_FILE_ONLY ON)
+# The runtime's C++ that has moved here so far, compiled by the host into its renderer library until the runtime is a target of
+# its own (it still links the host's renderer): the host services (CLod/Runtime/CLodHost.h), over ORGModuleServices.
+set(CLOD_RUNTIME_SOURCES
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/CLodHost.cpp")
+set_property(GLOBAL PROPERTY CLOD_RUNTIME_SOURCES ${CLOD_RUNTIME_SOURCES})
+
 # Kept as global properties, because hosts call clod_stage_module_shaders from their own directories.
 foreach(_clodList CLOD_SHADER_FILES CLOD_SHADER_INCLUDE_FILES CLOD_SHADER_ROOT_CONSTANT_HEADERS CLOD_SHADER_PAGE_FORMAT_HEADER)
     set_property(GLOBAL PROPERTY ${_clodList} ${${_clodList}})
