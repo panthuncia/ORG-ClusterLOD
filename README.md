@@ -25,8 +25,9 @@ BasicRenderer and moves here in steps. Moved so far:
   host's scene, materials, deformation and debug output through the `host/` interfaces. The host's scene rows have
   CLod names (`ClodDrawRecord`, `ClodMeshTemplate`, `ClodInstanceTransform`, `ClodCamera`, `ClodFrameConstants`, ...), which
   `host/clod_scene.hlsli` defines. Still in the host: the `clod*.hlsli` headers under BasicRenderer's `shaders/Include/` (page
-  access, resolve, the virtual shadow map's clipmap and depth helpers), and the transparent output's shading, which
-  reaches BasicRenderer's lighting until the transparency module owns it. `CLodShaderBoundaryAudit` counts the includes left;
+  access, resolve, the virtual shadow map's clipmap and depth helpers). The transparent output draws through the transparency
+  module's contract (`OitShaders/include/oitFragment.hlsli`; C++ `OIT/...`) and shades through the host's
+  `host/oit_shading.hlsli`. `CLodShaderBoundaryAudit` counts the includes left (one);
 - the host services (`CLod/Runtime/CLodHost.h`, `src/Runtime/CLodHost.cpp`): what the runtime asks of its host, in one
   `clod::CLodHostServices` the host installs before CLod runs (`InstallCLodHostServices`): an ORGModuleServices module host
   (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional), a frame source, a task
