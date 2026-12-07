@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #include <CLod/Runtime/CLodHost.h>
+#include <CLod/Runtime/CLodAnchors.h>
 #include "VirtualGeometry/GraphIntegration/CLodRasterPipeline.h"
 #include "VirtualGeometry/GraphIntegration/CLodExtensionShared.h"
 #include <CLod/Runtime/CLodCommon.h>
@@ -82,7 +83,7 @@ void CLodVisibilityVariant::AppendReyesRasterPassesForPhase(
 
     const bool enablePatchOcclusion =
         traits.usesPhase2OcclusionReplay &&
-        clod::CLodTryGetBoolSetting("enableOcclusionCulling").value() &&
+        pipeline.Options().occlusionCulling &&
         (phaseIndex == 1u || phaseIndex == 2u);
     outPasses.push_back(
         org::ExternalPassDesc::Compute(
@@ -165,7 +166,7 @@ std::string CLodVisibilityVariant::AppendFineRasterPassForPhase(
                 resources.m_visibleClusterCapacity,
                 phaseIndex,
                 CLodReyesPatchVisibilityIndexBase(resources.m_visibleClusterCapacity)));
-    rasterPassDesc.At(org::ExternalInsertPoint::Before("MaterialHistogramPass"));
+    rasterPassDesc.At(org::ExternalInsertPoint::Before(std::string(clod::kAnchorVisibilityRead)));
     outPasses.push_back(std::move(rasterPassDesc));
 
     return passName;

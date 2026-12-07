@@ -26,7 +26,8 @@ DeepVisibilityResolvePass::DeepVisibilityResolvePass(
     std::shared_ptr<org::Buffer> deepVisibilityCounterBuffer,
     std::shared_ptr<org::Buffer> deepVisibilityOverflowCounterBuffer,
     std::shared_ptr<org::Buffer> deepVisibilityStatsBuffer,
-    uint32_t patchVisibilityIndexBase)
+    uint32_t patchVisibilityIndexBase,
+    bool readsVirtualShadowMap)
     : m_visibleClustersBuffer(std::move(visibleClustersBuffer))
     , m_reyesDiceQueueBuffer(std::move(reyesDiceQueueBuffer))
     , m_reyesTessTableConfigsBuffer(std::move(reyesTessTableConfigsBuffer))
@@ -37,17 +38,15 @@ DeepVisibilityResolvePass::DeepVisibilityResolvePass(
     , m_deepVisibilityOverflowCounterBuffer(std::move(deepVisibilityOverflowCounterBuffer))
     , m_deepVisibilityStatsBuffer(std::move(deepVisibilityStatsBuffer))
     , m_patchVisibilityIndexBase(patchVisibilityIndexBase)
+    , m_readsVirtualShadowMap(readsVirtualShadowMap)
 {
-    m_getPunctualLightingEnabled = clod::CLodBoolSettingGetter("enablePunctualLighting");
-    // Whether the virtual shadow map is built, not just shadows on: stochastic lighting replaces it (Renderer::VirtualShadowMapsActive).
-    m_getShadowsEnabled = clod::CLodBoolSettingGetter("virtualShadowMapsActive");
 }
 
 DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilder& declaration)
 {
     declaration.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     auto* builder = &declaration;
-    const bool shadowsEnabled = m_getShadowsEnabled ? m_getShadowsEnabled() : false;
+    const bool shadowsEnabled = m_readsVirtualShadowMap;
     builder->ShaderResource(
         CLod::AssemblyMaterialBases,
         CLod::MeshTemplates,
@@ -109,7 +108,6 @@ DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilde
     bindings.height = m_renderHeight;
     bindings.ready = m_primaryHeadPointerTexture && m_pHDRTarget;
     bindings.shadows = shadowsEnabled;
-    bindings.punctualLights = m_getPunctualLightingEnabled ? m_getPunctualLightingEnabled() : false;
     bindings.useNormalMaps = CLodReyesUseNormalMaps();
     bindings.terrainNormalBlend = CLodReyesTerrainNormalBlend();
     bindings.terrainNormalMipBias = CLodReyesTerrainNormalMipBias();
@@ -129,6 +127,7 @@ void DeepVisibilityResolvePass::Update(const org::UpdateExecutionContext& execut
     m_renderWidth = context.scalars.renderSize.width;
     m_renderHeight = context.scalars.renderSize.height;
     m_globalPsoFlags = context.hostPipelineFlags;
+    m_punctualLights = context.punctualLights;
 
     std::shared_ptr<org::PixelBuffer> primaryHeadPointers;
     for (const auto& view : context.views) if (view.IsPrimary()) {
@@ -149,7 +148,7 @@ DeepVisibilityResolveFrame DeepVisibilityResolvePass::Prepare(
     const DeepVisibilityResolveBindings& bindings, const org::PassPrepareContext&) const
 {
     if (!bindings.ready) return {};
-    return {static_cast<bool>(bindings.pipeline)};
+    return {static_cast<bool>(bindings.pipeline), m_punctualLights};
 }
 
 void DeepVisibilityResolvePass::Record(const DeepVisibilityResolveBindings& bindings,
@@ -157,7 +156,7 @@ void DeepVisibilityResolvePass::Record(const DeepVisibilityResolveBindings& bind
     if (!frame.ready) return;
     org::modules::record::MiscConstants constants{};
     constants[CLOD_DEEP_VISIBILITY_RESOLVE_SHADING_FLAGS] =
-        (bindings.shadows ? CLOD_SHADING_FLAG_SHADOW_MAP : 0u) | (bindings.punctualLights ? CLOD_SHADING_FLAG_PUNCTUAL_LIGHTS : 0u);
+        (bindings.shadows ? CLOD_SHADING_FLAG_SHADOW_MAP : 0u) | (frame.punctualLights ? CLOD_SHADING_FLAG_PUNCTUAL_LIGHTS : 0u);
     constants[CLOD_DEEP_VISIBILITY_RESOLVE_HEAD_POINTER_DESCRIPTOR_INDEX] = context.Index(bindings.headPointers);
     constants[CLOD_DEEP_VISIBILITY_RESOLVE_NODE_BUFFER_DESCRIPTOR_INDEX] = context.Index(bindings.nodes);
     constants[CLOD_DEEP_VISIBILITY_RESOLVE_COUNTER_DESCRIPTOR_INDEX] = context.Index(bindings.counter);

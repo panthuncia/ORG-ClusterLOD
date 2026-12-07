@@ -2,7 +2,7 @@
 #define CLOD_MATERIAL_SLOT_HLSLI
 
 // CLod's half of the material boundary. CLod resolves which material a cluster draws with as an opaque material slot, and
-// what its geometry is as a feature mask, and hands both to the host's host/clod_material.hlsli. It never reads what a slot
+// what its geometry is as a feature mask, and hands both to the host's CLodHost/clod_material.hlsli. It never reads what a slot
 // names: material ids, compile flags, evaluation bins and raster buckets are host tables indexed by the slot.
 //
 // A slot is a row of the host's material record table. A template names its first (ClodMeshTemplate.materialSlotBase): its
@@ -11,7 +11,7 @@
 
 static const uint CLOD_MATERIAL_SLOT_INVALID = 0xFFFFFFFFu; // No material: a voxel cluster asking only for its bin.
 
-// The geometry feature mask (ClodGeometrySample::featureFlags, and the featureMask host/clod_material.hlsli takes). A caller
+// The geometry feature mask (ClodGeometrySample::featureFlags, and the featureMask CLodHost/clod_material.hlsli takes). A caller
 // passes the bits it knows; binning passes know only VOXEL and REYES_PATCH, which are per pixel. Per-mesh geometry (skinning,
 // vertex colours) is part of the host's per-slot record, since a host interns that record per drawing mesh.
 static const uint CLOD_GEOMETRY_FEATURE_SKINNED = 1u << 0u;       // Skinning was applied to the triangle (PSO_CLOD_SKINNING).
@@ -22,7 +22,7 @@ static const uint CLOD_GEOMETRY_FEATURE_REYES_PATCH = 1u << 4u;
 static const uint CLOD_GEOMETRY_FEATURE_TERRAIN = 1u << 5u;       // The terrain variant (PSO_TERRAIN) fetched it.
 
 // A raster material is the opaque per-cluster handle the host gives a slot for raster-time questions
-// (ClodHostRasterMaterial in host/clod_material.hlsli). CLod carries it from cluster setup to its pixels, its Reyes queues and
+// (ClodHostRasterMaterial in CLodHost/clod_material.hlsli). CLod carries it from cluster setup to its pixels, its Reyes queues and
 // its ray hits without reading it. The raster flags (ClodHostRasterFlags) are what CLod itself decides by: which faces it
 // keeps, whether it alpha tests, which hit group a ray tracing instance takes.
 static const uint CLOD_RASTER_FLAG_ALPHA_TEST = 1u << 0u;   // Coverage comes from ClodHostAlphaTest*.

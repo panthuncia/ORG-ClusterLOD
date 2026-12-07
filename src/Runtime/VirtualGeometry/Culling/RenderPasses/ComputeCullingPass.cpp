@@ -454,7 +454,7 @@ void ComputeCullingPass::Revision(std::vector<uint64_t>& out) const
              &m_programs.traverseLeaves, &m_programs.cullClusters})
         org::modules::AppendPipelineRevision(out, *pipeline);
     const auto& s = m_taken.settings;
-    out.push_back((s.telemetry ? 1u : 0u) | (s.occlusion ? 2u : 0u) | (s.predictiveInvalidation ? 4u : 0u)
+    out.push_back((s.telemetry ? 1u : 0u) |(s.predictiveInvalidation ? 4u : 0u)
         | (s.frustumCulling ? 8u : 0u) | (uint64_t{s.softwareRasterThreshold} << 32));
     out.push_back(s.forcedTraversalDepth | (uint64_t{s.receiverSubpageMode} << 32));
     out.push_back(m_taken.cullingFlags | (uint64_t{m_taken.expansionFactor} << 32));

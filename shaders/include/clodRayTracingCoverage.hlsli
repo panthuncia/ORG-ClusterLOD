@@ -3,7 +3,7 @@
 
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/vertexFlags.hlsli"
-#include "host/clod_material_raster.hlsli"
+#include "CLodHost/clod_material_raster.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodDrawMesh.hlsli"
 

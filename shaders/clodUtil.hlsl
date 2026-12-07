@@ -8,7 +8,7 @@
 #include "ORGModuleServices/Modules/orgWaveIntrinsics.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
-#include "host/clod_material.hlsli"
+#include "CLodHost/clod_material.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodCreateCommandRootConstants.h"
 #include "CLodShaders/CLod/RootConstants/clodClearUintBufferRootConstants.h"
 #include "CLodShaders/CLod/RootConstants/clodHistogramRootConstants.h"

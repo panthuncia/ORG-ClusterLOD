@@ -7,7 +7,8 @@
 #include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/clodReyesTransition.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
-#include "host/clod_material_raster.hlsli"
+#include "CLodHost/clod_material_raster.hlsli"
+#include "CLodHost/clod_material_displacement.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodReyesRootConstants.h"
 #include "CLodShaders/include/clodDrawMesh.hlsli"
 
@@ -88,6 +89,7 @@ void ReyesClassifyCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     // The raster material travels with the patch (materialIndex in the Reyes queues) to split, dice and raster.
     const uint materialIndex = meshRasterMaterial;
     const bool skinned = (meshVertexFlags & VERTEX_SKINNED) != 0u;
+    const bool displacementEnabled = ClodHostDisplacementEnabled(ClodHostLoadDisplacementMaterial(materialIndex));
     const bool hasMeaningfulDisplacement = ClodHostHasMeaningfulDisplacement(materialIndex);
     bool fullyBeyondReyesCutoff = false;
     if (hasMeaningfulDisplacement)

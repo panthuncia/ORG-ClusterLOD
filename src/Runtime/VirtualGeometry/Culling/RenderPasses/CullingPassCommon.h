@@ -26,7 +26,6 @@ using CullingUploader = std::function<void(const void* data, size_t size, const 
 // Settings that shape the culling root constants, read once per recipe.
 struct CullingSettings {
     bool telemetry = false;
-    bool occlusion = false;
     bool predictiveInvalidation = false;
     bool frustumCulling = true;
     uint32_t softwareRasterThreshold = 0u;
@@ -38,7 +37,6 @@ struct CullingSettings {
 // The settings ReadCullingSettings reads each frame: looked up once, when the pass is made, then read through these getters.
 struct CullingSettingReaders {
     explicit CullingSettingReaders(const CullingPassConfig& config);
-    std::function<bool()> occlusion;
     std::function<bool()> predictiveInvalidation;
     std::function<bool()> frustumCulling;
     std::function<int64_t()> softwareRasterThreshold;

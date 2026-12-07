@@ -16,7 +16,7 @@
 #include "CLodShaders/include/vertex.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/clodReyesTransition.hlsli"
-#include "host/clod_material_displacement.hlsli"
+#include "CLodHost/clod_material_displacement.hlsli"
 
 #ifndef CLOD_WG_VOXEL_RASTER_QUEUE_DESCRIPTOR_BUFFER_ID
 #define CLOD_WG_VOXEL_RASTER_QUEUE_DESCRIPTOR_BUFFER_ID "CLod::VoxelRasterQueueDescriptors"

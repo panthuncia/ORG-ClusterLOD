@@ -5,7 +5,7 @@
 # BasicRenderer/ or a path that climbs out of this tree. What CLod needs from a host it asks through CLod/CLodBuildHost.h.
 #
 # Every shader under shaders/ includes only a file beside it, its own tree through the CLodShaders/ prefix, the host
-# interfaces it declares (host/clod_*.hlsli) or the transparency module declares (host/oit_*.hlsli), and the libraries it
+# interfaces it declares (CLodHost/clod_*.hlsli) or the transparency module declares (OitHost/oit_*.hlsli), and the libraries it
 # draws on through their prefixes (ORGModuleServices/, VsmShaders/, OitShaders/). A bare path such as include/x.hlsli would
 # resolve in the host's shader tree.
 if(NOT CLOD_MODULE_ROOT)
@@ -56,7 +56,7 @@ foreach(_file IN LISTS _shaders)
             continue()
         endif()
         set(_name "${CMAKE_MATCH_1}")
-        if(_name MATCHES "^(CLodShaders|ORGModuleServices|VsmShaders|OitShaders)/" OR _name MATCHES "^host/(clod|oit)_")
+        if(_name MATCHES "^(CLodShaders|ORGModuleServices|VsmShaders|OitShaders)/" OR _name MATCHES "^(CLodHost/clod|OitHost/oit)_")
             continue()
         endif()
         if(NOT _name MATCHES "/" AND EXISTS "${_dir}/${_name}")

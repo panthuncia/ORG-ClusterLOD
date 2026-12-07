@@ -306,8 +306,7 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
     if (m_stats.initialized) return true;
     if (!device || !features.clusterAccelerationStructure || !features.rayQuery) return false;
     m_device = device;
-    // Throws, as the renderer's getter did, when the setting is missing.
-    m_framesInFlight = std::max<uint32_t>(1u, static_cast<uint8_t>(clod::CLodTryGetIntSetting("numFramesInFlight").value()));
+    m_framesInFlight = clod::CLodFramesInFlight();
     m_sliceHasReadback.assign(m_framesInFlight, 0u);
     m_sliceHasStats.assign(m_framesInFlight, 0u);
     m_sliceHasWatch.assign(m_framesInFlight, 0u);

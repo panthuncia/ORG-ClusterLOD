@@ -20,7 +20,7 @@
 #include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/clodClusterFormat.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
-#include "host/clod_material.hlsli"
+#include "CLodHost/clod_material.hlsli"
 
 // Virtual shadows only deform clusters in the dynamic layer.
 #ifndef CLOD_RASTER_CLUSTER_VIRTUAL_SHADOW
@@ -78,7 +78,7 @@ struct CLodRasterCluster
     uint uvDescriptorOffset;
     uint uvBitstreamDirectoryOffset;
 
-    uint rasterMaterial; // The host's raster material for the slot (host/clod_material_raster.hlsli), opaque to CLod.
+    uint rasterMaterial; // The host's raster material for the slot (CLodHost/clod_material_raster.hlsli), opaque to CLod.
     uint vertexFlags;
     uint reverseWinding;
     uint dynamicShadowLayer;

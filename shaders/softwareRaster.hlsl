@@ -23,7 +23,7 @@
 #include "CLodShaders/include/clodClusterFormat.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/include/visibilityPacking.hlsli"
-#include "host/clod_debug.hlsli"
+#include "CLodHost/clod_debug.hlsli"
 
 #ifndef CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
 #define CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW 0
@@ -41,7 +41,7 @@
 #define CLOD_RASTER_CLUSTER_VIRTUAL_SHADOW CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
 #define CLOD_RASTER_CLUSTER_RIGID_ONLY CLOD_WG_RIGID_SW_RASTER
 #include "CLodShaders/include/clodRasterCluster.hlsli"
-#include "host/clod_material_raster.hlsli"
+#include "CLodHost/clod_material_raster.hlsli"
 
 #if defined(PSO_ALPHA_TEST) || defined(CLOD_SW_RASTER_DYNAMIC_ALPHA_TEST)
 #define CLOD_SW_RASTER_MAY_ALPHA_TEST 1
@@ -363,7 +363,7 @@ struct SWRasterOutput
     SWRasterDebug debug;
 #if CLOD_SW_RASTER_MAY_ALPHA_TEST
     bool alphaTestEnabled;
-    ClodHostAlphaMaterial alphaMaterial; // Loaded once per cluster (host/clod_material_raster.hlsli).
+    ClodHostAlphaMaterial alphaMaterial; // Loaded once per cluster (CLodHost/clod_material_raster.hlsli).
     CLodUvStream uvStream;
 #endif
 };

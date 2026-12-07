@@ -2,7 +2,7 @@
 #define CLOD_SCENE_TYPES_HLSLI
 
 // The scene records CLod's shaders work with, in CLod's own layout. CLod defines them; a host never has to match them in its
-// own buffers. The host's scene shader interface (host/clod_scene.hlsli) fills the two that come from host data
+// own buffers. The host's scene shader interface (CLodHost/clod_scene.hlsli) fills the two that come from host data
 // (ClodDrawRecord, ClodInstanceTransform) from whatever it stores. CLod reads the others from its own tables
 // (CLod::MeshTemplates, CLod::Frame) or builds them (ClodCullingCamera from the host's camera row). clodScene.hlsli has the
 // loaders. No includes: a host's own headers may include this for the names.
@@ -43,7 +43,7 @@ struct ClodMeshTemplate
 {
     uint materialSlotBase;      // the first material slot: the mesh's own, or its palette's first row
     uint materialSlotCount;     // a hierarchy root's palette rows from materialSlotBase; 0 or 1 for one material
-    uint skinningInstanceSlot;  // the source skinning slot (host/clod_deformation.hlsli), CLOD_INVALID_INDEX when rigid
+    uint skinningInstanceSlot;  // the source skinning slot (CLodHost/clod_deformation.hlsli), CLOD_INVALID_INDEX when rigid
     uint clodMeshMetadataIndex; // the mesh's CLod::MeshMetadata row
     ClodBoundingSphere boundingSphere;
     float deformedBoundsScale;  // how far deformation can grow the mesh past boundingSphere (at least 1 when it deforms)
@@ -56,7 +56,7 @@ struct ClodFrameConstants
     uint frameIndex;           // the frame number, low 32 bits
     uint screenResX;           // the size the scene renders at
     uint screenResY;
-    uint debugMode;            // the host's active debug view (CLodFrame::debugMode), against host/clod_debug.hlsli's CLOD_DEBUG_MODE_*
+    uint debugMode;            // the host's active debug view (CLodFrame::debugMode), against CLodHost/clod_debug.hlsli's CLOD_DEBUG_MODE_*
     float lodErrorPixels;      // the LOD error threshold, in pixels
     float lodAppearanceWeight; // the error channels' appearance weight (0: unused; shadow views always use 0)
     uint lodGeometricChannel;  // CLOD_LOD_GEOMETRIC_CHANNEL_*: which geometric error selects

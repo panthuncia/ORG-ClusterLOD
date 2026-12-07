@@ -17,13 +17,14 @@ struct DeepVisibilityResolveBindings {
     org::DeclaredViewToken headPointers, nodes, counter, overflow, visibleClusters, stats;
     org::DeclaredViewToken diceQueue, tessConfigs, tessVertices, tessTriangles;
     uint32_t patchIndexBase = 0, width = 0, height = 0;
-    bool ready = false, shadows = false, punctualLights = false;
+    bool ready = false, shadows = false;
     bool hasDiceQueue = false, hasTessTables = false;
     bool useNormalMaps = false;
     float terrainNormalBlend = 0, terrainNormalMipBias = 0, objectNormalMapBlend = 0;
 };
 struct DeepVisibilityResolveFrame {
     bool ready = false;
+    bool punctualLights = false;  // CLodFrame::punctualLights
 };
 
 class DeepVisibilityResolvePass final : public org::TypedRenderGraphPass<DeepVisibilityResolvePass,
@@ -39,7 +40,8 @@ public:
         std::shared_ptr<org::Buffer> deepVisibilityCounterBuffer,
         std::shared_ptr<org::Buffer> deepVisibilityOverflowCounterBuffer,
         std::shared_ptr<org::Buffer> deepVisibilityStatsBuffer,
-        uint32_t patchVisibilityIndexBase);
+        uint32_t patchVisibilityIndexBase,
+        bool readsVirtualShadowMap);  // CLodExtensionOptions::shadeWithVirtualShadowMap
 
     DeepVisibilityResolveBindings Declare(org::PassBuilder& builder);
     void Initialize();
@@ -69,7 +71,7 @@ private:
     org::PixelBuffer* m_pHDRTarget = nullptr;
     bool m_declaredResourcesChanged = true;
 
-    std::function<bool()> m_getPunctualLightingEnabled;
-    std::function<bool()> m_getShadowsEnabled;
+    bool m_readsVirtualShadowMap = false;
+    bool m_punctualLights = false;
     uint32_t m_renderWidth = 0, m_renderHeight = 0, m_globalPsoFlags = 0;
 };

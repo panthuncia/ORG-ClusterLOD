@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -27,6 +28,12 @@ namespace org { class RenderPass; }
 // from the first accessor that needs a service. Every function here is safe to call from any thread.
 namespace clod {
 
+	// The prefix CLod's shaders are named and included under: its shader root.
+	inline constexpr std::string_view kShaderPrefix = "CLodShaders/";
+	// The prefix of the host's implementations of the module's HLSL interfaces (clod_*.hlsli): the module's shaders include them
+	// under it, and the host registers it for the folder its implementations are in.
+	inline constexpr std::string_view kHostShaderPrefix = "CLodHost/";
+
 	class ICLodFrameSource;
 	class ICLodInstanceChanges;
 	class ICLodPublishedState;
@@ -49,6 +56,9 @@ namespace clod {
 		// - IFileReadService: disk streaming's reads.
 		// The host must outlive its use.
 		org::modules::IModuleHost* moduleHost = nullptr;
+		// The folder the host staged CLod's shaders in (clod_stage_module_shaders), which CLod registers as its shader root
+		// (kShaderPrefix) with the host's pipeline service at install. Empty: the host registered the root itself.
+		std::filesystem::path shaderDirectory;
 		// Required. What a frame-graph build declares from (CLod/Runtime/CLodFrame.h). Each frame's CLodFrame itself travels in
 		// the frame's host data (ReadCLodFrame).
 		std::shared_ptr<const ICLodFrameSource> frameSource;
@@ -102,6 +112,9 @@ namespace clod {
 	org::modules::IDebugPanelService& CLodDebugPanelService();
 	const ICLodFrameSource& CLodFrameSource();
 	const ICLodPublishedState& CLodPublishedState();
+	// How many frames the host has in flight: ORG's (org::runtime::OpenRenderGraphSettings::numFramesInFlight), which the host
+	// sets for ORG's own uploads. At least 1.
+	uint32_t CLodFramesInFlight();
 	// CLodHostServices::descriptors. Throws std::logic_error when none is installed.
 	org::runtime::IDescriptorService& CLodDescriptorService();
 	// CLodHostServices::pipelineDebugDefines for the pipeline; empty without a provider.

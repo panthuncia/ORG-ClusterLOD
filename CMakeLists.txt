@@ -236,8 +236,8 @@ add_subdirectory(tools/CLodEval)
 #                               packing, cluster rasterization, ray-tracing hits, resolve
 #   <dir>/CLod/RootConstants/   the pass constant headers the shaders share with the passes (include/CLod/RootConstants)
 #   <dir>/CLod/clodPageFormat.h the cache's meshlet and page sizes (include/CLod/clodPageFormat.h), read by C++ and HLSL alike
-# Beyond their own tree, the shaders include only the host's implementations of CLod's interfaces (host/clod_*.hlsli), the
-# transparency module's host interface (host/oit_*.hlsli) and the ORGModuleServices, VsmShaders and OitShaders prefixes.
+# Beyond their own tree, the shaders include only the host's implementations of CLod's interfaces (CLodHost/clod_*.hlsli), the
+# transparency module's host interface (OitHost/oit_*.hlsli) and the ORGModuleServices, VsmShaders and OitShaders prefixes.
 set(CLOD_SHADER_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/AVBOITCapture.hlsl"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/AVBOITShade.hlsl"

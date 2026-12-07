@@ -109,7 +109,7 @@ namespace clod {
 		std::span<const MaterialRasterFlags> rasterBucketFlags;
 		// The host's pipeline-variant flags (BR: globalPSOFlags), passed back to the host's pipeline lookups unchanged.
 		uint32_t hostPipelineFlags = 0;
-		// The host's active debug view (BR: outputType), against host/clod_debug.hlsli's CLOD_DEBUG_MODE_*; CLod passes it to
+		// The host's active debug view (BR: outputType), against CLodHost/clod_debug.hlsli's CLOD_DEBUG_MODE_*; CLod passes it to
 		// its shaders in ClodFrameConstants::debugMode.
 		uint32_t debugMode = 0;
 		// How analytic lights are shadowed, and whether punctual lights are lit at all.

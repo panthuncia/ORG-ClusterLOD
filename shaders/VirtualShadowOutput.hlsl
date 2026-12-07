@@ -5,7 +5,7 @@
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "VsmShaders/vsmDepth.hlsli"
 #include "VsmShaders/vsmWriter.v1.hlsli"
-#include "host/clod_material_raster.hlsli"
+#include "CLodHost/clod_material_raster.hlsli"
 #include "ORGModuleServices/Modules/orgWaveIntrinsics.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 

@@ -12,7 +12,7 @@
 // cluster's palette index is 0.
 
 // A palette row is a host material record CLod does not read: CLod resolves a cluster's row as an opaque material slot
-// (clod/clodMaterialSlot.hlsli), and the host's host/clod_material.hlsli interprets it.
+// (clod/clodMaterialSlot.hlsli), and the host's CLodHost/clod_material.hlsli interprets it.
 
 #include "CLodShaders/include/clodMaterialSlot.hlsli"
 

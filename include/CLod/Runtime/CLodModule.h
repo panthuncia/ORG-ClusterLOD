@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <CLod/Runtime/CLodFeatures.h>
+#include "Render/RenderGraph/RenderGraphExtension.h"
 #if CLOD_WITH_VIRTUAL_SHADOWS
 #include <VSM/VsmFrame.h>
 #include <VSM/VsmBuildOptions.h>
@@ -17,7 +18,7 @@
 // build context's diagnostics. CLod's implementation is under src/Runtime: VirtualGeometry, and the optional VirtualShadows
 // (CLOD_WITH_VIRTUAL_SHADOWS) and Transparency (CLOD_WITH_TRANSPARENCY, CLod/Runtime/CLodFeatures.h); a host reaches it only
 // through this header and the other public CLod headers beside it.
-namespace org { class IRenderGraphExtension; class PixelBuffer; class Resource; class ResourceGroup; struct ExternalInsertPoint; }
+namespace org { class IRenderGraphExtension; class PixelBuffer; class Resource; class ResourceGroup; }
 namespace clod { class ICLodRayTracingSystem; }
 namespace clod { class CLodBuildContext; }
 class CLodStreamingSystem;
@@ -41,6 +42,13 @@ enum class CLodExtensionType {
 
 struct CLodExtensionOptions {
     bool enableReyes = true;
+    // Whether culling tests against the depth of the views' previous frame, with a second phase that replays what the first
+    // rejected. It decides which passes the graph has: the host rebuilds the graph to change it.
+    bool occlusionCulling = true;
+    // The build has a virtual shadow map (the shadow variant and the VSM extension run), so the alpha variant's shading passes
+    // read it. Not the same as CLodFrame::shadowingMode: stochastic lighting replaces the map without changing that mode's
+    // meaning for raster. False without CLOD_WITH_VIRTUAL_SHADOWS.
+    bool shadeWithVirtualShadowMap = false;
     bool enableVoxelRasterization = false;
     uint32_t voxelRasterWorkCapacity = 0u;
     std::shared_ptr<CLodStreamingSystem> streamingSystem;
@@ -69,6 +77,14 @@ struct CLodExtensionOptions {
     // exports, the primary buffers the host reads and the diagnostics records. Null: no build (nothing is recorded, publications
     // are made at once and there is no streaming binding).
     std::shared_ptr<clod::CLodBuildContext> buildContext;
+    // On the alpha variant: where the host's frame takes the transparent tail (the AVBOIT shading, else the deep visibility
+    // passes) and the transparent composite (the deep visibility resolve). The host names its own passes here; a transparency
+    // module takes the same points (OitAvboitOptions::tailInsertPoint, compositeInsertPoint).
+    org::ExternalInsertPoint transparentTailInsertPoint;
+    org::ExternalInsertPoint transparentCompositeInsertPoint;
+    // On the ray tracing variants: further constraints for the ray tracing scene build's passes, which already follow CLod's
+    // culling. The host names its passes that trace the scene in the same graph here (BasicRenderer: the path tracer's).
+    org::ExternalInsertPoint rayTracingSceneInsertPoint;
 };
 
 // The visibility buffer CLod rasterizes into, at a resolution.
@@ -85,11 +101,6 @@ namespace clod {
     // Streaming's frame tail, in the last graph that writes the feedback, after every CLod variant's passes of its graph.
     std::unique_ptr<org::IRenderGraphExtension> MakeCLodStreamingTailExtension(std::shared_ptr<CLodStreamingSystem> streaming,
         std::shared_ptr<clod::CLodBuildContext> buildContext);
-#if CLOD_WITH_TRANSPARENCY
-    // Where the alpha variant's transparent raster sits, for a transparency module that places its passes around it.
-    org::ExternalInsertPoint CLodTransparentTailInsertPoint();
-    org::ExternalInsertPoint CLodTransparentCompositeInsertPoint();
-#endif
 #if CLOD_WITH_VIRTUAL_SHADOWS
     // The passes of the VSM that the VSM's anchors stand for (vsm::Anchors), for its writers.
     vsm::Anchors CLodVirtualShadowAnchors();

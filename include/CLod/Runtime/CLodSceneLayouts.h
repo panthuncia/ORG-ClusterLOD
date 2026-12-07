@@ -10,7 +10,7 @@
 // The C++ side of the GPU rows CLod owns (HLSL: shaders/include/clodSceneTypes.hlsli): the mesh template rows a host
 // registers (CLod::MeshTemplates) and CLod's per-frame constants (CLod::Frame). A host's own scene rows (its draw records and
 // instance transforms) have no CLod layout: the host's implementation of the scene shader interface
-// (shaders/host/clod_scene.hlsli) reads them and returns CLod's types. The camera rows are the module services scene
+// (shaders/host/clod/clod_scene.hlsli) reads them and returns CLod's types. The camera rows are the module services scene
 // contract's.
 namespace clod {
 

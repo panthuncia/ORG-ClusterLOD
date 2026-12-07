@@ -23,11 +23,10 @@ constexpr bool kDisableVirtualShadowDirtyPageCulling = false;
 }
 
 CullingSettingReaders::CullingSettingReaders(const CullingPassConfig& config)
-    : occlusion(clod::CLodBoolSettingGetter("enableOcclusionCulling"))
 #if CLOD_WITH_VIRTUAL_SHADOWS
-    , predictiveInvalidation(clod::CLodBoolSettingGetter(VsmDirectionalPredictiveLodInvalidationSettingName))
+    : predictiveInvalidation(clod::CLodBoolSettingGetter(VsmDirectionalPredictiveLodInvalidationSettingName))
 #else
-    , predictiveInvalidation([] { return false; })
+    : predictiveInvalidation([] { return false; })
 #endif
     , frustumCulling(clod::CLodBoolSettingGetter(CLodFrustumCullingSettingName))
     , softwareRasterThreshold(clod::CLodIntSettingGetter(config.UsesVirtualShadowOutput()
@@ -42,7 +41,6 @@ CullingSettings ReadCullingSettings(const CullingSettingReaders& readers, uint32
     CullingSettings result;
     result.telemetry = IsCLodWorkGraphTelemetryEnabled();
     // Every culling pass reads these every frame: by getters made with the pass.
-    result.occlusion = readers.occlusion();
     result.predictiveInvalidation = readers.predictiveInvalidation();
     result.frustumCulling = readers.frustumCulling();
     result.softwareRasterThreshold = std::min(static_cast<uint32_t>(readers.softwareRasterThreshold()), 0xFFFFu);
@@ -55,7 +53,7 @@ uint32_t BuildCullingFlags(const CullingPassConfig& config, const CullingSetting
 {
     uint32_t flags = 0u;
     if (settings.telemetry) flags |= CLOD_WG_FLAG_TELEMETRY_ENABLED;
-    if (config.UsesPerViewDepthOcclusion() && settings.occlusion) flags |= CLOD_WG_FLAG_OCCLUSION_ENABLED;
+    if (config.UsesPerViewDepthOcclusion() && config.occlusionCulling) flags |= CLOD_WG_FLAG_OCCLUSION_ENABLED;
     if (config.UsesSWClassification()) flags |= CLOD_WG_FLAG_SW_RASTER_ENABLED;
     if (config.softwareRaster == CLodSoftwareRasterMode::Compute) flags |= CLOD_WG_FLAG_COMPUTE_SW_RASTER;
     if (config.UsesVirtualShadowOutput()) {

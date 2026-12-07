@@ -26,28 +26,6 @@ constexpr std::string_view kTransparentVBOITShadePassName = "TransparentVBOITSha
 
 } // namespace
 
-org::ExternalInsertPoint CLodAlphaVariant::TransparentTailInsertPoint()
-{
-    auto insertPoint = org::ExternalInsertPoint::After("LightCullingPass");
-    insertPoint.after.push_back("Vsm::ClearDirtyBitsPass");
-    insertPoint.before.push_back("Screen-Space Reflections Pass");
-    insertPoint.before.push_back("UpscalingPass");
-    insertPoint.before.push_back("luminanceHistogramPass");
-    return insertPoint;
-}
-
-org::ExternalInsertPoint CLodAlphaVariant::TransparentCompositeInsertPoint()
-{
-    auto insertPoint = org::ExternalInsertPoint::After("Specular IBL & SSR Composite Pass");
-    insertPoint.after.push_back("SkyboxPass");
-    insertPoint.after.push_back("Screen-Space Reflections Pass");
-    insertPoint.before.push_back("DebugGridPass");
-    insertPoint.before.push_back("UpscalingPass");
-    insertPoint.before.push_back("luminanceHistogramPass");
-    insertPoint.before.push_back("TonemappingPass");
-    return insertPoint;
-}
-
 CLodAlphaVariant::CLodAlphaVariant(uint32_t maxVisibleClusters, CLodExtensionOptions options)
     : m_pipeline(CLodExtensionType::AlphaBlend, maxVisibleClusters, std::move(options))
 {
@@ -136,6 +114,7 @@ void CLodAlphaVariant::AppendSinglePassPasses(
         inputs.wireframe = false;
         inputs.renderPhase = renderPhase;
         inputs.outputKind = outputKind;
+        inputs.readsVirtualShadowMap = outputKind == CLodRasterOutputKind::AVBOITShading && m_pipeline.Options().shadeWithVirtualShadowMap;
         auto desc = org::ExternalPassDesc::Render(
             MakeVariantPassName(traits, name),
             std::make_shared<ClusterRasterizationPass>(
@@ -165,7 +144,7 @@ void CLodAlphaVariant::AppendSinglePassPasses(
 
         // The host's tail as well: the resolve runs after the screen-space reflections, the shading before them.
         auto shadePassDesc = rasterPass(kTransparentVBOITShadePassName, CLodRasterOutputKind::AVBOITShading);
-        auto shadeInsertPoint = TransparentTailInsertPoint();
+        auto shadeInsertPoint = m_pipeline.Options().transparentTailInsertPoint;
         shadeInsertPoint.after.push_back(std::string(oit::kShadeBegin));
         shadeInsertPoint.before.push_back(std::string(oit::kShadeEnd));
         shadePassDesc.At(std::move(shadeInsertPoint));
@@ -239,7 +218,8 @@ void CLodAlphaVariant::AppendSinglePassPasses(
             m_deepVisibilityCounterBuffer,
             m_deepVisibilityOverflowCounterBuffer,
             m_deepVisibilityStatsBuffer,
-            CLodReyesPatchVisibilityIndexBase(m_pipeline.Resources().m_visibleClusterCapacity)));
-    resolveDeepVisibilityPassDesc.At(TransparentCompositeInsertPoint());
+            CLodReyesPatchVisibilityIndexBase(m_pipeline.Resources().m_visibleClusterCapacity),
+            m_pipeline.Options().shadeWithVirtualShadowMap));
+    resolveDeepVisibilityPassDesc.At(m_pipeline.Options().transparentCompositeInsertPoint);
     outPasses.push_back(std::move(resolveDeepVisibilityPassDesc));
 }

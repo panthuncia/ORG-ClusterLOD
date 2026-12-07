@@ -7,7 +7,7 @@
 // CLod's instances: how CLod names a drawn instance, and how a host tells it about instance changes.
 //
 // An instance is a row of the host's draw records, which CLod reads only through the host scene shader interface
-// (shaders/host/clod_scene.hlsli: ClodHostLoadDrawRecord gives its mesh template and transform). The host owns the rows and
+// (shaders/host/clod/clod_scene.hlsli: ClodHostLoadDrawRecord gives its mesh template and transform). The host owns the rows and
 // their layout. The per-view draw lists over them come in through ICLodSceneSource (CLodSceneInput.h); per-frame transform
 // changes come in through ICLodInstanceChanges below.
 namespace clod {

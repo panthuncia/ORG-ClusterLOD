@@ -1,7 +1,7 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "host/clod_material_raster.hlsli"
+#include "CLodHost/clod_material_raster.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 #include "CLodShaders/include/visibilityPacking.hlsli"
 

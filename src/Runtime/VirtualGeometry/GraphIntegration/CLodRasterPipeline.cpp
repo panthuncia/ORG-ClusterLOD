@@ -1253,8 +1253,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
     const bool useReyesForThisVariant = schedulingPolicy.useReyesForThisVariant;
     const bool useWorkGraphReyesVisibility = schedulingPolicy.useWorkGraphReyesVisibility;
     const auto renderPhase = schedulingPolicy.renderPhase;
-    const bool enablePhase2OcclusionReplay = traits.usesPhase2OcclusionReplay &&
-        clod::CLodTryGetBoolSetting("enableOcclusionCulling").value();
+    const bool enablePhase2OcclusionReplay = traits.usesPhase2OcclusionReplay && m_options.occlusionCulling;
     const std::shared_ptr<org::Buffer> reyesOwnershipBitsetBuffer =
         useReyesForThisVariant ? m_reyesOwnershipBitsetBuffer : nullptr;
     const std::shared_ptr<org::Buffer> reyesOwnershipBitsetBufferPhase2 =
@@ -1279,6 +1278,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
             .clodOnlyWorkloads = true,
             .useShadowCascadeViews = isShadow,
         };
+        config.occlusionCulling = m_options.occlusionCulling;
 
         CullingPassResources resources;
         resources.outputs = {
@@ -1485,7 +1485,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                 streamingMismatchDetails,
                 shadowDynamicPhysicalPages));
         if (phaseFeedsPrimaryVisibility(phaseIndex)) {
-            rasterizePassDesc.At(org::ExternalInsertPoint::Before("MaterialHistogramPass"));
+            rasterizePassDesc.At(org::ExternalInsertPoint::Before(std::string(clod::kAnchorVisibilityRead)));
         }
         rasterizePassDesc.GeometryPass();
         outPasses.push_back(std::move(rasterizePassDesc));
@@ -1720,7 +1720,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                     slabGroup,
                     true));
         if (phaseFeedsPrimaryVisibility(phaseIndex)) {
-            softwareRasterPassDesc.At(org::ExternalInsertPoint::Before("MaterialHistogramPass"));
+            softwareRasterPassDesc.At(org::ExternalInsertPoint::Before(std::string(clod::kAnchorVisibilityRead)));
         }
         outPasses.push_back(std::move(softwareRasterPassDesc));
 
@@ -1742,7 +1742,9 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
         if (phaseFeedsPrimaryVisibility(phaseIndex)) {
             // Shading's passes (AO, deferred shading) read the linear depth: they run in a later epoch's graph, or after it in a
             // shared one (their reads order it), so the AO settings are not read here.
-            depthCopyPassDesc.At(org::ExternalInsertPoint::Before("DeferredShadingPass"));
+            org::ExternalInsertPoint depthCopyInsertPoint;
+            depthCopyInsertPoint.AlsoBeforeIfPresent(std::string(clod::kAnchorLighting));
+            depthCopyPassDesc.At(std::move(depthCopyInsertPoint));
         }
         outPasses.push_back(std::move(depthCopyPassDesc));
     };
@@ -1783,7 +1785,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                     m_voxelRasterWorkCapacity));
         if (phaseFeedsPrimaryVisibility(phaseIndex)) {
             auto voxelInsertPoint = org::ExternalInsertPoint::After(lastRasterPassName);
-            voxelInsertPoint.AlsoBefore("MaterialHistogramPass");
+            voxelInsertPoint.AlsoBefore(std::string(clod::kAnchorVisibilityRead));
             voxelInsertPoint.AlsoBefore("BuildPixelListPass");
             voxelRasterPassDesc.At(std::move(voxelInsertPoint));
         }

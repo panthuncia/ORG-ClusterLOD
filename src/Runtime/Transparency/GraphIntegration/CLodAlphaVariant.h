@@ -33,11 +33,6 @@ public:
 
     const CLodRasterPipeline& Pipeline() const { return m_pipeline; }
 
-    // The renderer's points for transparency: after the opaque frame is lit and before the screen-space passes that read the
-    // lit colour (AVBOIT's integration and shading), and where the transparent layer composites into the HDR target.
-    static org::ExternalInsertPoint TransparentTailInsertPoint();
-    static org::ExternalInsertPoint TransparentCompositeInsertPoint();
-
 private:
     // ICLodPipelineVariant.
     void AppendSinglePassPasses(

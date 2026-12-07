@@ -7,7 +7,7 @@
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/visibilityPacking.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
-#include "host/clod_debug.hlsli"
+#include "CLodHost/clod_debug.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 #include "CLodShaders/include/clodStructs.hlsli"
 

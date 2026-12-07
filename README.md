@@ -29,15 +29,15 @@ link time. It is made of:
   caches, meshlet and Reyes resolve, and CLod's names for the virtual shadow map's clipmap and depth helpers). They take the module ABI from ORGModuleServices
   (`ORGModuleServices/Modules/orgModuleAbi.hlsli`, plus its loading, wave and RTAS-argument helpers), their own types from
   `clodRasterTypes.hlsli` and `clodClusterTypes.hlsli`, the virtual shadow map's writer contract from `VsmShaders/`, and the
-  host's scene, materials, deformation and debug output through the `host/` interfaces. The scene interface returns CLod's
+  host's scene, materials, deformation and debug output through the `CLodHost/` interfaces, which the host registers for its implementations. The scene interface returns CLod's
   own types (`shaders/include/clodSceneTypes.hlsli`: `ClodDrawRecord`, `ClodInstanceTransform`, `ClodMeshTemplate`,
-  `ClodFrameConstants`, `ClodCullingCamera`), whatever the host's rows look like: `host/clod_scene.hlsli` lists what a host
+  `ClodFrameConstants`, `ClodCullingCamera`), whatever the host's rows look like: `CLodHost/clod_scene.hlsli` lists what a host
   implements (a draw record, an instance transform and a draw's coarse culling bounds by index, and its camera rows), and
   `shaders/include/clodScene.hlsli` builds the rest on top (the mesh templates, CLod's frame constants, the culling cameras,
-  derived from the camera rows and the frame). Every include is spelled through a prefix (`CLodShaders/`, `host/`, `ORGModuleServices/`,
+  derived from the camera rows and the frame). Every include is spelled through a prefix (`CLodShaders/`, `CLodHost/`, `ORGModuleServices/`,
   `VsmShaders/`, `OitShaders/`); `CLodModuleBoundaryAudit` fails on a bare path. The transparent output draws through the transparency
   module's contract (`OitShaders/include/oitFragment.hlsli`, `OIT/OitPhase.h`) and asks the host what each surface looks like
-  through `host/clod_material_shade.hlsli` (clod.material.shade.v1: opacity, transmission tint, radiance; the lighting switches are
+  through `CLodHost/clod_material_shade.hlsli` (clod.material.shade.v1: opacity, transmission tint, radiance; the lighting switches are
   arguments, from the pass's own root constants). BasicRenderer's `CLodShaderBoundaryAudit` counts CLod's shaders' includes into its tree (none);
 - the geometry/material split of a visible surface. CLod owns everything from a visibility key to the surface: `ClodFetchVisKey`
   fills a `ClodGeometrySample` (`shaders/include/clodFetch.hlsli`), and the host reads it through its surface fields and CLod's
@@ -46,12 +46,17 @@ link time. It is made of:
   displacement), `ClodFetchUvSet` (a UV set with derivatives, remap included), `ClodFetchNormalSpread` (a coarse cluster's normal
   spread, for the host's roughness widening; `shaders/include/clodNormalSpread.hlsli`) and `ClodFetchStableSceneId`. The sample's
   decode state (the meshlet, its triangle, the Reyes domains) is CLod's to change. CLod's own shading passes fetch, then call
-  the host's `ClodHostEvaluateSurface` (clod.material.resolve.v2, `host/clod_material_resolve.hlsli`) through
+  the host's `ClodHostEvaluateSurface` (clod.material.resolve.v2, `CLodHost/clod_material_resolve.hlsli`) through
   `shaders/include/clodSurface.hlsli`; the host evaluates its material on the geometry and returns a surface CLod only passes on;
 - the depth pyramid two-phase occlusion culling reads is the host's (BasicRenderer uses the ORG-DepthPyramid module): CLod
   schedules none. The host places a pyramid pass after each opaque raster phase's linear depth copy
   (`clod::CLodDepthPyramidInsertPoint`) and binds CLod's anchors `clod.depth-pyramid-phase1/2` (`CLod/Runtime/CLodAnchors.h`)
   to them, which phase-2 culling and the single-pass variants' culling follow. Without a pyramid, turn occlusion culling off;
+- CLod names no host pass. It places its passes against the host anchors it uses (`clod::kAnchorsUsed`: besides the pyramid,
+  `clod.visibility-clear`, the host's clear of the visibility buffer, `clod.visibility-read`, its first reader of the finished
+  buffer, and the optional `clod.lighting`), which the host binds to its passes, and takes the host's insert points for the
+  transparent tail and composite and for the ray tracing scene build in `CLodExtensionOptions`. It exports the anchors in
+  `clod::kAnchors` (`CLodAnchorPassName` gives the pass behind each) for other modules to place passes against;
 - the host services (`CLod/Runtime/CLodHost.h`, `src/Runtime/CLodHost.cpp`): what the runtime asks of its host, in one
   `clod::CLodHostServices` the host installs before CLod runs (`InstallCLodHostServices`): an ORGModuleServices module host
   (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional), a frame source for builds, a task
@@ -75,8 +80,8 @@ link time. It is made of:
     - the skinning data (`CLodIn::Deformation`), with the wind's skeleton membership optional;
     - the targets CLod writes.
 
-    The scene and skinning buffers are in the host's own layouts: only the host's implementations of `host/clod_scene.hlsli`
-    and `host/clod_deformation.hlsli` read them. The host's material data is not imported: it reaches CLod through the host's
+    The scene and skinning buffers are in the host's own layouts: only the host's implementations of `CLodHost/clod_scene.hlsli`
+    and `CLodHost/clod_deformation.hlsli` read them. The host's material data is not imported: it reaches CLod through the host's
     material shader interfaces (`CLod/Runtime/CLodShaderInterfaces.h`), whose resource lists the host registers;
   - the mesh identity check, compiled only into validation builds (CMake `CLOD_MESH_IDENTITY_VALIDATION`, with
     `BASICRENDERER_CLOD_SOURCE_GROUP_VALIDATION` at run time): it compares the host's `ClodHostDrawMeshIdentity` against the
@@ -89,10 +94,11 @@ link time. It is made of:
   Its pipelines are ORGModuleServices pipeline descriptions declared through the module host. The root-constant headers
   bring the module ABI's slot names into scope in C++ (`clodRootConstantSlots.h`), so each stands alone.
 
-A host compiles the shaders at run time and reaches them through the `CLodShaders/` include prefix:
+A host compiles the shaders at run time and reaches them through the `CLodShaders/` include prefix (`clod::kShaderPrefix`):
 `clod_stage_module_shaders(<target> <dir>)` stages the headers under `<dir>/include/`, the constant layouts under
-`<dir>/CLod/RootConstants/` and the page format under `<dir>/CLod/`, and the host registers `<dir>` as `CLodShaders/`
-(BasicRenderer: `PSOManager`).
+`<dir>/CLod/RootConstants/` and the page format under `<dir>/CLod/`, and CLod registers `<dir>` as its shader root at install
+when the host passes it as `CLodHostServices::shaderDirectory`. The host registers `CLodHost/` (`clod::kHostShaderPrefix`) for
+its implementations of CLod's interfaces.
 
 Public headers are `include/CLod/`. What the libraries ask of their host is `CLod/CLodBuildHost.h`: a task runner for the
 generator's parallel loops and a check of cached skeleton references, both optional. `CLodModuleBoundaryAudit` (ctest)

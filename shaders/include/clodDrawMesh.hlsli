@@ -5,7 +5,7 @@
 // and the material of its own mesh record through the host material interface. CLod reads no host mesh record itself.
 
 #include "CLodShaders/include/clodScene.hlsli"
-#include "host/clod_material.hlsli"
+#include "CLodHost/clod_material.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodMaterialSlot.hlsli"
 

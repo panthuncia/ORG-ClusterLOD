@@ -14,44 +14,44 @@ namespace org { class RenderPassBuilder; }
 //
 // The host's scene and skinning data are not interface lists: they are imports (CLodIn::Scene, CLodIn::Deformation,
 // CLodResourceNames.h) that CLod's passes declare themselves (DeclareCLodSceneImports, DeclareCLodDeformationImports) and the
-// host binds to its own buffers. The host still implements their HLSL (host/clod_scene.hlsli, host/clod_deformation.hlsli),
+// host binds to its own buffers. The host still implements their HLSL (CLodHost/clod_scene.hlsli, CLodHost/clod_deformation.hlsli),
 // reading those buffers by either name of the binding.
 //
 // A host that implements none of the material interfaces gets no declarations for them: the passes declare nothing of the
 // host's material data (logged once per id). BasicRenderer registers all of them (RegisterBrCLodShaderInterfaces).
 namespace clod {
 
-	// The HLSL contracts of the host's scene and skinning (host/clod_scene.hlsli: draw records, instance transforms and coarse
-	// culling bounds, returned as CLod's types from clodSceneTypes.hlsli; host/clod_deformation.hlsli: skinning slots and bone
+	// The HLSL contracts of the host's scene and skinning (CLodHost/clod_scene.hlsli: draw records, instance transforms and coarse
+	// culling bounds, returned as CLod's types from clodSceneTypes.hlsli; CLodHost/clod_deformation.hlsli: skinning slots and bone
 	// matrices). Their resources are CLod's imports, so a host registers no interface for them.
 	inline constexpr std::string_view kShaderInterfaceScene = "clod.scene.v1";
 	inline constexpr std::string_view kShaderInterfaceDeformation = "clod.deformation.v1";
 
-	// host/clod_material.hlsli: binning and cluster setup (ClodHostMaterialBin, ClodHostRasterBucket, ClodHostRasterMaterial,
+	// CLodHost/clod_material.hlsli: binning and cluster setup (ClodHostMaterialBin, ClodHostRasterBucket, ClodHostRasterMaterial,
 	// the host's material row accessor). Passes that only resolve a slot to the host's material row.
 	inline constexpr std::string_view kShaderInterfaceMaterial = "clod.material.v1";
-	// host/clod_material_raster.hlsli: raster flags and the rasterizers' alpha tests (hardware and software raster, culling,
+	// CLodHost/clod_material_raster.hlsli: raster flags and the rasterizers' alpha tests (hardware and software raster, culling,
 	// raster bucketing, Reyes classification). The alpha tests read the material row and its textures' residency and record
 	// texture streaming feedback.
 	inline constexpr std::string_view kShaderInterfaceMaterialRaster = "clod.material.raster.v1";
-	// host/clod_material_ray.hlsli: the ray tracing any-hit alpha test, micromap identity and the alpha-test mip requests the
+	// CLodHost/clod_material_ray.hlsli: the ray tracing any-hit alpha test, micromap identity and the alpha-test mip requests the
 	// BVH build makes.
 	inline constexpr std::string_view kShaderInterfaceMaterialRay = "clod.material.ray.v1";
-	// host/clod_material_displacement.hlsli: Reyes geometric displacement of non-terrain patches (the displacement material and
+	// CLodHost/clod_material_displacement.hlsli: Reyes geometric displacement of non-terrain patches (the displacement material and
 	// the textures it samples).
 	inline constexpr std::string_view kShaderInterfaceMaterialDisplacement = "clod.material.displacement.v1";
-	// host/clod_material_displacement.hlsli, terrain part: terrain patches displaced from the host's terrain material (with the
+	// CLodHost/clod_material_displacement.hlsli, terrain part: terrain patches displaced from the host's terrain material (with the
 	// layers' shading parameters) and its runtime virtual texture. The displacement reads resident height pages (marking them
 	// visited, which keeps them resident) and, with telemetry, counts into the RVT's statistics; it never requests pages, which
 	// the material evaluation of the same surface does.
 	// Separate from clod.material.displacement.v1 because Reyes split displaces without it; a host without terrain does not
 	// register it.
 	inline constexpr std::string_view kShaderInterfaceMaterialDisplacementTerrain = "clod.material.displacement.terrain.v1";
-	// host/clod_material_resolve.hlsli: the host's material evaluated on the geometry CLod fetched for a visibility key
+	// CLodHost/clod_material_resolve.hlsli: the host's material evaluated on the geometry CLod fetched for a visibility key
 	// (ClodHostEvaluateSurface, CLodShaders/include/clodSurface.hlsli), and on a forward transparent fragment's raster outputs.
 	// CLod's deep visibility resolve and AVBOIT rasters declare it.
 	inline constexpr std::string_view kShaderInterfaceMaterialResolve = "clod.material.resolve.v2";
-	// host/clod_material_shade.hlsli: what a resolved surface (clod.material.resolve.v2's ClodHostSurface) looks like to light
+	// CLodHost/clod_material_shade.hlsli: what a resolved surface (clod.material.resolve.v2's ClodHostSurface) looks like to light
 	// passing through it and to the camera: its opacity, its transmission tint and the radiance the host's lighting gives it
 	// (ClodHostShadeSurface), with the lighting switches as arguments. CLod's AVBOIT shading raster and deep visibility resolve
 	// declare it; the occupancy and capture rasters call only the opacity and tint, which read the surface alone. The host
@@ -80,10 +80,10 @@ namespace clod {
 	bool DeclareCLodShaderInterfaces(org::RenderPassBuilder& builder, std::initializer_list<std::string_view> ids,
 		CLodShaderInterfaceUse use = CLodShaderInterfaceUse::Full);
 
-	// Declares the host's scene (CLodIn::Scene) on a pass whose shaders read it through host/clod_scene.hlsli.
+	// Declares the host's scene (CLodIn::Scene) on a pass whose shaders read it through CLodHost/clod_scene.hlsli.
 	void DeclareCLodSceneImports(org::RenderPassBuilder& builder);
 	// Declares the host's skinning data (CLodIn::Deformation, but the optional wind membership) on a pass whose shaders skin
-	// through host/clod_deformation.hlsli. Such a pass also declares the scene, whose draw records skinning reads.
+	// through CLodHost/clod_deformation.hlsli. Such a pass also declares the scene, whose draw records skinning reads.
 	void DeclareCLodDeformationImports(org::RenderPassBuilder& builder);
 
 } // namespace clod

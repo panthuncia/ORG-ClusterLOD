@@ -7,7 +7,7 @@
 
 // What CLod needs to know about a raster bucket. A bucket's key is the host's raster flags (BasicRenderer's
 // MaterialRasterFlags), which CLod treats as opaque: the host turns them into raster PSO defines, and into these traits for
-// the PSO state and the passes CLod builds per bucket. The shader side of the same boundary is shaders/host/clod_material.hlsli.
+// the PSO state and the passes CLod builds per bucket. The shader side of the same boundary is shaders/host/clod/clod_material.hlsli.
 enum CLodRasterBucketTrait : uint32_t {
 	CLodRasterBucketTraitNone = 0,
 	CLodRasterBucketTraitAlphaTest = 1u << 0,   // Pixels alpha test (ClodHostAlphaTest*).

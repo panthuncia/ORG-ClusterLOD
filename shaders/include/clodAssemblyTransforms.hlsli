@@ -3,7 +3,7 @@
 
 // CLod's assembly transforms (docs/merge_hierarchies.md): a part reached through a portal occurrence draws with that
 // occurrence's transform (CLod::AssemblyTransforms) composed onto its drawing instance's transform. They read the host's
-// instance transforms through host/clod_scene.hlsli's ClodHostLoadInstanceTransform. Part of clod/clodAssembly.hlsli;
+// instance transforms through CLodHost/clod_scene.hlsli's ClodHostLoadInstanceTransform. Part of clod/clodAssembly.hlsli;
 // clodScene.hlsli includes it.
 
 row_major float4x4 CLodAssemblyTransformToMatrix(ClusterLODAssemblyTransform transform)

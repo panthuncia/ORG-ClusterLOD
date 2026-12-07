@@ -5,7 +5,7 @@
 // conjugation of expanded assembly skin matrices into bucket-local space. IdentitySkinMatrix is defined here; a host's
 // loads, included before this part, may declare it and call it.
 
-#include "host/clod_deformation.hlsli"
+#include "CLodHost/clod_deformation.hlsli"
 
 void AddWeightedBoneSkinMatrix(
     inout float4x4 skinMatrix,

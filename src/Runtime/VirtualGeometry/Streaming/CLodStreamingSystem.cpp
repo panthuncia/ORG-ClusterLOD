@@ -2,6 +2,7 @@
 #include "Render/RenderGraph/RenderGraph.h"
 #include "VirtualGeometry/Streaming/CLodStreamingInternals.h"
 #include "VirtualGeometry/Streaming/CLodStreamingTraceInternals.h"
+#include <CLod/Runtime/CLodAnchors.h>
 
 #include <algorithm>
 #include <bit>
@@ -906,13 +907,8 @@ CLodStreamingSystem::CLodStreamingSystem() {
     // dropped frame may never be regenerated after its page becomes
     // cache-valid. Three slots saturated during normal scene loading and
     // caused permanently stale VSM pages, while eight kept every tested
-    // feedback frame lossless. Without the setting, eight.
-    if (const auto framesInFlight = clod::CLodTryGetIntSetting("numFramesInFlight")) {
-        m_streamingReadbackRingSize = std::max<uint32_t>(static_cast<uint8_t>(*framesInFlight), 8u);
-    }
-    else {
-        m_streamingReadbackRingSize = 8u;
-    }
+    // feedback frame lossless. At least eight, and at least the host's frames in flight.
+    m_streamingReadbackRingSize = std::max<uint32_t>(clod::CLodFramesInFlight(), 8u);
 
     m_getStreamingCpuUploadBudgetRequests = clod::CLodIntSettingGetter(CLodStreamingCpuUploadBudgetSettingName);
     if (m_getStreamingCpuUploadBudgetRequests) {
@@ -1618,7 +1614,7 @@ void CLodStreamingSystem::GatherStructuralPasses(
     // Keep the CLod front-end behind the visibility/depth clear so the graph
     // cannot legally sink ClearVisibilityBufferPass after CLod rasterization.
     auto streamingBeginInsertPoint =
-        org::ExternalInsertPoint::After("ClearVisibilityBufferPass");
+        org::ExternalInsertPoint::After(std::string(clod::kAnchorVisibilityClear));
     streamingBeginInsertPoint.keepExtensionOrder = false;
     streamingBeginPassDesc.At(std::move(streamingBeginInsertPoint));
     outPasses.push_back(std::move(streamingBeginPassDesc));

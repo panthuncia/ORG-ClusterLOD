@@ -4,6 +4,7 @@
 #include <CLod/Runtime/CLodPublishedState.h>
 #include <CLod/Runtime/CLodRasterBucketTraits.h>
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -18,6 +19,7 @@
 #include <ORGModuleServices/Modules/ModuleHost.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include <ORGModuleServices/Modules/SettingsService.h>
+#include <Render/Runtime/OpenRenderGraphSettings.h>
 #include <ORGModuleServices/Modules/ShaderInterfaceService.h>
 #include <ORGModuleServices/Modules/TelemetryService.h>
 
@@ -127,6 +129,7 @@ namespace clod {
 			if (!installed->shaderInterfaces) missing += " IShaderInterfaceService";
 		}
 		if (!missing.empty()) throw std::invalid_argument("CLod's host services lack required services:" + missing);
+		modules::RegisterModuleShaderRoot(*installed->pipelines, kShaderPrefix, services.shaderDirectory, { "CLod::", "CLodIn::", "CLodRt::" });
 		installed->services = std::move(services);
 
 		std::lock_guard lock(g_installMutex);
@@ -155,6 +158,8 @@ namespace clod {
 	const ICLodFrameSource& CLodFrameSource() { return *Required().services.frameSource; }
 
 	const ICLodPublishedState& CLodPublishedState() { return *Required().services.publishedState; }
+
+	uint32_t CLodFramesInFlight() { return (std::max)(org::runtime::GetOpenRenderGraphSettings().numFramesInFlight, 1u); }
 
 	org::runtime::IDescriptorService& CLodDescriptorService() {
 		const auto& descriptors = Required().services.descriptors;

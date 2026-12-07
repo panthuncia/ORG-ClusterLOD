@@ -2,7 +2,7 @@
 #define CLOD_SCENE_HLSLI
 
 // CLod's scene layer: what CLod's shaders read about the scene, in CLod's types (clodSceneTypes.hlsli). It sits on the host's
-// scene interface (host/clod_scene.hlsli), which gives the host's cameras, draw records, instance transforms and coarse
+// scene interface (CLodHost/clod_scene.hlsli), which gives the host's cameras, draw records, instance transforms and coarse
 // culling bounds, and adds CLod's own tables:
 //   ClodFrame()                                       this frame's ClodFrameConstants (CLod::Frame)
 //   ClodLoadMeshTemplateRow(meshTemplateIndex)        a CLod::MeshTemplates row
@@ -14,7 +14,7 @@
 // and then CLod's assembly code (material palettes, assembly transforms: clodAssembly.hlsli).
 
 #include "CLodShaders/include/clodSceneTypes.hlsli"
-#include "host/clod_scene.hlsli"
+#include "CLodHost/clod_scene.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 
 // A macro: CLod initializes a ConstantBuffer<ClodFrameConstants> from it.

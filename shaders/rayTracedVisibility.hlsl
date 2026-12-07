@@ -12,7 +12,7 @@
 #define CLOD_RT_INSTANCE_ROWS_SRV CLOD_RT_VIS_INSTANCE_ROWS_SRV
 #include "CLodShaders/include/clodRayTracingHits.hlsli"
 #include "CLodShaders/include/clodRayTracingCoverage.hlsli"
-#include "host/clod_material_raster.hlsli"
+#include "CLodHost/clod_material_raster.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRayTracingSetupRootConstants.h"
 
 // A key needs a visible cluster index, but a hit only knows (draw, CLAS). Each pair gets a record the first time a ray

@@ -5,7 +5,7 @@
 
 #include "CLodShaders/include/clodRayTracingScene.hlsli"
 #include "CLodShaders/include/clodRasterCluster.hlsli"
-#include "host/clod_material_ray.hlsli"
+#include "CLodHost/clod_material_ray.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
 
 // RAYQUERY_FLAG_ALLOW_CLUSTERED_GEOMETRY. The current preview DXC has the behaviour but not the name, and a query

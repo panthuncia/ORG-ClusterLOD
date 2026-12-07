@@ -1,6 +1,7 @@
 #include "VirtualGeometry/GraphIntegration/CLodRayTracingVariant.h"
 #include "VirtualGeometry/RayTracing/CLodRayTracingPasses.h"
 #include "Render/RenderGraph/RenderGraph.h"
+#include <CLod/Runtime/CLodAnchors.h>
 
 #include <memory>
 #include <string>
@@ -21,10 +22,8 @@ void AppendCLodRayTracingPasses(
     const auto append = [&](const char* name, std::shared_ptr<org::RenderPass> pass) {
         const std::string passName = MakeVariantPassName(traits, name);
         auto sceneDesc = org::ExternalPassDesc::Compute(passName, std::move(pass));
-        auto sceneInsertPoint = org::ExternalInsertPoint::After(previous);
-        if (inputs.pathTraced) {
-            sceneInsertPoint.AlsoBefore("PathTraceArgsPass");
-        }
+        auto sceneInsertPoint = inputs.sceneInsertPoint;
+        sceneInsertPoint.AlsoAfter(previous);
         sceneDesc.At(std::move(sceneInsertPoint));
         outPasses.push_back(std::move(sceneDesc));
         previous = passName;
@@ -51,7 +50,7 @@ void AppendCLodRayTracingPasses(
         auto visibilityDesc = org::ExternalPassDesc::Compute(MakeVariantPassName(traits, "VisibilityPass"), std::make_shared<RayTracedVisibilityPass>(
             inputs.rayTracingSystem, inputs.slabResourceGroup, inputs.rayTracedVisibilityMode, primary.visibleClusters,
             primary.visibleClusterTransformIndices, primary.visibleClusterCapacity));
-        visibilityDesc.At(org::ExternalInsertPoint::Before("MaterialHistogramPass"));
+        visibilityDesc.At(org::ExternalInsertPoint::Before(std::string(clod::kAnchorVisibilityRead)));
         outPasses.push_back(std::move(visibilityDesc));
     }
 }
@@ -80,7 +79,7 @@ CLodRayTracingPassInputs CLodRayTracingVariant::MakePassInputs() const
     CLodRayTracingPassInputs inputs;
     inputs.rayTracingSystem = AsCLodRayTracingSystem(m_options.rayTracingSystem);
     inputs.slabResourceGroup = m_options.slabResourceGroup;
-    inputs.pathTraced = m_options.pathTraced;
+    inputs.sceneInsertPoint = m_options.rayTracingSceneInsertPoint;
     inputs.scheduleRayTracedVisibility = m_options.scheduleRayTracedVisibility;
     inputs.rayTracedVisibilityMode = m_options.rayTracedVisibilityMode;
     return inputs;

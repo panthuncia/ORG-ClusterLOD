@@ -48,11 +48,6 @@ namespace clod {
         return std::make_unique<CLodStreamingTailExtension>(std::move(streaming), std::move(buildContext));
     }
 
-#if CLOD_WITH_TRANSPARENCY
-    org::ExternalInsertPoint CLodTransparentTailInsertPoint() { return CLodAlphaVariant::TransparentTailInsertPoint(); }
-    org::ExternalInsertPoint CLodTransparentCompositeInsertPoint() { return CLodAlphaVariant::TransparentCompositeInsertPoint(); }
-#endif
-
 #if CLOD_WITH_VIRTUAL_SHADOWS
     vsm::Anchors CLodVirtualShadowAnchors() { return vsm::Build::Anchors(); }
     std::shared_ptr<vsm::Build> MakeVirtualShadowMapBuild(VirtualShadowMapBuildOptions options)

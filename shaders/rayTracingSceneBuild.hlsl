@@ -7,15 +7,15 @@
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
-#include "host/clod_material.hlsli"
+#include "CLodHost/clod_material.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "ORGModuleServices/Modules/orgRtasArgs.hlsli"
 #include "CLodShaders/include/clodRayTracingScene.hlsli"
 #include "CLodShaders/include/clodRayTracingCache.hlsli"
-#include "host/clod_material_raster.hlsli"
-#include "host/clod_material_ray.hlsli"
+#include "CLodHost/clod_material_raster.hlsli"
+#include "CLodHost/clod_material_ray.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRayTracingSetupRootConstants.h"
 
 // The frame's transient arena slice and CLAS IDs, and the BLAS cache's frame number, from the per-frame buffer's frame number

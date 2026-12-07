@@ -4,7 +4,7 @@
 // Part of CLod skinning (see clodSkinning.hlsli): assembly bone remaps and the conservative bone scale bound. It relies
 // on the types clodSkinning.hlsli includes first.
 
-#include "host/clod_deformation.hlsli"
+#include "CLodHost/clod_deformation.hlsli"
 
 uint ResolveAssemblyBoneIndex(
     uint localJointId,

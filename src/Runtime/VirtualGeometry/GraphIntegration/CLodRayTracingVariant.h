@@ -23,8 +23,8 @@ struct CLodRayTracingPassInputs {
     std::shared_ptr<org::Buffer> visibleClusterTransformIndices;
     std::shared_ptr<org::Buffer> visibleClustersCounter;
     uint32_t visibleClusterCapacity = 0u;
-    // Path tracing replaces raster: the scene build runs before the path tracer's arguments.
-    bool pathTraced = false;
+    // The host's further constraints for the scene build's passes (CLodExtensionOptions::rayTracingSceneInsertPoint).
+    org::ExternalInsertPoint sceneInsertPoint;
     // RayTracedVisibilityPass, in rayTracedVisibilityMode, into the opaque variant's cluster list.
     bool scheduleRayTracedVisibility = false;
     uint32_t rayTracedVisibilityMode = 0u;

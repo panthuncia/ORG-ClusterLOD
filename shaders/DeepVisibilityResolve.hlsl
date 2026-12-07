@@ -5,8 +5,8 @@
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodShaders/include/clodSurface.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
-#include "host/clod_material_shade.hlsli"
-#include "host/clod_debug.hlsli"
+#include "CLodHost/clod_material_shade.hlsli"
+#include "CLodHost/clod_debug.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodDeepVisibilityResolveRootConstants.h"
 
 #define CLOD_DEEP_VISIBILITY_LIST_NULL 0xffffffffu

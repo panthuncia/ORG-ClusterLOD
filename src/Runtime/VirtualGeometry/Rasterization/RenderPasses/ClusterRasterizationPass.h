@@ -30,8 +30,10 @@ struct ClusterRasterizationPassInputs {
     bool clearGbuffer;
     clod::CLodPhase renderPhase;
     CLodRasterOutputKind outputKind = CLodRasterOutputKind::VisibilityBuffer;
+    // AVBOIT shading only: the build has a virtual shadow map to shade with (CLodExtensionOptions::shadeWithVirtualShadowMap).
+    bool readsVirtualShadowMap = false;
 
-    RG_DEFINE_PASS_INPUTS(ClusterRasterizationPassInputs, &ClusterRasterizationPassInputs::wireframe, &ClusterRasterizationPassInputs::clearGbuffer, &ClusterRasterizationPassInputs::renderPhase, &ClusterRasterizationPassInputs::outputKind);
+    RG_DEFINE_PASS_INPUTS(ClusterRasterizationPassInputs, &ClusterRasterizationPassInputs::wireframe, &ClusterRasterizationPassInputs::clearGbuffer, &ClusterRasterizationPassInputs::renderPhase, &ClusterRasterizationPassInputs::outputKind, &ClusterRasterizationPassInputs::readsVirtualShadowMap);
 };
 
 struct ClusterRasterBindings {
@@ -155,8 +157,7 @@ private:
     uint32_t m_deepVisibilityNodeCapacity = 1;
     bool m_declaredResourcesChanged = true;
     bool m_declaredShadowsEnabled = false;
-    std::function<bool()> m_getPunctualLightingEnabled;
-    std::function<bool()> m_getShadowsEnabled;
+    bool m_readsVirtualShadowMap = false;
 
     clod::CLodPhase m_renderPhase;
 

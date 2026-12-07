@@ -84,7 +84,7 @@ struct ClodGeometrySample
     bool derivativesBackFacing;   // The barycentric derivatives wind clockwise (double-sided resolve).
 
     // The material the surface draws with, as an opaque slot (clod/clodMaterialSlot.hlsli, CLodResolveMaterialSlot). The
-    // host reads its material through host/clod_material.hlsli; CLod does not.
+    // host reads its material through CLodHost/clod_material.hlsli; CLod does not.
     uint materialSlot;
 
     // CLod's decode state, for what is read after the fetch: UV sets (ClodFetchUvSet), the normal spread

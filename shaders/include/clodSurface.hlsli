@@ -6,7 +6,7 @@
 // on it (ClodHostEvaluateSurface, clod.material.resolve.v2), finishing the fetch as its material needs.
 
 #include "CLodShaders/include/clodFetch.hlsli"
-#include "host/clod_material_resolve.hlsli"
+#include "CLodHost/clod_material_resolve.hlsli"
 
 bool ClodResolveSurfaceFromVisKey(uint64_t visKey, uint2 pixel, bool isBackface, out ClodHostSurface surface)
 {

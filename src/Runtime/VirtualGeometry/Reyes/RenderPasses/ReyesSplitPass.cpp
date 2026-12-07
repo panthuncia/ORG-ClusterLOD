@@ -71,6 +71,7 @@ ReyesSplitBindings ReyesSplitPass::Declare(org::PassBuilder& declaration)
     auto* builder = &declaration;
     builder->ShaderResource(
         CLod::MeshTemplates,
+        CLod::MeshMetadata,
         CLod::AssemblyMaterialBases,
         CLodIn::View::Cameras);
     clod::DeclareCLodSceneImports(*builder);

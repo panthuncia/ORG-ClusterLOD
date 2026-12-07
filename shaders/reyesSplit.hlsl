@@ -7,7 +7,7 @@
 #include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodFetch.hlsli"
-#include "host/clod_material_displacement.hlsli"
+#include "CLodHost/clod_material_displacement.hlsli"
 #include "CLodShaders/include/clodOcclusionCulling.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodReyesSplitRootConstants.h"
 #include "CLodShaders/include/clodDrawMesh.hlsli"

@@ -42,6 +42,8 @@ struct CullingPassConfig {
     bool unifiedRayTracing = false;
     std::shared_ptr<org::Buffer> rtVisibleClusters, rtVisibleClusterTransformIndices, rtVisibleClustersCounter;
     uint32_t rtVisibleClusterCapacity = 0u;
+    // CLodExtensionOptions::occlusionCulling: per-view depth occlusion is on (UsesPerViewDepthOcclusion outputs only).
+    bool occlusionCulling = false;
 
     // Clusters are classified into hardware and software raster lists.
     bool UsesSWClassification() const { return CLodSoftwareRasterEnabled(softwareRaster); }

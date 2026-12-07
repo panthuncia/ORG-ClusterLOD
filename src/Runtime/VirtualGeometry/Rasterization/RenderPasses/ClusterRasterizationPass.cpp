@@ -73,10 +73,7 @@ ClusterRasterizationPass::ClusterRasterizationPass(
     m_clearGbuffer = inputs.clearGbuffer;
     m_renderPhase = std::move(inputs.renderPhase);
     m_outputKind = inputs.outputKind;
-
-    m_getPunctualLightingEnabled = clod::CLodBoolSettingGetter("enablePunctualLighting");
-    // Whether the virtual shadow map is built, not just shadows on: stochastic lighting replaces it (Renderer::VirtualShadowMapsActive).
-    m_getShadowsEnabled = clod::CLodBoolSettingGetter("virtualShadowMapsActive");
+    m_readsVirtualShadowMap = inputs.readsVirtualShadowMap;
 }
 
 ClusterRasterizationPass::~ClusterRasterizationPass() = default;
@@ -324,8 +321,7 @@ bool ClusterRasterizationPass::UpdateViews(const clod::CLodFrame& frame) {
         m_deepVisibilityNodeCapacity = 1u;
     }
 
-    const bool shadowsEnabled = m_outputKind == CLodRasterOutputKind::AVBOITShading
-        && m_getShadowsEnabled && m_getShadowsEnabled();
+    const bool shadowsEnabled = m_outputKind == CLodRasterOutputKind::AVBOITShading && m_readsVirtualShadowMap;
     const bool resourcesChanged = m_declaredShadowsEnabled != shadowsEnabled;
     m_declaredShadowsEnabled = shadowsEnabled;
 
