@@ -1743,6 +1743,11 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
         outPasses.push_back(std::move(depthCopyPassDesc));
     };
     const auto appendLinearDepthDownsamplePass = [&](uint32_t phaseIndex, const std::string& afterPassName = {}) {
+        // The pyramid reduces the camera linear depth this variant copied. A variant that writes none (the shadow variant: its
+        // views have no linear depth, and it has no phase-2 replay to read one) would only re-reduce the cameras' maps.
+        if (!traits.schedulesPerViewDepthCopy) {
+            return;
+        }
         auto downsamplePassDesc = org::ExternalPassDesc::Compute(
             MakeVariantPassName(traits, "LinearDepthDownsamplePass" + std::to_string(phaseIndex)),
             clod::CLodMakeLinearDepthDownsamplePass());
