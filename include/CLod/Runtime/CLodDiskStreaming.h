@@ -21,7 +21,7 @@
 // straight into the page pool (an IFileReadService batch). Every read that is not CPU code of the cache format goes through the
 // IFileReadService: the GPU reads, and the read into memory that follows a failed memory-mapped read. The geometry storage that
 // owns the groups and the page pool answers the few questions it has through ICLodDiskStreamingStorage.
-namespace br::render {
+namespace clod {
 
 	// A mesh's CLod cache file as disk streaming reads it. The geometry storage keeps one per mesh; reads in flight share it.
 	struct CLodMeshDiskSource {
@@ -216,4 +216,4 @@ namespace br::render {
 		std::atomic<uint64_t> m_clodDirectStorageCompletionFenceCounter{ 0 };
 	};
 
-} // namespace br::render
+} // namespace clod

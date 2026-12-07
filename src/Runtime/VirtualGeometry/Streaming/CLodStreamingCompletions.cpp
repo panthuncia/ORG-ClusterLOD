@@ -20,7 +20,7 @@ void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* me
         return;
     }
 
-    std::vector<br::render::CLodDiskStreamingCompletion> completions;
+    std::vector<clod::CLodDiskStreamingCompletion> completions;
     {
         ZoneScopedN("CLodStreamingSystem::ApplyDiskStreamingCompletions::DrainCompletions");
         meshManager->DrainCompletedCLodDiskStreamingGroups(completions);
@@ -284,14 +284,14 @@ void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* me
                 completion.segmentNeedsFetch = preAlloc.segmentNeedsFetch;
                 completion.preAllocatedPages = preAlloc.pagesBySegment;
                 const bool payloadGpuReady =
-                    completion.payloadKind == br::render::CLodDiskStreamingPayloadKind::GpuPagesReady;
+                    completion.payloadKind == clod::CLodDiskStreamingPayloadKind::GpuPagesReady;
                 const bool payloadUsesExistingPages =
-                    completion.payloadKind == br::render::CLodDiskStreamingPayloadKind::ReusedExistingPages;
+                    completion.payloadKind == clod::CLodDiskStreamingPayloadKind::ReusedExistingPages;
                 const bool payloadNeedsCpuUpload =
-                    completion.payloadKind == br::render::CLodDiskStreamingPayloadKind::CpuPageBlobs;
+                    completion.payloadKind == clod::CLodDiskStreamingPayloadKind::CpuPageBlobs;
                 const bool payloadUsesMappedViews =
                     completion.payloadKind ==
-                    br::render::CLodDiskStreamingPayloadKind::
+                    clod::CLodDiskStreamingPayloadKind::
                         CpuMappedPageViews;
 
                 // Validate the preallocation immediately before using it. A

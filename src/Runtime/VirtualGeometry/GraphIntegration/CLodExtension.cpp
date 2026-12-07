@@ -38,7 +38,7 @@ CLodExtension::CLodExtension(uint32_t maxVisibleClusters, CLodExtensionOptions o
     , m_manifest(clod::MakeCLodManifest(clod::CLodManifestRole::Core))
 {
     // Module init: CLod's settings through the host's settings service (once per host) and its debug panels.
-    br::render::RegisterCLodWithModuleHost();
+    clod::RegisterCLodWithModuleHost();
     m_pipeline.TagResourceUsages();
     // Clusters write their visible-cluster index, Reyes patches the patch base (CLodReyesPatchVisibilityIndexBase, the cluster
     // capacity) plus their dice queue index. ConfigureInternal logs when those reach the external producers' ids.

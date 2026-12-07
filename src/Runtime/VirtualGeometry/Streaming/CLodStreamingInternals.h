@@ -10,7 +10,7 @@ namespace
 constexpr uint64_t kInvalidCLodMeshPageKey = (std::numeric_limits<uint64_t>::max)();
 
 uint64_t CLodReadyCompletionStorageBytes(
-	const br::render::CLodDiskStreamingCompletion& completion)
+	const clod::CLodDiskStreamingCompletion& completion)
 {
 	uint64_t bytes = 0u;
 	for (const auto& blob : completion.pageBlobs) {

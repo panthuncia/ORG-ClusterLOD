@@ -97,8 +97,8 @@ size_t CLodMeshTableBytes::Total() const {
 }
 
 CLodGeometryStore::CLodGeometryStore() {
-	m_clodDiskStreaming = std::make_unique<br::render::CLodDiskStreamingPipeline>(
-		static_cast<br::render::ICLodDiskStreamingStorage&>(*this),
+	m_clodDiskStreaming = std::make_unique<clod::CLodDiskStreamingPipeline>(
+		static_cast<clod::ICLodDiskStreamingStorage&>(*this),
 		clod::CLodDevice(),
 		ResolveCLodFileReadService());
 
@@ -206,7 +206,7 @@ std::vector<CLodStoreTable> CLodGeometryStore::PublishedTables() const {
 	};
 }
 
-void CLodGeometryStore::SetDomainEventObserver(std::function<void(const br::render::CLodStreamingDomainEvent&)> observer) {
+void CLodGeometryStore::SetDomainEventObserver(std::function<void(const clod::CLodStreamingDomainEvent&)> observer) {
 	m_domainEventObserver = std::move(observer);
 }
 
@@ -476,7 +476,7 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 					state.sharedMeshState = sharedState;
 					m_clodStreamingStateByInstanceIndex[state.meshInstanceIndex] = std::move(state);
 					if (wasInactive) {
-						PublishCLodStreamingDomainEventForSharedState(br::render::CLodStreamingDomainEventKind::ActiveRangeAdded, sharedState);
+						PublishCLodStreamingDomainEventForSharedState(clod::CLodStreamingDomainEventKind::ActiveRangeAdded, sharedState);
 					}
 				}
 			}
@@ -485,7 +485,7 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 				const auto partState = part ? FindSharedState(part) : nullptr;
 				if (!partState) continue;
 				if (partState->activeInstanceCount++ == 0u && partState->groupCount > 0u) {
-					PublishCLodStreamingDomainEventForSharedState(br::render::CLodStreamingDomainEventKind::ActiveRangeAdded, partState);
+					PublishCLodStreamingDomainEventForSharedState(clod::CLodStreamingDomainEventKind::ActiveRangeAdded, partState);
 				}
 			}
 		}
@@ -533,7 +533,7 @@ bool CLodGeometryStore::TrackInstance(uint32_t meshTemplateIndex, const CLodMesh
 
 	m_clodStreamingStateByInstanceIndex[state.meshInstanceIndex] = std::move(state);
 	if (wasInactive) {
-		PublishCLodStreamingDomainEventForSharedState(br::render::CLodStreamingDomainEventKind::ActiveRangeAdded, sharedState);
+		PublishCLodStreamingDomainEventForSharedState(clod::CLodStreamingDomainEventKind::ActiveRangeAdded, sharedState);
 	}
 	return true;
 }
@@ -555,7 +555,7 @@ void CLodGeometryStore::UntrackInstance(uint32_t meshTemplateIndex) {
 			// state until a later allocation reuses the same indices.
 			// TODO: add an explicit streaming-system retire callback if
 			// the asset cache starts evicting shared mesh assets.
-			PublishCLodStreamingDomainEventForSharedState(br::render::CLodStreamingDomainEventKind::ActiveRangeRemoved, sharedMeshState);
+			PublishCLodStreamingDomainEventForSharedState(clod::CLodStreamingDomainEventKind::ActiveRangeRemoved, sharedMeshState);
 			if (removedTraversalDepth >= m_clodActiveMaxTraversalDepth.load(std::memory_order_acquire)) {
 				RecomputeCLodActiveMaxTraversalDepth();
 			}
@@ -1148,7 +1148,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 			if (sharedState->groupCount != 0u) {
 				m_clodGroupRangeIndex.Insert({ sharedState->groupsBase, sharedState->groupsBase + sharedState->groupCount, sharedState });
 			}
-			PublishCLodStreamingDomainEventForSharedState(br::render::CLodStreamingDomainEventKind::SharedMeshAdded, sharedState);
+			PublishCLodStreamingDomainEventForSharedState(clod::CLodStreamingDomainEventKind::SharedMeshAdded, sharedState);
 		}
 	}
 
@@ -1290,8 +1290,8 @@ std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::
 	return it->state;
 }
 
-void CLodGeometryStore::PublishCLodStreamingDomainEvent(br::render::CLodStreamingDomainEvent event) {
-	if (event.groupCount == 0u && event.kind != br::render::CLodStreamingDomainEventKind::FullReset) {
+void CLodGeometryStore::PublishCLodStreamingDomainEvent(clod::CLodStreamingDomainEvent event) {
+	if (event.groupCount == 0u && event.kind != clod::CLodStreamingDomainEventKind::FullReset) {
 		return;
 	}
 
@@ -1307,13 +1307,13 @@ void CLodGeometryStore::PublishCLodStreamingDomainEvent(br::render::CLodStreamin
 }
 
 void CLodGeometryStore::PublishCLodStreamingDomainEventForSharedState(
-	br::render::CLodStreamingDomainEventKind kind,
+	clod::CLodStreamingDomainEventKind kind,
 	const std::shared_ptr<CLodSharedStreamingState>& sharedState) {
 	if (sharedState == nullptr || sharedState->groupCount == 0u) {
 		return;
 	}
 
-	br::render::CLodStreamingDomainEvent event{};
+	clod::CLodStreamingDomainEvent event{};
 	event.kind = kind;
 	event.groupsBase = sharedState->groupsBase;
 	event.groupCount = sharedState->groupCount;
@@ -1329,7 +1329,7 @@ void CLodGeometryStore::PublishCLodStreamingDomainEventForSharedState(
 		if (clampedCount == 0u) {
 			continue;
 		}
-		br::render::CLodActiveGroupRange range{};
+		clod::CLodActiveGroupRange range{};
 		range.groupsBase = sharedState->groupsBase + localRange.firstGroup;
 		range.groupCount = clampedCount;
 		range.branches = localRange.branches;
@@ -1338,7 +1338,7 @@ void CLodGeometryStore::PublishCLodStreamingDomainEventForSharedState(
 	PublishCLodStreamingDomainEvent(std::move(event));
 }
 
-void CLodGeometryStore::DrainCLodStreamingDomainEvents(std::vector<br::render::CLodStreamingDomainEvent>& outEvents, uint64_t& outGeneration) {
+void CLodGeometryStore::DrainCLodStreamingDomainEvents(std::vector<clod::CLodStreamingDomainEvent>& outEvents, uint64_t& outGeneration) {
 	outEvents.clear();
 	{
 		std::lock_guard lock(m_clodStreamingDomainEventsMutex);
@@ -1447,7 +1447,7 @@ std::vector<uint32_t> CLodGeometryStore::GetCLodGroupPageMapOffsets(const CLodSh
 	return pageMapOffsets;
 }
 
-bool CLodGeometryStore::ResolveCLodDiskReadGroup(uint32_t groupGlobalIndex, br::render::CLodDiskReadGroup& out) {
+bool CLodGeometryStore::ResolveCLodDiskReadGroup(uint32_t groupGlobalIndex, clod::CLodDiskReadGroup& out) {
 	uint32_t localIndex = 0u;
 	auto sharedState = FindCLodSharedStreamingStateByGlobalGroup(groupGlobalIndex, localIndex);
 	if (sharedState == nullptr) {
@@ -1487,7 +1487,7 @@ bool CLodGeometryStore::ResolveCLodDiskReadGroup(uint32_t groupGlobalIndex, br::
 	return true;
 }
 
-bool CLodGeometryStore::GetCLodCompletionTarget(uint32_t groupGlobalIndex, br::render::CLodDiskCompletionTarget& out) {
+bool CLodGeometryStore::GetCLodCompletionTarget(uint32_t groupGlobalIndex, clod::CLodDiskCompletionTarget& out) {
 	uint32_t localIndex = 0u;
 	auto sharedState = FindCLodSharedStreamingStateByGlobalGroup(groupGlobalIndex, localIndex);
 	if (sharedState == nullptr) {
@@ -1505,7 +1505,7 @@ bool CLodGeometryStore::GetCLodCompletionTarget(uint32_t groupGlobalIndex, br::r
 	return true;
 }
 
-void CLodGeometryStore::DrainCompletedCLodDiskStreamingGroups(std::vector<br::render::CLodDiskStreamingCompletion>& outCompletions) {
+void CLodGeometryStore::DrainCompletedCLodDiskStreamingGroups(std::vector<clod::CLodDiskStreamingCompletion>& outCompletions) {
 	m_clodDiskStreaming->DrainCompletions(outCompletions);
 }
 
@@ -1704,7 +1704,7 @@ bool CLodGeometryStore::QueueCLodGroupDiskIO(uint32_t groupGlobalIndex, const st
 	return m_clodDiskStreaming->Queue(groupGlobalIndex, segmentNeedsFetch, preAllocatedPages, priority, prefetchedLayout);
 }
 
-uint32_t CLodGeometryStore::QueueCLodGroupDiskIOBatch(const std::vector<br::render::CLodGroupDiskIOBatchRequest>& requests, std::vector<bool>* outQueuedByRequest) {
+uint32_t CLodGeometryStore::QueueCLodGroupDiskIOBatch(const std::vector<clod::CLodGroupDiskIOBatchRequest>& requests, std::vector<bool>* outQueuedByRequest) {
 	return m_clodDiskStreaming->QueueBatch(requests, outQueuedByRequest);
 }
 
@@ -1780,8 +1780,8 @@ bool CLodGeometryStore::TryGetCLodGroupPayloadLayout(uint32_t groupGlobalIndex, 
 	return true;
 }
 
-br::render::CLodGroupStreamingInfo CLodGeometryStore::GetCLodGroupStreamingInfo(uint32_t groupGlobalIndex) const {
-	br::render::CLodGroupStreamingInfo info{};
+clod::CLodGroupStreamingInfo CLodGeometryStore::GetCLodGroupStreamingInfo(uint32_t groupGlobalIndex) const {
+	clod::CLodGroupStreamingInfo info{};
 
 	uint32_t localIndex = 0u;
 	auto sharedState = const_cast<CLodGeometryStore*>(this)->FindCLodSharedStreamingStateByGlobalGroup(groupGlobalIndex, localIndex);
@@ -1828,7 +1828,7 @@ br::render::CLodGroupStreamingInfo CLodGeometryStore::GetCLodGroupStreamingInfo(
 					continue;
 				}
 
-				br::render::CLodGroupStreamingInfo::ReferencedPageSegment referenced{};
+				clod::CLodGroupStreamingInfo::ReferencedPageSegment referenced{};
 				referenced.meshPageIndex = info.meshPageIndices[localPageIndex];
 				referenced.sourceGroupLocalIndex = localIndex;
 				referenced.sourceGroupGlobalIndex = sharedState->groupsBase + localIndex;
@@ -2081,7 +2081,7 @@ bool CLodGeometryStore::ApplyCLodGroupEviction(CLodSharedStreamingState& state, 
 	return true;
 }
 
-void CLodGeometryStore::GetCLodActiveUniqueAssetGroupRanges(std::vector<br::render::CLodActiveGroupRange>& outRanges, uint32_t& outMaxGroupIndex) const {
+void CLodGeometryStore::GetCLodActiveUniqueAssetGroupRanges(std::vector<clod::CLodActiveGroupRange>& outRanges, uint32_t& outMaxGroupIndex) const {
 	std::lock_guard publicationLock(m_authoringMutex);
 	outRanges.clear();
 	outMaxGroupIndex = 0u;
@@ -2099,7 +2099,7 @@ void CLodGeometryStore::GetCLodActiveUniqueAssetGroupRanges(std::vector<br::rend
 			continue;
 		}
 
-		br::render::CLodActiveGroupRange range{};
+		clod::CLodActiveGroupRange range{};
 		range.groupsBase = state.groupsBase;
 		range.groupCount = state.groupCount;
 		outRanges.push_back(range);
@@ -2109,7 +2109,7 @@ void CLodGeometryStore::GetCLodActiveUniqueAssetGroupRanges(std::vector<br::rend
 	}
 }
 
-void CLodGeometryStore::GetCLodCoarsestUniqueAssetGroupRanges(std::vector<br::render::CLodActiveGroupRange>& outRanges) const {
+void CLodGeometryStore::GetCLodCoarsestUniqueAssetGroupRanges(std::vector<clod::CLodActiveGroupRange>& outRanges) const {
 	std::lock_guard publicationLock(m_authoringMutex);
 	outRanges.clear();
 
@@ -2143,7 +2143,7 @@ void CLodGeometryStore::GetCLodCoarsestUniqueAssetGroupRanges(std::vector<br::re
 				continue;
 			}
 
-			br::render::CLodActiveGroupRange range{};
+			clod::CLodActiveGroupRange range{};
 			range.groupsBase = state.groupsBase + localRange.firstGroup;
 			range.groupCount = clampedCount;
 			range.branches = localRange.branches;
@@ -2152,7 +2152,7 @@ void CLodGeometryStore::GetCLodCoarsestUniqueAssetGroupRanges(std::vector<br::re
 	}
 }
 
-void CLodGeometryStore::GetCLodStreamingDomainSnapshot(br::render::CLodStreamingDomainSnapshot& outSnapshot) const {
+void CLodGeometryStore::GetCLodStreamingDomainSnapshot(clod::CLodStreamingDomainSnapshot& outSnapshot) const {
 	std::lock_guard publicationLock(m_authoringMutex);
 	outSnapshot.activeRanges.clear();
 	outSnapshot.coarsestRanges.clear();
@@ -2172,7 +2172,7 @@ void CLodGeometryStore::GetCLodStreamingDomainSnapshot(br::render::CLodStreaming
 		}
 
 		// Active range (same as GetCLodActiveUniqueAssetGroupRanges)
-		br::render::CLodActiveGroupRange activeRange{};
+		clod::CLodActiveGroupRange activeRange{};
 		activeRange.groupsBase = state.groupsBase;
 		activeRange.groupCount = state.groupCount;
 		outSnapshot.activeRanges.push_back(activeRange);
@@ -2195,7 +2195,7 @@ void CLodGeometryStore::GetCLodStreamingDomainSnapshot(br::render::CLodStreaming
 			if (clampedCount == 0u) {
 				continue;
 			}
-			br::render::CLodActiveGroupRange coarsest{};
+			clod::CLodActiveGroupRange coarsest{};
 			coarsest.groupsBase = state.groupsBase + localRange.firstGroup;
 			coarsest.groupCount = clampedCount;
 			coarsest.branches = localRange.branches;
@@ -2216,8 +2216,8 @@ void CLodGeometryStore::PatchCLodGroupError(uint32_t groupGlobalIndex, float err
 	}
 }
 
-br::render::CLodStreamingDebugStats CLodGeometryStore::GetCLodStreamingDebugStats() const {
-	br::render::CLodStreamingDebugStats stats{};
+clod::CLodStreamingDebugStats CLodGeometryStore::GetCLodStreamingDebugStats() const {
+	clod::CLodStreamingDebugStats stats{};
 	stats.residentGroups = m_debugResidentGroups.load(std::memory_order_relaxed);
 	stats.residentAllocations = m_debugResidentAllocations.load(std::memory_order_relaxed);
 	stats.residentAllocationBytes =
@@ -2228,7 +2228,7 @@ br::render::CLodStreamingDebugStats CLodGeometryStore::GetCLodStreamingDebugStat
 	return stats;
 }
 
-bool CLodGeometryStore::GetCLodRayTracingGroup(uint32_t groupGlobalIndex, br::render::CLodRayTracingGroupLookup& out) const {
+bool CLodGeometryStore::GetCLodRayTracingGroup(uint32_t groupGlobalIndex, clod::CLodRayTracingGroupLookup& out) const {
 	uint32_t localGroupIndex = 0u;
 	const auto state = FindCLodSharedStreamingStateByGlobalGroup(groupGlobalIndex, localGroupIndex);
 	if (state == nullptr) {

@@ -34,15 +34,16 @@
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesCopyCounterPass.h"
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesCreateDispatchArgsPass.h"
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesDicePass.h"
-#include "VirtualShadows/Rasterization/RenderPasses/ReyesVirtualShadowRasterizationPass.h"
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesQueueResetPass.h"
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesReplayMergePass.h"
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesSeedPatchesPass.h"
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesSplitPass.h"
 #include <CLod/Runtime/ReyesTessellationTable.h>
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesTessellationTableUploadPass.h"
+#if CLOD_WITH_VIRTUAL_SHADOWS
 #include "VirtualShadows/Rasterization/RenderPasses/VirtualShadowBlockExpandPass.h"
 #include "VirtualShadows/Rasterization/RenderPasses/VirtualShadowBuildRasterArgsPass.h"
+#endif
 #include "VirtualGeometry/Voxels/RenderPasses/VoxelSoftwareRasterizationPass.h"
 #include "Render/MemoryIntrospectionAPI.h"
 #include <CLod/Runtime/CLodPhase.h>
@@ -1608,6 +1609,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
         // tightening the page admission budget. Its histogram pass also reads the software
         // dispatch's arguments as one group per cluster, which they no longer are
         // (SW_RASTER_CLUSTERS_PER_GROUP): enabling it needs that pass to follow them.
+#if CLOD_WITH_VIRTUAL_SHADOWS
         constexpr bool useComputeSwVirtualShadowBlockExpansion = false;
         if (useComputeSwVirtualShadowBlockExpansion &&
             traits.rasterOutputKind == CLodRasterOutputKind::VirtualShadow) {
@@ -1698,6 +1700,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
             swRasterHistogramBuffer = blockHistogramBuffer;
             swRasterIndirectArgsBuffer = blockIndirectArgsBuffer;
         }
+#endif
 
         const std::string passName = MakeVariantPassName(traits, "SoftwareRasterizeClustersPass" + phaseSuffix);
         auto softwareRasterPassDesc = org::ExternalPassDesc::Compute(

@@ -145,7 +145,7 @@ org::modules::ModuleWorkGraph WorkGraphCullingPass::CompileWorkGraph() const
     return compiled;
 }
 
-br::render::CullingUploader WorkGraphCullingPass::Uploader() const
+clod::CullingUploader WorkGraphCullingPass::Uploader() const
 {
     return [this](const void* data, size_t size, const std::shared_ptr<org::Buffer>& target) {
         UploadBufferData(data, size, org::runtime::UploadTarget::FromShared(target), 0);
@@ -189,7 +189,7 @@ org::ResourceBindingToken WorkGraphCullingPass::DeclareSceneInputs(org::PassBuil
     } else {
         clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster });
     }
-    br::render::DeclareCullingWorkloadInputs(builder, m_config);
+    clod::DeclareCullingWorkloadInputs(builder, m_config);
 
     if (m_voxelQueueTable.Enabled()) {
         builder.ShaderResource(m_voxelQueueTable.Id().c_str());
@@ -200,6 +200,7 @@ org::ResourceBindingToken WorkGraphCullingPass::DeclareSceneInputs(org::PassBuil
     if (m_config.UsesSWClassification()) {
         m_viewRasterInfoLayout.Declare(builder);
     }
+#if CLOD_WITH_VIRTUAL_SHADOWS
     if (m_config.UsesVirtualShadowOutput()) {
         builder.ShaderResource(
             Vsm::ClipmapInfo,
@@ -211,6 +212,7 @@ org::ResourceBindingToken WorkGraphCullingPass::DeclareSceneInputs(org::PassBuil
             builder.ShaderResource(Vsm::PageTable,
                 org::SrvView{static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)});
     }
+#endif
     builder.UnorderedAccess(CLodIn::Outputs::DebugVisualization);
     // Page pool slabs are a group, so new slabs invalidate the declaration.
     if (m_resources.pagePoolSlabs) {
@@ -409,9 +411,9 @@ WorkGraphCullingFrame WorkGraphCullingPass::Prepare(
     frame.workGraphSlots = m_workGraphSlots;
     // The work graph never implemented the frustum-culling toggle or the
     // receiver subpage mask, so both stay at their defaults.
-    frame.settings = br::render::ReadCullingSettings(m_settingReaders, VsmReceiverSubpageModeOff);
+    frame.settings = clod::ReadCullingSettings(m_settingReaders, CLodReceiverSubpageModeOff);
     frame.settings.frustumCulling = true;
-    frame.cullingFlags = br::render::BuildCullingFlags(m_config, frame.settings);
+    frame.cullingFlags = clod::BuildCullingFlags(m_config, frame.settings);
     if (m_config.UsesSWClassification())
         frame.viewRasterInfoTable =
             m_viewRasterInfoLayout.Publish(preparation, m_viewRasterInfoTable, bindings.viewRasterInfoLayout);
@@ -441,7 +443,7 @@ WorkGraphCullingFrame WorkGraphCullingPass::Prepare(
             workload.viewDataIndex, workload.activeDrawSetIndicesSRVIndex,
             workload.activeDrawCount, workload.drawRecordVisibilityGenerationSRVIndex,
             workload.drawRecordVisibilityGenerationCount, workload.dispatchGridX, workload.dispatchGridY, workload.dispatchGridZ});
-        clod::CLodSetGauge("SARP.Culling.GraphWorkloadRecords.WorkGraph",
+        clod::CLodSetGauge("CLod.Culling.GraphWorkloadRecords.WorkGraph",
             static_cast<std::int64_t>(records.size()));
         frame.cpuRecordStride = static_cast<uint32_t>(sizeof(ObjectCullRecord));
         frame.cpuRecords.resize(records.size() * sizeof(ObjectCullRecord));
@@ -578,18 +580,18 @@ void WorkGraphCullingPass::Update(const org::UpdateExecutionContext& executionCo
     if (m_config.UsesPerViewDepthOcclusion())
         m_declaredResourcesChanged |= m_viewDepthLayout.Update(views, m_config.isFirstPass);
 
-    br::render::ResetCullingCounter(m_resources.outputs.visibleClustersCounter, upload);
+    clod::ResetCullingCounter(m_resources.outputs.visibleClustersCounter, upload);
     if (m_config.UsesSWClassification()) {
-        br::render::ResetCullingCounter(m_resources.outputs.swVisibleClustersCounter, upload);
+        clod::ResetCullingCounter(m_resources.outputs.swVisibleClustersCounter, upload);
     }
 
     // Phase 2 continues from phase 1's replay state and telemetry.
     if (!m_config.isFirstPass) {
         return;
     }
-    br::render::ResetOcclusionReplayState(m_resources.occlusionReplay.state, upload);
+    clod::ResetOcclusionReplayState(m_resources.occlusionReplay.state, upload);
     if (IsCLodWorkGraphTelemetryEnabled()) {
-        br::render::ResetCullingTelemetry(m_resources.telemetry, m_zeroTelemetryScratch, upload);
+        clod::ResetCullingTelemetry(m_resources.telemetry, m_zeroTelemetryScratch, upload);
     }
     if (m_resources.reyes.enabled && m_resources.reyes.telemetry) {
         CLodReyesTelemetry telemetry{};

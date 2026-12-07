@@ -49,11 +49,11 @@ namespace clod {
 	// Separate from clod.material.displacement.v1 because Reyes split displaces without it; a host without terrain does not
 	// register it.
 	inline constexpr std::string_view kShaderInterfaceMaterialDisplacementTerrain = "clod.material.displacement.terrain.v1";
-	// The host material reads CLod's resolve-side shaders make outside the files above today: clodResolveCommon.hlsli and
-	// utilities.hlsli material evaluation (deep visibility resolve, Reyes split, the hardware raster's visibility output; AVBOIT
-	// and voxel resolve read the same code). Stage 5 gives these an interface file and moves the reads behind it.
-	inline constexpr std::string_view kShaderInterfaceMaterialResolve = "clod.material.resolve.v1";
-	// host/clod_material_shade.hlsli: what a resolved surface (clod.material.resolve.v1's ClodHostSurface) looks like to light
+	// host/clod_material_resolve.hlsli: the host's material evaluated on the geometry CLod fetched for a visibility key
+	// (ClodHostEvaluateSurface, CLodShaders/include/clodSurface.hlsli), and on a forward transparent fragment's raster outputs.
+	// CLod's deep visibility resolve and AVBOIT rasters declare it.
+	inline constexpr std::string_view kShaderInterfaceMaterialResolve = "clod.material.resolve.v2";
+	// host/clod_material_shade.hlsli: what a resolved surface (clod.material.resolve.v2's ClodHostSurface) looks like to light
 	// passing through it and to the camera: its opacity, its transmission tint and the radiance the host's lighting gives it
 	// (ClodHostShadeSurface), with the lighting switches as arguments. CLod's AVBOIT shading raster and deep visibility resolve
 	// declare it; the occupancy and capture rasters call only the opacity and tint, which read the surface alone. The host

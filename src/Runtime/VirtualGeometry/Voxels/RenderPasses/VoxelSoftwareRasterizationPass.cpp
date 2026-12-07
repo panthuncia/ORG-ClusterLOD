@@ -27,7 +27,7 @@ void VoxelSoftwareRasterizationPass::Record(const VoxelRasterBindings& bindings,
         misc[CLOD_RASTER_VIRTUAL_SHADOW_PHYSICAL_PAGES_DESCRIPTOR_INDEX] = context.Index(bindings.physicalPages);
         misc[CLOD_RASTER_VIRTUAL_SHADOW_DYNAMIC_PAGES_DESCRIPTOR_INDEX] = context.Index(bindings.dynamicPages);
         misc[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_RESOLUTION] = frame.pageTableResolution;
-        misc[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_COUNT] = VsmMaxSupportedClipmapCount;
+        misc[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_COUNT] = CLodVirtualShadowClipmapCount;
         misc[CLOD_RASTER_VIRTUAL_SHADOW_VIRTUAL_RESOLUTION] = frame.virtualResolution;
     }
     for (uint32_t i = 0; i < 2; ++i) {
@@ -110,9 +110,11 @@ VoxelRasterBindings VoxelSoftwareRasterizationPass::Declare(org::PassBuilder& de
     builder->ConstantBuffer(CLod::Frame);
 
     m_viewRasterInfoTable.Declare(*builder);
+#if CLOD_WITH_VIRTUAL_SHADOWS
     if (m_outputKind == CLodRasterOutputKind::VirtualShadow) {
         builder->ShaderResource(Vsm::ClipmapInfo, Vsm::PhysicalPageInfo, Vsm::ViewSlices);
     }
+#endif
 
     if (m_slabResourceGroup) {
         builder->ShaderResource(org::modules::ResourceGroupResolver(m_slabResourceGroup));

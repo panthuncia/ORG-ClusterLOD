@@ -12,11 +12,16 @@
 # reference check); nothing here includes a host's headers (CLodModuleBoundaryAudit, below).
 #
 # A host may set, before adding this directory:
+#   CLOD_WITH_VIRTUAL_SHADOWS, CLOD_WITH_TRANSPARENCY  the runtime's optional parts (default ON; see below)
 #   CLOD_CACHE_ROOT_ENVIRONMENT_VARIABLE  the variable that names the cache root (default CLOD_CACHE_ROOT)
 #   CLOD_SPDLOG_TARGET                    the spdlog target to link (default spdlog::spdlog_header_only)
 #   CLOD_TBB_LINK_LIBRARY                 an extra oneTBB import library to link with TBB::tbb's headers (optional)
 #   CLOD_EVAL_PROVENANCE_DIR              the git checkout CLodEval reports as the build's provenance (default: this directory)
 cmake_minimum_required(VERSION 3.21)
+
+# CLod's optional parts. Off, the runtime builds without the library the part needs, and a host cannot make the variant.
+option(CLOD_WITH_VIRTUAL_SHADOWS "Build CLod's virtual shadow map writer (the shadow variant; needs ORGVirtualShadows::Core)" ON)
+option(CLOD_WITH_TRANSPARENCY "Build CLod's transparent output (the alpha variant's AVBOIT rasters; needs ORGTransparency::Contract)" ON)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(ORGClusterLOD LANGUAGES C CXX)
@@ -36,8 +41,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             add_library(meshoptimizer ALIAS meshoptimizer::meshoptimizer)
         endif()
     endif()
-    # The runtime (CLOD_BUILD_RUNTIME) also needs OpenRenderGraph (with BasicRHI), ORGModuleServices, the virtual shadow map
-    # library and the transparency contract, from source trees.
+    # The runtime (CLOD_BUILD_RUNTIME) also needs OpenRenderGraph (with BasicRHI), ORGModuleServices and, for its optional
+    # parts, the virtual shadow map library and the transparency contract, from source trees.
     if(CLOD_BUILD_RUNTIME)
         set(ORGCLUSTERLOD_OPENRENDERGRAPH_DIR "${CMAKE_CURRENT_LIST_DIR}/external/OpenRenderGraph" CACHE PATH "OpenRenderGraph source tree")
         set(ORGCLUSTERLOD_MODULE_SERVICES_DIR "${CMAKE_CURRENT_LIST_DIR}/external/ORGModuleServices" CACHE PATH "ORGModuleServices source tree")
@@ -49,10 +54,10 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         if(NOT TARGET ORGModuleServices::ORGModuleServices)
             add_subdirectory("${ORGCLUSTERLOD_MODULE_SERVICES_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/ORGModuleServices")
         endif()
-        if(NOT TARGET ORGVirtualShadows::Core)
+        if(CLOD_WITH_VIRTUAL_SHADOWS AND NOT TARGET ORGVirtualShadows::Core)
             add_subdirectory("${ORGCLUSTERLOD_VIRTUAL_SHADOWS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/VirtualShadows")
         endif()
-        if(NOT TARGET ORGTransparency::Contract)
+        if(CLOD_WITH_TRANSPARENCY AND NOT TARGET ORGTransparency::Contract)
             add_subdirectory("${ORGCLUSTERLOD_TRANSPARENCY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/Transparency")
         endif()
     endif()
@@ -274,6 +279,7 @@ set(CLOD_SHADER_INCLUDE_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodGpuTypes.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodMaterialPalette.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodMaterialSlot.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodNormalSpread.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodOcclusionCulling.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodOpacityMicromap.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodPageAccess.hlsli"
@@ -300,6 +306,7 @@ set(CLOD_SHADER_INCLUDE_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSourceGroupValidation.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSphereScreenExtents.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodStructs.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSurface.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSwRasterVirtualShadow.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodTransparentSurface.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodUvRemap.hlsli"
@@ -347,7 +354,6 @@ set_source_files_properties(${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES} PR
 # from src/Runtime (VirtualGeometry/..., VirtualShadows/...), which is private to the library.
 set(CLOD_RUNTIME_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/CLodHost.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/Transparency/GraphIntegration/CLodAlphaVariant.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/CLodCullingWorkloads.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/RenderPasses/ComputeCullingCommands.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/RenderPasses/ComputeCullingPass.cpp"
@@ -365,7 +371,6 @@ set(CLOD_RUNTIME_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodRasterPipeline.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodRayTracingVariant.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodShaderInterfaces.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodStreamingShadowEvents.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodViewTables.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodVisKeySpace.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodVisibilityVariant.cpp"
@@ -404,38 +409,61 @@ set(CLOD_RUNTIME_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingPageResidency.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingPageWaiters.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingResidencyCommit.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingShadowNotifications.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingSystem.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingTrace.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodUploadStream.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/RenderPasses/CLodStreamingBeginFramePass.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/RenderPasses/CLodStreamingFeedbackSortPass.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Voxels/RenderPasses/VoxelSoftwareRasterizationPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Voxels/RenderPasses/VoxelSoftwareRasterizationPass.cpp")
+# The virtual shadow map writer (CLOD_WITH_VIRTUAL_SHADOWS): the shadow variant, its passes, and streaming's page upgrades for the VSM.
+set(CLOD_RUNTIME_VIRTUAL_SHADOW_SOURCES
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodStreamingShadowEvents.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingShadowNotifications.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualShadows/CLodWriter/CLodVirtualShadowInvalidateMovedInstancesPass.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualShadows/CLodWriter/CLodVirtualShadowReportCompletionPass.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualShadows/GraphIntegration/CLodShadowVariant.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualShadows/Rasterization/RenderPasses/ReyesVirtualShadowRasterizationPass.cpp")
-set_property(GLOBAL PROPERTY CLOD_RUNTIME_SOURCES ${CLOD_RUNTIME_SOURCES})
+# The transparent output (CLOD_WITH_TRANSPARENCY): the alpha variant.
+set(CLOD_RUNTIME_TRANSPARENCY_SOURCES
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/Transparency/GraphIntegration/CLodAlphaVariant.cpp")
 
 # CLodRuntime: the runtime as a library of its own, compiled from this tree and the libraries below only, without the host's
 # headers or precompiled header. It needs OpenRenderGraph, BasicRHI, ORGModuleServices, the virtual shadow map library
-# (ORGVirtualShadows::Core) and the transparency contract (ORGTransparency::Contract), which a host provides as targets; a host
+# (ORGVirtualShadows::Core, with CLOD_WITH_VIRTUAL_SHADOWS) and the transparency contract (ORGTransparency::Contract, with
+# CLOD_WITH_TRANSPARENCY), which a host provides as targets; a host
 # turns it on with CLOD_BUILD_RUNTIME and links it. Everything it asks of the host goes through CLodHostServices, installed at
 # run time (CLod/Runtime/CLodHost.h); it needs no host symbols at link time.
-option(CLOD_BUILD_RUNTIME "Build the CLod runtime library (needs the host's OpenRenderGraph, BasicRHI, ORGModuleServices, VSM and transparency targets)" OFF)
-if(CLOD_BUILD_RUNTIME)
-    add_library(CLodRuntime STATIC ${CLOD_RUNTIME_SOURCES})
-    add_library(ORGClusterLOD::Runtime ALIAS CLodRuntime)
-    clod_core_configure(CLodRuntime)
-    target_include_directories(CLodRuntime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/Runtime")
-    target_link_libraries(CLodRuntime
+option(CLOD_BUILD_RUNTIME "Build the CLod runtime library (needs the host's OpenRenderGraph, BasicRHI, ORGModuleServices and, for the optional parts, VSM and transparency targets)" OFF)
+# Also builds CLodRuntimeCoreCheck: the runtime with both optional parts off, linked against neither module, so that a part's
+# code that leaks into the core fails to compile. Not linked by anything.
+option(CLOD_BUILD_RUNTIME_CORE_CHECK "Also build the runtime without its optional parts, as a check" OFF)
+
+# clod_add_runtime(<target> <with virtual shadows> <with transparency>)
+function(clod_add_runtime target withVirtualShadows withTransparency)
+    set(_sources ${CLOD_RUNTIME_SOURCES})
+    set(_parts)
+    if(withVirtualShadows)
+        list(APPEND _sources ${CLOD_RUNTIME_VIRTUAL_SHADOW_SOURCES})
+        list(APPEND _parts ORGVirtualShadows::Core)
+    endif()
+    if(withTransparency)
+        list(APPEND _sources ${CLOD_RUNTIME_TRANSPARENCY_SOURCES})
+        list(APPEND _parts ORGTransparency::Contract)
+    endif()
+    add_library(${target} STATIC ${_sources})
+    clod_core_configure(${target})
+    target_include_directories(${target} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/Runtime")
+    # CLod/Runtime/CLodFeatures.h: what was built, for the runtime and everything that includes its headers.
+    target_compile_definitions(${target} PUBLIC
+        CLOD_WITH_VIRTUAL_SHADOWS=$<BOOL:${withVirtualShadows}>
+        CLOD_WITH_TRANSPARENCY=$<BOOL:${withTransparency}>)
+    target_link_libraries(${target}
         PUBLIC
             CLodCacheFormat
             OpenRenderGraph::OpenRenderGraph
             BasicRHI::BasicRHI
             ORGModuleServices::ORGModuleServices
-            ORGVirtualShadows::Core
-            ORGTransparency::Contract
+            ${_parts}
             BasicTelemetry::Core
             ${CLOD_SPDLOG_TARGET}
             Microsoft::DirectX-Headers
@@ -446,7 +474,16 @@ if(CLOD_BUILD_RUNTIME)
             Tracy::TracyClient
     )
     if(CLOD_TBB_LINK_LIBRARY)
-        target_link_libraries(CLodRuntime PUBLIC "${CLOD_TBB_LINK_LIBRARY}")
+        target_link_libraries(${target} PUBLIC "${CLOD_TBB_LINK_LIBRARY}")
+    endif()
+endfunction()
+
+if(CLOD_BUILD_RUNTIME)
+    clod_add_runtime(CLodRuntime ${CLOD_WITH_VIRTUAL_SHADOWS} ${CLOD_WITH_TRANSPARENCY})
+    add_library(ORGClusterLOD::Runtime ALIAS CLodRuntime)
+    if(CLOD_BUILD_RUNTIME_CORE_CHECK)
+        clod_add_runtime(CLodRuntimeCoreCheck OFF OFF)
+        set_target_properties(CLodRuntimeCoreCheck PROPERTIES EXCLUDE_FROM_ALL ON)
     endif()
     # Validation builds: the hardware raster's source group validation (BASICRENDERER_CLOD_SOURCE_GROUP_VALIDATION) also checks
     # each draw's mesh identity (the host's ClodHostDrawMeshIdentity) against the CLod mesh it reads. Off: the check is not

@@ -100,7 +100,7 @@ struct ComputeCullingBindings {
 struct ComputeCullingFrame {
     std::vector<clod::CLodCullingWorkload> workloads;
     std::shared_ptr<const void> publication;
-    br::render::CullingSettings settings;
+    clod::CullingSettings settings;
     uint32_t cullingFlags = 0u;
     uint32_t traversalDepth = 0u;
     // Lanes each cluster record expands across in dense cluster culling.

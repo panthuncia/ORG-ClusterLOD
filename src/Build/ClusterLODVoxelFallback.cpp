@@ -1145,7 +1145,7 @@ namespace clod_detail
 		struct DownsampleCellAccum
 		{
 			VoxelCell cell{};
-			br::mesh::sggx::SymmetricMatrix3 sggxSum{};
+			clod::sggx::SymmetricMatrix3 sggxSum{};
 			float sggxWeight = 0.0f;
 		};
 
@@ -1170,7 +1170,7 @@ namespace clod_detail
 			DownsampleCellAccum& accum = cells[key];
 			VoxelCell& dst = accum.cell;
 			const float sourceWeight = std::max(sourceCell.opacity, 1.0e-6f);
-			accum.sggxSum = accum.sggxSum + br::mesh::sggx::DecodeAxialSGGX(sourceCell.sggxAxisAndSigmas) * sourceWeight;
+			accum.sggxSum = accum.sggxSum + clod::sggx::DecodeAxialSGGX(sourceCell.sggxAxisAndSigmas) * sourceWeight;
 			accum.sggxWeight += sourceWeight;
 
 			if (dst.opacity <= sourceCell.opacity)
@@ -1192,8 +1192,8 @@ namespace clod_detail
 		{
 			if (accum.sggxWeight > 1.0e-12f)
 			{
-				const br::mesh::sggx::SymmetricMatrix3 sggx = accum.sggxSum * (1.0f / accum.sggxWeight);
-				accum.cell.sggxAxisAndSigmas = br::mesh::sggx::EncodeAxialSGGX(br::mesh::sggx::CompressSGGXToAxial(sggx));
+				const clod::sggx::SymmetricMatrix3 sggx = accum.sggxSum * (1.0f / accum.sggxWeight);
+				accum.cell.sggxAxisAndSigmas = clod::sggx::EncodeAxialSGGX(clod::sggx::CompressSGGXToAxial(sggx));
 			}
 			result.activeCells.push_back(accum.cell);
 		}

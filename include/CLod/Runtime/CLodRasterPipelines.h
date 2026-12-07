@@ -11,7 +11,7 @@
 // mesh shader, a pixel shader per output kind), the software raster and the deep visibility resolve. The descriptions are the
 // whole recipe (shaders, defines in order, states), so the runtime, static import's pre-warm and offline precompilation build
 // the same compile units from them.
-namespace br::render {
+namespace clod {
 
 	// The raster bucket's defines: forward attributes and material features, then the PSO_* traits in front.
 	std::vector<org::modules::PipelineShaderDefine> CLodRasterShaderDefines(uint32_t flags);
@@ -31,4 +31,4 @@ namespace br::render {
 		bool wireframe, bool singleView = false, uint32_t hostPipelineFlags = 0);
 	org::modules::ModulePipeline CLodRequestSoftwareRasterPipeline(uint32_t flags, CLodRasterOutputKind outputKind);
 
-} // namespace br::render
+} // namespace clod

@@ -48,7 +48,7 @@ public:
         std::shared_ptr<org::Buffer> dirtyPageFlagsBuffer,
         std::shared_ptr<org::Buffer> pageMetadataBuffer,
         std::shared_ptr<org::Buffer> statsBuffer,
-        // The host's moved shadow casters this frame (BasicRenderer: br::render::BrCLodInstanceChanges). Null: none.
+        // The host's moved shadow casters this frame (BasicRenderer: clod::BrCLodInstanceChanges). Null: none.
         std::shared_ptr<const clod::ICLodInstanceChanges> instanceChanges);
 
     CLodVirtualShadowInvalidateMovedInstancesBindings Declare(org::PassBuilder& builder);

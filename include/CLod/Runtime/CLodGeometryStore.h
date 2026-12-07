@@ -114,7 +114,7 @@ namespace clod {
 		uint32_t elementStride = 0;
 	};
 
-	class CLodGeometryStore final : private br::render::ICLodDiskStreamingStorage {
+	class CLodGeometryStore final : private clod::ICLodDiskStreamingStorage {
 	public:
 		CLodGeometryStore();
 		~CLodGeometryStore();
@@ -159,25 +159,25 @@ namespace clod {
 		std::vector<CLodStoreTable> PublishedTables() const;
 
 		// Streaming events go out through observer (the host's residency publication), in the order they happen.
-		void SetDomainEventObserver(std::function<void(const br::render::CLodStreamingDomainEvent&)> observer);
+		void SetDomainEventObserver(std::function<void(const clod::CLodStreamingDomainEvent&)> observer);
 		void SetDirectStorageEnabled(bool enabled);
 		uint64_t DiskStreamingGeneration() const;
 		std::shared_ptr<PagePool> GetCLodPagePoolShared() const { return m_clodPagePool; }
 
 		uint32_t GetCLodMaxTraversalDepth() const { return m_clodActiveMaxTraversalDepth.load(std::memory_order_acquire); }
-		void GetCLodActiveUniqueAssetGroupRanges(std::vector<br::render::CLodActiveGroupRange>& outRanges, uint32_t& outMaxGroupIndex) const;
-		void GetCLodCoarsestUniqueAssetGroupRanges(std::vector<br::render::CLodActiveGroupRange>& outRanges) const;
-		void GetCLodStreamingDomainSnapshot(br::render::CLodStreamingDomainSnapshot& outSnapshot) const;
-		void DrainCLodStreamingDomainEvents(std::vector<br::render::CLodStreamingDomainEvent>& outEvents, uint64_t& outGeneration);
+		void GetCLodActiveUniqueAssetGroupRanges(std::vector<clod::CLodActiveGroupRange>& outRanges, uint32_t& outMaxGroupIndex) const;
+		void GetCLodCoarsestUniqueAssetGroupRanges(std::vector<clod::CLodActiveGroupRange>& outRanges) const;
+		void GetCLodStreamingDomainSnapshot(clod::CLodStreamingDomainSnapshot& outSnapshot) const;
+		void DrainCLodStreamingDomainEvents(std::vector<clod::CLodStreamingDomainEvent>& outEvents, uint64_t& outGeneration);
 		bool TryGetCLodParentGroup(uint32_t groupGlobalIndex, uint32_t& outParentGlobalIndex) const;
 		void GetCLodChildGroups(uint32_t parentGroupGlobalIndex, std::vector<uint32_t>& outChildGroups) const;
 		void SetCLodActiveBranches(uint32_t branches) noexcept { m_clodActiveBranches.store(branches, std::memory_order_release); }
 		uint32_t GetCLodActiveBranches() const noexcept { return m_clodActiveBranches.load(std::memory_order_acquire); }
 		void PatchCLodGroupError(uint32_t groupGlobalIndex, float error);
-		br::render::CLodStreamingDebugStats GetCLodStreamingDebugStats() const;
-		bool GetCLodRayTracingGroup(uint32_t groupGlobalIndex, br::render::CLodRayTracingGroupLookup& out) const;
+		clod::CLodStreamingDebugStats GetCLodStreamingDebugStats() const;
+		bool GetCLodRayTracingGroup(uint32_t groupGlobalIndex, clod::CLodRayTracingGroupLookup& out) const;
 		void ProcessCLodDiskStreamingIO();
-		void DrainCompletedCLodDiskStreamingGroups(std::vector<br::render::CLodDiskStreamingCompletion>& outCompletions);
+		void DrainCompletedCLodDiskStreamingGroups(std::vector<clod::CLodDiskStreamingCompletion>& outCompletions);
 		bool FreeCLodGroupEviction(uint32_t groupGlobalIndex);
 		bool EvictCLodGroupResidency(uint32_t groupGlobalIndex, bool clearPageMapEntries);
 		bool CommitCLodGroupResidency(
@@ -187,7 +187,7 @@ namespace clod {
 			std::span<const GroupPageMapEntry> pageMapEntries,
 			std::span<const PagePool::PageAllocation> pageAllocations,
 			uint64_t streamedBytes = 0u);
-		uint32_t QueueCLodGroupDiskIOBatch(const std::vector<br::render::CLodGroupDiskIOBatchRequest>& requests, std::vector<bool>* outQueuedByRequest = nullptr);
+		uint32_t QueueCLodGroupDiskIOBatch(const std::vector<clod::CLodGroupDiskIOBatchRequest>& requests, std::vector<bool>* outQueuedByRequest = nullptr);
 		bool QueueCLodGroupDiskIO(uint32_t groupGlobalIndex, const std::vector<bool>& segmentNeedsFetch = {}, const std::vector<uint32_t>& preAllocatedPages = {}, uint32_t priority = 0u, const CLodCache::GroupPayloadLayoutMetadata* prefetchedLayout = nullptr);
 		bool TryGetCLodGroupPayloadLayout(uint32_t groupGlobalIndex, CLodCache::GroupPayloadLayoutMetadata& outLayout, std::string* outMessage = nullptr);
 		bool IsCLodStreamingDirectStorageEnabled() const { return m_clodDiskStreaming->IsDirectStorageEnabled(); }
@@ -197,7 +197,7 @@ namespace clod {
 		bool LaunchPendingCLodDirectStorageUploads(rhi::Timeline waitTimeline, uint64_t waitValue);
 		bool IsCLodGroupDiskIOQueued(uint32_t groupGlobalIndex) const;
 		void InvalidateCLodDiskStreamingPipeline();
-		br::render::CLodGroupStreamingInfo GetCLodGroupStreamingInfo(uint32_t groupGlobalIndex) const;
+		clod::CLodGroupStreamingInfo GetCLodGroupStreamingInfo(uint32_t groupGlobalIndex) const;
 
 		PagePool* GetCLodPagePool() const override { return m_clodPagePool.get(); }
 		std::shared_ptr<org::ResourceGroup> GetCLodSlabResourceGroup() const {
@@ -207,8 +207,8 @@ namespace clod {
 		void SetCLodStreamingWakeFunction(std::function<void()> fn);
 
 	private:
-		// The disk source (br::render::CLodMeshDiskSource) is the part CLod disk streaming reads.
-		struct CLodSharedStreamingState : br::render::CLodMeshDiskSource {
+		// The disk source (clod::CLodMeshDiskSource) is the part CLod disk streaming reads.
+		struct CLodSharedStreamingState : clod::CLodMeshDiskSource {
 			struct ResidentGroupAllocations {
 				// Per-child page allocations (one page per child)
 				std::vector<PagePool::PageAllocation> pageAllocations;
@@ -358,11 +358,11 @@ namespace clod {
 		mutable std::recursive_mutex m_authoringMutex;
 		CLodGroupRangeIndex m_clodGroupRangeIndex;
 		mutable std::mutex m_clodStreamingDomainEventsMutex;
-		std::vector<br::render::CLodStreamingDomainEvent> m_clodStreamingDomainEvents;
+		std::vector<clod::CLodStreamingDomainEvent> m_clodStreamingDomainEvents;
 		std::atomic<uint64_t> m_clodStreamingDomainEventGeneration{0};
 		std::atomic<uint32_t> m_clodActiveBranches{ 3u };
-		std::function<void(const br::render::CLodStreamingDomainEvent&)> m_domainEventObserver;
-		std::unique_ptr<br::render::CLodDiskStreamingPipeline> m_clodDiskStreaming;
+		std::function<void(const clod::CLodStreamingDomainEvent&)> m_domainEventObserver;
+		std::unique_ptr<clod::CLodDiskStreamingPipeline> m_clodDiskStreaming;
 
 		// Incremental debug-stats counters — updated in place by residency mutations.
 		std::atomic<uint32_t> m_debugResidentGroups{0};
@@ -378,10 +378,10 @@ namespace clod {
 		// m_clodPagePool, and m_clodSharedGroupChunks UpdateView calls.
 		mutable std::mutex m_clodResidencyMutex;
 
-		// br::render::ICLodDiskStreamingStorage (GetCLodPagePool is the public one above).
-		bool ResolveCLodDiskReadGroup(uint32_t groupGlobalIndex, br::render::CLodDiskReadGroup& out) override;
+		// clod::ICLodDiskStreamingStorage (GetCLodPagePool is the public one above).
+		bool ResolveCLodDiskReadGroup(uint32_t groupGlobalIndex, clod::CLodDiskReadGroup& out) override;
 		std::unique_lock<std::mutex> LockCLodResidency() override { return std::unique_lock<std::mutex>(m_clodResidencyMutex); }
-		bool GetCLodCompletionTarget(uint32_t groupGlobalIndex, br::render::CLodDiskCompletionTarget& out) override;
+		bool GetCLodCompletionTarget(uint32_t groupGlobalIndex, clod::CLodDiskCompletionTarget& out) override;
 
 		void UploadCLodGroupChunkTable(const CLodSharedStreamingState& state);
 		void UploadCLodGroupChunk(const CLodSharedStreamingState& state, uint32_t groupLocalIndex);
@@ -396,8 +396,8 @@ namespace clod {
 		static void ZeroCLodGroupChunkCounts(ClusterLODGroupChunk& chunk);
 		bool ApplyCLodGroupEviction(CLodSharedStreamingState& state, uint32_t groupLocalIndex, bool clearPageMapEntries);
 
-		void PublishCLodStreamingDomainEvent(br::render::CLodStreamingDomainEvent event);
-		void PublishCLodStreamingDomainEventForSharedState(br::render::CLodStreamingDomainEventKind kind, const std::shared_ptr<CLodSharedStreamingState>& sharedState);
+		void PublishCLodStreamingDomainEvent(clod::CLodStreamingDomainEvent event);
+		void PublishCLodStreamingDomainEventForSharedState(clod::CLodStreamingDomainEventKind kind, const std::shared_ptr<CLodSharedStreamingState>& sharedState);
 		void RecomputeCLodActiveMaxTraversalDepth();
 		std::shared_ptr<CLodSharedStreamingState> FindCLodSharedStreamingStateByGlobalGroup(uint32_t groupGlobalIndex, uint32_t& outGroupLocalIndex) const {
 			return m_clodGroupRangeIndex.Find(groupGlobalIndex, outGroupLocalIndex);

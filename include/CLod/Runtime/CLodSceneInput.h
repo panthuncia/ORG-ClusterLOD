@@ -92,7 +92,7 @@ namespace clod {
 	};
 
 	// The culling dispatches for views: primary views, or with useShadowCascadeViews the shadow views. Publishes the
-	// SARP.Culling.PrimaryCLod.* gauges for primary CLod work, as PrepareCullingWorkloads did.
+	// CLod.Culling.PrimaryCLod.* gauges for primary CLod work, as PrepareCullingWorkloads did.
 	std::vector<CLodCullingWorkload> PrepareCLodCullingWorkloads(
 		std::span<const CLodViewInput> views,
 		const ICLodSceneSource* scene,

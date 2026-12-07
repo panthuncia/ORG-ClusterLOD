@@ -18,7 +18,7 @@
 //   setting under the same name, type and default as before;
 // - CLodExtension registers it through the module host's ISettingsService (RegisterCLodSettingsWithModuleHost). BasicRenderer's
 //   host accepts a setting it already holds when the kinds agree and keeps its value; another host keeps them itself.
-namespace br::render {
+namespace clod {
 
 	// A CLod setting's default, as the type the renderer stores it as.
 	using CLodSettingDefault = std::variant<bool, int32_t, uint32_t, float, CLodCullingBackend, CLodSoftwareRasterMode, CLodVSMRasterMode,
@@ -64,4 +64,4 @@ namespace br::render {
 		}
 	}
 
-} // namespace br::render
+} // namespace clod

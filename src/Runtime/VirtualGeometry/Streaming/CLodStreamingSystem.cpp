@@ -891,11 +891,13 @@ CLodStreamingSystem::CLodStreamingSystem() {
     m_usedGroupsBitsCpu.assign(CLodBitsetWordCount(m_streamingStorageGroupCapacity), 0u);
     m_parentGroupByGroup.assign(m_streamingStorageGroupCapacity, UINT32_MAX);
     m_waitingForPagesRequestIndexByGroup.assign(m_streamingStorageGroupCapacity, UINT32_MAX);
+#if CLOD_WITH_VIRTUAL_SHADOWS
     m_virtualShadowDependencyBucketIndexByGroup.assign(m_streamingStorageGroupCapacity, -1);
     m_virtualShadowResidencyGenerationByGroup.assign(m_streamingStorageGroupCapacity, 1u);
     m_virtualShadowBatchSourceGenerationByGroup.assign(m_streamingStorageGroupCapacity, 0u);
     m_virtualShadowBatchSourceChainOffsetByGroup.assign(m_streamingStorageGroupCapacity, 0u);
     m_virtualShadowBatchSourceChainCountByGroup.assign(m_streamingStorageGroupCapacity, 0u);
+#endif
     m_streamingDiagnosticsByGroup.resize(m_streamingStorageGroupCapacity);
     MarkStreamingNonResidentBitsDirtyAll();
     MarkStreamingActiveGroupsBitsDirty();
@@ -948,10 +950,12 @@ CLodStreamingSystem::CLodStreamingSystem() {
     const uint64_t requestsStagingBytes = static_cast<uint64_t>(CLodStreamingRequestCapacity) * sizeof(CLodStreamingRequest);
     const uint64_t usedGroupsCounterStagingBytes = sizeof(uint32_t);
     const uint64_t usedGroupsBufferStagingBytes = static_cast<uint64_t>(CLodUsedGroupsCapacity) * sizeof(uint32_t);
+#if CLOD_WITH_VIRTUAL_SHADOWS
     const uint64_t virtualShadowDependencyCountStagingBytes = sizeof(uint32_t);
     const uint64_t virtualShadowDependenciesStagingBytes =
         static_cast<uint64_t>(VsmPredictedPageListCapacity()) *
         sizeof(VsmPredictedPage);
+#endif
     m_readbackStagingSlots.resize(m_streamingReadbackRingSize);
     for (uint32_t i = 0; i < m_streamingReadbackRingSize; ++i) {
         auto& slot = m_readbackStagingSlots[i];
@@ -976,6 +980,7 @@ CLodStreamingSystem::CLodStreamingSystem() {
         slot.sourceGroupMismatchDetailsStaging = org::Buffer::CreateShared(rhi::HeapType::Readback, sourceGroupMismatchDetailsStagingBytes);
         slot.sourceGroupMismatchDetailsStaging->SetName(("CLodReadbackSourceGroupMismatchDetails_" + std::to_string(i)).c_str());
         tagBufferUsage(slot.sourceGroupMismatchDetailsStaging, "Cluster LOD diagnostics readback");
+#if CLOD_WITH_VIRTUAL_SHADOWS
         slot.virtualShadowDependencyCountStaging =
             org::Buffer::CreateShared(rhi::HeapType::Readback, virtualShadowDependencyCountStagingBytes);
         slot.virtualShadowDependencyCountStaging->SetName(
@@ -986,6 +991,7 @@ CLodStreamingSystem::CLodStreamingSystem() {
         slot.virtualShadowDependenciesStaging->SetName(
             ("CLodReadbackVsmFallbackDependencies_" + std::to_string(i)).c_str());
         tagBufferUsage(slot.virtualShadowDependenciesStaging, "Cluster LOD virtual shadow dependency readback");
+#endif
     }
 
     StartStreamingService();
@@ -1428,6 +1434,7 @@ void CLodStreamingSystem::RequestStreamingFrameWork() {
 
 void CLodStreamingSystem::PublishStreamingFrameWorkForFrame() {
     ZoneScopedN("CLodStreamingSystem::PublishStreamingFrameWorkForFrame");
+#if CLOD_WITH_VIRTUAL_SHADOWS
     const auto upgradeJobs = m_virtualShadowUpgradeQueue.ReadCounters();
     BT_PLOT("CLodStreaming.VSMUpgrade.AcceptedJobs", static_cast<int64_t>(upgradeJobs.accepted));
     BT_PLOT("CLodStreaming.VSMUpgrade.PendingJobs", static_cast<int64_t>(upgradeJobs.pending));
@@ -1435,6 +1442,7 @@ void CLodStreamingSystem::PublishStreamingFrameWorkForFrame() {
     BT_PLOT("CLodStreaming.VSMUpgrade.SubmittedJobs", static_cast<int64_t>(upgradeJobs.submitted));
     BT_PLOT("CLodStreaming.VSMUpgrade.ReturnedJobs", static_cast<int64_t>(upgradeJobs.returned));
     BT_PLOT("CLodStreaming.VSMUpgrade.DiscardedJobs", static_cast<int64_t>(upgradeJobs.discarded));
+#endif
     CLodActiveGroupsSnapshot newest;
     bool received = false;
     m_activeGroupsSnapshotQueue.Drain([&](CLodActiveGroupsSnapshot&& snapshot) {
@@ -1735,9 +1743,11 @@ CLodStreamingTailWork CLodStreamingSystem::GatherStructuralTailPasses(
             if (m_virtualShadowFeedbackLossPending) {
                 m_virtualShadowFeedbackLossPending = false;
                 ++m_virtualShadowFeedbackRecoveryRequests;
+#if CLOD_WITH_VIRTUAL_SHADOWS
                 g_clodVirtualShadowFeedbackRecoveryRequested.store(
                     true,
                     std::memory_order_release);
+#endif
                 spdlog::warn(
                     "CLOD VSM streaming feedback recovered after a dropped readback frame; scheduling a conservative cached-page refresh.");
             }
@@ -2106,6 +2116,7 @@ bool CLodStreamingSystem::SetGroupResidentBit(uint32_t groupIndex, bool resident
         if (m_streamingResidentGroupsCount > 0u) {
             --m_streamingResidentGroupsCount;
         }
+#if CLOD_WITH_VIRTUAL_SHADOWS
         if (groupIndex >= m_virtualShadowResidencyGenerationByGroup.size()) {
             m_virtualShadowResidencyGenerationByGroup.resize(
                 static_cast<size_t>(groupIndex) + 1u,
@@ -2126,6 +2137,7 @@ bool CLodStreamingSystem::SetGroupResidentBit(uint32_t groupIndex, bool resident
                     std::move(dependencies));
             }
         }
+#endif
     }
     MarkStreamingNonResidentBitsDirtyWord(wordAddress);
     spdlog::debug(
@@ -2425,7 +2437,7 @@ void CLodStreamingSystem::PrefetchChildGroupLayouts(uint32_t parentGroupIndex, I
 
 void CLodStreamingSystem::InstallPrefetchedChildGroupLayouts(
     uint32_t parentGroupIndex,
-    std::vector<br::render::CLodPrefetchedChildLayout>&& prefetchedLayouts) {
+    std::vector<clod::CLodPrefetchedChildLayout>&& prefetchedLayouts) {
     if (prefetchedLayouts.empty()) {
         return;
     }
@@ -2620,11 +2632,13 @@ void CLodStreamingSystem::EnsureStreamingStorageCapacity(uint32_t requiredGroupC
     m_streamingResidencyInitializedBitsCpu.resize(newWordCount, 0u);
     m_usedGroupsBitsCpu.resize(newWordCount, 0u);
     m_parentGroupByGroup.resize(newCapacity, UINT32_MAX);
+#if CLOD_WITH_VIRTUAL_SHADOWS
     m_virtualShadowDependencyBucketIndexByGroup.resize(newCapacity, -1);
     m_virtualShadowResidencyGenerationByGroup.resize(newCapacity, 1u);
     m_virtualShadowBatchSourceGenerationByGroup.resize(newCapacity, 0u);
     m_virtualShadowBatchSourceChainOffsetByGroup.resize(newCapacity, 0u);
     m_virtualShadowBatchSourceChainCountByGroup.resize(newCapacity, 0u);
+#endif
     m_groupLastUsedTick.resize(newCapacity, 0u);
     m_recentlyUsedGroupTrackedCpu.resize(newCapacity, 0u);
     m_streamingRequestStateByGroup.resize(newCapacity, StreamingRequestState::None);
@@ -2728,7 +2742,7 @@ void CLodStreamingSystem::InitializeActiveRange(
             continue;
         }
 
-        const br::render::CLodGroupStreamingInfo info = meshManager->GetCLodGroupStreamingInfo(groupIndex);
+        const clod::CLodGroupStreamingInfo info = meshManager->GetCLodGroupStreamingInfo(groupIndex);
         PreAllocatedPages preAlloc{};
         if (info.valid && info.pageCount > 0u) {
             preAlloc = PreAllocatePagesForGroup(groupIndex, info, meshManager);
@@ -2957,7 +2971,9 @@ void CLodStreamingSystem::StreamingDrainTask(const clod::CLodTaskContext& contex
                 std::vector<uint32_t> decodedUsedGroups;
                 bool decodedAnyCompletedSlot = false;
                 const bool sortedFeedback = m_parallelSortAvailable;
+#if CLOD_WITH_VIRTUAL_SHADOWS
                 m_virtualShadowReadbackBatchScratch.clear();
+#endif
 
                 auto beginDecodeGeneration = [](uint32_t& generation, std::vector<uint32_t>& seen) {
                     ++generation;
@@ -2987,6 +3003,7 @@ void CLodStreamingSystem::StreamingDrainTask(const clod::CLodTaskContext& contex
                         ? CLodRequestTraceNowNs()
                         : 0u;
 
+#if CLOD_WITH_VIRTUAL_SHADOWS
                     uint32_t virtualShadowDependencyCount = 0u;
                     if (slot.virtualShadowDependencyCountStaging) {
                         auto apiResource =
@@ -3021,6 +3038,7 @@ void CLodStreamingSystem::StreamingDrainTask(const clod::CLodTaskContext& contex
                             apiResource.Unmap(0, 0);
                         }
                     }
+#endif
 
                     // Map and read the load counter
                     uint32_t requestCount = 0;
@@ -3189,8 +3207,13 @@ void CLodStreamingSystem::StreamingDrainTask(const clod::CLodTaskContext& contex
                     slot.state.store(ReadbackStagingSlot::State::Free, std::memory_order_release);
                 }
 
+#if CLOD_WITH_VIRTUAL_SHADOWS
                 RecordVirtualShadowUpgradeDependencies(
                     m_virtualShadowReadbackBatchScratch);
+                const size_t decodedVirtualShadowDependencies = m_virtualShadowReadbackBatchScratch.size();
+#else
+                const size_t decodedVirtualShadowDependencies = 0u;
+#endif
 
                 if (!sumSeenGroups.empty()) {
                     decodedRequests.reserve(decodedRequests.size() + sumSeenGroups.size());
@@ -3227,7 +3250,7 @@ void CLodStreamingSystem::StreamingDrainTask(const clod::CLodTaskContext& contex
                 }
 
                 if (!decodedRequests.empty() || !decodedUsedGroups.empty() ||
-                    !m_virtualShadowReadbackBatchScratch.empty()) {
+                    decodedVirtualShadowDependencies != 0u) {
                     RequestStreamingFrameWork();
                 }
 
@@ -3235,8 +3258,7 @@ void CLodStreamingSystem::StreamingDrainTask(const clod::CLodTaskContext& contex
                 TracyPlot("CLodStreaming.Worker.DecodedUsedGroups", static_cast<int64_t>(decodedUsedGroups.size()));
                 TracyPlot(
                     "CLodStreaming.Worker.DecodedVsmDependencies",
-                    static_cast<int64_t>(
-                        m_virtualShadowReadbackBatchScratch.size()));
+                    static_cast<int64_t>(decodedVirtualShadowDependencies));
             }
 
             lastProcessed = decodeTarget;
@@ -3481,7 +3503,7 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
 
     struct QueuedStreamingCandidate {
         uint32_t groupIndex = 0u;
-        br::render::CLodGroupDiskIOBatchRequest request;
+        clod::CLodGroupDiskIOBatchRequest request;
     };
     std::vector<QueuedStreamingCandidate> diskIoBatch;
     diskIoBatch.reserve(admissionBudget);
@@ -3637,7 +3659,7 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
             ZoneScopedN("CLodStreamingWorker::QueueDiskIoBatch");
             TracyPlot("CLodStreaming.Service.DiskIoBatchSize", static_cast<int64_t>(diskIoBatch.size()));
 
-            std::vector<br::render::CLodGroupDiskIOBatchRequest> batchRequests;
+            std::vector<clod::CLodGroupDiskIOBatchRequest> batchRequests;
             {
                 ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::QueueDiskIoBatch::BuildRequests");
                 batchRequests.reserve(diskIoBatch.size());

@@ -10,10 +10,12 @@ Cluster level-of-detail geometry for OpenRenderGraph hosts. The part that needs 
   process.
 
 The runtime is `CLodRuntime` (`src/Runtime/`, built when `CLOD_BUILD_RUNTIME` is on): streaming, culling, rasterization,
-Reyes, voxels, ray tracing, its writer of the virtual shadow map (`src/Runtime/VirtualShadows/`) and its transparent output
-(`src/Runtime/Transparency/`). It links OpenRenderGraph, BasicRHI, ORGModuleServices, the virtual shadow map's core library
-and the transparency module's contract. A host links it and installs its services (below); it needs no host symbols at link
-time. It is made of:
+Reyes, voxels, ray tracing, and two optional parts: its writer of the virtual shadow map (`src/Runtime/VirtualShadows/`, the
+shadow variant, with `CLOD_WITH_VIRTUAL_SHADOWS`) and its transparent output (`src/Runtime/Transparency/`, the alpha variant,
+with `CLOD_WITH_TRANSPARENCY`). It links OpenRenderGraph, BasicRHI and ORGModuleServices, and for its parts the virtual shadow
+map's core library and the transparency module's contract. `CLod/Runtime/CLodFeatures.h` says which parts a build has; without
+one, `MakeCLodExtension` throws for its variant. A host links it and installs its services (below); it needs no host symbols at
+link time. It is made of:
 
 - its public headers (`include/CLod/Runtime/`): the module and its extensions (`CLodModule.h`), options, settings, anchors,
   diagnostics and telemetry records, GPU record layouts, the frame and scene inputs, geometry store, its storage interface and disk
@@ -36,7 +38,16 @@ time. It is made of:
   `VsmShaders/`, `OitShaders/`); `CLodModuleBoundaryAudit` fails on a bare path. The transparent output draws through the transparency
   module's contract (`OitShaders/include/oitFragment.hlsli`, `OIT/OitPhase.h`) and asks the host what each surface looks like
   through `host/clod_material_shade.hlsli` (clod.material.shade.v1: opacity, transmission tint, radiance; the lighting switches are
-  arguments, from the pass's own root constants). BasicRenderer's `CLodShaderBoundaryAudit` counts its own CLod headers' includes into its tree (one, the normal-spread apply);
+  arguments, from the pass's own root constants). BasicRenderer's `CLodShaderBoundaryAudit` counts CLod's shaders' includes into its tree (none);
+- the geometry/material split of a visible surface. CLod owns everything from a visibility key to the surface: `ClodFetchVisKey`
+  fills a `ClodGeometrySample` (`shaders/include/clodFetch.hlsli`), and the host reads it through its surface fields and CLod's
+  functions only: `ClodFetchSurfaceCorners` and `ClodFetchSurface` (the corners a surface interpolates from, then barycentrics,
+  surface and motion), `ClodFetchReyesDisplacementCorners` (a Reyes micro-triangle's corners, normals and UVs, for the host's
+  displacement), `ClodFetchUvSet` (a UV set with derivatives, remap included), `ClodFetchNormalSpread` (a coarse cluster's normal
+  spread, for the host's roughness widening; `shaders/include/clodNormalSpread.hlsli`) and `ClodFetchStableSceneId`. The sample's
+  decode state (the meshlet, its triangle, the Reyes domains) is CLod's to change. CLod's own shading passes fetch, then call
+  the host's `ClodHostEvaluateSurface` (clod.material.resolve.v2, `host/clod_material_resolve.hlsli`) through
+  `shaders/include/clodSurface.hlsli`; the host evaluates its material on the geometry and returns a surface CLod only passes on;
 - the host services (`CLod/Runtime/CLodHost.h`, `src/Runtime/CLodHost.cpp`): what the runtime asks of its host, in one
   `clod::CLodHostServices` the host installs before CLod runs (`InstallCLodHostServices`): an ORGModuleServices module host
   (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional), a frame source, a task
@@ -90,8 +101,10 @@ nlohmann_json, spdlog and oneTBB, from vcpkg or another package source.
 
 With `-DCLOD_BUILD_RUNTIME=ON`, a standalone build also builds `CLodRuntime`, from the source trees named by
 `ORGCLUSTERLOD_OPENRENDERGRAPH_DIR` (OpenRenderGraph, with BasicRHI), `ORGCLUSTERLOD_MODULE_SERVICES_DIR`,
-`ORGCLUSTERLOD_VIRTUAL_SHADOWS_DIR` and `ORGCLUSTERLOD_TRANSPARENCY_DIR` (defaults: `external/<name>`). The library builds on
-its own and links into any executable that installs its services.
+and, for the parts that are on, `ORGCLUSTERLOD_VIRTUAL_SHADOWS_DIR` and `ORGCLUSTERLOD_TRANSPARENCY_DIR` (defaults:
+`external/<name>`). The library builds on its own and links into any executable that installs its services.
+`-DCLOD_BUILD_RUNTIME_CORE_CHECK=ON` adds `CLodRuntimeCoreCheck` (not built by default): the runtime with both parts off,
+linked against neither module, so that a part's code leaking into the core fails to compile.
 
 A host may set, before adding this directory:
 
@@ -102,6 +115,9 @@ A host may set, before adding this directory:
 | `CLOD_TBB_LINK_LIBRARY` | (none) | an extra oneTBB import library |
 | `CLOD_EVAL_PROVENANCE_DIR` | this directory | the git checkout CLodEval records as provenance |
 | `CLOD_EVAL_RUNTIME_DIR` | the build root | where `CLodEval.exe` goes (beside the host's cache builder) |
-| `CLOD_BUILD_RUNTIME` | `OFF` | build `CLodRuntime`; it needs the host's OpenRenderGraph, BasicRHI, ORGModuleServices, ORGVirtualShadows and ORGTransparency targets |
+| `CLOD_BUILD_RUNTIME` | `OFF` | build `CLodRuntime`; it needs the host's OpenRenderGraph, BasicRHI and ORGModuleServices targets, and those of its parts |
+| `CLOD_WITH_VIRTUAL_SHADOWS` | `ON` | build the virtual shadow map writer (the shadow variant); needs `ORGVirtualShadows::Core` |
+| `CLOD_WITH_TRANSPARENCY` | `ON` | build the transparent output (the alpha variant); needs `ORGTransparency::Contract` |
+| `CLOD_BUILD_RUNTIME_CORE_CHECK` | `OFF` | also define `CLodRuntimeCoreCheck`, the runtime without its parts, as a compile check |
 
 The evaluation workflow is documented in BasicRenderer's `docs/clod-evaluation.md`.

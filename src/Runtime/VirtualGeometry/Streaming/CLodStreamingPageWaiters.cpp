@@ -11,7 +11,7 @@ void CLodStreamingSystem::ParkReadyCompletionForSharedPage(
     uint32_t groupIndex,
     uint32_t page,
     uint64_t key,
-    br::render::CLodDiskStreamingCompletion&& completion) {
+    clod::CLodDiskStreamingCompletion&& completion) {
     StoreReadyStreamingCompletion(groupIndex, std::move(completion));
     if (groupIndex >= m_readyStreamingCompletionWaitPageByGroup.size() ||
         page >= m_readyStreamingCompletionWaitersByPage.size()) {
@@ -34,7 +34,7 @@ void CLodStreamingSystem::ParkReadyCompletionForSharedPage(
 
 void CLodStreamingSystem::StoreReadyStreamingCompletion(
     uint32_t groupIndex,
-    br::render::CLodDiskStreamingCompletion&& completion) {
+    clod::CLodDiskStreamingCompletion&& completion) {
     auto existing = m_readyStreamingCompletionsByGroup.find(groupIndex);
     if (existing != m_readyStreamingCompletionsByGroup.end()) {
         m_readyStreamingCompletionBytes -=
@@ -63,7 +63,7 @@ void CLodStreamingSystem::StoreReadyStreamingCompletion(
 
 void CLodStreamingSystem::ParkReadyCompletionForPageCredit(
     uint32_t groupIndex,
-    br::render::CLodDiskStreamingCompletion&& completion) {
+    clod::CLodDiskStreamingCompletion&& completion) {
     StoreReadyStreamingCompletion(groupIndex, std::move(completion));
     if (groupIndex >=
         m_readyStreamingCompletionPageCreditWaitQueuedByGroup.size()) {
@@ -80,7 +80,7 @@ void CLodStreamingSystem::ParkReadyCompletionForPageCredit(
 void CLodStreamingSystem::ParkReadyCompletionForParent(
     uint32_t groupIndex,
     uint32_t parentGroupIndex,
-    br::render::CLodDiskStreamingCompletion&& completion) {
+    clod::CLodDiskStreamingCompletion&& completion) {
     StoreReadyStreamingCompletion(groupIndex, std::move(completion));
     if (groupIndex >= m_readyStreamingCompletionWaitParentByGroup.size()) {
         return;
@@ -252,7 +252,7 @@ void CLodStreamingSystem::WakeReadyCompletionsForPage(
 
 void CLodStreamingSystem::WakeReadyCompletionsForParent(
     uint32_t parentGroupIndex,
-    std::vector<br::render::CLodDiskStreamingCompletion>*
+    std::vector<clod::CLodDiskStreamingCompletion>*
         immediateCompletions) {
     auto waitersIt =
         m_readyStreamingCompletionWaitersByParent.find(parentGroupIndex);

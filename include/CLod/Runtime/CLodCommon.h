@@ -8,11 +8,12 @@
 #include <string_view>
 
 #include <rhi.h>
+#include <CLod/Runtime/CLodFeatures.h>
+#if CLOD_WITH_VIRTUAL_SHADOWS
 #include <VSM/VsmTypes.h>
 #include <VSM/VsmLayout.h>
 #include <VSM/VsmSettingNames.h>
-// The AVBOIT layouts CLod's transparent raster writes (the transparency module's contract).
-#include <OIT/OitAvboitTypes.h>
+#endif
 #include <CLod/Runtime/CLodOptions.h>
 #include <CLod/Runtime/CLodResourceNames.h>
 
@@ -265,6 +266,7 @@ struct CLodDeepVisibilityStats
 
 static_assert(sizeof(CLodDeepVisibilityStats) == 32u, "CLodDeepVisibilityStats size must match HLSL");
 
+#if CLOD_WITH_VIRTUAL_SHADOWS
 // The VSM's fixed layout and GPU structs (VSM/VsmLayout.h) come with the include above. What follows is still the
 // renderer's: CLod's shadow writer capacities, the settings-derived configuration and the process-wide VSM state.
 
@@ -342,6 +344,25 @@ inline std::atomic<bool>& g_clodVirtualShadowFeedbackRecoveryRequested = CLodVir
 inline uint32_t VsmActiveSliceCount() noexcept {
     return VsmActiveSliceCount(g_vsmActiveLocalFaceCount.load(std::memory_order_relaxed));
 }
+#else
+// Without the VSM writer nothing rasterizes into a virtual shadow map, but the raster and culling passes keep their shadow view
+// paths: this stands in for what those paths read of the VSM's configuration.
+struct CLodVirtualShadowResolutionConfig {
+    uint32_t virtualResolution = 0u;
+    uint32_t pageTableResolution = 0u;
+};
+inline CLodVirtualShadowResolutionConfig CLodVirtualShadowBuildRuntimeResolutionConfig() { return {}; }
+#endif // CLOD_WITH_VIRTUAL_SHADOWS
+
+// The VSM's clipmap count as the raster passes pass it (VSM/VsmLayout.h), 0 without the VSM writer, and its receiver subpage
+// mode "off" (VSM/VsmSettingNames.h).
+#if CLOD_WITH_VIRTUAL_SHADOWS
+inline constexpr uint32_t CLodVirtualShadowClipmapCount = VsmMaxSupportedClipmapCount;
+static_assert(VsmReceiverSubpageModeOff == 0u, "CLodReceiverSubpageModeOff");
+#else
+inline constexpr uint32_t CLodVirtualShadowClipmapCount = 0u;
+#endif
+inline constexpr uint32_t CLodReceiverSubpageModeOff = 0u;
 
 
 inline constexpr uint32_t CLodReyesMaxSplitPassCount = 4u;

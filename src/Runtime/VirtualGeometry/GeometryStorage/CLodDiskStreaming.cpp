@@ -16,7 +16,7 @@
 #include <BasicTelemetry/Telemetry.h>
 #include <CLod/Runtime/CLodHost.h>
 
-namespace br::render {
+namespace clod {
 
 namespace {
 
@@ -1267,4 +1267,4 @@ void CLodDiskStreamingPipeline::FillDebugStats(CLodStreamingDebugStats& stats) c
 	}
 }
 
-} // namespace br::render
+} // namespace clod

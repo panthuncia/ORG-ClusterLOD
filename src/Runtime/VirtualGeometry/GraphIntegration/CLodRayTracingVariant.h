@@ -11,13 +11,13 @@ namespace org { class RenderGraph; }
 
 namespace org { class Buffer; }
 namespace org { class ResourceGroup; }
-namespace br::render { class CLodRayTracingSystem; }
+namespace clod { class CLodRayTracingSystem; }
 namespace clod { class CLodBuildContext; }
 struct CLodVariantTraits;
 
 // The cluster list the ray tracing scene build reads, and what the ray tracing passes need besides.
 struct CLodRayTracingPassInputs {
-    std::shared_ptr<br::render::CLodRayTracingSystem> rayTracingSystem;
+    std::shared_ptr<clod::CLodRayTracingSystem> rayTracingSystem;
     std::shared_ptr<org::ResourceGroup> slabResourceGroup;
     std::shared_ptr<org::Buffer> visibleClusters;
     std::shared_ptr<org::Buffer> visibleClusterTransformIndices;

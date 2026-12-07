@@ -100,7 +100,7 @@ void CLodStreamingSystem::RecordStreamingDiskQueued(uint32_t groupIndex) {
 
 void CLodStreamingSystem::RecordStreamingCompletion(
     uint32_t groupIndex,
-    const br::render::CLodDiskStreamingCompletion& completion) {
+    const clod::CLodDiskStreamingCompletion& completion) {
     EnsureStreamingDiagnosticsCapacity(groupIndex + 1u);
     auto& diag = m_streamingDiagnosticsByGroup[groupIndex];
     if (!diag.active) {

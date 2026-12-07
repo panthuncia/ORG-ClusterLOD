@@ -32,7 +32,7 @@ inline org::modules::ComputePipelineDesc CLodRtModuleComputePipeline(std::wstrin
 enum class CLodRayTracingSceneStage : uint8_t { Clas, Blas, Tlas };
 
 struct CLodRayTracingSceneFrame {
-    std::shared_ptr<br::render::CLodRayTracingSystem> system;
+    std::shared_ptr<clod::CLodRayTracingSystem> system;
     std::vector<uint64_t> state; // Kept: what the system's recording depends on (CLodRayTracingSystem::AppendSceneRevision).
     bool operator==(const CLodRayTracingSceneFrame&) const = default;
 };
@@ -55,7 +55,7 @@ inline CLodRayTracingSceneRecording CLodRayTracingSceneRecordingMode() {
 }
 
 // Every pipeline of the scene build's set, for a kept stage's revision.
-inline void AppendScenePipelinesRevision(std::vector<uint64_t>& out, const br::render::CLodRayTracingSystem::ScenePipelines& p) {
+inline void AppendScenePipelinesRevision(std::vector<uint64_t>& out, const clod::CLodRayTracingSystem::ScenePipelines& p) {
     for (const org::modules::ModulePipeline* pipeline : { &p.clear, &p.resetDraws, &p.count, &p.allocate, &p.addCoarseConsumers, &p.allocateFinish,
              &p.place, &p.writeInstances, &p.cacheInit, &p.cacheCollect, &p.cacheOmmRetire, &p.cacheEvict, &p.cacheAdmit, &p.cacheAssign,
              &p.cacheArgs, &p.cachePack, &p.cacheEnd, &p.ptlasInit, &p.ptlasClaimCells, &p.ptlasAssignCells, &p.ptlasRetire, &p.ptlasFinish,
@@ -65,7 +65,7 @@ inline void AppendScenePipelinesRevision(std::vector<uint64_t>& out, const br::r
 }
 
 struct CLodRayTracingSceneBindings {
-    br::render::CLodRayTracingSystem::ScenePipelines pipelines;
+    clod::CLodRayTracingSystem::ScenePipelines pipelines;
     org::DeclaredViewToken clusters, sideBand, counter, tlasInstances;
     uint32_t clusterCapacity = 0u;
     CLodRayTracingSceneStage stage = CLodRayTracingSceneStage::Clas;
@@ -85,7 +85,7 @@ class CLodRayTracingScenePassT
     static constexpr bool AtExecution = Mode == CLodRayTracingSceneRecording::AtExecution;
     static constexpr bool Kept = Mode == CLodRayTracingSceneRecording::Kept;
 public:
-    CLodRayTracingScenePassT(std::shared_ptr<br::render::CLodRayTracingSystem> system, CLodRayTracingSceneStage stage, std::shared_ptr<org::Buffer> clusters,
+    CLodRayTracingScenePassT(std::shared_ptr<clod::CLodRayTracingSystem> system, CLodRayTracingSceneStage stage, std::shared_ptr<org::Buffer> clusters,
         std::shared_ptr<org::Buffer> sideBand, std::shared_ptr<org::Buffer> counter, std::shared_ptr<org::ResourceGroup> slabs, uint32_t clusterCapacity)
         : m_system(std::move(system)), m_stage(stage), m_clusters(std::move(clusters)), m_sideBand(std::move(sideBand)), m_counter(std::move(counter)),
           m_slabs(std::move(slabs)), m_clusterCapacity(clusterCapacity) {
@@ -192,7 +192,7 @@ public:
 
     static void Record(const CLodRayTracingSceneBindings& bindings, const CLodRayTracingSceneFrame& frame, org::PassRecordContext& recording) {
         std::scoped_lock lock(frame.system->FrameOperationMutex());
-        br::render::CLodRayTracingSystem::SceneInputs inputs{};
+        clod::CLodRayTracingSystem::SceneInputs inputs{};
         inputs.clusterCapacity = bindings.clusterCapacity;
         inputs.kept = Kept;
         if (bindings.stage == CLodRayTracingSceneStage::Tlas) {
@@ -217,16 +217,16 @@ private:
         return frame;
     }
 
-    std::shared_ptr<br::render::CLodRayTracingSystem> m_system;
+    std::shared_ptr<clod::CLodRayTracingSystem> m_system;
     CLodRayTracingSceneStage m_stage = CLodRayTracingSceneStage::Clas;
     std::shared_ptr<org::Buffer> m_clusters, m_sideBand, m_counter;
     std::shared_ptr<org::ResourceGroup> m_slabs;
     uint32_t m_clusterCapacity = 0u;
-    br::render::CLodRayTracingSystem::ScenePipelines m_pipelines;
+    clod::CLodRayTracingSystem::ScenePipelines m_pipelines;
 };
 
 struct CLodRayTracingSceneSystemFrame {
-    std::shared_ptr<br::render::CLodRayTracingSystem> system;
+    std::shared_ptr<clod::CLodRayTracingSystem> system;
     bool operator==(const CLodRayTracingSceneSystemFrame&) const = default;
 };
 
@@ -236,7 +236,7 @@ class CLodRayTracingSceneOmmPass
     : public org::TypedRenderGraphPass<CLodRayTracingSceneOmmPass, CLodRayTracingSceneSystemFrame> {
 public:
     static constexpr bool kRecordKeyedBySkip = true;
-    explicit CLodRayTracingSceneOmmPass(std::shared_ptr<br::render::CLodRayTracingSystem> system) : m_system(std::move(system)) {}
+    explicit CLodRayTracingSceneOmmPass(std::shared_ptr<clod::CLodRayTracingSystem> system) : m_system(std::move(system)) {}
 
     void Declare(org::PassBuilder& builder) {
         m_system->DeclareSceneOmm(builder);
@@ -258,11 +258,11 @@ public:
     }
 
 private:
-    std::shared_ptr<br::render::CLodRayTracingSystem> m_system;
+    std::shared_ptr<clod::CLodRayTracingSystem> m_system;
 };
 
 struct CLodRayTracingSceneEndBindings {
-    br::render::CLodRayTracingSystem::ScenePipelines pipelines; // clear and cacheEnd only.
+    clod::CLodRayTracingSystem::ScenePipelines pipelines; // clear and cacheEnd only.
 };
 
 // A kept scene build's end of frame, after the TLAS pass, recorded at execution: the readback into this frame's slice (its
@@ -270,7 +270,7 @@ struct CLodRayTracingSceneEndBindings {
 class CLodRayTracingSceneEndPass
     : public org::TypedRenderGraphPass<CLodRayTracingSceneEndPass, CLodRayTracingSceneSystemFrame, CLodRayTracingSceneEndBindings> {
 public:
-    explicit CLodRayTracingSceneEndPass(std::shared_ptr<br::render::CLodRayTracingSystem> system) : m_system(std::move(system)) {}
+    explicit CLodRayTracingSceneEndPass(std::shared_ptr<clod::CLodRayTracingSystem> system) : m_system(std::move(system)) {}
 
     CLodRayTracingSceneEndBindings Declare(org::PassBuilder& builder) {
         CLodRayTracingSceneEndBindings bindings{};
@@ -292,12 +292,12 @@ public:
     }
 
 private:
-    std::shared_ptr<br::render::CLodRayTracingSystem> m_system;
+    std::shared_ptr<clod::CLodRayTracingSystem> m_system;
 };
 
 // Primary visibility by ray, or (compare) counting how raster's result agrees with the rays.
 struct RayTracedVisibilityFrame {
-    std::shared_ptr<br::render::CLodRayTracingSystem> system;
+    std::shared_ptr<clod::CLodRayTracingSystem> system;
     uint32_t mainCameraIndex = 0u;
     uint32_t width = 0u;
     uint32_t height = 0u;
@@ -316,7 +316,7 @@ class RayTracedVisibilityPass
 public:
     // `visibleClusters`, `transformIndices` and `capacity`: the primary (opaque) CLod variant's list of the same graph, where
     // the pass writes its visible cluster records.
-    RayTracedVisibilityPass(std::shared_ptr<br::render::CLodRayTracingSystem> system, std::shared_ptr<org::ResourceGroup> slabs, uint32_t mode,
+    RayTracedVisibilityPass(std::shared_ptr<clod::CLodRayTracingSystem> system, std::shared_ptr<org::ResourceGroup> slabs, uint32_t mode,
         std::shared_ptr<org::Buffer> visibleClusters, std::shared_ptr<org::Buffer> transformIndices, uint32_t capacity)
         : m_system(std::move(system)), m_slabs(std::move(slabs)), m_mode(mode), m_visibleClusters(std::move(visibleClusters)),
           m_transformIndices(std::move(transformIndices)), m_capacity(capacity) {
@@ -333,7 +333,7 @@ public:
         bindings.visibleClusters = builder.UnorderedAccess(m_visibleClusters).View();
         bindings.transformIndices = builder.UnorderedAccess(m_transformIndices).View();
         bindings.capacity = m_capacity;
-        br::render::CLodRayTracingSystem::DeclareTracing(builder);
+        clod::CLodRayTracingSystem::DeclareTracing(builder);
         m_system->DeclareVisibility(builder, m_mode == CLOD_RT_VIS_MODE_COMPARE);
         // Far from where raster's lists grow: hardware from the bottom, Reyes from the top.
         bindings.recordBase = bindings.capacity / 2u;
@@ -392,7 +392,7 @@ public:
     }
 
 private:
-    std::shared_ptr<br::render::CLodRayTracingSystem> m_system;
+    std::shared_ptr<clod::CLodRayTracingSystem> m_system;
     std::shared_ptr<org::ResourceGroup> m_slabs;
     uint32_t m_mode = CLOD_RT_VIS_MODE_WRITE;
     std::shared_ptr<org::Buffer> m_visibleClusters;

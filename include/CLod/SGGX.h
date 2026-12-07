@@ -8,7 +8,7 @@
 #include <cstddef>
 #include <vector>
 
-namespace br::mesh::sggx
+namespace clod::sggx
 {
 	struct Float3
 	{

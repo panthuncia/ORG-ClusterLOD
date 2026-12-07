@@ -6,26 +6,32 @@
 #include <string>
 #include <vector>
 
+#include <CLod/Runtime/CLodFeatures.h>
+#if CLOD_WITH_VIRTUAL_SHADOWS
 #include <VSM/VsmFrame.h>
 #include <VSM/VsmBuildOptions.h>
 #include <VSM/VsmUpgrades.h>
+#endif
 
 // What a host needs to stand CLod up in its frame graphs: the extensions it makes per build, the streaming system it keeps and the
-// build context's diagnostics. CLod's implementation is under
-// src/VirtualGeometry, src/VirtualShadows and the transparency module's alpha variant; a host reaches it only through this header
-// and the other public CLod headers beside it.
+// build context's diagnostics. CLod's implementation is under src/Runtime: VirtualGeometry, and the optional VirtualShadows
+// (CLOD_WITH_VIRTUAL_SHADOWS) and Transparency (CLOD_WITH_TRANSPARENCY, CLod/Runtime/CLodFeatures.h); a host reaches it only
+// through this header and the other public CLod headers beside it.
 namespace org { class IRenderGraphExtension; class PixelBuffer; class Resource; class ResourceGroup; struct ExternalInsertPoint; }
-namespace br::render { class ICLodRayTracingSystem; }
+namespace clod { class ICLodRayTracingSystem; }
 namespace clod { class CLodBuildContext; }
 class CLodStreamingSystem;
 class CLodStreamingGraphBinding;
 class ICLodGeometryStorage;
+#if CLOD_WITH_VIRTUAL_SHADOWS
 namespace vsm { class WriterRegistry; class State; struct Anchors; class Build; }
 
 // What one frame build's virtual shadow map is made from (VSM/VsmBuildOptions.h).
 using VirtualShadowMapBuildOptions = vsm::BuildOptions;
+#endif
 
-// The CLod variants, each its own extension over the shared CLod pipeline.
+// The CLod variants, each its own extension over the shared CLod pipeline. AlphaBlend needs CLOD_WITH_TRANSPARENCY and Shadow
+// CLOD_WITH_VIRTUAL_SHADOWS: without them MakeCLodExtension throws std::invalid_argument.
 enum class CLodExtensionType {
     VisiblityBuffer, // The core (the host's "CLodOpaque").
     AlphaBlend,      // clod-transparency.
@@ -40,13 +46,15 @@ struct CLodExtensionOptions {
     std::shared_ptr<CLodStreamingSystem> streamingSystem;
     // On the variant that owns streaming: the CLOD_BRANCH_* its graph's views take, applied when the graph is attached.
     uint32_t streamingActiveBranches = 0u;
+#if CLOD_WITH_VIRTUAL_SHADOWS
     // The build's caster set (FrameBuildOutputs::virtualShadowCasters): the shadow variant gathers their passes.
     std::shared_ptr<vsm::WriterRegistry> virtualShadowCasters;
     // On the shadow variant: the build's virtual shadow map (MakeVirtualShadowMapBuild), whose resources it draws into. The VSM
     // extension over the same build (MakeVirtualShadowMapExtension) runs the page management.
     std::shared_ptr<vsm::Build> virtualShadowMap;
+#endif
     std::shared_ptr<org::ResourceGroup> slabResourceGroup;
-    std::shared_ptr<br::render::ICLodRayTracingSystem> rayTracingSystem;
+    std::shared_ptr<clod::ICLodRayTracingSystem> rayTracingSystem;
     // Raster leaves the draws the BVH represents to RayTracedVisibilityPass.
     bool rayTracedPrimaryVisibility = false;
     // Path tracing replaces raster: the primary variant schedules streaming only, and the RT view drives it instead.
@@ -66,7 +74,7 @@ struct CLodExtensionOptions {
 // The visibility buffer CLod rasterizes into, at a resolution.
 std::shared_ptr<org::PixelBuffer> CreateCLodVisibilityBuffer(uint32_t width, uint32_t height);
 
-namespace br::render {
+namespace clod {
 
     // ---- Extensions, one set per graph build.
 
@@ -77,9 +85,12 @@ namespace br::render {
     // Streaming's frame tail, in the last graph that writes the feedback, after every CLod variant's passes of its graph.
     std::unique_ptr<org::IRenderGraphExtension> MakeCLodStreamingTailExtension(std::shared_ptr<CLodStreamingSystem> streaming,
         std::shared_ptr<clod::CLodBuildContext> buildContext);
+#if CLOD_WITH_TRANSPARENCY
     // Where the alpha variant's transparent raster sits, for a transparency module that places its passes around it.
     org::ExternalInsertPoint CLodTransparentTailInsertPoint();
     org::ExternalInsertPoint CLodTransparentCompositeInsertPoint();
+#endif
+#if CLOD_WITH_VIRTUAL_SHADOWS
     // The passes of the VSM that the VSM's anchors stand for (vsm::Anchors), for its writers.
     vsm::Anchors CLodVirtualShadowAnchors();
     // One frame build's virtual shadow map, shared by the shadow variant (CLodExtensionOptions::virtualShadowMap) and the VSM
@@ -91,6 +102,7 @@ namespace br::render {
     std::unique_ptr<org::IRenderGraphExtension> MakeVirtualShadowMapExtension(std::shared_ptr<vsm::Build> build);
     // CLod streaming's page upgrade requests, for the VSM (VirtualShadowMapBuildOptions::upgrades). Empty without a system.
     vsm::UpgradeQueue CLodVirtualShadowUpgrades(const std::shared_ptr<CLodStreamingSystem>& streamingSystem);
+#endif
     // Lists a resource another module made for a CLod variant in CLod's diagnostics directory, under that variant.
     void PublishCLodVariantResource(clod::CLodBuildContext* context, CLodExtensionType type, const std::shared_ptr<org::Resource>& resource);
     // Recompiles every live work graph culling pass's work graph (shader hot reload). Returns how many.
@@ -107,4 +119,4 @@ namespace br::render {
     bool CLodStreamingBindingHasVirtualShadowResources(const CLodStreamingGraphBinding& binding);
     bool CLodStreamingBindingsShareBuffers(const CLodStreamingGraphBinding& a, const CLodStreamingGraphBinding& b);
 
-} // namespace br::render
+} // namespace clod

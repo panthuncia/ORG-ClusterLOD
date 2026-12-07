@@ -2,7 +2,10 @@
 
 #include <string_view>
 
+#include <CLod/Runtime/CLodFeatures.h>
+#if CLOD_WITH_VIRTUAL_SHADOWS
 #include <VSM/VsmNames.h>
+#endif
 
 // The graph resource names the CLod runtime uses, in one place. CLod's C++ names resources only through these constants.
 //

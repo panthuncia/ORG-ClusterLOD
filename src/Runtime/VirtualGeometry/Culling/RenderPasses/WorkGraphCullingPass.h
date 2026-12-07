@@ -63,7 +63,7 @@ struct WorkGraphCullingFrame {
     std::shared_ptr<const rhi::WorkGraphPtr> workGraph;
     // The graph's ResourceDescriptorIndex slots and the global root signature, as a payload without a pipeline.
     std::shared_ptr<const org::PipelineStatePayload> workGraphSlots;
-    br::render::CullingSettings settings;
+    clod::CullingSettings settings;
     uint32_t cullingFlags = 0u;
     uint32_t viewRasterInfoTable = 0u;
     uint32_t viewDepthTable = 0u;
@@ -115,12 +115,12 @@ private:
     org::ResourceBindingToken DeclareSceneInputs(org::PassBuilder& builder);
     std::optional<WorkGraphVirtualShadowBindings> DeclareVirtualShadow(org::PassBuilder& builder);
     std::optional<WorkGraphReyesBindings> DeclareReyes(org::PassBuilder& builder);
-    br::render::CullingUploader Uploader() const;
+    clod::CullingUploader Uploader() const;
 
     CullingPassConfig m_config;
     CullingPassResources m_resources;
-    br::render::CullingVoxelQueueTable m_voxelQueueTable;
-    br::render::CullingSettingReaders m_settingReaders;
+    clod::CullingVoxelQueueTable m_voxelQueueTable;
+    clod::CullingSettingReaders m_settingReaders;
 
     // Work-graph generations are immutable shared owners so prepared packets
     // may safely outlive a live-reload replacement on the pass object.

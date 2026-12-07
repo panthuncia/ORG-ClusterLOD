@@ -65,13 +65,13 @@ namespace
 {
 	// Helpers
 
-	using br::mesh::sggx::CompressSGGXToAxial;
-	using br::mesh::sggx::EncodeAxialSGGX;
-	using br::mesh::sggx::Float3;
-	using br::mesh::sggx::SGGXFromNormal;
-	using br::mesh::sggx::SymmetricMatrix3;
-	using br::mesh::sggx::BuildSGGXFromNormals;
-	using br::mesh::sggx::BuildSGGXFromWeightedNormals;
+	using clod::sggx::CompressSGGXToAxial;
+	using clod::sggx::EncodeAxialSGGX;
+	using clod::sggx::Float3;
+	using clod::sggx::SGGXFromNormal;
+	using clod::sggx::SymmetricMatrix3;
+	using clod::sggx::BuildSGGXFromNormals;
+	using clod::sggx::BuildSGGXFromWeightedNormals;
 
 	std::pmr::memory_resource*& CurrentVoxelizationScratchResource()
 	{

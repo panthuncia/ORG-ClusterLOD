@@ -15,7 +15,7 @@ namespace org { class Buffer; }
 namespace org { class PixelBuffer; }
 namespace org { class RenderGraph; }
 namespace org { class ResourceGroup; }
-namespace br::render { class CLodRayTracingSystem; }
+namespace clod { class CLodRayTracingSystem; }
 namespace clod { class CLodBuildContext; }
 class CLodStreamingSystem;
 namespace vsm { class WriterRegistry; }

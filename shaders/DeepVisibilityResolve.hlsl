@@ -3,7 +3,7 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
-#include "host/clod_material_resolve.hlsli"
+#include "CLodShaders/include/clodSurface.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
 #include "host/clod_material_shade.hlsli"
 #include "host/clod_debug.hlsli"
@@ -189,7 +189,7 @@ void CLodDeepVisibilityResolveCS(uint3 dispatchThreadId : SV_DispatchThreadID)
             bool isBackface = (gathered[i].flags & 0x1u) != 0u;
 
             ClodHostSurface sample;
-            if (!ClodHostResolveSurfaceFromVisKey(gathered[i].visKey, pixel, isBackface, sample))
+            if (!ClodResolveSurfaceFromVisKey(gathered[i].visKey, pixel, isBackface, sample))
             {
                 continue;
             }

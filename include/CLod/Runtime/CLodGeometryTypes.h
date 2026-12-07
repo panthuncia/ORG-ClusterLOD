@@ -16,7 +16,7 @@
 #include <CLod/Runtime/CLodGpuTypes.h>
 #include <CLod/Runtime/CLodSceneLayouts.h>
 
-namespace br::render {
+namespace clod {
 class CLodResidencyStorageDirectory;
 
 struct CLodActiveGroupRange {
@@ -151,4 +151,4 @@ struct CLodGroupStreamingInfo {
 	bool valid = false;
 };
 
-} // namespace br::render
+} // namespace clod

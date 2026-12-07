@@ -2,7 +2,7 @@
 
 // What CLod's builder and cache store ask of their host: a task runner for the builder's parallel loops, and a check of the
 // skeleton references cached assemblies carry. Both are process-wide and optional: without a runner every loop runs on the
-// calling thread, and without a validator every reference is accepted. BasicRenderer installs both
+// calling thread, and without a validator every reference is accepted. BasicRenderer, for one, installs both
 // (br::InstallCLodHostServices, BasicRenderer/Assets/ClusterLODTypes.h).
 
 #include <cstddef>

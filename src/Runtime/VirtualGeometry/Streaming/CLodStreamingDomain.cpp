@@ -12,7 +12,7 @@ void CLodStreamingSystem::RebuildStreamingDomainFromSnapshot(ICLodGeometryStorag
         return;
     }
 
-    br::render::CLodStreamingDomainSnapshot snapshot{};
+    clod::CLodStreamingDomainSnapshot snapshot{};
     {
         ZoneScopedN("CLodStreamingSystem::RebuildStreamingDomainFromSnapshot::GetDomainSnapshot");
         meshManager->GetCLodStreamingDomainSnapshot(snapshot);
@@ -140,7 +140,7 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
     uint32_t queuedPinnedGroups = 0;
 
     for (const auto& event : m_streamingDomainEventScratch) {
-        if (event.kind == br::render::CLodStreamingDomainEventKind::FullReset) {
+        if (event.kind == clod::CLodStreamingDomainEventKind::FullReset) {
             spdlog::warn("CLod streaming: processing full domain reset fallback event");
             ClearVirtualShadowUpgradeState();
             RebuildStreamingDomainFromSnapshot(meshManager);
@@ -152,9 +152,9 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
         m_streamingActiveGroupScanCount = std::max(m_streamingActiveGroupScanCount, rangeEnd);
 
         switch (event.kind) {
-        case br::render::CLodStreamingDomainEventKind::SharedMeshAdded:
+        case clod::CLodStreamingDomainEventKind::SharedMeshAdded:
             break;
-        case br::render::CLodStreamingDomainEventKind::ActiveRangeAdded:
+        case clod::CLodStreamingDomainEventKind::ActiveRangeAdded:
             ++activeRangesAdded;
             setBitRange(m_streamingActiveGroupsBitsCpu, event.groupsBase, event.groupCount, true);
             for (const auto& pinnedRange : event.coarsestRanges) {
@@ -170,7 +170,7 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
                 initializedGroups,
                 queuedPinnedGroups);
             break;
-        case br::render::CLodStreamingDomainEventKind::ActiveRangeRemoved:
+        case clod::CLodStreamingDomainEventKind::ActiveRangeRemoved:
             ++activeRangesRemoved;
             setBitRange(m_streamingActiveGroupsBitsCpu, event.groupsBase, event.groupCount, false);
             for (const auto& pinnedRange : event.coarsestRanges) {
@@ -219,7 +219,7 @@ void CLodStreamingSystem::ApplyActiveBranches(ICLodGeometryStorage* meshManager,
     meshManager->SetCLodActiveBranches(branches);
     std::fill(m_parentGroupByGroup.begin(), m_parentGroupByGroup.end(), UINT32_MAX);
 
-    br::render::CLodStreamingDomainSnapshot snapshot{};
+    clod::CLodStreamingDomainSnapshot snapshot{};
     meshManager->GetCLodStreamingDomainSnapshot(snapshot);
     uint32_t pinned = 0u;
     uint32_t unpinned = 0u;

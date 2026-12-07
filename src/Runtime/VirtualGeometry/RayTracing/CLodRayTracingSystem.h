@@ -25,9 +25,8 @@ namespace clod { class CLodGeometryStore; }
 class PagePool;
 namespace CLodCache { class OpacityMicromapFile; }
 namespace org { class Buffer; class RecordingContext; class RenderGraph; class RenderPassBuilder; class ResourceGroup; }
-namespace br { class PipelineState; }
 
-namespace br::render {
+namespace clod {
 
 // The ray tracing scene for CLod geometry.
 //
@@ -421,4 +420,4 @@ inline std::shared_ptr<CLodRayTracingSystem> AsCLodRayTracingSystem(const std::s
     return std::static_pointer_cast<CLodRayTracingSystem>(system);
 }
 
-} // namespace br::render
+} // namespace clod

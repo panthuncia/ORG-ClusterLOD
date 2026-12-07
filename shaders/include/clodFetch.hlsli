@@ -42,6 +42,7 @@
 #include "CLodShaders/include/clodResolveMeshlet.hlsli"
 #include "CLodShaders/include/clodResolveReyes.hlsli"
 #include "CLodShaders/include/clodFetchVoxel.hlsli"
+#include "CLodShaders/include/clodNormalSpread.hlsli"
 // The material slot and ClodGeometrySample::featureFlags' bits (CLOD_GEOMETRY_FEATURE_*).
 #include "CLodShaders/include/clodMaterialSlot.hlsli"
 
@@ -86,14 +87,16 @@ struct ClodGeometrySample
     // host reads its material through host/clod_material.hlsli; CLod does not.
     uint materialSlot;
 
-    // Decode state, for UV sets (ClodFetchUvSet) and other per-vertex streams read after the fetch.
+    // CLod's decode state, for what is read after the fetch: UV sets (ClodFetchUvSet), the normal spread
+    // (ClodFetchNormalSpread), the corners a surface interpolates from (ClodFetchSurfaceCorners,
+    // ClodFetchReyesDisplacementCorners). A host reads none of it directly: its layout is CLod's to change.
     MeshletResolveData md;
     uint3 triIdx;                 // Meshlet-local vertices, in the order the barycentrics weight them.
     ClodResolvedTriangle tri;
     ClodInstanceTransform obj;          // Vis keys fill only model; path hits fill the whole row.
 
-    // Reyes patches: the patch's domain on the source triangle, the micro-triangle's domain on the patch, and the
-    // micro-triangle's corners as source triangle barycentrics.
+    // Reyes patches (decode state too): the patch's domain on the source triangle, the micro-triangle's domain on the patch,
+    // and the micro-triangle's corners as source triangle barycentrics.
     float3 patchDomain0, patchDomain1, patchDomain2;
     float3 microTrianglePatchDomain0, microTrianglePatchDomain1, microTrianglePatchDomain2;
     float3 sourcePatchBary0, sourcePatchBary1, sourcePatchBary2;
@@ -495,6 +498,86 @@ ClodUvSample ClodFetchUvSet(ClodGeometrySample geo, uint uvSetIndex)
     return ClodInterpolateUvSet(geo.md, geo.triIdx, geo.bary, uvSetIndex, LoadMeshletUvDecodeInfo(uvSetIndex, geo.md));
 }
 
+// The sample's normal spread v (clodNormalSpread.hlsli): the second moment of the original surface's normals about this
+// coarse cluster's interpolated normal, for a host to widen its material's roughness by. 0 for clusters without a block.
+float ClodFetchNormalSpread(ClodGeometrySample geo)
+{
+    if ((geo.md.pageAttributeMask & CLOD_PAGE_ATTRIBUTE_NORMAL_SPREAD) == 0u)
+    {
+        return 0.0f;
+    }
+    return CLodLoadNormalSpread(geo.md, geo.triIdx, geo.bary.m_lambda);
+}
+
+// The triangles in the sample's cluster, for diagnostics (a path hit whose primitive is past them fails its fetch).
+uint ClodClusterTriangleCount(ClodGeometrySample geo)
+{
+    return geo.md.triangleCount;
+}
+
+// A Reyes micro-triangle's corners on its source triangle, in object space, before any displacement.
+void ClodFetchReyesPatchPositions(ClodGeometrySample geo, out float3 patchPos0, out float3 patchPos1, out float3 patchPos2)
+{
+    patchPos0 = geo.tri.p0 * geo.sourcePatchBary0.x + geo.tri.p1 * geo.sourcePatchBary0.y + geo.tri.p2 * geo.sourcePatchBary0.z;
+    patchPos1 = geo.tri.p0 * geo.sourcePatchBary1.x + geo.tri.p1 * geo.sourcePatchBary1.y + geo.tri.p2 * geo.sourcePatchBary1.z;
+    patchPos2 = geo.tri.p0 * geo.sourcePatchBary2.x + geo.tri.p1 * geo.sourcePatchBary2.y + geo.tri.p2 * geo.sourcePatchBary2.z;
+}
+
+// The corners a vis key sample's surface interpolates from, in object space and undisplaced: the triangle's, or under
+// PSO_CLOD_REYES_PATCH the micro-triangle's (ClodFetchReyesPatchPositions). What ClodFetchSurface takes as evalPos0..2.
+void ClodFetchSurfaceCorners(ClodGeometrySample geo, out float3 corner0, out float3 corner1, out float3 corner2)
+{
+#if defined(PSO_CLOD_REYES_PATCH)
+    ClodFetchReyesPatchPositions(geo, corner0, corner1, corner2);
+#else
+    corner0 = geo.tri.p0;
+    corner1 = geo.tri.p1;
+    corner2 = geo.tri.p2;
+#endif
+}
+
+// What a host's displacement of a Reyes micro-triangle reads at its three corners, all on the source triangle.
+struct ClodReyesDisplacementCorners
+{
+    float3 position0OS, position1OS, position2OS;  // ClodFetchReyesPatchPositions'.
+    float3 position0WS, position1WS, position2WS;
+    float3 normal0OS, normal1OS, normal2OS;        // The source triangle's interpolated vertex normal, normalized.
+    float2 uv0, uv1, uv2;                          // The requested UV set, interpolated from the source triangle's vertices.
+    float sourceViewDepth;                         // The source triangle's mean distance in front of the view.
+};
+
+// A Reyes patch sample's corners for displacement, with uvSetIndex's UVs (unremapped) and view (row-vector, world to view)
+// for the source triangle's depth.
+ClodReyesDisplacementCorners ClodFetchReyesDisplacementCorners(ClodGeometrySample geo, float4x4 view, uint uvSetIndex)
+{
+    ClodReyesDisplacementCorners corners;
+    const ClodResolvedTriangle tri = geo.tri;
+    const float3 b0 = geo.sourcePatchBary0;
+    const float3 b1 = geo.sourcePatchBary1;
+    const float3 b2 = geo.sourcePatchBary2;
+    ClodFetchReyesPatchPositions(geo, corners.position0OS, corners.position1OS, corners.position2OS);
+
+    const row_major matrix objectToView = mul(geo.obj.model, view);
+    corners.sourceViewDepth = (-mul(float4(tri.p0, 1.0f), objectToView).z
+        + -mul(float4(tri.p1, 1.0f), objectToView).z
+        + -mul(float4(tri.p2, 1.0f), objectToView).z) / 3.0f;
+
+    const MeshletUvDecodeInfo uvInfo = LoadMeshletUvDecodeInfo(uvSetIndex, geo.md);
+    const float2 vertexUv0 = DecodeCompressedUV(geo.triIdx.x, uvInfo, geo.md);
+    const float2 vertexUv1 = DecodeCompressedUV(geo.triIdx.y, uvInfo, geo.md);
+    const float2 vertexUv2 = DecodeCompressedUV(geo.triIdx.z, uvInfo, geo.md);
+    corners.normal0OS = normalize(tri.n0 * b0.x + tri.n1 * b0.y + tri.n2 * b0.z);
+    corners.normal1OS = normalize(tri.n0 * b1.x + tri.n1 * b1.y + tri.n2 * b1.z);
+    corners.normal2OS = normalize(tri.n0 * b2.x + tri.n1 * b2.y + tri.n2 * b2.z);
+    corners.uv0 = vertexUv0 * b0.x + vertexUv1 * b0.y + vertexUv2 * b0.z;
+    corners.uv1 = vertexUv0 * b1.x + vertexUv1 * b1.y + vertexUv2 * b1.z;
+    corners.uv2 = vertexUv0 * b2.x + vertexUv1 * b2.y + vertexUv2 * b2.z;
+    corners.position0WS = mul(float4(corners.position0OS, 1.0f), geo.obj.model).xyz;
+    corners.position1WS = mul(float4(corners.position1OS, 1.0f), geo.obj.model).xyz;
+    corners.position2WS = mul(float4(corners.position2OS, 1.0f), geo.obj.model).xyz;
+    return corners;
+}
+
 // Path hits fetch through clodFetchPathHit.hlsli: they have no visibility key, and these reach Reyes and the visible
 // cluster buffer.
 #if !defined(CLOD_RESOLVE_PATH_HIT)
@@ -869,17 +952,9 @@ bool ClodFetchVisKey(uint64_t vis, uint2 pixel, bool isBackface, ClodCamera cam,
     return true;
 }
 
-// A Reyes micro-triangle's corners on its source triangle, in object space, before any displacement.
-void ClodFetchReyesPatchPositions(ClodGeometrySample geo, out float3 patchPos0, out float3 patchPos1, out float3 patchPos2)
-{
-    patchPos0 = geo.tri.p0 * geo.sourcePatchBary0.x + geo.tri.p1 * geo.sourcePatchBary0.y + geo.tri.p2 * geo.sourcePatchBary0.z;
-    patchPos1 = geo.tri.p0 * geo.sourcePatchBary1.x + geo.tri.p1 * geo.sourcePatchBary1.y + geo.tri.p2 * geo.sourcePatchBary1.z;
-    patchPos2 = geo.tri.p0 * geo.sourcePatchBary2.x + geo.tri.p1 * geo.sourcePatchBary2.y + geo.tri.p2 * geo.sourcePatchBary2.z;
-}
-
 // The second half of a vis key fetch (not for voxels): barycentrics at the pixel, the interpolated surface, the motion vector
-// and the view-space position. evalPos0..2 are the corners to interpolate positions from: geo.tri's, or for a Reyes patch the
-// micro-triangle's (ClodFetchReyesPatchPositions, displaced as the host likes). cam is ClodFetchVisKey's.
+// and the view-space position. evalPos0..2 are the corners to interpolate positions from: ClodFetchSurfaceCorners', displaced
+// as the host likes. cam is ClodFetchVisKey's.
 void ClodFetchSurface(
     inout ClodGeometrySample geo,
     ClodCamera cam,
@@ -987,12 +1062,10 @@ bool ClodFetchVisSample(uint64_t vis, uint2 pixel, bool isBackface, ClodCamera c
         return false;
     }
 #if !defined(PSO_CLOD_VOXEL)
-    float3 evalPos0 = geo.tri.p0;
-    float3 evalPos1 = geo.tri.p1;
-    float3 evalPos2 = geo.tri.p2;
-#if defined(PSO_CLOD_REYES_PATCH)
-    ClodFetchReyesPatchPositions(geo, evalPos0, evalPos1, evalPos2);
-#endif
+    float3 evalPos0;
+    float3 evalPos1;
+    float3 evalPos2;
+    ClodFetchSurfaceCorners(geo, evalPos0, evalPos1, evalPos2);
     ClodFetchSurface(geo, cam, evalPos0, evalPos1, evalPos2, true, false);
 #endif
     return true;

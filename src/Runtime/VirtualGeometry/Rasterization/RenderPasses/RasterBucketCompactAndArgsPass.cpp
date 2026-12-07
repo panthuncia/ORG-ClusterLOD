@@ -146,11 +146,11 @@ RasterBucketCompactAndArgsFrame RasterBucketCompactAndArgsPass::Prepare(
     BT_PLOT("CLod.RasterArgs.WriterResourceGeneration", static_cast<int64_t>(indirectArgsHandle.generation));
     BT_PLOT("CLod.RasterArgs.WriterDescriptorIndex", indirectArgsDescriptor);
     if (m_indirectArgsBuffer->GetName().find("HW phase1") != std::string::npos) {
-        clod::CLodSetGauge("BasicRenderer.CLod.Phase1Args.WriterResourceIndex",
+        clod::CLodSetGauge("CLod.Phase1Args.WriterResourceIndex",
             static_cast<int64_t>(indirectArgsHandle.index));
-        clod::CLodSetGauge("BasicRenderer.CLod.Phase1Args.WriterResourceGeneration",
+        clod::CLodSetGauge("CLod.Phase1Args.WriterResourceGeneration",
             static_cast<int64_t>(indirectArgsHandle.generation));
-        clod::CLodSetGauge("BasicRenderer.CLod.Phase1Args.WriterDescriptorIndex", indirectArgsDescriptor);
+        clod::CLodSetGauge("CLod.Phase1Args.WriterDescriptorIndex", indirectArgsDescriptor);
         BT_PLOT("CLod.RasterArgs.PrimaryWriterResourceIndex", static_cast<int64_t>(indirectArgsHandle.index));
         BT_PLOT("CLod.RasterArgs.PrimaryWriterResourceGeneration", static_cast<int64_t>(indirectArgsHandle.generation));
         BT_PLOT("CLod.RasterArgs.PrimaryWriterDescriptorIndex", indirectArgsDescriptor);

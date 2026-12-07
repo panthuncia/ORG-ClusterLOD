@@ -63,11 +63,11 @@ namespace clod {
 		// duplicate placements and are reported separately by their own passes, so exclude them from this loaded-vs-culled
 		// invariant.
 		if (!useShadowCascadeViews && clodOnlyWorkloads) {
-			clod::CLodSetGauge("SARP.Culling.PrimaryCLod.SubmittedPlacements", static_cast<std::int64_t>(submittedPlacements));
-			clod::CLodSetGauge("SARP.Culling.PrimaryCLod.SubmittedWorkloads", static_cast<std::int64_t>(submittedWorkloads));
-			clod::CLodSetGauge("SARP.Culling.PrimaryCLod.ManifestEpoch", static_cast<std::int64_t>(frame.epoch));
-			clod::CLodSetGauge("SARP.Culling.PrimaryCLod.IndirectRevision", static_cast<std::int64_t>(frame.indirectRevision));
-			clod::CLodSetGauge("SARP.Culling.PrimaryCLod.DrawRecordRevision", static_cast<std::int64_t>(frame.drawRecordRevision));
+			clod::CLodSetGauge("CLod.Culling.PrimaryCLod.SubmittedPlacements", static_cast<std::int64_t>(submittedPlacements));
+			clod::CLodSetGauge("CLod.Culling.PrimaryCLod.SubmittedWorkloads", static_cast<std::int64_t>(submittedWorkloads));
+			clod::CLodSetGauge("CLod.Culling.PrimaryCLod.ManifestEpoch", static_cast<std::int64_t>(frame.epoch));
+			clod::CLodSetGauge("CLod.Culling.PrimaryCLod.IndirectRevision", static_cast<std::int64_t>(frame.indirectRevision));
+			clod::CLodSetGauge("CLod.Culling.PrimaryCLod.DrawRecordRevision", static_cast<std::int64_t>(frame.drawRecordRevision));
 		}
 		return result;
 	}

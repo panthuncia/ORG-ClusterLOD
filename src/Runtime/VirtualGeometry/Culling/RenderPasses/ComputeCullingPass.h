@@ -52,12 +52,12 @@ private:
     void UpdateTraversalDepth(const clod::CLodFrame& frame);
     // Takes this frame's views into the view tables; returns whether what the pass declares changed.
     bool UpdateViewTables(const clod::CLodFrame& frame);
-    br::render::CullingUploader Uploader() const;
+    clod::CullingUploader Uploader() const;
 
     CullingPassConfig m_config;
     CullingPassResources m_resources;
-    br::render::CullingVoxelQueueTable m_voxelQueueTable;
-    br::render::CullingSettingReaders m_settingReaders;
+    clod::CullingVoxelQueueTable m_voxelQueueTable;
+    clod::CullingSettingReaders m_settingReaders;
     // The phase 2 (first pass) or replay (second pass) expansion factor setting, read each frame.
     std::function<int64_t()> m_getExpansionFactor;
     mutable std::atomic<const org::PipelineStatePayload*> m_validatedPrograms{nullptr};
@@ -79,7 +79,7 @@ private:
 
     ComputeCullingPrograms m_programs;
     struct Taken {
-        br::render::CullingSettings settings;
+        clod::CullingSettings settings;
         uint32_t cullingFlags = 0u;
         uint32_t expansionFactor = 1u;
         uint32_t rasterBucketCount = 0u;

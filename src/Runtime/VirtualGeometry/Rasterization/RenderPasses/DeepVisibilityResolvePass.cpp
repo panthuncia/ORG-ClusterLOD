@@ -66,13 +66,14 @@ DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilde
 
     DeepVisibilityResolveBindings bindings;
     // With the host's shading defines for the host flags this declaration sees, as the pass always took them.
-    bindings.pipeline = clod::CLodPipelineService().DeclarePipeline(br::render::CLodDeepVisibilityResolvePipelineDesc(m_globalPsoFlags));
+    bindings.pipeline = clod::CLodPipelineService().DeclarePipeline(clod::CLodDeepVisibilityResolvePipelineDesc(m_globalPsoFlags));
     bindings.visibleClusters = builder->ShaderResource(m_visibleClustersBuffer);
     bindings.nodes = builder->ShaderResource(m_deepVisibilityNodesBuffer);
     bindings.counter = builder->ShaderResource(m_deepVisibilityCounterBuffer);
     bindings.overflow = builder->ShaderResource(m_deepVisibilityOverflowCounterBuffer);
     bindings.stats = builder->UnorderedAccess(m_deepVisibilityStatsBuffer);
 
+#if CLOD_WITH_VIRTUAL_SHADOWS
     if (shadowsEnabled) {
         builder->ConstantBuffer(Vsm::Frame);
         builder->ShaderResource(
@@ -83,6 +84,7 @@ DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilde
         builder->ShaderResource(Vsm::PageTable,
             org::SrvView{static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)});
     }
+#endif
 
     if (m_reyesDiceQueueBuffer) {
         bindings.diceQueue = builder->ShaderResource(m_reyesDiceQueueBuffer);

@@ -18,7 +18,7 @@ namespace org { class RenderPassBuilder; }
 namespace org { class Resource; }
 namespace org { struct PipelineResources; }
 
-namespace br::render {
+namespace clod {
 
 // Uploads go through the owning pass's upload service.
 using CullingUploader = std::function<void(const void* data, size_t size, const std::shared_ptr<org::Buffer>& target)>;
@@ -31,7 +31,7 @@ struct CullingSettings {
     bool frustumCulling = true;
     uint32_t softwareRasterThreshold = 0u;
     uint32_t forcedTraversalDepth = 0u;
-    uint32_t receiverSubpageMode = VsmReceiverSubpageModeOff;
+    uint32_t receiverSubpageMode = CLodReceiverSubpageModeOff;
     bool operator==(const CullingSettings&) const = default;
 };
 

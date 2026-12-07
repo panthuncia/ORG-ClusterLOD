@@ -13,7 +13,7 @@
 #include <CLod/Runtime/CLodHost.h>
 #include <CLod/RootConstants/clodWorkGraphRootConstants.h>
 
-namespace br::render {
+namespace clod {
 
 namespace {
 
@@ -24,7 +24,11 @@ constexpr bool kDisableVirtualShadowDirtyPageCulling = false;
 
 CullingSettingReaders::CullingSettingReaders(const CullingPassConfig& config)
     : occlusion(clod::CLodBoolSettingGetter("enableOcclusionCulling"))
+#if CLOD_WITH_VIRTUAL_SHADOWS
     , predictiveInvalidation(clod::CLodBoolSettingGetter(VsmDirectionalPredictiveLodInvalidationSettingName))
+#else
+    , predictiveInvalidation([] { return false; })
+#endif
     , frustumCulling(clod::CLodBoolSettingGetter(CLodFrustumCullingSettingName))
     , softwareRasterThreshold(clod::CLodIntSettingGetter(config.UsesVirtualShadowOutput()
         ? CLodVirtualShadowSoftwareRasterDiameterThresholdSettingName
@@ -57,7 +61,7 @@ uint32_t BuildCullingFlags(const CullingPassConfig& config, const CullingSetting
     if (config.UsesVirtualShadowOutput()) {
         if (kDisableVirtualShadowDirtyPageCulling) flags |= CLOD_WG_FLAG_DISABLE_SHADOW_DIRTY_PAGE_CULLING;
         if (settings.predictiveInvalidation) flags |= CLOD_WG_FLAG_VSM_PREDICTIVE_LOD_INVALIDATION;
-        if (settings.receiverSubpageMode != VsmReceiverSubpageModeOff)
+        if (settings.receiverSubpageMode != CLodReceiverSubpageModeOff)
             flags |= CLOD_WG_FLAG_VSM_RECEIVER_SUBPAGE_MASK;
     }
     if (!settings.frustumCulling) flags |= CLOD_WG_FLAG_DISABLE_FRUSTUM_CULLING;

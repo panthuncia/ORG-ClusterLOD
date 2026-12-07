@@ -111,7 +111,9 @@ ReyesSplitBindings ReyesSplitPass::Declare(org::PassBuilder& declaration)
         bindings.replayOverflow = builder->UnorderedAccess(m_replaySplitQueueOverflowBuffer).View(); bindings.hasReplayOverflow = true;
     }
     if (m_shadowSlices) {
+#if CLOD_WITH_VIRTUAL_SHADOWS
         builder->ShaderResource(Vsm::ClipmapInfo, Vsm::SliceCameras, Vsm::ViewSlices);
+#endif
         bindings.hasShadowSlices = true;
     }
     if (m_shadowDirtyHierarchyTexture) {

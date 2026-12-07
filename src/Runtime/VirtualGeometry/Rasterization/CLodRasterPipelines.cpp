@@ -10,7 +10,7 @@
 #include <CLod/Runtime/CLodRasterBucketTraits.h>
 #include <CLod/Runtime/CLodHost.h>
 
-namespace br::render {
+namespace clod {
 
 	namespace {
 
@@ -211,4 +211,4 @@ namespace br::render {
 		return FindOrRequest(key, [&] { return CLodSoftwareRasterPipelineDesc(flags, outputKind); });
 	}
 
-} // namespace br::render
+} // namespace clod

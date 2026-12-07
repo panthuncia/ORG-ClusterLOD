@@ -42,7 +42,7 @@ org::modules::record::MiscConstants BuildRasterConstants(const ClusterSoftwareRa
     constants[CLOD_RASTER_VIRTUAL_SHADOW_PHYSICAL_PAGES_DESCRIPTOR_INDEX] = context.Index(bindings.physicalPages);
     constants[CLOD_RASTER_VIRTUAL_SHADOW_DYNAMIC_PAGES_DESCRIPTOR_INDEX] = context.Index(bindings.dynamicPages);
     constants[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_RESOLUTION] = frame.pageTableResolution;
-    constants[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_COUNT] = VsmMaxSupportedClipmapCount;
+    constants[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_COUNT] = CLodVirtualShadowClipmapCount;
     constants[CLOD_RASTER_VIRTUAL_SHADOW_VIRTUAL_RESOLUTION] = frame.virtualResolution;
     if (!bindings.hasSkinCache) return constants;
     constants[CLOD_RASTER_DYNAMIC_WIND_SKIN_CACHE_MAPPING_DESCRIPTOR_INDEX] = context.Index(bindings.skinMapping);
@@ -263,9 +263,11 @@ ClusterSoftwareRasterBindings ClusterSoftwareRasterizationPass::Declare(org::Pas
     bindings.viewRasterInfoLayout = m_viewRasterInfoTable.Declaration();
     if (m_outputKind == CLodRasterOutputKind::VirtualShadow) {
         bindings.virtualShadow = true;
+#if CLOD_WITH_VIRTUAL_SHADOWS
         builder->ShaderResource(Vsm::ClipmapInfo, Vsm::PhysicalPageInfo, Vsm::ViewSlices);
         // A cluster that fails to load is counted there (rasterWorkDroppedCount).
         builder->UnorderedAccess(Vsm::Stats);
+#endif
         if (m_telemetryBuffer) {
             bindings.telemetry = builder->UnorderedAccess(m_telemetryBuffer).View();
             bindings.hasTelemetry = true;
@@ -355,7 +357,7 @@ void ClusterSoftwareRasterizationPass::TakeFrameValues(const org::UpdateExecutio
     const uint32_t recordedBuckets = (std::min)(numBuckets, m_taken.argumentCapacity);
     m_taken.steps.reserve(recordedBuckets);
     for (uint32_t bucket = 0; bucket < recordedBuckets; ++bucket) {
-        auto pipeline = br::render::CLodRequestSoftwareRasterPipeline(context->rasterBucketFlags[bucket], m_outputKind);
+        auto pipeline = clod::CLodRequestSoftwareRasterPipeline(context->rasterBucketFlags[bucket], m_outputKind);
         if (pipeline.Ready()) m_taken.steps.push_back({std::move(pipeline), uint64_t{bucket} * stride});
     }
 }

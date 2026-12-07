@@ -29,7 +29,7 @@
 #include <CLod/RootConstants/clodRayTracingSetupRootConstants.h>
 #include <rhi_helpers.h>
 
-namespace br::render {
+namespace clod {
 
 namespace {
 
@@ -2114,4 +2114,4 @@ void CLodRayTracingSystem::AdvanceFrame() noexcept {
     ++m_frame;
 }
 
-} // namespace br::render
+} // namespace clod

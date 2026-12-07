@@ -92,7 +92,7 @@ namespace {
         std::span<const std::byte> blob,
         uint32_t expectedLocalGroup,
         uint32_t meshPageIndex,
-        const br::render::CLodGroupStreamingInfo& info,
+        const clod::CLodGroupStreamingInfo& info,
         uint32_t groupIndex,
         uint32_t completionSegmentIndex,
         uint32_t physicalPage,
@@ -223,7 +223,7 @@ namespace {
     bool ValidateCLodTrianglePageAllReferencedSegmentSourceGroups(
         std::span<const std::byte> blob,
         uint32_t meshPageIndex,
-        const br::render::CLodGroupStreamingInfo& info,
+        const clod::CLodGroupStreamingInfo& info,
         uint32_t requestingGroupIndex,
         uint32_t completionSegmentIndex,
         uint32_t physicalPage,
@@ -249,7 +249,7 @@ namespace {
         bool foundReferencedSegmentForPage = false;
         bool allExpected = true;
         uint32_t loggedMismatches = 0u;
-        for (const br::render::CLodGroupStreamingInfo::ReferencedPageSegment& referencedSegment
+        for (const clod::CLodGroupStreamingInfo::ReferencedPageSegment& referencedSegment
             : info.referencedPageSegments) {
             const ClusterLODGroupSegment& segment = referencedSegment.segment;
             if (referencedSegment.meshPageIndex != meshPageIndex || segment.meshletCount == 0u) {
@@ -1306,7 +1306,7 @@ void CLodStreamingSystem::AdvanceSlabRebalance(ICLodGeometryStorage* meshManager
 }
 
 CLodStreamingSystem::PreAllocatedPages CLodStreamingSystem::PreAllocatePagesForGroup(
-    uint32_t groupIndex, const br::render::CLodGroupStreamingInfo& info, ICLodGeometryStorage* meshManager) {
+    uint32_t groupIndex, const clod::CLodGroupStreamingInfo& info, ICLodGeometryStorage* meshManager) {
     return PreAllocatePagesForGroup(
         groupIndex,
         info.groupsBase,
@@ -1726,7 +1726,7 @@ void CLodStreamingSystem::ReleasePreAllocatedPages(const PreAllocatedPages& page
 bool CLodStreamingSystem::ValidateRenderableCompletion(
     uint32_t groupIndex,
     const PreAllocatedPages& pages,
-    const br::render::CLodDiskStreamingCompletion& completion,
+    const clod::CLodDiskStreamingCompletion& completion,
     uint32_t expectedPageCount,
     ICLodGeometryStorage* meshManager) const {
     if (expectedPageCount == 0u) {
@@ -1799,7 +1799,7 @@ bool CLodStreamingSystem::ValidateRenderableCompletion(
         // only mesh-local group IDs available for diagnosis.
         const auto info = meshManager
             ? meshManager->GetCLodGroupStreamingInfo(groupIndex)
-            : br::render::CLodGroupStreamingInfo{};
+            : clod::CLodGroupStreamingInfo{};
         const bool needsFetch = completion.segmentNeedsFetch.empty() ||
             seg >= static_cast<uint32_t>(completion.segmentNeedsFetch.size()) ||
             completion.segmentNeedsFetch[seg];

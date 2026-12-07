@@ -16,7 +16,7 @@
 #include <CLod/Runtime/CLodDiagnostics.h>
 #include <CLod/Runtime/CLodHost.h>
 
-namespace br::render {
+namespace clod {
 
 	namespace {
 
@@ -102,8 +102,10 @@ namespace br::render {
 		std::vector<CLodSettingDecl> d;
 		d.reserve(80);
 
+#if CLOD_WITH_VIRTUAL_SHADOWS
 		d.push_back(Ranged(Decl<int32_t>(VsmSkinnedShadowDynamicClipmapCountOverrideSettingName, -1, kShadows,
 			"Clipmaps the dynamic skinned shadow casters render into; -1 keeps the computed count."), -1.0, std::nullopt));
+#endif
 
 		d.push_back(Named(Decl<CLodCullingBackend>(CLodCullingBackendSettingName, CLodCullingBackend::PureCompute, kCulling,
 			"Culling backend: work graph or pure compute."), EnumNames(CLodCullingBackendNames, CLodCullingBackendCount)));
@@ -179,6 +181,7 @@ namespace br::render {
 		d.push_back(Decl<bool>(CLodStreamingEnableDirectStorageSettingName, true, kStreaming, "Streaming reads through DirectStorage."));
 		d.push_back(Decl<bool>(CLodDisableReyesRasterizationSettingName, hostDefaults.reyesRasterizationDisabled, kReyes,
 			"Disables Reyes tessellation and VSM Reyes routing."));
+#if CLOD_WITH_VIRTUAL_SHADOWS
 		d.push_back(Decl<bool>(VsmDisableVirtualShadowPageCachingSettingName, false, kShadows, "Re-renders every virtual shadow page each frame."));
 		d.push_back(Decl<uint32_t>(VsmDirectionalMaxBackingResolutionSettingName, VsmDefaultBackingResolution, kShadows,
 			"Directional VSM backing resolution."));
@@ -203,10 +206,12 @@ namespace br::render {
 		d.push_back(Decl<std::vector<std::string>>(VsmDebugLightLabelsSettingName, {}, kDebug, "Labels of those lights."));
 		d.push_back(Decl<uint32_t>(VsmDirectionalReceiverSubpageModeSettingName, VsmReceiverSubpageModeOff, kShadows,
 			"Receiver subpage mode."));
+#endif
 		d.push_back(Decl<bool>(CLodDynamicWindBoundsCacheEnabledSettingName, false, kWind, "Caches wind-deformed cluster bounds."));
 		d.push_back(Decl<uint32_t>(CLodDynamicWindBoundsCacheMiBSettingName, 16u, kWind, "Size of the wind bounds cache, MiB."));
 		d.push_back(Decl<bool>(CLodDynamicWindVertexCacheEnabledSettingName, false, kWind, "Caches wind-deformed vertices."));
 		d.push_back(Decl<uint32_t>(CLodDynamicWindVertexCacheMiBSettingName, 64u, kWind, "Size of the wind vertex cache, MiB."));
+#if CLOD_WITH_VIRTUAL_SHADOWS
 		d.push_back(Decl<bool>(VsmDirectionalDynamicContentFilterSettingName, false, kShadows, "Filters dynamic content from the directional VSM."));
 		d.push_back(Decl<float>(VsmDirectionalSourceAngleDegreesSettingName, VsmDefaultDirectionalSourceAngleDegrees, kShadows,
 			"Directional light source angle, degrees."));
@@ -215,6 +220,7 @@ namespace br::render {
 		d.push_back(Decl<float>(VsmLocalMovingLodBiasSettingName, VsmDefaultLocalMovingLodBias, kShadows,
 			"Local VSM coarsening for moving lights, mips."));
 		d.push_back(Decl<bool>(VsmLocalForceInvalidateSettingName, false, kShadows, "Invalidates every local VSM face each frame."));
+#endif
 		d.push_back(Decl<uint32_t>(CLodReyesResourceBudgetBytesSettingName, 512u * 1024u * 1024u * 1u, kReyes, "Reyes resource budget, bytes."));
 		return d;
 	}
@@ -274,4 +280,4 @@ namespace br::render {
 		}
 	}
 
-} // namespace br::render
+} // namespace clod

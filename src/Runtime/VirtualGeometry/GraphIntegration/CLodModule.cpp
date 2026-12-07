@@ -1,23 +1,37 @@
 #include <CLod/Runtime/CLodModule.h>
 
+#include <stdexcept>
+
 #include "Render/RenderGraph/RenderGraphExtension.h"
+#if CLOD_WITH_TRANSPARENCY
 #include "Transparency/GraphIntegration/CLodAlphaVariant.h"
+#endif
 #include "VirtualGeometry/Culling/RenderPasses/WorkGraphCullingPass.h"
 #include "VirtualGeometry/GraphIntegration/CLodExtension.h"
 #include "VirtualGeometry/GraphIntegration/CLodExtensionShared.h"
 #include "VirtualGeometry/GraphIntegration/CLodRayTracingVariant.h"
 #include "VirtualGeometry/Streaming/CLodStreamingSystem.h"
+#if CLOD_WITH_VIRTUAL_SHADOWS
 #include "VirtualShadows/GraphIntegration/CLodShadowVariant.h"
 #include <VSM/VsmExtension.h>
+#endif
 
-namespace br::render {
+namespace clod {
 
     std::unique_ptr<org::IRenderGraphExtension> MakeCLodExtension(CLodExtensionType type, uint32_t maxVisibleClusters, const CLodExtensionOptions& options) {
         switch (type) {
         case CLodExtensionType::AlphaBlend:
+#if CLOD_WITH_TRANSPARENCY
             return std::make_unique<CLodAlphaVariant>(maxVisibleClusters, options);
+#else
+            throw std::invalid_argument("MakeCLodExtension: CLod was built without its transparent output (CLOD_WITH_TRANSPARENCY)");
+#endif
         case CLodExtensionType::Shadow:
+#if CLOD_WITH_VIRTUAL_SHADOWS
             return std::make_unique<CLodShadowVariant>(maxVisibleClusters, options);
+#else
+            throw std::invalid_argument("MakeCLodExtension: CLod was built without its virtual shadow map writer (CLOD_WITH_VIRTUAL_SHADOWS)");
+#endif
         case CLodExtensionType::RayTracing:
             return std::make_unique<CLodRayTracingVariant>(maxVisibleClusters, options);
         default:
@@ -34,9 +48,12 @@ namespace br::render {
         return std::make_unique<CLodStreamingTailExtension>(std::move(streaming), std::move(buildContext));
     }
 
+#if CLOD_WITH_TRANSPARENCY
     org::ExternalInsertPoint CLodTransparentTailInsertPoint() { return CLodAlphaVariant::TransparentTailInsertPoint(); }
     org::ExternalInsertPoint CLodTransparentCompositeInsertPoint() { return CLodAlphaVariant::TransparentCompositeInsertPoint(); }
+#endif
 
+#if CLOD_WITH_VIRTUAL_SHADOWS
     vsm::Anchors CLodVirtualShadowAnchors() { return vsm::Build::Anchors(); }
     std::shared_ptr<vsm::Build> MakeVirtualShadowMapBuild(VirtualShadowMapBuildOptions options)
     {
@@ -61,6 +78,7 @@ namespace br::render {
     {
         return streamingSystem ? streamingSystem->GetVirtualShadowUpgradeQueue() : vsm::UpgradeQueue{};
     }
+#endif
 
     void PublishCLodVariantResource(clod::CLodBuildContext* context, CLodExtensionType type, const std::shared_ptr<org::Resource>& resource) {
         PublishCLodResource(context, GetVariantTraits(type), resource);
@@ -84,4 +102,4 @@ namespace br::render {
 
     bool CLodStreamingBindingsShareBuffers(const CLodStreamingGraphBinding& a, const CLodStreamingGraphBinding& b) { return a.SharesBuffersWith(b); }
 
-} // namespace br::render
+} // namespace clod

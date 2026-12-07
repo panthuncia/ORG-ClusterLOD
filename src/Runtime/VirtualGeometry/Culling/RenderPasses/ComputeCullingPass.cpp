@@ -170,7 +170,7 @@ void ComputeCullingPass::ValidatePrograms(const ComputeCullingPrograms& p, org::
     m_validatedPrograms.store(identity, std::memory_order_release);
 }
 
-br::render::CullingUploader ComputeCullingPass::Uploader() const
+clod::CullingUploader ComputeCullingPass::Uploader() const
 {
     return [this](const void* data, size_t size, const std::shared_ptr<org::Buffer>& target) {
         UploadBufferData(data, size, org::runtime::UploadTarget::FromShared(target), 0);
@@ -180,11 +180,13 @@ br::render::CullingUploader ComputeCullingPass::Uploader() const
 ComputeCullingShadowViews ComputeCullingPass::DeclareVirtualShadow(org::PassBuilder& builder) const
 {
     const auto& shadow = m_resources.virtualShadow;
+#if CLOD_WITH_VIRTUAL_SHADOWS
     builder.ShaderResource(
         Vsm::ClipmapInfo,
         Vsm::PhysicalPageInfo,
         Vsm::SliceCameras,
         Vsm::ViewSlices);
+#endif
     ComputeCullingShadowViews views;
     const auto srv = [&](const auto& resource, org::DeclaredViewToken& token) {
         if (resource) token = builder.ShaderResource(resource).View();
@@ -289,7 +291,7 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
         CLod::AssemblyMaterialBases);
     clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
     clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster });
-    br::render::DeclareCullingWorkloadInputs(builder, m_config);
+    clod::DeclareCullingWorkloadInputs(builder, m_config);
     builder.InternalTransition(outputs.visibleClustersCounter, computeReadState);
     builder.InternalTransition(replay.state, computeReadState);
     builder.InternalTransition(f.currentNodes, computeReadState);
@@ -402,7 +404,7 @@ ComputeCullingFrame ComputeCullingPass::Prepare(
         frame.workloads = clod::PrepareCLodCullingWorkloads(admitted, hostFrame->scene.get(),
             m_config.renderPhase, m_config.clodOnlyWorkloads, m_config.useShadowCascadeViews,
             m_config.rasterOutputKind, kComputeCullingObjectThreadsPerGroup, "ComputeCullingPass");
-        clod::CLodSetGauge("SARP.Culling.GraphWorkloadRecords.Dispatch",
+        clod::CLodSetGauge("CLod.Culling.GraphWorkloadRecords.Dispatch",
             static_cast<std::int64_t>(frame.workloads.size()));
     }
     return frame;
@@ -422,9 +424,9 @@ void ComputeCullingPass::TakeFrameValues(const org::UpdateExecutionContext& exec
     if (frame->stagedRun != clod::kCLodNotStaged) m_declaredResourcesChanged = UpdateViewTables(*frame);
     m_taken.hasContext = true;
     const auto& shadow = m_resources.virtualShadow;
-    m_taken.settings = br::render::ReadCullingSettings(m_settingReaders,
-        shadow.receiverSubpageMask ? shadow.receiverSubpageMode : VsmReceiverSubpageModeOff);
-    m_taken.cullingFlags = br::render::BuildCullingFlags(m_config, m_taken.settings);
+    m_taken.settings = clod::ReadCullingSettings(m_settingReaders,
+        shadow.receiverSubpageMask ? shadow.receiverSubpageMode : CLodReceiverSubpageModeOff);
+    m_taken.cullingFlags = clod::BuildCullingFlags(m_config, m_taken.settings);
     m_taken.expansionFactor = CLodNormalizePureComputePhase2ExpansionFactor(static_cast<uint32_t>(m_getExpansionFactor()));
     m_taken.rasterBucketCount = frame->rasterBucketCount;
     if (!m_config.isFirstPass) return;
@@ -466,10 +468,10 @@ void ComputeCullingPass::Revision(std::vector<uint64_t>& out) const
 void ComputeCullingPass::UpdateTraversalDepth(const clod::CLodFrame& frame)
 {
     ZoneScopedN("ComputeCullingPass::UpdateTraversalDepth");
-    if (!frame.publishedTraversalDepth) clod::CLodAddCounter("BasicRenderer.GeometryResidency.MissingAcceptedPublication");
+    if (!frame.publishedTraversalDepth) clod::CLodAddCounter("CLod.GeometryResidency.MissingAcceptedPublication");
     const uint32_t depth = frame.publishedTraversalDepth.value_or(0u);
-    clod::CLodSetGauge("BasicRenderer.GeometryResidency.PublishedDepth", static_cast<std::int64_t>(depth));
-    clod::CLodSetGauge("BasicRenderer.GeometryResidency.SelectedDepth", static_cast<std::int64_t>(depth));
+    clod::CLodSetGauge("CLod.GeometryResidency.PublishedDepth", static_cast<std::int64_t>(depth));
+    clod::CLodSetGauge("CLod.GeometryResidency.SelectedDepth", static_cast<std::int64_t>(depth));
     m_traversalDepth = depth;
 }
 
@@ -504,12 +506,12 @@ void ComputeCullingPass::Update(const org::UpdateExecutionContext& executionCont
 
     m_declaredResourcesChanged = UpdateViewTables(*frame);
 
-    br::render::ResetCullingCounter(m_resources.outputs.visibleClustersCounter, upload);
+    clod::ResetCullingCounter(m_resources.outputs.visibleClustersCounter, upload);
     if (m_config.rtVisibleClustersCounter) {
-        br::render::ResetCullingCounter(m_config.rtVisibleClustersCounter, upload);
+        clod::ResetCullingCounter(m_config.rtVisibleClustersCounter, upload);
     }
     if (m_resources.outputs.swVisibleClustersCounter) {
-        br::render::ResetCullingCounter(m_resources.outputs.swVisibleClustersCounter, upload);
+        clod::ResetCullingCounter(m_resources.outputs.swVisibleClustersCounter, upload);
     }
 
     auto& f = m_frontiers;
@@ -525,15 +527,15 @@ void ComputeCullingPass::Update(const org::UpdateExecutionContext& executionCont
     }
     for (const auto& counter : {f.currentNodeCounter, f.nextNodeCounter, f.currentLeafCounter, f.nextLeafCounter,
              f.clusterCounter})
-        br::render::ResetCullingCounter(counter, upload);
+        clod::ResetCullingCounter(counter, upload);
 
     // Phase 2 continues from phase 1's replay state and telemetry.
     if (!m_config.isFirstPass) {
         return;
     }
-    br::render::ResetOcclusionReplayState(m_resources.occlusionReplay.state, upload);
+    clod::ResetOcclusionReplayState(m_resources.occlusionReplay.state, upload);
     if (IsCLodWorkGraphTelemetryEnabled()) {
-        br::render::ResetCullingTelemetry(m_resources.telemetry, m_zeroTelemetryScratch, upload);
+        clod::ResetCullingTelemetry(m_resources.telemetry, m_zeroTelemetryScratch, upload);
     }
 }
 

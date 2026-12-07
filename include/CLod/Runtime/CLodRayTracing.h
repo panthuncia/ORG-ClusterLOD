@@ -13,7 +13,7 @@
 namespace org { class RecordingContext; class RenderGraph; class RenderPassBuilder; struct PipelineStatePayload; }
 namespace clod { class CLodGeometryStore; }
 
-namespace br::render {
+namespace clod {
 
 // Its sizes, fixed at EnsureInitialized.
 struct CLodRayTracingLimits {
@@ -205,4 +205,4 @@ std::shared_ptr<ICLodRayTracingSystem> CreateCLodRayTracingSystem();
 // info and instance rows hits read. By name, so a pass declares it without the system.
 void DeclareCLodRayTracing(org::RenderPassBuilder& builder);
 
-} // namespace br::render
+} // namespace clod
