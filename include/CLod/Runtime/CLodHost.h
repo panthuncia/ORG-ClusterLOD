@@ -38,13 +38,6 @@ namespace clod {
 		CLodStreamingHoldReadbacks = 1u << 1,  // No new feedback readbacks start, so sampled frames repeat exactly.
 	};
 
-	// What a CLod pass that runs the host's shading (the AVBOIT shading in hardware raster, the deep visibility resolve) knows
-	// of the lighting its frame wants; the host writes it into its own root constant slots (CLodHostServices::writeShadingConstants).
-	struct CLodShadingState {
-		bool shadows = false;         // shadowed lights (the virtual shadow map)
-		bool punctualLights = false;  // point and spot lights
-	};
-
 	struct CLodHostServices {
 		// Required. The module host CLod reaches its services through (ORGModuleServices/Modules/):
 		// - IModulePipelineService (required): the pipelines and command signatures CLod's passes declare;
@@ -65,8 +58,8 @@ namespace clod {
 		// Required. How streaming's residency bitset reaches frames, and the host's published buffers culling declares
 		// (CLodPublishedState.h).
 		std::shared_ptr<const ICLodPublishedState> publishedState;
-		// The defines the host's implementations of CLod's shading interfaces compile with (the AVBOIT shading pass's oit.shading
-		// and the deep visibility resolve's lighting), for a frame's host pipeline flags (CLodFrame::hostPipelineFlags). They are
+		// The defines the host's implementations of CLod's shading interfaces compile with (clod.material.shade.v1 in the AVBOIT
+		// shading pass and the deep visibility resolve), for a frame's host pipeline flags (CLodFrame::hostPipelineFlags). They are
 		// part of the pipelines CLod requests, so they must depend on nothing but the flags. Empty: no defines.
 		std::function<std::vector<org::modules::PipelineShaderDefine>(uint32_t hostPipelineFlags)> shadingDefines;
 		// Required. A raster bucket's traits (CLodRasterBucketTrait bits, CLodRasterBucketTraits.h) for the host raster flags that
@@ -92,10 +85,6 @@ namespace clod {
 		// Read by streaming each frame: what of it the host's measurement (a GPU counter capture, deterministic sampling) holds,
 		// as CLodStreamingHold bits. Empty: nothing.
 		std::function<uint32_t()> streamingHold;
-		// Writes the host's lighting constants for its shading interfaces (the AVBOIT shading pass's oit.shading and the deep
-		// visibility resolve's lighting) into a pass's UintRootConstant block, before CLod writes its own slots. The host's slots
-		// must not be ones CLod's passes use. Empty: none.
-		std::function<void(std::span<uint32_t> miscConstants, const CLodShadingState& state)> writeShadingConstants;
 	};
 
 	// Installs the services CLod uses from now on. Throws std::invalid_argument when a required one is missing. Install before
@@ -123,8 +112,6 @@ namespace clod {
 	std::vector<org::modules::PipelineShaderDefine> CLodHostPipelineDebugDefines(std::string_view pipelineName);
 	// CLodHostServices::streamingHold's bits; none without a provider.
 	uint32_t CLodHostStreamingHold();
-	// CLodHostServices::writeShadingConstants; nothing without a provider.
-	void CLodWriteHostShadingConstants(std::span<uint32_t> miscConstants, const CLodShadingState& state);
 	// CLodHostServices::shadingDefines for the flags; empty without a provider.
 	std::vector<org::modules::PipelineShaderDefine> CLodHostShadingDefines(uint32_t hostPipelineFlags);
 	// CLodHostServices::movedShadowCasters; null without a provider.

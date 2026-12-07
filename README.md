@@ -34,14 +34,15 @@ time. It is made of:
   `shaders/include/clodScene.hlsli` builds the rest on top (the mesh templates, CLod's frame constants, the culling cameras,
   derived from the camera rows and the frame). Every include is spelled through a prefix (`CLodShaders/`, `host/`, `ORGModuleServices/`,
   `VsmShaders/`, `OitShaders/`); `CLodModuleBoundaryAudit` fails on a bare path. The transparent output draws through the transparency
-  module's contract (`OitShaders/include/oitFragment.hlsli`; C++ `OIT/...`) and shades through the host's
-  `host/oit_shading.hlsli`. BasicRenderer's `CLodShaderBoundaryAudit` counts its own CLod headers' includes into its tree (one, the normal-spread apply);
+  module's contract (`OitShaders/include/oitFragment.hlsli`, `OIT/OitPhase.h`) and asks the host what each surface looks like
+  through `host/clod_material_shade.hlsli` (clod.material.shade.v1: opacity, transmission tint, radiance; the lighting switches are
+  arguments, from the pass's own root constants). BasicRenderer's `CLodShaderBoundaryAudit` counts its own CLod headers' includes into its tree (one, the normal-spread apply);
 - the host services (`CLod/Runtime/CLodHost.h`, `src/Runtime/CLodHost.cpp`): what the runtime asks of its host, in one
   `clod::CLodHostServices` the host installs before CLod runs (`InstallCLodHostServices`): an ORGModuleServices module host
   (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional), a frame source, a task
   runner, a device, a raster bucket's traits for its raster flags, its published state (`CLod/Runtime/CLodPublishedState.h`: how streaming's residency bitset reaches frames,
   and the host's published buffers a culling pass declares), the pass that builds a view's linear depth pyramid, and
-  optionally: a raster bucket's material defines, the host's shading defines and lighting constants (`writeShadingConstants`), its moved shadow caster query, the
+  optionally: a raster bucket's material defines, the host's shading defines, its moved shadow caster query, the
   descriptor service CLod's own views come from (required for ray tracing), per-pipeline debug defines and what a measurement
   holds of streaming (`streamingHold`). The accessors read only what was
   installed; there is no fallback to a particular host;

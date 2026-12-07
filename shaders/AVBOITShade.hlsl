@@ -8,7 +8,7 @@
 #include "CLodShaders/include/visibilityPacking.hlsli"
 #include "OitShaders/include/oitFragment.hlsli"
 #include "CLodShaders/include/clodTransparentSurface.hlsli"
-#include "host/oit_shading.hlsli"
+#include "host/clod_material_shade.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 
 struct AVBOITShadeOutput
@@ -35,20 +35,14 @@ AVBOITShadeOutput AVBOITShadePSMain(VisBufferPSInput input, bool isFrontFace : S
 #endif
 {
     ConstantBuffer<ClodFrameConstants> perFrameBuffer = ClodFrame();
-    ConstantBuffer<OitViewConstants> oitView = OitHostViewConstants();
-    OitShadingContext oitContext = OitHostLoadShadingContext();
     StructuredBuffer<ClodViewRasterInfo> viewRasterInfoBuffer = ResourceDescriptorHeap[CLOD_RASTER_VIEW_RASTER_INFO_BUFFER_DESCRIPTOR_INDEX];
-    StructuredBuffer<CLodAVBOITConfig> configBuffer = ResourceDescriptorHeap[CLOD_RASTER_AVBOIT_VBOIT_CONFIG_DESCRIPTOR_INDEX];
 
 #if defined(CLOD_AVBOIT_FORWARD_TRANSPARENT)
     const ClodViewRasterInfo viewRasterInfo = viewRasterInfoBuffer[input.viewID];
 #else
     const ClodViewRasterInfo viewRasterInfo = viewRasterInfoBuffer[input.viewID];
 #endif
-    const CLodAVBOITConfig config = configBuffer[0];
-    if (viewRasterInfo.opaqueVisibilitySRVDescriptorIndex == 0xFFFFFFFFu ||
-        config.shadingTransmittanceSRVDescriptorIndex == 0xFFFFFFFFu ||
-        config.sliceCount == 0u)
+    if (viewRasterInfo.opaqueVisibilitySRVDescriptorIndex == 0xFFFFFFFFu)
     {
         return MakeAVBOITShadeOutput(0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx);
     }
@@ -88,39 +82,35 @@ AVBOITShadeOutput AVBOITShadePSMain(VisBufferPSInput input, bool isFrontFace : S
     StructuredBuffer<ClodCamera> cameras = ClodHostCameras();
     const ClodCamera mainCamera = cameras[perFrameBuffer.mainCameraIndex];
 
-    OitShadingPoint shadingPoint;
-    float linearDepth;
-    {
-        ClodHostSurface sample;
+    ClodHostSurface sample;
 #if defined(CLOD_AVBOIT_FORWARD_TRANSPARENT)
-        if (!ClodLoadTransparentSurface(input, pixel, !isFrontFace, sample))
+    if (!ClodLoadTransparentSurface(input, pixel, !isFrontFace, sample))
 #else
-        if (!ClodLoadTransparentSurface(input, pixel, !isFrontFace, primID, sample))
+    if (!ClodLoadTransparentSurface(input, pixel, !isFrontFace, primID, sample))
 #endif
-        {
-            return MakeAVBOITShadeOutput(0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx);
-        }
-
-        linearDepth = ClodHostSurfaceLinearDepth(sample);
-        OitHostPrepareShadingPoint(sample, mainCamera, pixel, isFrontFace, shadingPoint);
+    {
+        return MakeAVBOITShadeOutput(0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx);
     }
+    const float linearDepth = ClodHostSurfaceLinearDepth(sample);
 
-    const float alpha = saturate(OitHostAlpha(shadingPoint));
+    const float alpha = saturate(ClodHostSurfaceOpacity(sample));
     if (alpha <= 0.0f)
     {
         return MakeAVBOITShadeOutput(0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx);
     }
 
     float3 transmittance;
-    if (!OitShadeTransmittance(config, oitView, pixel, linearDepth, transmittance))
+    if (!OitShadeTransmittance(pixel, linearDepth, transmittance))
     {
         return MakeAVBOITShadeOutput(0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx);
     }
 
-    const float3 lighting = OitHostShade(shadingPoint, mainCamera, oitContext);
+    const ClodHostShadingOptions shadingOptions = ClodHostMakeShadingOptions(
+        (CLOD_RASTER_SHADING_FLAGS & CLOD_SHADING_FLAG_SHADOW_MAP) != 0u, (CLOD_RASTER_SHADING_FLAGS & CLOD_SHADING_FLAG_PUNCTUAL_LIGHTS) != 0u);
+    const float3 lighting = ClodHostShadeSurface(sample, mainCamera, pixel, isFrontFace, shadingOptions);
     float4 accumulation;
     float4 normalization;
     float4 shadingExtinction;
-    OitShadeOutputs(alpha, OitHostAlbedo(shadingPoint), transmittance, lighting, accumulation, normalization, shadingExtinction);
+    OitShadeOutputs(alpha, ClodHostSurfaceTransmissionTint(sample), transmittance, lighting, accumulation, normalization, shadingExtinction);
     return MakeAVBOITShadeOutput(accumulation, normalization, shadingExtinction);
 }

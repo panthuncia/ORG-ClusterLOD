@@ -53,6 +53,12 @@ namespace clod {
 	// utilities.hlsli material evaluation (deep visibility resolve, Reyes split, the hardware raster's visibility output; AVBOIT
 	// and voxel resolve read the same code). Stage 5 gives these an interface file and moves the reads behind it.
 	inline constexpr std::string_view kShaderInterfaceMaterialResolve = "clod.material.resolve.v1";
+	// host/clod_material_shade.hlsli: what a resolved surface (clod.material.resolve.v1's ClodHostSurface) looks like to light
+	// passing through it and to the camera: its opacity, its transmission tint and the radiance the host's lighting gives it
+	// (ClodHostShadeSurface), with the lighting switches as arguments. CLod's AVBOIT shading raster and deep visibility resolve
+	// declare it; the occupancy and capture rasters call only the opacity and tint, which read the surface alone. The host
+	// lists what its light loop reads.
+	inline constexpr std::string_view kShaderInterfaceMaterialShade = "clod.material.shade.v1";
 	// The compact material evaluation rows clodResolveCommon.hlsli reads under VISUTIL_USE_COMPACT_MATERIAL_EVAL. Only the two
 	// Reyes patch rasterizers declare them today, and their HLSL does not read them; kept so their declarations stay exact.
 	// Stage 5 drops it or gives it a reader.
@@ -61,7 +67,7 @@ namespace clod {
 	inline constexpr std::string_view kShaderInterfaces[] = {
 		kShaderInterfaceScene, kShaderInterfaceDeformation, kShaderInterfaceDeformationWind, kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay,
 		kShaderInterfaceMaterialDisplacement, kShaderInterfaceMaterialDisplacementTerrain, kShaderInterfaceMaterialResolve,
-		kShaderInterfaceMaterialResolveCompact,
+		kShaderInterfaceMaterialShade, kShaderInterfaceMaterialResolveCompact,
 	};
 
 	// How a pass uses the interfaces it declares.
@@ -71,8 +77,7 @@ namespace clod {
 	};
 
 	// Declares on a pass the resources the host lists for each id (through CLodShaderInterfaceService, CLodHost.h), each
-	// resource once. An id the host does not implement declares nothing (logged once); the return is then false. CLod's
-	// transparent passes also declare the transparency module's oit.shading.v1 (OitShaderInterfaces.h) through it.
+	// resource once. An id the host does not implement declares nothing (logged once); the return is then false.
 	bool DeclareCLodShaderInterfaces(org::RenderPassBuilder& builder, std::initializer_list<std::string_view> ids,
 		CLodShaderInterfaceUse use = CLodShaderInterfaceUse::Full);
 

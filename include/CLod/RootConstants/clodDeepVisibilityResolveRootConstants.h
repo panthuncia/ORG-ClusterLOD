@@ -10,5 +10,12 @@
 #define CLOD_DEEP_VISIBILITY_RESOLVE_COUNTER_DESCRIPTOR_INDEX UintRootConstant2
 #define CLOD_DEEP_VISIBILITY_RESOLVE_OVERFLOW_COUNTER_DESCRIPTOR_INDEX UintRootConstant3
 #define CLOD_DEEP_VISIBILITY_RESOLVE_STATS_DESCRIPTOR_INDEX UintRootConstant6
+#define CLOD_DEEP_VISIBILITY_RESOLVE_SHADING_FLAGS UintRootConstant18 // CLOD_SHADING_FLAG_*
+
+// The lighting switches of a pass that shades through clod.material.shade.v1 (ClodHostMakeShadingOptions), as bits.
+#ifndef CLOD_SHADING_FLAG_SHADOW_MAP
+#define CLOD_SHADING_FLAG_SHADOW_MAP 1u      // the host's shadow map answers occlusion
+#define CLOD_SHADING_FLAG_PUNCTUAL_LIGHTS 2u // analytic lights are lit
+#endif
 
 #endif // CLOD_DEEP_VISIBILITY_RESOLVE_ROOT_CONSTANTS_H

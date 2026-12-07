@@ -18,8 +18,8 @@
 #include "Render/Runtime/UploadTypes.h"
 #include <CLod/Runtime/CLodResourceNames.h>
 #include <CLod/Runtime/CLodShaderInterfaces.h>
+#include <OIT/OitPhase.h>
 #include <OIT/OitResourceNames.h>
-#include <OIT/OitShaderInterfaces.h>
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
 #include <CLod/Runtime/CLodHost.h>
@@ -146,29 +146,27 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
     if (m_outputKind == CLodRasterOutputKind::AVBOITOccupancy || m_outputKind == CLodRasterOutputKind::AVBOIT
         || m_outputKind == CLodRasterOutputKind::AVBOITShading) {
         bindings.avboit = true;
-        bindings.avboitConfig = builder.ShaderResource(oit::res::Config);
         if (m_visibleClustersResolveBuffer) {
             bindings.visibleResolve = builder.ShaderResource(m_visibleClustersResolveBuffer);
             bindings.hasVisibleResolve = true;
         }
     }
     if (m_outputKind == CLodRasterOutputKind::AVBOITOccupancy) {
-        builder.UnorderedAccess(oit::res::Occupancy, oit::res::OccupancySliceMask);
+        oit::DeclarePhase(builder, oit::Phase::Occupancy);
     } else if (m_outputKind == CLodRasterOutputKind::AVBOIT) {
-        builder.UnorderedAccess(oit::res::Occupancy, oit::res::Extinction, oit::res::ChromaticExtinction);
+        oit::DeclarePhase(builder, oit::Phase::Capture);
     } else if (m_outputKind == CLodRasterOutputKind::AVBOITShading) {
-        // What the host's transparent shading reads (oit.shading.v1, AVBOITShade.hlsl's OitHostShade).
-        clod::DeclareCLodShaderInterfaces(builder, { oit::kShaderInterfaceShading });
-        builder.ShaderResource(oit::res::IntegratedTransmittance, oit::res::ZeroTransmittanceSlice);
-        const auto target = [&](const auto& resource) { return builder.RenderTarget(resource).View(); };
-        bindings.colors = {target(oit::res::Accumulation), target(oit::res::Normalization), target(oit::res::ShadingExtinction)};
+        // What the host's shading of the surface reads (clod.material.shade.v1, AVBOITShade.hlsl's ClodHostShadeSurface).
+        clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialShade });
+        const oit::PhaseDeclaration phase = oit::DeclarePhase(builder, oit::Phase::Shade);
+        bindings.colors = phase.colors;
         bindings.hasColors = true;
         if (m_declaredShadowsEnabled) {
             builder.ConstantBuffer(Vsm::Frame);
             builder.ShaderResource(Vsm::ClipmapInfo, Vsm::PhysicalPageInfo, Vsm::PhysicalPages, Vsm::SliceCameras);
             builder.ShaderResource(Vsm::PageTable, {static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)});
         }
-        bindings.depth = builder.DepthRead(oit::res::EarlyDepth).View();
+        bindings.depth = phase.depth;
         bindings.hasDepth = true;
     } else if (m_outputKind == CLodRasterOutputKind::VirtualShadow) {
         bindings.virtualShadow = true;
@@ -206,7 +204,7 @@ bool ClusterRasterizationPass::UpdateViews(const clod::CLodFrame& frame) {
         m_outputKind == CLodRasterOutputKind::AVBOIT;
     const auto rasterDimension = [&](uint32_t dimension) {
         return lowResolutionAVBOITRaster
-            ? (dimension + CLodAVBOITDefaultDownsampleFactor - 1u) / CLodAVBOITDefaultDownsampleFactor
+            ? (dimension + oit::AvboitDefaultDownsampleFactor - 1u) / oit::AvboitDefaultDownsampleFactor
             : dimension;
     };
 
@@ -534,7 +532,7 @@ void ClusterRasterizationPass::Record(const ClusterRasterBindings& bindings, con
 
     org::modules::record::MiscConstants misc{};
     if (bindings.avboitShading) {
-        clod::CLodWriteHostShadingConstants(misc, { .shadows = frame.shadows, .punctualLights = frame.punctualLights });
+        misc[CLOD_RASTER_SHADING_FLAGS] = (frame.shadows ? CLOD_SHADING_FLAG_SHADOW_MAP : 0u) | (frame.punctualLights ? CLOD_SHADING_FLAG_PUNCTUAL_LIGHTS : 0u);
     }
     misc[CLOD_RASTER_RASTER_BUCKETS_HISTOGRAM_DESCRIPTOR_INDEX] = context.Index(bindings.histogram);
     misc[CLOD_RASTER_COMPACTED_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX] = context.Index(bindings.visible);
@@ -568,7 +566,6 @@ void ClusterRasterizationPass::Record(const ClusterRasterBindings& bindings, con
         misc[CLOD_RASTER_DEEP_VISIBILITY_NODE_CAPACITY] = frame.deepVisibilityNodeCapacity;
     }
     if (bindings.avboit) {
-        misc[CLOD_RASTER_AVBOIT_VBOIT_CONFIG_DESCRIPTOR_INDEX] = context.Index(bindings.avboitConfig);
         misc[VISBUF_VISIBLE_CLUSTERS_BUFFER_DESCRIPTOR_INDEX] = bindings.hasVisibleResolve
             ? context.Index(bindings.visibleResolve) : 0xFFFFFFFFu;
         misc[VISBUF_REYES_DICE_QUEUE_DESCRIPTOR_INDEX] = 0xFFFFFFFFu;

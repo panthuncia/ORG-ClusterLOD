@@ -41,7 +41,7 @@ struct ClusterRasterBindings {
     org::DeclaredViewToken telemetry, mismatchCounter, mismatchDetails;
     org::DeclaredViewToken pageTable, physicalPages, dynamicPages;
     org::DeclaredViewToken deepNodes, deepCounter, deepOverflow;
-    org::DeclaredViewToken avboitConfig, visibleResolve;
+    org::DeclaredViewToken visibleResolve;
     std::array<org::DeclaredViewToken, 3> colors{};
     org::DeclaredViewToken depth;
     std::vector<org::DeclaredViewToken> visibilityBuffers;

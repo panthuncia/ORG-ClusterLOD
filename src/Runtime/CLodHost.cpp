@@ -177,11 +177,6 @@ namespace clod {
 		return provider ? provider() : CLodStreamingHoldNone;
 	}
 
-	void CLodWriteHostShadingConstants(std::span<uint32_t> miscConstants, const CLodShadingState& state) {
-		const auto& provider = Required().services.writeShadingConstants;
-		if (provider) provider(miscConstants, state);
-	}
-
 	std::vector<org::modules::PipelineShaderDefine> CLodHostShadingDefines(uint32_t hostPipelineFlags) {
 		const auto& provider = Required().services.shadingDefines;
 		return provider ? provider(hostPipelineFlags) : std::vector<org::modules::PipelineShaderDefine>{};

@@ -6,7 +6,7 @@
 #include "CLodShaders/include/clodScene.hlsli"
 #include "OitShaders/include/oitFragment.hlsli"
 #include "CLodShaders/include/clodTransparentSurface.hlsli"
-#include "host/oit_shading.hlsli"
+#include "host/clod_material_shade.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 
 [shader("pixel")]
@@ -18,26 +18,13 @@ void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFa
 {
     ConstantBuffer<ClodFrameConstants> perFrameBuffer = ClodFrame();
     StructuredBuffer<ClodViewRasterInfo> viewRasterInfoBuffer = ResourceDescriptorHeap[CLOD_RASTER_VIEW_RASTER_INFO_BUFFER_DESCRIPTOR_INDEX];
-    StructuredBuffer<CLodAVBOITConfig> configBuffer = ResourceDescriptorHeap[CLOD_RASTER_AVBOIT_VBOIT_CONFIG_DESCRIPTOR_INDEX];
 
 #if defined(CLOD_AVBOIT_FORWARD_TRANSPARENT)
     const ClodViewRasterInfo viewRasterInfo = viewRasterInfoBuffer[input.viewID];
 #else
     const ClodViewRasterInfo viewRasterInfo = viewRasterInfoBuffer[input.viewID];
 #endif
-    const CLodAVBOITConfig config = configBuffer[0];
-#if defined(CLOD_AVBOIT_VBOIT_OCCUPANCY_ONLY)
-    if (viewRasterInfo.opaqueVisibilitySRVDescriptorIndex == 0xFFFFFFFFu ||
-        config.virtualSliceCount == 0u ||
-        config.occupancyUAVDescriptorIndex == 0xFFFFFFFFu ||
-        config.occupancySliceMaskUAVDescriptorIndex == 0xFFFFFFFFu)
-#else
-    if (viewRasterInfo.opaqueVisibilitySRVDescriptorIndex == 0xFFFFFFFFu ||
-        config.sliceCount == 0u ||
-        config.occupancyUAVDescriptorIndex == 0xFFFFFFFFu ||
-        config.scalarExtinctionUAVDescriptorIndex == 0xFFFFFFFFu ||
-        config.chromaticExtinctionUAVDescriptorIndex == 0xFFFFFFFFu)
-#endif
+    if (viewRasterInfo.opaqueVisibilitySRVDescriptorIndex == 0xFFFFFFFFu)
     {
         return;
     }
@@ -54,8 +41,8 @@ void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFa
 #if defined(CLOD_AVBOIT_LOW_RES_RASTER)
     const uint2 lowPixel = rasterPixel;
     const uint2 pixel = min(
-        rasterPixel * CLOD_AVBOIT_VBOIT_DEFAULT_DOWNSAMPLE_FACTOR +
-            CLOD_AVBOIT_VBOIT_DEFAULT_DOWNSAMPLE_FACTOR / 2u,
+        rasterPixel * AVBOIT_DEFAULT_DOWNSAMPLE_FACTOR +
+            AVBOIT_DEFAULT_DOWNSAMPLE_FACTOR / 2u,
         uint2(perFrameBuffer.screenResX - 1u, perFrameBuffer.screenResY - 1u));
 #else
     const uint2 pixel = rasterPixel;
@@ -94,37 +81,30 @@ void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFa
         return;
     }
 
-    StructuredBuffer<ClodCamera> cameras = ClodHostCameras();
-    const ClodCamera mainCamera = cameras[perFrameBuffer.mainCameraIndex];
-
-    OitShadingPoint shadingPoint;
-    OitHostPrepareShadingPoint(sample, mainCamera, pixel, isFrontFace, shadingPoint);
-
-    const float alpha = saturate(OitHostAlpha(shadingPoint));
+    const float alpha = saturate(ClodHostSurfaceOpacity(sample));
     if (alpha <= 0.0f)
     {
         return;
     }
 
 #if !defined(CLOD_AVBOIT_LOW_RES_RASTER)
-    const uint2 lowPixel = pixel / CLOD_AVBOIT_VBOIT_DEFAULT_DOWNSAMPLE_FACTOR;
+    const uint2 lowPixel = pixel / AVBOIT_DEFAULT_DOWNSAMPLE_FACTOR;
 #endif
-    if (lowPixel.x >= config.lowResolutionWidth || lowPixel.y >= config.lowResolutionHeight)
+    if (any(lowPixel >= OitLowResolutionSize()))
     {
         return;
     }
 
 #if defined(CLOD_AVBOIT_VBOIT_OCCUPANCY_ONLY)
-    OitWriteOccupancy(config, lowPixel, sample.linearDepth);
-    return;
-#endif
-
+    OitWriteOccupancy(lowPixel, sample.linearDepth);
+#else
 #if defined(CLOD_AVBOIT_LOW_RES_RASTER)
     const float lowResolutionPixelCoverage = 1.0f;
 #else
     const float lowResolutionPixelCoverage = rcp((float)(
-        CLOD_AVBOIT_VBOIT_DEFAULT_DOWNSAMPLE_FACTOR *
-        CLOD_AVBOIT_VBOIT_DEFAULT_DOWNSAMPLE_FACTOR));
+        AVBOIT_DEFAULT_DOWNSAMPLE_FACTOR *
+        AVBOIT_DEFAULT_DOWNSAMPLE_FACTOR));
 #endif
-    OitCaptureExtinction(config, lowPixel, sample.linearDepth, alpha, OitHostAlbedo(shadingPoint), lowResolutionPixelCoverage);
+    OitCaptureExtinction(lowPixel, sample.linearDepth, alpha, ClodHostSurfaceTransmissionTint(sample), lowResolutionPixelCoverage);
+#endif
 }

@@ -12,7 +12,7 @@
 //   scene, deformation and material data are not here: CLod's passes declare them through the host's implementations of
 //   CLod's shader interfaces (CLodShaderInterfaces.h: clod.scene.v1, clod.deformation.v1, the material interfaces), never by
 //   name. Neither is what shading transparent samples reads: CLod's transparent passes declare it through the host's
-//   implementation of the transparency module's oit.shading.v1 (OIT/OitShaderInterfaces.h, Plugins/Transparency).
+//   implementation of clod.material.shade.v1.
 //
 // CLod and CLodRt hold logical names ("CLod::Groups"), the same names CLod's shaders use for their slots; the host's
 // bindings (MakeBrCLodBindings) map them to its own, and ORG lets a declared slot answer to either name of a binding

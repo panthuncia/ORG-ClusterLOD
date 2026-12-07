@@ -1,7 +1,7 @@
 #ifndef CLOD_TRANSPARENT_SURFACE_HLSLI
 #define CLOD_TRANSPARENT_SURFACE_HLSLI
 
-// The surface behind a transparent CLod fragment, for the transparency module's host shading (host/oit_shading.hlsli). The
+// The surface behind a transparent CLod fragment, for the host's shading of it (host/clod_material_shade.hlsli). The
 // forward transparent raster variant (CLOD_AVBOIT_FORWARD_TRANSPARENT) asks the host to evaluate it from the interpolated
 // raster outputs; the visibility variant resolves the fragment's visibility key. Either way the surface is the host's.
 

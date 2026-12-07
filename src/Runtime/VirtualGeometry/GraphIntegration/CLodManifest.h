@@ -24,12 +24,11 @@ namespace clod {
 	// optional. Core also exports CLod's anchors. The streaming tail imports nothing: it uses only CLod's own resources.
 	//
 	// Material data and transparent shading are no imports: CLod's passes declare them through the host's implementations of
-	// CLod's material shader interfaces (CLodShaderInterfaces.h) and of the transparency module's oit.shading.v1
-	// (OitShaderInterfaces.h), whose resources are the host's names. CLodShaderInterfacesUsed lists them per role.
+	// CLod's material shader interfaces (CLodShaderInterfaces.h, clod.material.shade.v1 among them), whose resources are the
+	// host's names. CLodShaderInterfacesUsed lists them per role.
 	org::ModuleManifest MakeCLodManifest(CLodManifestRole role);
 
-	// The shader interfaces a role's passes declare (CLod's, CLodShaderInterfaces.h, and transparency's oit.shading.v1,
-	// OitShaderInterfaces.h), the union over its options. org::ModuleManifest
+	// The shader interfaces a role's passes declare (CLodShaderInterfaces.h), the union over its options. org::ModuleManifest
 	// has no field for shader interfaces, so they are listed here: the host registers an implementation of each with its
 	// org::modules::IShaderInterfaceService. An interface the host does not implement is declared by no pass (the passes declare
 	// nothing of the host's for it).

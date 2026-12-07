@@ -6,7 +6,6 @@
 #include <CLod/Runtime/CLodCommon.h>
 #include <CLod/Runtime/CLodResourceNames.h>
 #include <CLod/Runtime/CLodShaderInterfaces.h>
-#include <OIT/OitShaderInterfaces.h>
 #include "Resources/Buffers/Buffer.h"
 #include "Resources/PixelBuffer.h"
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
@@ -60,8 +59,8 @@ DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilde
         CLod::AssemblyBoneRemaps,
         CLod::AssemblyBoneRemapIndices);
     clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
-    // What the host's transparent shading reads (oit.shading.v1, OitHostShade), then the resolve's material reads.
-    clod::DeclareCLodShaderInterfaces(*builder, { oit::kShaderInterfaceShading, clod::kShaderInterfaceMaterialResolve });
+    // What the host's shading of a surface reads (clod.material.shade.v1, ClodHostShadeSurface), then the resolve's material reads.
+    clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceMaterialShade, clod::kShaderInterfaceMaterialResolve });
     builder->UnorderedAccess(CLodIn::Outputs::HDRColor);
     builder->UnorderedAccess(CLodIn::Outputs::DebugVisualization);
 
@@ -154,7 +153,8 @@ void DeepVisibilityResolvePass::Record(const DeepVisibilityResolveBindings& bind
     const DeepVisibilityResolveFrame& frame, org::PassRecordContext& context) {
     if (!frame.ready) return;
     org::modules::record::MiscConstants constants{};
-    clod::CLodWriteHostShadingConstants(constants, { .shadows = bindings.shadows, .punctualLights = bindings.punctualLights });
+    constants[CLOD_DEEP_VISIBILITY_RESOLVE_SHADING_FLAGS] =
+        (bindings.shadows ? CLOD_SHADING_FLAG_SHADOW_MAP : 0u) | (bindings.punctualLights ? CLOD_SHADING_FLAG_PUNCTUAL_LIGHTS : 0u);
     constants[CLOD_DEEP_VISIBILITY_RESOLVE_HEAD_POINTER_DESCRIPTOR_INDEX] = context.Index(bindings.headPointers);
     constants[CLOD_DEEP_VISIBILITY_RESOLVE_NODE_BUFFER_DESCRIPTOR_INDEX] = context.Index(bindings.nodes);
     constants[CLOD_DEEP_VISIBILITY_RESOLVE_COUNTER_DESCRIPTOR_INDEX] = context.Index(bindings.counter);
