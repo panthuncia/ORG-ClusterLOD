@@ -31,8 +31,6 @@ namespace CLodCoreAnchors {
     inline constexpr std::string_view StreamingBeginFrame = "CLod::StreamingBeginFramePass";
     // Core's phase-1 culling.
     inline constexpr std::string_view OpaqueCullingPhase1 = "CLodOpaque::HierarchicalCullingPass1";
-    // Core's last linear depth downsample, after both raster phases.
-    inline constexpr std::string_view OpaqueDepthDownsamplePhase2 = "CLodOpaque::LinearDepthDownsamplePass2";
 }
 
 // What the CLod core extension of one build exports to the CLod extensions that consume it (clod-rt, clod-vsm,

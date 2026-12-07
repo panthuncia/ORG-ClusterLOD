@@ -47,7 +47,7 @@ namespace clod {
 	enum class CLodShadowingMode : uint32_t {
 		None = 0,
 		VirtualShadowMaps = 1,    // the sun and the budgeted local lights through the virtual shadow map
-		StochasticRayTraced = 2,  // the sun through the virtual shadow map; point and spot lights sampled and traced
+		StochasticRayTraced = 2,  // every light, the sun included, sampled stochastically and shadowed by traced rays
 	};
 
 	// A directional light with virtual shadow map clips. viewIds[i] is clip i's view (a CLodViewInput::id).

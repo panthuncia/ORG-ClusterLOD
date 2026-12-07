@@ -48,11 +48,15 @@ link time. It is made of:
   decode state (the meshlet, its triangle, the Reyes domains) is CLod's to change. CLod's own shading passes fetch, then call
   the host's `ClodHostEvaluateSurface` (clod.material.resolve.v2, `host/clod_material_resolve.hlsli`) through
   `shaders/include/clodSurface.hlsli`; the host evaluates its material on the geometry and returns a surface CLod only passes on;
+- the depth pyramid two-phase occlusion culling reads is the host's (BasicRenderer uses the ORG-DepthPyramid module): CLod
+  schedules none. The host places a pyramid pass after each opaque raster phase's linear depth copy
+  (`clod::CLodDepthPyramidInsertPoint`) and binds CLod's anchors `clod.depth-pyramid-phase1/2` (`CLod/Runtime/CLodAnchors.h`)
+  to them, which phase-2 culling and the single-pass variants' culling follow. Without a pyramid, turn occlusion culling off;
 - the host services (`CLod/Runtime/CLodHost.h`, `src/Runtime/CLodHost.cpp`): what the runtime asks of its host, in one
   `clod::CLodHostServices` the host installs before CLod runs (`InstallCLodHostServices`): an ORGModuleServices module host
   (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional), a frame source, a task
   runner, a device, a raster bucket's traits for its raster flags, its published state (`CLod/Runtime/CLodPublishedState.h`: how streaming's residency bitset reaches frames,
-  and the host's published buffers a culling pass declares), the pass that builds a view's linear depth pyramid, and
+  and the host's published buffers a culling pass declares), and
   optionally: a raster bucket's material defines, the host's shading defines, its moved shadow caster query, the
   descriptor service CLod's own views come from (required for ray tracing), per-pipeline debug defines and what a measurement
   holds of streaming (`streamingHold`). The accessors read only what was

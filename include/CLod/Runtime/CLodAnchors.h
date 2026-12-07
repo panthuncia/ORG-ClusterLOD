@@ -1,6 +1,10 @@
 #pragma once
 
+#include <cstdint>
+#include <string>
 #include <string_view>
+
+#include "Render/RenderGraph/RenderGraphExtension.h"
 
 // The symbolic anchors CLod exports: points in its schedule that other modules place passes against through
 // org::ModuleBindings. CLodAnchorPassName gives the pass that guarantees each one, which a host maps them to.
@@ -13,14 +17,24 @@ namespace clod {
 	// The end of each opaque raster phase.
 	inline constexpr std::string_view kAnchorAfterRasterPhase1 = "clod.after-raster-phase1";
 	inline constexpr std::string_view kAnchorAfterRasterPhase2 = "clod.after-raster-phase2";
-	// The opaque views' last linear depth copy and downsample, after both raster phases.
+	// The opaque views' linear depth copy after each raster phase: the linear depth the host's depth pyramid reduces.
+	inline constexpr std::string_view kAnchorAfterDepthCopyPhase1 = "clod.after-depth-copy-phase1";
 	inline constexpr std::string_view kAnchorAfterDepthCopy = "clod.after-depth-copy";
-	inline constexpr std::string_view kAnchorAfterDepthDownsample = "clod.after-depth-downsample";
 
 	inline constexpr std::string_view kAnchors[] = {
 		kAnchorStreamingBegin, kAnchorBeforeCulling, kAnchorAfterRasterPhase1, kAnchorAfterRasterPhase2,
-		kAnchorAfterDepthCopy, kAnchorAfterDepthDownsample,
+		kAnchorAfterDepthCopyPhase1, kAnchorAfterDepthCopy,
 	};
+
+	// The anchors CLod places its own passes against: the host's depth pyramid over the opaque views' linear depth (mips 1 and
+	// up, from mip 0), built after each raster phase. CLod schedules no pyramid. Phase-2 occlusion culling runs after the
+	// phase-1 pyramid; the single-pass variants' culling (transparency, the ray tracing view) after the phase-2 one. A host binds
+	// them to its pyramid passes (org::ModuleBindings::anchors), placed at CLodDepthPyramidInsertPoint. Without a pyramid, turn
+	// occlusion culling off: culling would test against stale mips.
+	inline constexpr std::string_view kAnchorDepthPyramidPhase1 = "clod.depth-pyramid-phase1";
+	inline constexpr std::string_view kAnchorDepthPyramidPhase2 = "clod.depth-pyramid-phase2";
+
+	inline constexpr std::string_view kAnchorsUsed[] = { kAnchorDepthPyramidPhase1, kAnchorDepthPyramidPhase2 };
 
 	// The concrete pass behind an anchor, or "" for a name that is not one of CLod's anchors.
 	inline constexpr std::string_view CLodAnchorPassName(std::string_view anchor) {
@@ -28,9 +42,15 @@ namespace clod {
 		if (anchor == kAnchorBeforeCulling) return "CLodOpaque::HierarchicalCullingPass1";
 		if (anchor == kAnchorAfterRasterPhase1) return "CLodOpaque::RasterizeClustersPass1";
 		if (anchor == kAnchorAfterRasterPhase2) return "CLodOpaque::RasterizeClustersPass2";
+		if (anchor == kAnchorAfterDepthCopyPhase1) return "CLodOpaque::LinearDepthCopyPass1";
 		if (anchor == kAnchorAfterDepthCopy) return "CLodOpaque::LinearDepthCopyPass2";
-		if (anchor == kAnchorAfterDepthDownsample) return "CLodOpaque::LinearDepthDownsamplePass2";
 		return {};
+	}
+
+	// Where a host's depth pyramid pass for a raster phase (1 or 2) goes: after that phase's linear depth copy. CLod's own
+	// readers follow it through kAnchorDepthPyramidPhase1/2.
+	inline org::ExternalInsertPoint CLodDepthPyramidInsertPoint(uint32_t phase) {
+		return org::ExternalInsertPoint::After(std::string(CLodAnchorPassName(phase == 1u ? kAnchorAfterDepthCopyPhase1 : kAnchorAfterDepthCopy)));
 	}
 
 } // namespace clod

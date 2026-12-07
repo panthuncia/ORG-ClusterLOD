@@ -24,6 +24,7 @@
 #include "VirtualGeometry/Culling/RenderPasses/ComputeCullingPass.h"
 #include "VirtualGeometry/Culling/RenderPasses/WorkGraphCullingPass.h"
 #include "VirtualGeometry/Rasterization/RenderPasses/PerViewLinearDepthCopyPass.h"
+#include <CLod/Runtime/CLodAnchors.h>
 #include "VirtualGeometry/Rasterization/RenderPasses/RasterBucketBlockOffsetsPass.h"
 #include "VirtualGeometry/Rasterization/RenderPasses/RasterBucketBlockScanPass.h"
 #include "VirtualGeometry/Rasterization/RenderPasses/RasterBucketCompactAndArgsPass.h"
@@ -1745,27 +1746,6 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
         }
         outPasses.push_back(std::move(depthCopyPassDesc));
     };
-    const auto appendLinearDepthDownsamplePass = [&](uint32_t phaseIndex, const std::string& afterPassName = {}) {
-        // The pyramid reduces the camera linear depth this variant copied. A variant that writes none (the shadow variant: its
-        // views have no linear depth, and it has no phase-2 replay to read one) would only re-reduce the cameras' maps.
-        if (!traits.schedulesPerViewDepthCopy) {
-            return;
-        }
-        auto downsamplePassDesc = org::ExternalPassDesc::Compute(
-            MakeVariantPassName(traits, "LinearDepthDownsamplePass" + std::to_string(phaseIndex)),
-            clod::CLodMakeLinearDepthDownsamplePass());
-        if (!afterPassName.empty()) {
-            auto downsampleInsertPoint = org::ExternalInsertPoint::After(afterPassName);
-            if (traits.rasterOutputKind == CLodRasterOutputKind::VisibilityBuffer) {
-                downsampleInsertPoint.AlsoBefore("DeferredShadingPass");
-            }
-            downsamplePassDesc.At(std::move(downsampleInsertPoint));
-        }
-        else if (traits.rasterOutputKind == CLodRasterOutputKind::VisibilityBuffer) {
-            downsamplePassDesc.At(org::ExternalInsertPoint::Before("DeferredShadingPass"));
-        }
-        outPasses.push_back(std::move(downsamplePassDesc));
-    };
     const auto appendPhaseRasterRouting = [&](uint32_t phaseIndex, const std::shared_ptr<org::Buffer>& reyesOwnershipBitsetBuffer) -> std::string {
         const std::string fixedRasterPassName = appendFixedRasterPass(
             phaseIndex,
@@ -1818,7 +1798,8 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
         return lastRasterPassName;
     };
     const auto appendReplayPhase = [&]() {
-        appendHierarchicalCullingPass(2u, MakeVariantPassName(traits, "LinearDepthDownsamplePass1"));
+        // After the host's phase-1 depth pyramid (clod::kAnchorDepthPyramidPhase1), which follows this phase's depth copy.
+        appendHierarchicalCullingPass(2u, std::string(clod::kAnchorDepthPyramidPhase1));
 
         if (useReyesForThisVariant && !useWorkGraphReyesVisibility) {
             AppendPhaseReyesStructuralPasses(
@@ -1846,7 +1827,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
     std::string phase1CullAfterPassName;
     if (traits.scheduleMode == CLodVariantTraits::ScheduleMode::SinglePassCullOnly ||
         traits.scheduleMode == CLodVariantTraits::ScheduleMode::SinglePassDeepVisibility) {
-        phase1CullAfterPassName = m_options.pathTraced ? "CLod::StreamingBeginFramePass" : "CLodOpaque::LinearDepthDownsamplePass2";
+        phase1CullAfterPassName = m_options.pathTraced ? "CLod::StreamingBeginFramePass" : std::string(clod::kAnchorDepthPyramidPhase2);
     }
     else {
         if (traits.type == CLodExtensionType::Shadow) {
@@ -1929,8 +1910,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
         return;
     }
 
-    const std::string phase1LastRasterPassName = appendPhaseRasterRouting(1u, reyesOwnershipBitsetBuffer);
-    appendLinearDepthDownsamplePass(1u, phase1LastRasterPassName);
+    appendPhaseRasterRouting(1u, reyesOwnershipBitsetBuffer);
 
     // Only visibility scheduling currently uses phase 2 replay. Tie the entire
     // replay phase to the occlusion setting so disabling occlusion removes all
@@ -1947,7 +1927,6 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
     variant.AppendStructuralTail(traits, outPasses, shadowClearDirtyBitsAfterPassName,
         useReyesForThisVariant && !disableReyesTessellation && !useWorkGraphReyesVisibility);
     spdlog::info("CLod structural gather: structural tail complete");
-    appendLinearDepthDownsamplePass(2u);
 
     applyTechniqueTags();
 }

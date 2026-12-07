@@ -121,11 +121,11 @@ namespace
     }
 
     // BR's cluster host word (ClusterLODBuilderSettings::clusterHostWord): half the larger side of the cluster's bounds in
-    // Skyrim's horizontal plane (x, -z), as float bits, which terrain RVT reads as the cluster's radius (shaders/TerrainRvt.hlsl).
+    // Skyrim's horizontal plane (x, -z), as float bits. Terrain RVT's visible-cluster marking read it as the cluster's radius;
+    // that marking was never enabled and is gone, so nothing reads it now. It stays because it is part of the cache format.
     // A cluster without vertices takes its sphere's radius. This is the computation the builder made itself before the hook,
     // kept exactly, so the stored radii are bit for bit what descriptor word 15 used to hold.
-    // Every mesh gets it, not only terrain: the builder does not know a mesh's materials here, and what reads it (terrain RVT)
-    // decides by the draw's material, so a mesh without terrain materials just carries an array nothing reads.
+    // Every mesh gets it, not only terrain: the builder does not know a mesh's materials here.
     std::optional<uint32_t> SkyrimXYRadiusHostWord(const ClusterLODClusterHostWordInput& cluster)
     {
         float minTerrainX = (std::numeric_limits<float>::max)();

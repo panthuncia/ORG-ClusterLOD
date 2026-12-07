@@ -45,7 +45,9 @@ namespace clod {
 	// the textures it samples).
 	inline constexpr std::string_view kShaderInterfaceMaterialDisplacement = "clod.material.displacement.v1";
 	// host/clod_material_displacement.hlsli, terrain part: terrain patches displaced from the host's terrain material (with the
-	// layers' shading parameters) and its runtime virtual texture, whose page requests and statistics the displacement writes.
+	// layers' shading parameters) and its runtime virtual texture. The displacement reads resident height pages (marking them
+	// visited, which keeps them resident) and, with telemetry, counts into the RVT's statistics; it never requests pages, which
+	// the material evaluation of the same surface does.
 	// Separate from clod.material.displacement.v1 because Reyes split displaces without it; a host without terrain does not
 	// register it.
 	inline constexpr std::string_view kShaderInterfaceMaterialDisplacementTerrain = "clod.material.displacement.terrain.v1";

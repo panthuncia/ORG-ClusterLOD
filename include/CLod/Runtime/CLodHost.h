@@ -75,9 +75,6 @@ namespace clod {
 		// The descriptor service CLod allocates its own exact views from (ray tracing's TLAS view): the one the host's graphs
 		// bind, so the views index the heap its shaders read. Required for ray tracing.
 		std::shared_ptr<org::runtime::IDescriptorService> descriptors;
-		// Required. Makes the pass that builds a view's linear depth pyramid from its linear depth (the pyramid two-phase
-		// occlusion culling reads). CLod schedules a new one after each raster phase; it runs on the compute queue.
-		std::function<std::shared_ptr<org::RenderPass>()> makeLinearDepthDownsamplePass;
 		// Debug defines the host adds to one of CLod's pipelines, by the pipeline's name ("CLod.ReyesPatchRaster.PSO"): telemetry
 		// blocks in the host's implementations of CLod's shader interfaces, or CLod's own debug blocks the host reads back. Read
 		// each time the pipeline is declared, so a debug setting takes effect at the next graph build. Empty: none.
@@ -106,8 +103,6 @@ namespace clod {
 	const ICLodPublishedState& CLodPublishedState();
 	// CLodHostServices::descriptors. Throws std::logic_error when none is installed.
 	org::runtime::IDescriptorService& CLodDescriptorService();
-	// CLodHostServices::makeLinearDepthDownsamplePass's pass. Throws std::logic_error when none is installed.
-	std::shared_ptr<org::RenderPass> CLodMakeLinearDepthDownsamplePass();
 	// CLodHostServices::pipelineDebugDefines for the pipeline; empty without a provider.
 	std::vector<org::modules::PipelineShaderDefine> CLodHostPipelineDebugDefines(std::string_view pipelineName);
 	// CLodHostServices::streamingHold's bits; none without a provider.

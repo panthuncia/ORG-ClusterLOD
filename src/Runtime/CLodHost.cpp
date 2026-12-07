@@ -114,7 +114,6 @@ namespace clod {
 		if (!services.moduleHost) missing += " moduleHost";
 		if (!services.frameSource) missing += " frameSource";
 		if (!services.taskRunner) missing += " taskRunner";
-		if (!services.makeLinearDepthDownsamplePass) missing += " makeLinearDepthDownsamplePass";
 		if (!services.device) missing += " device";
 		if (!services.publishedState) missing += " publishedState";
 		if (!services.rasterBucketTraits) missing += " rasterBucketTraits";
@@ -161,10 +160,6 @@ namespace clod {
 		const auto& descriptors = Required().services.descriptors;
 		if (!descriptors) throw std::logic_error("CLod's host services have no descriptor service (CLodHostServices::descriptors)");
 		return *descriptors;
-	}
-
-	std::shared_ptr<org::RenderPass> CLodMakeLinearDepthDownsamplePass() {
-		return Required().services.makeLinearDepthDownsamplePass();
 	}
 
 	std::vector<org::modules::PipelineShaderDefine> CLodHostPipelineDebugDefines(std::string_view pipelineName) {

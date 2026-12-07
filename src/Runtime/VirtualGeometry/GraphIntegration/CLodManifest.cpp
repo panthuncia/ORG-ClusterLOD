@@ -123,10 +123,17 @@ namespace clod {
 		case CLodManifestRole::Core:
 			AddImports(manifest, { kCoreImports });
 			for (const auto anchor : kAnchors) manifest.anchorsExported.emplace_back(anchor);
+			for (const auto anchor : kAnchorsUsed) manifest.anchorsUsed.emplace_back(anchor);
 			break;
-		case CLodManifestRole::Alpha: AddImports(manifest, { kAlphaImports }); break;
+		case CLodManifestRole::Alpha:
+			AddImports(manifest, { kAlphaImports });
+			manifest.anchorsUsed.emplace_back(kAnchorDepthPyramidPhase2);
+			break;
 		case CLodManifestRole::Shadow: AddImports(manifest, { kShadowImports }); break;
-		case CLodManifestRole::RayTracing: AddImports(manifest, { kRayTracingImports }); break;
+		case CLodManifestRole::RayTracing:
+			AddImports(manifest, { kRayTracingImports });
+			manifest.anchorsUsed.emplace_back(kAnchorDepthPyramidPhase2);
+			break;
 		case CLodManifestRole::StreamingTail: break;
 		}
 		return manifest;
