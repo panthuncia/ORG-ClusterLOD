@@ -49,7 +49,7 @@ namespace clod {
 		// Required. The module host CLod reaches its services through (ORGModuleServices/Modules/):
 		// - IModulePipelineService (required): the pipelines and command signatures CLod's passes declare;
 		// - IShaderInterfaceService (required): the host's implementations of CLod's shader interfaces (CLodShaderInterfaces.h,
-		//   clod.material.v1 and the optional ones), registered by the host;
+		//   clod.material and the optional ones), registered by the host;
 		// - ISettingsService: CLod's settings (none without it);
 		// - ITelemetryService: gauges and counters (dropped without it);
 		// - IDebugPanelService: CLod's debug panels (CLod keeps its own without it);
@@ -69,14 +69,14 @@ namespace clod {
 		// Required. How streaming's residency bitset reaches frames, and the host's published buffers culling declares
 		// (CLodPublishedState.h).
 		std::shared_ptr<const ICLodPublishedState> publishedState;
-		// The defines the host's implementations of CLod's shading interfaces compile with (clod.material.shade.v1 in the AVBOIT
+		// The defines the host's implementations of CLod's shading interfaces compile with (clod.material.shade in the AVBOIT
 		// shading pass and the deep visibility resolve), for a frame's host pipeline flags (CLodFrame::hostPipelineFlags). They are
 		// part of the pipelines CLod requests, so they must depend on nothing but the flags. Empty: no defines.
 		std::function<std::vector<org::modules::PipelineShaderDefine>(uint32_t hostPipelineFlags)> shadingDefines;
 		// Required. A raster bucket's traits (CLodRasterBucketTrait bits, CLodRasterBucketTraits.h) for the host raster flags that
 		// key it (CLodFrame::rasterBucketFlags). Part of the raster pipelines' keys: it must depend on nothing but the flags.
 		std::function<uint32_t(uint32_t hostRasterFlags)> rasterBucketTraits;
-		// The defines the host's implementation of clod.material.v1 compiles with for a raster bucket, beyond the traits' (CLod adds
+		// The defines the host's implementation of clod.material compiles with for a raster bucket, beyond the traits' (CLod adds
 		// PSO_ALPHA_TEST, PSO_DOUBLE_SIDED, PSO_GEOMETRIC_DISPLACEMENT and PSO_SKINNED itself). Same rule as rasterBucketTraits.
 		// Empty: no defines.
 		std::function<std::vector<org::modules::PipelineShaderDefine>(uint32_t hostRasterFlags)> rasterBucketDefines;

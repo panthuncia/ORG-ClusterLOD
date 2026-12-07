@@ -24,29 +24,29 @@ namespace clod {
 	// The HLSL contracts of the host's scene and skinning (CLodHost/clod_scene.hlsli: draw records, instance transforms and coarse
 	// culling bounds, returned as CLod's types from clodSceneTypes.hlsli; CLodHost/clod_deformation.hlsli: skinning slots and bone
 	// matrices). Their resources are CLod's imports, so a host registers no interface for them.
-	inline constexpr std::string_view kShaderInterfaceScene = "clod.scene.v1";
-	inline constexpr std::string_view kShaderInterfaceDeformation = "clod.deformation.v1";
+	inline constexpr std::string_view kShaderInterfaceScene = "clod.scene";
+	inline constexpr std::string_view kShaderInterfaceDeformation = "clod.deformation";
 
 	// CLodHost/clod_material.hlsli: binning and cluster setup (ClodHostMaterialBin, ClodHostRasterBucket, ClodHostRasterMaterial,
 	// the host's material row accessor). Passes that only resolve a slot to the host's material row.
-	inline constexpr std::string_view kShaderInterfaceMaterial = "clod.material.v1";
+	inline constexpr std::string_view kShaderInterfaceMaterial = "clod.material";
 	// CLodHost/clod_material_raster.hlsli: raster flags and the rasterizers' alpha tests (hardware and software raster, culling,
 	// raster bucketing, Reyes classification). The alpha tests read the material row and its textures' residency and record
 	// texture streaming feedback.
-	inline constexpr std::string_view kShaderInterfaceMaterialRaster = "clod.material.raster.v1";
+	inline constexpr std::string_view kShaderInterfaceMaterialRaster = "clod.material.raster";
 	// CLodHost/clod_material_ray.hlsli: the ray tracing any-hit alpha test, micromap identity and the alpha-test mip requests the
 	// BVH build makes.
-	inline constexpr std::string_view kShaderInterfaceMaterialRay = "clod.material.ray.v1";
+	inline constexpr std::string_view kShaderInterfaceMaterialRay = "clod.material.ray";
 	// CLodHost/clod_material_displacement.hlsli: Reyes geometric displacement of non-terrain patches (the displacement material and
 	// the textures it samples).
-	inline constexpr std::string_view kShaderInterfaceMaterialDisplacement = "clod.material.displacement.v1";
+	inline constexpr std::string_view kShaderInterfaceMaterialDisplacement = "clod.material.displacement";
 	// CLodHost/clod_material_displacement.hlsli, terrain part: terrain patches displaced from the host's terrain material (with the
 	// layers' shading parameters) and its runtime virtual texture. The displacement reads resident height pages (marking them
 	// visited, which keeps them resident) and, with telemetry, counts into the RVT's statistics; it never requests pages, which
 	// the material evaluation of the same surface does.
-	// Separate from clod.material.displacement.v1 because Reyes split displaces without it; a host without terrain does not
+	// Separate from clod.material.displacement because Reyes split displaces without it; a host without terrain does not
 	// register it.
-	inline constexpr std::string_view kShaderInterfaceMaterialDisplacementTerrain = "clod.material.displacement.terrain.v1";
+	inline constexpr std::string_view kShaderInterfaceMaterialDisplacementTerrain = "clod.material.displacement.terrain";
 	// CLodHost/clod_material_resolve.hlsli: the host's material evaluated on the geometry CLod fetched for a visibility key
 	// (ClodHostEvaluateSurface, CLodShaders/include/clodSurface.hlsli), and on a forward transparent fragment's raster outputs.
 	// CLod's deep visibility resolve and AVBOIT rasters declare it.
@@ -56,11 +56,11 @@ namespace clod {
 	// (ClodHostShadeSurface), with the lighting switches as arguments. CLod's AVBOIT shading raster and deep visibility resolve
 	// declare it; the occupancy and capture rasters call only the opacity and tint, which read the surface alone. The host
 	// lists what its light loop reads.
-	inline constexpr std::string_view kShaderInterfaceMaterialShade = "clod.material.shade.v1";
+	inline constexpr std::string_view kShaderInterfaceMaterialShade = "clod.material.shade";
 	// The compact material evaluation rows clodResolveCommon.hlsli reads under VISUTIL_USE_COMPACT_MATERIAL_EVAL. Only the two
 	// Reyes patch rasterizers declare them today, and their HLSL does not read them; kept so their declarations stay exact.
 	// Stage 5 drops it or gives it a reader.
-	inline constexpr std::string_view kShaderInterfaceMaterialResolveCompact = "clod.material.resolve.compact.v1";
+	inline constexpr std::string_view kShaderInterfaceMaterialResolveCompact = "clod.material.resolve.compact";
 
 	// The interfaces a host registers.
 	inline constexpr std::string_view kShaderInterfaces[] = {

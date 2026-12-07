@@ -158,7 +158,7 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
     } else if (m_outputKind == CLodRasterOutputKind::AVBOIT) {
         oit::DeclarePhase(builder, oit::Phase::Capture);
     } else if (m_outputKind == CLodRasterOutputKind::AVBOITShading) {
-        // What the host's shading of the surface reads (clod.material.shade.v1, AVBOITShade.hlsl's ClodHostShadeSurface).
+        // What the host's shading of the surface reads (clod.material.shade, AVBOITShade.hlsl's ClodHostShadeSurface).
         clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialShade });
         const oit::PhaseDeclaration phase = oit::DeclarePhase(builder, oit::Phase::Shade);
         bindings.colors = phase.colors;

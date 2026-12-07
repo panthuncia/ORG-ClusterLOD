@@ -3,7 +3,7 @@
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
-#include "VsmShaders/vsmWriter.v1.hlsli"
+#include "VsmShaders/vsmWriter.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodFetch.hlsli"

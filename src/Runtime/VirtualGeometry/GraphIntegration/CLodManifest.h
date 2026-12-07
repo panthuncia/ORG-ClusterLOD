@@ -24,7 +24,7 @@ namespace clod {
 	// options) are optional. Core also exports CLod's anchors. The streaming tail imports nothing: it uses only CLod's own resources.
 	//
 	// Material data and transparent shading are no imports: CLod's passes declare them through the host's implementations of
-	// CLod's material shader interfaces (CLodShaderInterfaces.h, clod.material.shade.v1 among them), whose resources are the
+	// CLod's material shader interfaces (CLodShaderInterfaces.h, clod.material.shade among them), whose resources are the
 	// host's names. CLodShaderInterfacesUsed lists them per role.
 	org::ModuleManifest MakeCLodManifest(CLodManifestRole role);
 

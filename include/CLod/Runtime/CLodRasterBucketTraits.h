@@ -20,7 +20,7 @@ enum CLodRasterBucketTrait : uint32_t {
 // as CLodRasterBucketTrait bits. Throws when no services are installed.
 uint32_t CLodHostRasterBucketTraits(uint32_t hostRasterFlags);
 
-// The installed host services' rasterBucketDefines: the defines the host's implementation of clod.material.v1 compiles with for
+// The installed host services' rasterBucketDefines: the defines the host's implementation of clod.material compiles with for
 // the bucket keyed by hostRasterFlags, beyond the traits'; empty without a provider.
 std::vector<org::modules::PipelineShaderDefine> CLodHostRasterBucketDefines(uint32_t hostRasterFlags);
 

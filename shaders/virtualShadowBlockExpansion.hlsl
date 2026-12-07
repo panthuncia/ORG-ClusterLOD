@@ -1,5 +1,5 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
-#include "VsmShaders/vsmWriter.v1.hlsli"
+#include "VsmShaders/vsmWriter.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"

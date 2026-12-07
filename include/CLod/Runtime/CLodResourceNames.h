@@ -79,7 +79,7 @@ namespace CLodIn {
 		inline constexpr std::string_view PrimaryVisibility = "CLodIn::View::PrimaryVisibility";
 	} // namespace View
 
-	// The host's scene, in the host's own layouts: only its clod.scene.v1 implementation reads them (ClodHostLoadDrawRecord,
+	// The host's scene, in the host's own layouts: only its clod.scene implementation reads them (ClodHostLoadDrawRecord,
 	// ClodHostLoadInstanceTransform, ClodHostLoadCoarseCullBounds), and every CLod pass that reads the scene declares them.
 	namespace Scene {
 		inline constexpr std::string_view DrawRecords = "CLodIn::Scene::DrawRecords";             // a row per draw record
@@ -88,7 +88,7 @@ namespace CLodIn {
 		inline constexpr std::string_view SkinnedAssemblyPlacements = "CLodIn::Scene::SkinnedAssemblyPlacements";
 	} // namespace Scene
 
-	// The host's skinning data, in its own layouts: only its clod.deformation.v1 implementation reads them (with
+	// The host's skinning data, in its own layouts: only its clod.deformation implementation reads them (with
 	// Scene::DrawRecords), and every CLod pass that skins declares them.
 	namespace Deformation {
 		inline constexpr std::string_view SkinningInstances = "CLodIn::Deformation::SkinningInstances"; // a row per skinned instance
@@ -100,7 +100,7 @@ namespace CLodIn {
 		inline constexpr std::string_view WindSkeletonMembership = "CLodIn::Deformation::WindSkeletonMembership";
 	} // namespace Deformation
 
-	// Host targets CLod writes (clod.outputs.v1, all optional).
+	// Host targets CLod writes (clod.outputs, all optional).
 	namespace Outputs {
 		// The HDR color the transparent resolve composites into.
 		inline constexpr std::string_view HDRColor = "CLodIn::Outputs::HDRColor";

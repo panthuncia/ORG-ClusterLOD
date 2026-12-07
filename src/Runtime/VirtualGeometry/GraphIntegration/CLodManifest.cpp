@@ -99,7 +99,7 @@ namespace clod {
 		// (classify, split, raster work build, patch raster, work graph Reyes culling) and, with unified culling, the ray
 		// tracing scene build and visibility. Alpha has no ray tracing passes; its Reyes raster is the deep visibility one, its
 		// deep visibility resolve reads the resolve interface, and its AVBOIT shading raster and deep visibility resolve shade
-		// through clod.material.shade.v1. Shadow's Reyes raster is the shadow one, which reads no
+		// through clod.material.shade. Shadow's Reyes raster is the shadow one, which reads no
 		// compact material rows. The ray tracing view's culling does not run Reyes.
 		constexpr std::string_view kCoreInterfaces[] = {
 			kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay,

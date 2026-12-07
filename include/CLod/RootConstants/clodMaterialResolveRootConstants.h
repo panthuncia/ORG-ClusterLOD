@@ -6,7 +6,7 @@
 #endif
 
 // The material resolve options a CLod pass that resolves materials (the deep visibility resolve) passes to the host's
-// implementation of clod.material.v1, beside the fetch constants (clodFetchRootConstants.h). The host's resolve reads them
+// implementation of clod.material, beside the fetch constants (clodFetchRootConstants.h). The host's resolve reads them
 // by these names.
 #define VISBUF_VOXEL_MATERIAL_BIN_INDEX UintRootConstant12
 #define VISBUF_REYES_USE_NORMAL_MAPS UintRootConstant13

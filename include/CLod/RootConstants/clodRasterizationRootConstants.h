@@ -45,7 +45,7 @@
 #define CLOD_RASTER_VOXEL_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX UintRootConstant18
 #define CLOD_RASTER_VOXEL_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX UintRootConstant21
 
-// The lighting switches of a pass that shades through clod.material.shade.v1 (ClodHostMakeShadingOptions), as bits.
+// The lighting switches of a pass that shades through clod.material.shade (ClodHostMakeShadingOptions), as bits.
 #ifndef CLOD_SHADING_FLAG_SHADOW_MAP
 #define CLOD_SHADING_FLAG_SHADOW_MAP 1u      // the host's shadow map answers occlusion
 #define CLOD_SHADING_FLAG_PUNCTUAL_LIGHTS 2u // analytic lights are lit
