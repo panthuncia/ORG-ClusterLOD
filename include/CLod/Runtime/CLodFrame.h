@@ -9,16 +9,16 @@
 #include <vector>
 
 #include <CLod/Runtime/CLodSceneInput.h>
-
-namespace org { struct IHostExecutionData; }
+#include <ORGModuleServices/Modules/HostFrame.h>
 
 // BasicRenderer's per-material raster flags (BasicRenderer/Pipeline/RasterBucketFlags.h). Declared opaquely: the frame only
 // carries them, and code that reads the bits includes the real header.
 enum MaterialRasterFlags : uint32_t;
 
-// What CLod reads from its host per frame, in CLod's own terms. A host publishes one CLodFrame per frame through an
-// ICLodFrameSource (CLodHost.h: CLodFrameSource, ReadCLodFrame, ReadCLodBuildSeed); CLod's passes read it instead of the
-// host's frame contexts. A frame is immutable once made, so passes on any thread share it.
+// What CLod reads from its host per frame, in CLod's own terms. The host makes one CLodFrame per frame, when it makes the
+// frame's host data, and carries it there (org::modules::HostFrame.h: its IHostExecutionData answers
+// Get<std::shared_ptr<const clod::CLodFrame>>()). CLod's passes read it with ReadCLodFrame instead of the host's frame
+// contexts. A frame is immutable once made, so passes on any thread share it, and it lives as long as its host data.
 namespace clod {
 
 	// UpdateContext::stagedRun's value in a frame's own context: the frame is not a staged recording's stand-in.
@@ -137,29 +137,24 @@ namespace clod {
 		std::shared_ptr<const void> hostOwner;
 	};
 
-	// How CLod reads its host's frames. Every function is safe to call from any thread.
+	// What a frame-graph build declares from, before any frame of the new graph exists. Every function is safe to call from
+	// any thread.
 	class ICLodFrameSource {
 	public:
 		virtual ~ICLodFrameSource() = default;
-		// The frame of a pass's host data (an update, preparation or execution context's hostData); null when there is none or
-		// it carries no frame. Repeated reads of the same host data return the same frame while it is in use.
-		virtual std::shared_ptr<const CLodFrame> ReadFrame(const org::IHostExecutionData* hostData) const = 0;
 		// Inside a frame-graph build: the frame the new graph's first frame is expected to have (the last frame before the build,
 		// with its views as they will be then), so a pass declares at Setup what its first Update would. Null outside a build,
 		// before any frame, or when the views changed since. Build thread only.
 		virtual std::shared_ptr<const CLodFrame> ReadBuildSeed() const = 0;
 		// Inside a frame-graph build: the render size the graph is built for. Outside one, the host's current render size.
 		virtual CLodRenderSize BuildRenderSize() const = 0;
-		// Drops whatever the source caches of past frames (the resources their views keep alive). A graph's CLod extension calls
-		// it when it shuts down, so none outlive the renderer; a later read makes them again.
-		virtual void ReleaseCachedFrames() const {}
 	};
 
-	// The installed frame source's frames (CLodFrameSource, CLod/Runtime/CLodHost.h).
+	// The installed frame source (CLodFrameSource, CLod/Runtime/CLodHost.h).
 	const ICLodFrameSource& CLodFrameSource();
-	// CLodFrameSource().ReadFrame(hostData): the frame of a pass's host data; null when there is none.
+	// The frame a pass's host data (an update, preparation or execution context's hostData) carries; null when there is none.
 	inline std::shared_ptr<const CLodFrame> ReadCLodFrame(const org::IHostExecutionData* hostData) {
-		return CLodFrameSource().ReadFrame(hostData);
+		return org::modules::ReadHostFrame<CLodFrame>(hostData);
 	}
 	// CLodFrameSource().ReadBuildSeed(): inside a frame-graph build, the frame a pass declares from at Setup; null otherwise.
 	inline std::shared_ptr<const CLodFrame> ReadCLodBuildSeed() {

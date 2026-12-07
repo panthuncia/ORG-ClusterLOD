@@ -49,7 +49,8 @@ namespace clod {
 		// - IFileReadService: disk streaming's reads.
 		// The host must outlive its use.
 		org::modules::IModuleHost* moduleHost = nullptr;
-		// Required. Where CLod's passes read their frames from (CLod/Runtime/CLodFrame.h).
+		// Required. What a frame-graph build declares from (CLod/Runtime/CLodFrame.h). Each frame's CLodFrame itself travels in
+		// the frame's host data (ReadCLodFrame).
 		std::shared_ptr<const ICLodFrameSource> frameSource;
 		// Required. What CLod's CPU work runs on (CLodRuntime.h).
 		std::shared_ptr<ICLodTaskRunner> taskRunner;

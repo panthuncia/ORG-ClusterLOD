@@ -54,13 +54,15 @@ link time. It is made of:
   to them, which phase-2 culling and the single-pass variants' culling follow. Without a pyramid, turn occlusion culling off;
 - the host services (`CLod/Runtime/CLodHost.h`, `src/Runtime/CLodHost.cpp`): what the runtime asks of its host, in one
   `clod::CLodHostServices` the host installs before CLod runs (`InstallCLodHostServices`): an ORGModuleServices module host
-  (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional), a frame source, a task
+  (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional), a frame source for builds, a task
   runner, a device, a raster bucket's traits for its raster flags, its published state (`CLod/Runtime/CLodPublishedState.h`: how streaming's residency bitset reaches frames,
   and the host's published buffers a culling pass declares), and
   optionally: a raster bucket's material defines, the host's shading defines, its moved shadow caster query, the
   descriptor service CLod's own views come from (required for ray tracing), per-pipeline debug defines and what a measurement
   holds of streaming (`streamingHold`). The accessors read only what was
   installed; there is no fallback to a particular host;
+- each frame's `clod::CLodFrame` (`CLod/Runtime/CLodFrame.h`): the host makes it once, when it makes the frame's host data, and
+  carries it there (`ORGModuleServices/Modules/HostFrame.h`); CLod's passes read it with `ReadCLodFrame`;
 - the runtime's own contract types:
   - the scene data it owns (`CLod/Runtime/CLodSceneLayouts.h`): the mesh templates (`CLod::MeshTemplates`, a table in the
     geometry store whose rows the host gives when it registers a template; BasicRenderer aliases the row as `PerMeshInstanceCB`)
