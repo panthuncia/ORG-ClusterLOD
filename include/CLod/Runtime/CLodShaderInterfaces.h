@@ -6,30 +6,26 @@
 
 namespace org { class RenderPassBuilder; }
 
-// CLod's shader interfaces (org::modules::IShaderInterfaceService): the host code CLod's shaders call (its scene, deformation
-// and material data), which the host implements. CLod owns the ids and versions them (a change to the functions or to what a pass expects of them is a new id).
-// The host registers each id it implements with the resources its HLSL reads by name, the access each needs, and the include
-// path; CLod's passes declare exactly that list (DeclareCLodShaderInterfaces), so CLod never names the host's material data.
+// CLod's shader interfaces (org::modules::IShaderInterfaceService): the host code CLod's shaders call to evaluate its materials,
+// which the host implements. CLod owns the ids and versions them (a change to the functions or to what a pass expects of them is
+// a new id). The host registers each material id it implements with the resources its HLSL reads by name, the access each
+// needs, and the include path; CLod's passes declare exactly that list (DeclareCLodShaderInterfaces), so CLod never names the
+// host's material data, whose resources follow the host's material model.
 //
-// Today (contract step 1) the lists are exactly what CLod's passes declared by name before, so no declaration changes. The HLSL
-// is unchanged: CLod's shaders include the host/clod_material*.hlsli paths, and some (clodResolveCommon.hlsli, utilities.hlsli,
-// terrainCommon.hlsli) still read the host's buffers directly. Stage 5 moves those remaining raw reads behind these interfaces.
+// The host's scene and skinning data are not interface lists: they are imports (CLodIn::Scene, CLodIn::Deformation,
+// CLodResourceNames.h) that CLod's passes declare themselves (DeclareCLodSceneImports, DeclareCLodDeformationImports) and the
+// host binds to its own buffers. The host still implements their HLSL (host/clod_scene.hlsli, host/clod_deformation.hlsli),
+// reading those buffers by either name of the binding.
 //
-// A host that implements none of them gets no declarations for them: the passes declare nothing of the host's material data
-// (logged once per id). The shaders still read the host's names, so until stage 5 such a host must name those resources
-// itself; BasicRenderer always registers all of them (RegisterBrCLodShaderInterfaces).
+// A host that implements none of the material interfaces gets no declarations for them: the passes declare nothing of the
+// host's material data (logged once per id). BasicRenderer registers all of them (RegisterBrCLodShaderInterfaces).
 namespace clod {
 
-	// host/clod_scene.hlsli: the host's draw records, instance transforms and coarse culling bounds, returned as CLod's types
-	// (clodSceneTypes.hlsli). Every pass that reads the scene declares it; a host must implement it.
+	// The HLSL contracts of the host's scene and skinning (host/clod_scene.hlsli: draw records, instance transforms and coarse
+	// culling bounds, returned as CLod's types from clodSceneTypes.hlsli; host/clod_deformation.hlsli: skinning slots and bone
+	// matrices). Their resources are CLod's imports, so a host registers no interface for them.
 	inline constexpr std::string_view kShaderInterfaceScene = "clod.scene.v1";
-	// host/clod_deformation.hlsli: skinning slots and bone matrices. Passes that skin declare it; a host without skinned
-	// meshes need not implement it.
 	inline constexpr std::string_view kShaderInterfaceDeformation = "clod.deformation.v1";
-	// Procedural wind's visible skeleton membership (one uint per instance transform, nonzero for an instance whose wind
-	// animation is live), which the wind bounds and skin caches read. Its one resource is the membership buffer; the caches'
-	// passes read it, when a cache is on, through a descriptor index they pass in their root constants. Optional.
-	inline constexpr std::string_view kShaderInterfaceDeformationWind = "clod.deformation.wind.v1";
 
 	// host/clod_material.hlsli: binning and cluster setup (ClodHostMaterialBin, ClodHostRasterBucket, ClodHostRasterMaterial,
 	// the host's material row accessor). Passes that only resolve a slot to the host's material row.
@@ -66,10 +62,11 @@ namespace clod {
 	// Stage 5 drops it or gives it a reader.
 	inline constexpr std::string_view kShaderInterfaceMaterialResolveCompact = "clod.material.resolve.compact.v1";
 
+	// The interfaces a host registers.
 	inline constexpr std::string_view kShaderInterfaces[] = {
-		kShaderInterfaceScene, kShaderInterfaceDeformation, kShaderInterfaceDeformationWind, kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay,
-		kShaderInterfaceMaterialDisplacement, kShaderInterfaceMaterialDisplacementTerrain, kShaderInterfaceMaterialResolve,
-		kShaderInterfaceMaterialShade, kShaderInterfaceMaterialResolveCompact,
+		kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay, kShaderInterfaceMaterialDisplacement,
+		kShaderInterfaceMaterialDisplacementTerrain, kShaderInterfaceMaterialResolve, kShaderInterfaceMaterialShade,
+		kShaderInterfaceMaterialResolveCompact,
 	};
 
 	// How a pass uses the interfaces it declares.
@@ -83,7 +80,10 @@ namespace clod {
 	bool DeclareCLodShaderInterfaces(org::RenderPassBuilder& builder, std::initializer_list<std::string_view> ids,
 		CLodShaderInterfaceUse use = CLodShaderInterfaceUse::Full);
 
-	// The wind membership buffer's name (clod.deformation.wind.v1's resource), empty when the host has none.
-	std::string_view CLodWindMembershipResource();
+	// Declares the host's scene (CLodIn::Scene) on a pass whose shaders read it through host/clod_scene.hlsli.
+	void DeclareCLodSceneImports(org::RenderPassBuilder& builder);
+	// Declares the host's skinning data (CLodIn::Deformation, but the optional wind membership) on a pass whose shaders skin
+	// through host/clod_deformation.hlsli. Such a pass also declares the scene, whose draw records skinning reads.
+	void DeclareCLodDeformationImports(org::RenderPassBuilder& builder);
 
 } // namespace clod

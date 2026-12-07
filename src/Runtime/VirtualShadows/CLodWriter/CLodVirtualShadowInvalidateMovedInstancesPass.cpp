@@ -42,7 +42,7 @@ CLodVirtualShadowInvalidateMovedInstancesBindings CLodVirtualShadowInvalidateMov
     builder.ShaderResource(
         Vsm::SliceCameras,
         CLod::MeshTemplates);
-    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene });
+    clod::DeclareCLodSceneImports(builder);
     builder.ConstantBuffer(CLod::Frame);
     return {clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodVsmWriter.hlsl",
                 L"CLodVirtualShadowInvalidatePagesCSMain", "CLod.VirtualShadow.InvalidatePages.PSO")),

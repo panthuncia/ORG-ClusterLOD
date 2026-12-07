@@ -181,7 +181,8 @@ org::ResourceBindingToken WorkGraphCullingPass::DeclareSceneInputs(org::PassBuil
         CLod::GroupPageMap,
         CLodIn::View::Cameras,
         CLod::AssemblyMaterialBases);
-    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
+    clod::DeclareCLodSceneImports(builder);
+    clod::DeclareCLodDeformationImports(builder);
     // The host's material data: the alpha tests', and with Reyes the displacement's, terrain's included.
     if (m_resources.reyes.enabled) {
         clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster, clod::kShaderInterfaceMaterialDisplacement,

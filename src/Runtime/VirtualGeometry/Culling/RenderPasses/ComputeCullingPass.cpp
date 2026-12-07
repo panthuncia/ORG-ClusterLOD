@@ -289,7 +289,8 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
         CLod::StreamingRuntimeState,
         CLodIn::View::Cameras,
         CLod::AssemblyMaterialBases);
-    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
+    clod::DeclareCLodSceneImports(builder);
+    clod::DeclareCLodDeformationImports(builder);
     clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster });
     clod::DeclareCullingWorkloadInputs(builder, m_config);
     builder.InternalTransition(outputs.visibleClustersCounter, computeReadState);
@@ -326,8 +327,8 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
     if (m_resources.pagePoolSlabs) {
         builder.ShaderResource(org::modules::ResourceGroupResolver(m_resources.pagePoolSlabs));
     }
-    // The bounds cache needs the host's wind membership (clod.deformation.wind.v1).
-    const std::string_view windMembership = clod::CLodWindMembershipResource();
+    // The bounds cache needs the host's wind membership (CLodIn::Deformation::WindSkeletonMembership, which a host binds while a wind cache is on).
+    const std::string_view windMembership = CLodIn::Deformation::WindSkeletonMembership;
     if (m_windCache.bounds && !windMembership.empty()) {
         bindings.windBounds = uav(m_windCache.bounds);
         // This read both enforces SimulateInstancesPhase2 -> shadow traversal

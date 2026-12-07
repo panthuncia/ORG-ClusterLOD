@@ -75,7 +75,7 @@ RasterBucketHistogramBindings RasterBucketHistogramPass::Declare(org::PassBuilde
     builder.ShaderResource(
         CLod::AssemblyMaterialBases,
         CLod::MeshTemplates);
-    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene });
+    clod::DeclareCLodSceneImports(builder);
     clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster });
     if (m_reyesOwnershipBitsetBuffer) {
         bindings.reyesOwnership = builder.ShaderResource(m_reyesOwnershipBitsetBuffer);

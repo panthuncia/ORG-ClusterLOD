@@ -97,7 +97,8 @@ RasterBucketCompactAndArgsBindings RasterBucketCompactAndArgsPass::Declare(org::
     builder.ShaderResource(
         CLod::MeshTemplates,
         CLod::AssemblyMaterialBases);
-    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
+    clod::DeclareCLodSceneImports(builder);
+    clod::DeclareCLodDeformationImports(builder);
     clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster });
     bindings.indirectCommand = builder.IndirectArguments(m_indirectCommand);
     bindings.histogram = builder.ShaderResource(m_histogramBuffer);

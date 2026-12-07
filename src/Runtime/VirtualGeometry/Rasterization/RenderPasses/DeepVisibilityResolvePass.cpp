@@ -58,7 +58,8 @@ DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilde
         CLod::AssemblyTransforms,
         CLod::AssemblyBoneRemaps,
         CLod::AssemblyBoneRemapIndices);
-    clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
+    clod::DeclareCLodSceneImports(*builder);
+    clod::DeclareCLodDeformationImports(*builder);
     // What the host's shading of a surface reads (clod.material.shade.v1, ClodHostShadeSurface), then the resolve's material reads.
     clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceMaterialShade, clod::kShaderInterfaceMaterialResolve });
     builder->UnorderedAccess(CLodIn::Outputs::HDRColor);

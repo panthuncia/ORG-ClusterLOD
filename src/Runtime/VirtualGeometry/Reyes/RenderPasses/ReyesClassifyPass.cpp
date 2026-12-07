@@ -51,7 +51,8 @@ ReyesClassifyBindings ReyesClassifyPass::Declare(org::PassBuilder& builder)
         CLod::AssemblyBoneRemaps,
         CLod::AssemblyBoneRemapIndices,
         CLodIn::View::Cameras);
-    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
+    clod::DeclareCLodSceneImports(builder);
+    clod::DeclareCLodDeformationImports(builder);
     builder.ConstantBuffer(CLod::Frame);
     clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster });
     ReyesClassifyBindings bindings{

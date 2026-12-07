@@ -102,7 +102,8 @@ VoxelRasterBindings VoxelSoftwareRasterizationPass::Declare(org::PassBuilder& de
         CLod::AssemblyTransforms,
         CLod::AssemblyBoneRemaps,
         CLod::AssemblyBoneRemapIndices);
-    clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
+    clod::DeclareCLodSceneImports(*builder);
+    clod::DeclareCLodDeformationImports(*builder);
     builder->ShaderResource(CLod::AssemblyTransforms);
     builder->UnorderedAccess(CLodIn::Outputs::DebugVisualization);
     builder->InternalTransition(m_voxelIndirectArgsBuffers[0], indirectState)

@@ -11,17 +11,15 @@
 //
 // - CLod and CLodRt are the resources CLod owns (it makes and registers them): the geometry tables and streaming state, and
 //   the ray tracing scene's.
-// - CLodIn are the few host resources CLod imports by name (View, Outputs). Their values are the host's names. The host's
-//   scene, deformation and material data are not here: CLod's passes declare them through the host's implementations of
-//   CLod's shader interfaces (CLodShaderInterfaces.h: clod.scene.v1, clod.deformation.v1, the material interfaces), never by
-//   name. Neither is what shading transparent samples reads: CLod's transparent passes declare it through the host's
-//   implementation of clod.material.shade.v1.
+// - CLodIn are the host resources CLod imports: its views, its scene and skinning data, the wind's skeleton membership and the
+//   targets CLod writes. CLod's passes declare them by these logical names; the host's bindings (MakeBrCLodBindings) map each
+//   to one of its own resources, and MakeCLodManifest lists which each CLod extension needs. What the host computes for CLod
+//   (its materials, displacement, shading) is not here: CLod's passes declare it through the host's implementations of CLod's
+//   material shader interfaces (CLodShaderInterfaces.h), whose resources depend on the host's material model.
 //
-// CLod and CLodRt hold logical names ("CLod::Groups"), the same names CLod's shaders use for their slots; the host's
-// bindings (MakeBrCLodBindings) map them to its own, and ORG lets a declared slot answer to either name of a binding
-// (RenderGraph::ShaderSlotAliases), so host shaders that include CLod headers and CLod passes that run host shader text both
-// bind. CLodIn values are still the host's names: the host data they name is read only inside the host's implementations of
-// CLod's shader interfaces. The logical name of a constant is its qualified C++ name.
+// Every constant holds its logical name, its qualified C++ name ("CLod::Groups", "CLodIn::Scene::DrawRecords"), which CLod's
+// shaders also use for their slots. ORG lets a declared slot answer to either name of a binding
+// (RenderGraph::ShaderSlotAliases), so the host's shader interface implementations may read an import by the host's own name.
 
 namespace CLod {
 	// The mesh templates (CLodMeshTemplate, HLSL ClodMeshTemplate), by a draw record's meshTemplateIndex. The geometry store
@@ -69,27 +67,48 @@ namespace CLodRt {
 	inline constexpr std::string_view Tlas = "CLodRt::Tlas";
 } // namespace CLodRt
 
-// The host resources CLod imports by name. MakeCLodManifest lists, per CLod extension, the ones its passes use; View::Cameras
-// is what every host must give CLod, the rest is optional.
+// The host resources CLod imports. MakeCLodManifest lists, per CLod extension, the ones its passes use: the cameras, the
+// scene and the skinning data are what every host must give CLod, the rest is optional.
 namespace CLodIn {
 	// The host's views.
 	namespace View {
 		// Camera buffer rows (ClodCamera, CLodCamera), one per view: the host scene interface's ClodHostCameras() reads them.
-		inline constexpr std::string_view Cameras = "Builtin::CameraBuffer";
+		inline constexpr std::string_view Cameras = "CLodIn::View::Cameras";
 		// A per-view target CLod still imports by name: the primary view's visibility buffer (ray traced primary visibility
 		// writes it). Stage 4 moves it to CLodViewInput, like the other views' targets.
-		inline constexpr std::string_view PrimaryVisibility = "Builtin::PrimaryCamera::VisibilityTexture";
+		inline constexpr std::string_view PrimaryVisibility = "CLodIn::View::PrimaryVisibility";
 	} // namespace View
+
+	// The host's scene, in the host's own layouts: only its clod.scene.v1 implementation reads them (ClodHostLoadDrawRecord,
+	// ClodHostLoadInstanceTransform, ClodHostLoadCoarseCullBounds), and every CLod pass that reads the scene declares them.
+	namespace Scene {
+		inline constexpr std::string_view DrawRecords = "CLodIn::Scene::DrawRecords";             // a row per draw record
+		inline constexpr std::string_view InstanceTransforms = "CLodIn::Scene::InstanceTransforms"; // a row per instance transform
+		// Where skinned assemblies are placed: the coarse culling bounds of a skinned draw.
+		inline constexpr std::string_view SkinnedAssemblyPlacements = "CLodIn::Scene::SkinnedAssemblyPlacements";
+	} // namespace Scene
+
+	// The host's skinning data, in its own layouts: only its clod.deformation.v1 implementation reads them (with
+	// Scene::DrawRecords), and every CLod pass that skins declares them.
+	namespace Deformation {
+		inline constexpr std::string_view SkinningInstances = "CLodIn::Deformation::SkinningInstances"; // a row per skinned instance
+		inline constexpr std::string_view BoneTransforms = "CLodIn::Deformation::BoneTransforms";
+		inline constexpr std::string_view InverseSkinMatrices = "CLodIn::Deformation::InverseSkinMatrices";
+		// Optional: the wind's per-skeleton membership (a uint per skeleton, nonzero while the wind simulates it). With it, the
+		// culling bounds cache and the software raster's skin cache keep wind-driven skeletons out, and order themselves after
+		// the wind's simulation. A host binds it to its wind module's export.
+		inline constexpr std::string_view WindSkeletonMembership = "CLodIn::Deformation::WindSkeletonMembership";
+	} // namespace Deformation
 
 	// Host targets CLod writes (clod.outputs.v1, all optional).
 	namespace Outputs {
 		// The HDR color the transparent resolve composites into.
-		inline constexpr std::string_view HDRColor = "Builtin::Color::HDRColorTarget";
+		inline constexpr std::string_view HDRColor = "CLodIn::Outputs::HDRColor";
 		// The primary view's projected depth and the canonical surface's device depth, which the per-view linear depth copy
 		// writes.
-		inline constexpr std::string_view ProjectedDepth = "Builtin::PrimaryCamera::ProjectedDepthTexture";
-		inline constexpr std::string_view DeviceDepth = "sarp.surface.device-depth";
+		inline constexpr std::string_view ProjectedDepth = "CLodIn::Outputs::ProjectedDepth";
+		inline constexpr std::string_view DeviceDepth = "CLodIn::Outputs::DeviceDepth";
 		// The debug visualization target.
-		inline constexpr std::string_view DebugVisualization = "Builtin::DebugVisualization";
+		inline constexpr std::string_view DebugVisualization = "CLodIn::Outputs::DebugVisualization";
 	} // namespace Outputs
 } // namespace CLodIn

@@ -153,7 +153,7 @@ public:
             builder.ShaderResource(CLod::MeshTemplates, CLod::AssemblyMaterialBases, CLod::MeshMetadata, CLod::Groups,
                 CLod::Segments, CLod::GroupPageMap, // The cache finds a group's pages, to build it.
                 CLod::StreamingRuntimeState, CLod::StreamingNonResidentBits); // And builds again only resident groups.
-            clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene });
+            clod::DeclareCLodSceneImports(builder);
             clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterial }); // The slots' host material rows.
             break;
         case Stage::Blas:
@@ -168,7 +168,7 @@ public:
                 CLod::MeshMetadata,
                 CLod::Groups,
                 CLod::AssemblyTransforms);
-            clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene });
+            clod::DeclareCLodSceneImports(builder);
             // The instance check reads alpha textures' residency, and keeps them resident at their test mip.
             clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRay });
             break;
@@ -347,7 +347,8 @@ public:
             CLod::AssemblyTransforms,
             CLod::AssemblyBoneRemaps,
             CLod::AssemblyBoneRemapIndices);
-        clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
+        clod::DeclareCLodSceneImports(builder);
+        clod::DeclareCLodDeformationImports(builder);
         // The alpha coverage test's material reads. Reads only: this pass has never declared the texture streaming feedback.
         clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster }, clod::CLodShaderInterfaceUse::ReadsOnly);
         builder.ConstantBuffer(CLod::Frame);

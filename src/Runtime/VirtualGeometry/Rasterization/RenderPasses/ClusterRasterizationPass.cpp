@@ -96,7 +96,8 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
         CLod::AssemblyTransforms,
         CLod::AssemblyBoneRemaps,
         CLod::AssemblyBoneRemapIndices);
-    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
+    clod::DeclareCLodSceneImports(builder);
+    clod::DeclareCLodDeformationImports(builder);
     // The alpha tests', and the visibility output's material reads (utilities.hlsli).
     clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster, clod::kShaderInterfaceMaterialResolve });
     builder.IsGeometryPass();

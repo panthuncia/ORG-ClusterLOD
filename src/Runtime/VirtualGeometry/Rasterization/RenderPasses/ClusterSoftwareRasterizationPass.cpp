@@ -226,7 +226,8 @@ ClusterSoftwareRasterBindings ClusterSoftwareRasterizationPass::Declare(org::Pas
         CLod::AssemblyBoneRemaps,
         CLod::AssemblyBoneRemapIndices,
         CLodIn::View::Cameras);
-    clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
+    clod::DeclareCLodSceneImports(*builder);
+    clod::DeclareCLodDeformationImports(*builder);
     clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceMaterialRaster });
     builder->UnorderedAccess(CLodIn::Outputs::DebugVisualization);
     // The skin cache pipelines exist only with the cache's buffers.
@@ -272,8 +273,8 @@ ClusterSoftwareRasterBindings ClusterSoftwareRasterizationPass::Declare(org::Pas
             bindings.telemetry = builder->UnorderedAccess(m_telemetryBuffer).View();
             bindings.hasTelemetry = true;
         }
-        // The skin cache needs the host's wind membership (clod.deformation.wind.v1).
-        const std::string_view windMembership = clod::CLodWindMembershipResource();
+        // The skin cache needs the host's wind membership (CLodIn::Deformation::WindSkeletonMembership, which a host binds while a wind cache is on).
+        const std::string_view windMembership = CLodIn::Deformation::WindSkeletonMembership;
         if (m_dynamicWindSkinCacheHashBuffer && !windMembership.empty()) {
             bindings.skinMapping = builder->UnorderedAccess(m_dynamicWindSkinCacheMappingBuffer).View();
             bindings.skinHash = builder->UnorderedAccess(m_dynamicWindSkinCacheHashBuffer).View();

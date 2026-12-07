@@ -19,9 +19,9 @@ namespace clod {
 
 	// CLod's manifest for one of its extensions. Every import is a CLodIn constant (CLodResourceNames.h), logical name
 	// "CLodIn::<contract>::<name>". Each pipeline role (Core, Alpha, Shadow, RayTracing) lists the imports of the passes it
-	// builds, the union over its options. The Scene and View imports its passes always use are required, so a host that does
-	// not register them fails the build; the rest (deformation, outputs, per-view targets used only under some options) are
-	// optional. Core also exports CLod's anchors. The streaming tail imports nothing: it uses only CLod's own resources.
+	// builds, the union over its options. The View, Scene and Deformation imports its passes always use are required, so a host
+	// that does not bind them fails the build; the rest (the wind membership, outputs, per-view targets used only under some
+	// options) are optional. Core also exports CLod's anchors. The streaming tail imports nothing: it uses only CLod's own resources.
 	//
 	// Material data and transparent shading are no imports: CLod's passes declare them through the host's implementations of
 	// CLod's material shader interfaces (CLodShaderInterfaces.h, clod.material.shade.v1 among them), whose resources are the

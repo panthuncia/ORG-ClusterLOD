@@ -10,6 +10,8 @@
 #include <ORGModuleServices/Modules/ShaderInterfaceService.h>
 
 #include <CLod/Runtime/CLodHost.h>
+#include <CLod/Runtime/CLodResourceNames.h>
+#include "Render/PassBuilders.h"
 
 namespace clod {
 
@@ -42,11 +44,15 @@ namespace clod {
 		return complete;
 	}
 
-	std::string_view CLodWindMembershipResource()
+	void DeclareCLodSceneImports(org::RenderPassBuilder& builder)
 	{
-		const org::modules::ShaderInterface* wind = clod::CLodShaderInterfaceService().FindInterface(kShaderInterfaceDeformationWind);
-		if (!wind || wind->resources.empty()) return {};
-		return wind->resources.front().name;
+		builder.ShaderResource(CLodIn::Scene::DrawRecords, CLodIn::Scene::InstanceTransforms, CLodIn::Scene::SkinnedAssemblyPlacements);
+	}
+
+	void DeclareCLodDeformationImports(org::RenderPassBuilder& builder)
+	{
+		builder.ShaderResource(CLodIn::Deformation::SkinningInstances, CLodIn::Deformation::BoneTransforms,
+			CLodIn::Deformation::InverseSkinMatrices);
 	}
 
 } // namespace clod

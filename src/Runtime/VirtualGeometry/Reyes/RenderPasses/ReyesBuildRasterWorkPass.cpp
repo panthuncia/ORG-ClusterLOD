@@ -65,7 +65,8 @@ ReyesBuildRasterWorkBindings ReyesBuildRasterWorkPass::Declare(org::PassBuilder&
         CLod::AssemblyTransforms,
         CLod::AssemblyBoneRemaps,
         CLod::AssemblyBoneRemapIndices);
-    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
+    clod::DeclareCLodSceneImports(builder);
+    clod::DeclareCLodDeformationImports(builder);
     builder.ConstantBuffer(CLod::Frame);
     clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterial });
     ReyesBuildRasterWorkBindings bindings{

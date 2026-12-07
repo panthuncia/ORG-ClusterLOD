@@ -65,9 +65,17 @@ link time. It is made of:
   - the scene data it owns (`CLod/Runtime/CLodSceneLayouts.h`): the mesh templates (`CLod::MeshTemplates`, a table in the
     geometry store whose rows the host gives when it registers a template; BasicRenderer aliases the row as `PerMeshInstanceCB`)
     and its per-frame constants (`CLod::Frame`, which CLod writes each frame from its frame source);
-  - the camera, which is ORGModuleServices' scene contract `Camera`. The host's camera buffer is the one scene resource CLod
-    imports by name (`CLodIn::View::Cameras`); draw records, instance transforms, skinning and wind reach CLod only through the
-    host's shader interfaces (`clod.scene.v1`, `clod.deformation.v1`, `clod.deformation.wind.v1`);
+  - the camera, which is ORGModuleServices' scene contract `Camera`;
+  - the host resources CLod imports (`CLodIn`, `CLod/Runtime/CLodResourceNames.h`). CLod's passes declare them under these
+    logical names, and the host binds each to one of its own resources (`org::ModuleBindings`). They are:
+    - the cameras;
+    - the scene's draw records, instance transforms and skinned assembly placements (`CLodIn::Scene`);
+    - the skinning data (`CLodIn::Deformation`), with the wind's skeleton membership optional;
+    - the targets CLod writes.
+
+    The scene and skinning buffers are in the host's own layouts: only the host's implementations of `host/clod_scene.hlsli`
+    and `host/clod_deformation.hlsli` read them. The host's material data is not imported: it reaches CLod through the host's
+    material shader interfaces (`CLod/Runtime/CLodShaderInterfaces.h`), whose resource lists the host registers;
   - the mesh identity check, compiled only into validation builds (CMake `CLOD_MESH_IDENTITY_VALIDATION`, with
     `BASICRENDERER_CLOD_SOURCE_GROUP_VALIDATION` at run time): it compares the host's `ClodHostDrawMeshIdentity` against the
     CLod mesh a draw reads;

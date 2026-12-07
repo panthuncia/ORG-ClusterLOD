@@ -73,7 +73,7 @@ ReyesSplitBindings ReyesSplitPass::Declare(org::PassBuilder& declaration)
         CLod::MeshTemplates,
         CLod::AssemblyMaterialBases,
         CLodIn::View::Cameras);
-    clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceScene });
+    clod::DeclareCLodSceneImports(*builder);
     // The displacement material, and the material reads of clodResolveCommon.hlsli.
     clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceMaterialDisplacement, clod::kShaderInterfaceMaterialResolve });
     ReyesSplitBindings bindings;

@@ -98,7 +98,8 @@ public:
             CLodIn::View::Cameras,
             Vsm::ClipmapInfo,
             Vsm::ViewSlices);
-        clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
+        clod::DeclareCLodSceneImports(*builder);
+        clod::DeclareCLodDeformationImports(*builder);
         builder->ConstantBuffer(CLod::Frame);
 
         if (m_slabResourceGroup) {

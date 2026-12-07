@@ -24,8 +24,8 @@ namespace clod {
 
 		// Each role lists the CLodIn constants the passes it builds declare. A role whose passes depend on options lists the union
 		// over them. Required: what the role's passes use whenever it builds any, which the host must register (its cameras);
-		// everything else is optional. The host's scene, deformation and material data are not imports: the passes declare them
-		// through the host's shader interfaces (below).
+		// the scene and skinning data every role's culling and rasters read); everything else is optional. The host's material
+		// data is not an import: the passes declare it through the host's material shader interfaces (below).
 		//
 		// The pass sets, from CLodRasterPipeline::GatherStructuralPasses and the variants' ICLodPipelineVariant hooks:
 		// - Core (CLodExtension, two-pass visibility): culling (compute or work graph), Reyes, raster bucket compaction, the
@@ -41,6 +41,13 @@ namespace clod {
 
 		constexpr CLodImport kCoreImports[] = {
 			CLOD_REQUIRED(CLodIn::View::Cameras),
+			CLOD_REQUIRED(CLodIn::Scene::DrawRecords),
+			CLOD_REQUIRED(CLodIn::Scene::InstanceTransforms),
+			CLOD_REQUIRED(CLodIn::Scene::SkinnedAssemblyPlacements),
+			CLOD_REQUIRED(CLodIn::Deformation::SkinningInstances),
+			CLOD_REQUIRED(CLodIn::Deformation::BoneTransforms),
+			CLOD_REQUIRED(CLodIn::Deformation::InverseSkinMatrices),
+			CLOD_OPTIONAL(CLodIn::Deformation::WindSkeletonMembership), // with a wind cache on (culling, software raster)
 			CLOD_OPTIONAL(CLodIn::View::PrimaryVisibility), // ray traced primary visibility, with unified culling
 			CLOD_OPTIONAL(CLodIn::Outputs::ProjectedDepth),
 			CLOD_OPTIONAL(CLodIn::Outputs::DeviceDepth),
@@ -49,17 +56,38 @@ namespace clod {
 
 		constexpr CLodImport kAlphaImports[] = {
 			CLOD_REQUIRED(CLodIn::View::Cameras),
+			CLOD_REQUIRED(CLodIn::Scene::DrawRecords),
+			CLOD_REQUIRED(CLodIn::Scene::InstanceTransforms),
+			CLOD_REQUIRED(CLodIn::Scene::SkinnedAssemblyPlacements),
+			CLOD_REQUIRED(CLodIn::Deformation::SkinningInstances),
+			CLOD_REQUIRED(CLodIn::Deformation::BoneTransforms),
+			CLOD_REQUIRED(CLodIn::Deformation::InverseSkinMatrices),
+			CLOD_OPTIONAL(CLodIn::Deformation::WindSkeletonMembership), // with a wind cache on (culling, software raster)
 			CLOD_OPTIONAL(CLodIn::Outputs::HDRColor),
 			CLOD_OPTIONAL(CLodIn::Outputs::DebugVisualization),
 		};
 
 		constexpr CLodImport kShadowImports[] = {
 			CLOD_REQUIRED(CLodIn::View::Cameras),
+			CLOD_REQUIRED(CLodIn::Scene::DrawRecords),
+			CLOD_REQUIRED(CLodIn::Scene::InstanceTransforms),
+			CLOD_REQUIRED(CLodIn::Scene::SkinnedAssemblyPlacements),
+			CLOD_REQUIRED(CLodIn::Deformation::SkinningInstances),
+			CLOD_REQUIRED(CLodIn::Deformation::BoneTransforms),
+			CLOD_REQUIRED(CLodIn::Deformation::InverseSkinMatrices),
+			CLOD_OPTIONAL(CLodIn::Deformation::WindSkeletonMembership), // with a wind cache on (culling, software raster)
 			CLOD_OPTIONAL(CLodIn::Outputs::DebugVisualization),
 		};
 
 		constexpr CLodImport kRayTracingImports[] = {
 			CLOD_REQUIRED(CLodIn::View::Cameras),
+			CLOD_REQUIRED(CLodIn::Scene::DrawRecords),
+			CLOD_REQUIRED(CLodIn::Scene::InstanceTransforms),
+			CLOD_REQUIRED(CLodIn::Scene::SkinnedAssemblyPlacements),
+			CLOD_REQUIRED(CLodIn::Deformation::SkinningInstances),
+			CLOD_REQUIRED(CLodIn::Deformation::BoneTransforms),
+			CLOD_REQUIRED(CLodIn::Deformation::InverseSkinMatrices),
+			CLOD_OPTIONAL(CLodIn::Deformation::WindSkeletonMembership), // with a wind cache on (culling, software raster)
 			CLOD_OPTIONAL(CLodIn::View::PrimaryVisibility), // ray traced primary visibility, when it is on
 			CLOD_OPTIONAL(CLodIn::Outputs::DebugVisualization),
 		};
@@ -67,30 +95,28 @@ namespace clod {
 #undef CLOD_OPTIONAL
 #undef CLOD_REQUIRED
 
-		// The shader interfaces each role's passes declare (the passes in the comment above). Every role reads the scene and
-		// skins (clod.scene.v1, clod.deformation.v1); the wind caches (clod.deformation.wind.v1) run in culling and the software
-		// raster. Core runs every Reyes pass
+		// The material shader interfaces each role's passes declare (the passes in the comment above). Core runs every Reyes pass
 		// (classify, split, raster work build, patch raster, work graph Reyes culling) and, with unified culling, the ray
 		// tracing scene build and visibility. Alpha has no ray tracing passes; its Reyes raster is the deep visibility one, its
 		// deep visibility resolve reads the resolve interface, and its AVBOIT shading raster and deep visibility resolve shade
 		// through clod.material.shade.v1. Shadow's Reyes raster is the shadow one, which reads no
 		// compact material rows. The ray tracing view's culling does not run Reyes.
 		constexpr std::string_view kCoreInterfaces[] = {
-			kShaderInterfaceScene, kShaderInterfaceDeformation, kShaderInterfaceDeformationWind, kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay,
+			kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay,
 			kShaderInterfaceMaterialDisplacement, kShaderInterfaceMaterialDisplacementTerrain, kShaderInterfaceMaterialResolve,
 			kShaderInterfaceMaterialResolveCompact,
 		};
 		constexpr std::string_view kAlphaInterfaces[] = {
-			kShaderInterfaceScene, kShaderInterfaceDeformation, kShaderInterfaceDeformationWind, kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialDisplacement,
+			kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialDisplacement,
 			kShaderInterfaceMaterialDisplacementTerrain, kShaderInterfaceMaterialResolve, kShaderInterfaceMaterialResolveCompact,
 			kShaderInterfaceMaterialShade,
 		};
 		constexpr std::string_view kShadowInterfaces[] = {
-			kShaderInterfaceScene, kShaderInterfaceDeformation, kShaderInterfaceDeformationWind, kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialDisplacement,
+			kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialDisplacement,
 			kShaderInterfaceMaterialDisplacementTerrain, kShaderInterfaceMaterialResolve,
 		};
 		constexpr std::string_view kRayTracingInterfaces[] = {
-			kShaderInterfaceScene, kShaderInterfaceDeformation, kShaderInterfaceDeformationWind, kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay,
+			kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay,
 		};
 
 		const char* ModuleName(CLodManifestRole role)

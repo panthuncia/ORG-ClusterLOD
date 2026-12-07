@@ -69,7 +69,8 @@ ReyesVirtualShadowRasterBindings ReyesVirtualShadowRasterizationPass::Declare(or
         Vsm::PhysicalPageInfo,
         Vsm::ViewSlices,
         CLod::MeshMetadata);
-    clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceScene, clod::kShaderInterfaceDeformation });
+    clod::DeclareCLodSceneImports(*builder);
+    clod::DeclareCLodDeformationImports(*builder);
     // The displacement material and the terrain's (with its virtual texture's page requests).
     clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceMaterialDisplacement,
         clod::kShaderInterfaceMaterialDisplacementTerrain });
