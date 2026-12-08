@@ -166,6 +166,8 @@ private:
         std::vector<ClusterRasterStep> steps;
         uint32_t bucketCount = 0;
         uint32_t missingPrograms = 0;
+        // Commands the arguments buffer holds now (RasterBucketCompactAndArgsPass sizes it); steps past it are not recorded.
+        uint32_t argumentCapacity = 0;
         uint32_t virtualShadowPageTableResolution = 0, virtualShadowVirtualResolution = 0;
         uint32_t globalPSOFlags = 0;
         clod::CLodShadowingMode shadowingMode = clod::CLodShadowingMode::None;

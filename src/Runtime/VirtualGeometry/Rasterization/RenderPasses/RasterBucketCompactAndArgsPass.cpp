@@ -163,6 +163,11 @@ void RasterBucketCompactAndArgsPass::TakeFrameValues(const org::UpdateExecutionC
     bool enabled = false;
     const uint32_t numBuckets = TakeRasterBucketCount(execution, m_runWhenComputeSWRasterEnabledOnly, enabled);
     m_taken = {numBuckets, enabled, IsCLodWorkGraphTelemetryEnabled()};
+    // Sizing precedes use: a staged recording (RecordStagedCopy) takes these values without any Update, and the raster passes
+    // take theirs after this. A buffer the graph has not placed yet has no backing to swap, so it is sized here, from this
+    // frame's count, and placed at that size. The build seed (Declare) can be older than the frame a staged copy records for:
+    // the buckets grow while a first load after a deploy still compiles (BF-43). A placed buffer grows in Update, as before.
+    if (enabled && !m_indirectArgsBuffer->IsMaterialized() && !m_writeCursorBuffer->IsMaterialized()) SizeBuffers(numBuckets);
 }
 
 void RasterBucketCompactAndArgsPass::Revision(std::vector<uint64_t>& out) const {

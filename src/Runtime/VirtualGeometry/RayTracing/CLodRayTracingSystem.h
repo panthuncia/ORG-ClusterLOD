@@ -162,6 +162,10 @@ public:
     // Whether the pixel watch exists (SARP_RT_PIXEL_WATCH): its readback takes a slice per frame, so the path tracer that copies it
     // is recorded at execution.
     bool HasPixelWatch() const noexcept override { return static_cast<bool>(m_pixelWatch); }
+    std::vector<CLodRtPickedHit> GetPickedHits() const override {
+        std::scoped_lock lock(m_pickedHitsMutex);
+        return m_pickedHits;
+    }
     void RecordPixelWatchBegin(org::RecordingContext& recording, const std::shared_ptr<const org::PipelineStatePayload>& clearPipeline) override;
     void RecordPixelWatchEnd(org::RecordingContext& recording) override;
     // At the start of each frame, before BeginFrame.
@@ -407,6 +411,8 @@ private:
     float m_watchBright = 0.0f; // Zero when the watch is off.
     std::array<uint64_t, 16> m_watchTotals{};
     std::array<uint64_t, 16> m_watchLogged{};
+    mutable std::mutex m_pickedHitsMutex;
+    std::vector<CLodRtPickedHit> m_pickedHits; // GetPickedHits; replaced by each frame that has some.
     std::chrono::steady_clock::time_point m_watchLastLog{};
     std::unique_ptr<std::FILE, int (*)(std::FILE*)> m_watchCsv{ nullptr, &std::fclose };
     void ReadPixelWatch(const uint32_t* words);

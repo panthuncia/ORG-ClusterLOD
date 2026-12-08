@@ -22,7 +22,7 @@ PerViewLinearDepthCopyBindings PerViewLinearDepthCopyPass::Declare(org::PassBuil
     if (const auto seed = clod::ReadCLodBuildSeed()) (void)UpdateViews(*seed);
     PerViewLinearDepthCopyBindings bindings{};
     bindings.pipeline = clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(
-        L"shaders/canonicalSurface.hlsl", L"PerViewPrimaryDepthCopyCS", "PerViewPrimaryDepthCopyPSO"));
+        L"shaders/primaryDepthCopy.hlsl", L"PerViewPrimaryDepthCopyCS", "PerViewPrimaryDepthCopyPSO"));
     bindings.views.reserve(m_views.size());
     for (const auto& view : m_views) {
         bindings.views.push_back({builder.ShaderResource(view.visibility),

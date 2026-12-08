@@ -10,11 +10,11 @@
 // Draws the ray tracing view can represent with rigid CLAS at their page positions. Everything else keeps
 // rasterizing. Must depend only on the draw, so the two views agree: the RT view keeps exactly what raster drops when
 // raytraced primary visibility is on.
-// Part-library assemblies stay out; merge hierarchy roots (CLOD_MESH_FLAG_PART_PORTAL_ROOT) trace, each portal occurrence
-// its own instance.
+// Assemblies trace: a merge hierarchy root's portal occurrences and a part-library asset's in-asset instances alike, each
+// (draw, assembly transform) its own instance (rayTracingSceneBuild.hlsl CLodRtInstanceKey).
 bool CLodMeshAssemblyTraceable(CLodMeshMetadata clodMeshMetadata)
 {
-    return clodMeshMetadata.assemblyInstanceCount == 0u || (clodMeshMetadata.meshFlags & CLOD_MESH_FLAG_PART_PORTAL_ROOT) != 0u;
+    return true;
 }
 
 bool CLodDrawIsRayTracingCovered(ClodMeshTemplate meshTemplate, CLodMeshMetadata clodMeshMetadata)

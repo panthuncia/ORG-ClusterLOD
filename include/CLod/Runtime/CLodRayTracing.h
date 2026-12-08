@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 #include <memory>
 #include <mutex>
 
@@ -42,7 +43,8 @@ struct CLodRayTracingLimits {
     // size: this many clusters at the largest a cluster can be. SARP_RT_TRANSIENT_BUDGET overrides it.
     uint32_t transientBuildBudget = 1u << 11;
     uint32_t maxDrawRecords = 1u << 21; // Draw record indices; the draw buffer holds 512k at r100.
-    // Instance keys for part portal occurrences, one per assembly transform (docs/merge_hierarchies.md).
+    // Occurrence instance keys: one per (draw, assembly transform) a frame selects clusters through, open-addressed
+    // (rayTracingSceneBuild.hlsl CLodRtInstanceKey; docs/merge_hierarchies.md).
     uint32_t maxPortalOccurrences = 1u << 20;
     uint32_t maxGroups = 1u << 21; // Global group indices the cache can hold; r100 reaches 0.3M.
     uint32_t requestCapacity = 1u << 16;
@@ -153,6 +155,19 @@ struct CLodRayTracingStats {
     bool comparisonValid = false;
 };
 
+// A path traced primary hit at a picked pixel (SARP_RT_PIXEL_WATCH_PICK, CLOD_RT_WATCH_PICKED_HIT): what the hit shader
+// resolved its material through, the fields a raster pick reads from the visibility key, its cluster and its side band.
+struct CLodRtPickedHit {
+    uint64_t frame = 0;
+    uint32_t x = 0, y = 0;     // render target pixel
+    uint32_t instanceId = 0, instanceIndex = 0, clasSlot = 0, primitive = 0;
+    uint32_t drawRecord = 0, assemblyTransform = 0, globalGroup = 0, localMeshlet = 0;
+    uint32_t assemblyMaterialBase = 0, descriptorMaterialSlot = 0;
+    bool partHasMaterialSlots = false, terrain = false;
+    uint32_t materialSlot = 0, paletteBase = 0, paletteCount = 0, materialDataIndex = 0;
+    std::vector<uint32_t> paletteMaterialData; // The material data rows of the draw's first palette entries.
+};
+
 // What a host pass that traces the scene reads.
 class ICLodRayTracingScene {
 public:
@@ -178,6 +193,8 @@ public:
     virtual void RecordPixelWatchBegin(org::RecordingContext& recording,
         const std::shared_ptr<const org::PipelineStatePayload>& clearPipeline) = 0;
     virtual void RecordPixelWatchEnd(org::RecordingContext& recording) = 0;
+    // The latest picked hits the pixel watch read back, one per picked pixel; empty without SARP_RT_PIXEL_WATCH_PICK.
+    virtual std::vector<CLodRtPickedHit> GetPickedHits() const = 0;
 };
 
 // The host's handle on the system: what creates it, keeps it per frame and shuts it down.

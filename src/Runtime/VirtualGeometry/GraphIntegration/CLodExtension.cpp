@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include <CLod/Runtime/CLodBuildContext.h>
+#include <CLod/Runtime/CLodResourceNames.h>
 #include "VirtualGeometry/GraphIntegration/CLodCoreExports.h"
 #include "VirtualGeometry/GraphIntegration/CLodManifest.h"
 #include "VirtualGeometry/GraphIntegration/CLodExtensionShared.h"
@@ -94,11 +95,19 @@ void CLodExtension::PublishExports()
 
 void CLodExtension::PrepareForBuild(org::RenderGraph& rg)
 {
-    (void)rg;
     // Runs once: the instance belongs to this graph alone. Before the other CLod extensions' PrepareForBuild, which read the
     // exports.
     PublishPrimaryBuffersToBuild();
     PublishExports();
+    // This build's primary buffers under fixed names (CLodResourceNames.h), for readers that must resolve them in each build.
+    const auto& resources = m_pipeline.Resources();
+    if (resources.m_visibleClustersBuffer) rg.RegisterResource(org::ResourceIdentifier{ std::string(CLod::PrimaryVisibleClusters) }, resources.m_visibleClustersBuffer);
+    if (resources.m_visibleClusterTransformIndicesBuffer) {
+        rg.RegisterResource(org::ResourceIdentifier{ std::string(CLod::PrimaryVisibleClusterSideBand) }, resources.m_visibleClusterTransformIndicesBuffer);
+    }
+    if (resources.m_reyesResourcesPublished && resources.m_reyesDiceQueueBuffer) {
+        rg.RegisterResource(org::ResourceIdentifier{ std::string(CLod::PrimaryReyesDiceQueue) }, resources.m_reyesDiceQueueBuffer);
+    }
 }
 
 void CLodExtension::Initialize(org::RenderGraph& rg)

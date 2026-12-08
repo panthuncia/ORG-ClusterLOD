@@ -459,7 +459,10 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
     ok = ok && CreateBuffer(m_requests, uint64_t(m_limits.requestCapacity) * kRequestBytes, local, uavFlag, "CLod RT CLAS requests", View::Structured, kRequestBytes);
     ok = ok && CreateBuffer(m_demand, CLOD_RT_DEMAND_BYTES, local, uavFlag, "CLod RT CLAS demand", View::Raw);
     ok = ok && CreateBuffer(m_blasOmmKeys, uint64_t(m_limits.maxBlases) * 4u, local, uavFlag, "CLod RT BLAS micromap keys", View::Structured, 4u, true);
-    ok = ok && CreateBuffer(m_drawTable, (uint64_t(m_limits.maxDrawRecords) + m_limits.maxPortalOccurrences) * 16u, local, uavFlag, "CLod RT draw table", View::Raw, 0u, true);
+    // The entries (16 B per key), then the occurrence table's owners (8 B per occurrence slot, rayTracingSceneBuild.hlsl
+    // CLodRtInstanceKey).
+    ok = ok && CreateBuffer(m_drawTable, (uint64_t(m_limits.maxDrawRecords) + m_limits.maxPortalOccurrences) * 16u + uint64_t(m_limits.maxPortalOccurrences) * 8u,
+        local, uavFlag, "CLod RT draw table", View::Raw, 0u, true);
     ok = ok && CreateBuffer(m_instanceBlas, uint64_t(m_limits.maxInstances) * 4u, local, uavFlag, "CLod RT instance BLAS index", View::Structured, 4u, true);
     ok = ok && CreateBuffer(m_shareTable, uint64_t(m_limits.blasShareEntries) * 16u, local, uavFlag, "CLod RT BLAS sharing", View::Raw, 0u, true);
     ok = ok && CreateBuffer(m_instanceList, uint64_t(m_limits.maxInstances) * 4u, local, uavFlag, "CLod RT instance list", View::Structured, 4u, true);
@@ -2065,7 +2068,7 @@ void CLodRayTracingSystem::RecordPixelWatchEnd(org::RecordingContext& recording)
 
 void CLodRayTracingSystem::ReadPixelWatch(const uint32_t* words) {
     static constexpr const char* kKindNames[CLOD_RT_WATCH_KINDS + 1u] = { "", "bright pixel", "bad material", "dark terrain pixel", "resolve failed",
-        "dark terrain albedo", "primary path ended" };
+        "dark terrain albedo", "primary path ended", "picked hit" };
     bool any = false;
     for (uint32_t kind = 1u; kind <= CLOD_RT_WATCH_KINDS; ++kind) {
         m_watchTotals[kind] += words[kind];
@@ -2075,6 +2078,48 @@ void CLodRayTracingSystem::ReadPixelWatch(const uint32_t* words) {
     any = any || words[CLOD_RT_WATCH_NON_FINITE] != 0u;
     if (!any) return;
     const auto asFloat = [](uint32_t word) { float value; std::memcpy(&value, &word, 4u); return value; };
+
+    // Picked hits: a hit record, then its palette record.
+    if (words[CLOD_RT_WATCH_PICKED_HIT] != 0u) {
+        std::vector<CLodRtPickedHit> hits;
+        const uint32_t records = std::min(words[CLOD_RT_WATCH_PICKED_HIT], CLOD_RT_WATCH_RECORDS);
+        for (uint32_t index = 0u; index < records; ++index) {
+            const uint32_t* r = words + CLOD_RT_WATCH_HEADER_WORDS + ((CLOD_RT_WATCH_PICKED_HIT - 1u) * CLOD_RT_WATCH_RECORDS + index) * CLOD_RT_WATCH_RECORD_WORDS;
+            const uint32_t x = r[1] & 0xFFFFu, y = r[1] >> 16u;
+            if (((r[0] >> 16u) & CLOD_RT_WATCH_PICKED_PALETTE) != 0u) {
+                for (auto& hit : hits) {
+                    if (hit.x != x || hit.y != y || !hit.paletteMaterialData.empty()) continue;
+                    for (uint32_t word = 2u; word < CLOD_RT_WATCH_RECORD_WORDS && r[word] != 0xFFFFFFFFu; ++word) hit.paletteMaterialData.push_back(r[word]);
+                    break;
+                }
+                continue;
+            }
+            CLodRtPickedHit hit;
+            hit.frame = m_frame;
+            hit.x = x;
+            hit.y = y;
+            hit.terrain = ((r[0] >> 16u) & CLOD_RT_WATCH_TERRAIN) != 0u;
+            hit.instanceId = r[2];
+            hit.instanceIndex = r[3];
+            hit.clasSlot = r[4];
+            hit.primitive = r[5];
+            hit.materialDataIndex = r[6];
+            hit.drawRecord = r[7];
+            hit.assemblyTransform = r[8];
+            hit.globalGroup = r[9];
+            hit.localMeshlet = r[10];
+            hit.assemblyMaterialBase = r[11];
+            hit.descriptorMaterialSlot = r[12] & 0x7FFFFFFFu;
+            hit.partHasMaterialSlots = (r[12] >> 31u) != 0u;
+            hit.materialSlot = r[13];
+            hit.paletteBase = r[14];
+            hit.paletteCount = r[15];
+            // Samples of one pixel agree: keep one per pixel.
+            if (std::ranges::none_of(hits, [&](const CLodRtPickedHit& other) { return other.x == x && other.y == y; })) hits.push_back(std::move(hit));
+        }
+        std::scoped_lock lock(m_pickedHitsMutex);
+        m_pickedHits = std::move(hits);
+    }
 
     if (m_watchCsv) {
         for (uint32_t kind = 1u; kind <= CLOD_RT_WATCH_KINDS; ++kind) {
@@ -2091,13 +2136,35 @@ void CLodRayTracingSystem::ReadPixelWatch(const uint32_t* words) {
     if (now - m_watchLastLog < std::chrono::seconds(1)) return;
     m_watchLastLog = now;
     spdlog::warn("CLod RT pixel watch, frame {}: bright pixels={} (max luminance {:.0f}) bad materials={} dark terrain pixels={} resolve failures={} "
-                 "dark terrain albedo={} primary paths ended={} non-finite={} | totals {} {} {} {} {} {} {}",
+                 "dark terrain albedo={} primary paths ended={} picked hits={} non-finite={} | totals {} {} {} {} {} {} {} {}",
         m_frame, words[CLOD_RT_WATCH_BRIGHT_PIXEL], asFloat(words[CLOD_RT_WATCH_MAX_LUMINANCE]), words[CLOD_RT_WATCH_BAD_MATERIAL],
         words[CLOD_RT_WATCH_DARK_TERRAIN_PIXEL], words[CLOD_RT_WATCH_RESOLVE_FAILED], words[CLOD_RT_WATCH_DARK_TERRAIN_ALBEDO],
-        words[CLOD_RT_WATCH_PRIMARY_ENDED], words[CLOD_RT_WATCH_NON_FINITE], m_watchTotals[1], m_watchTotals[2], m_watchTotals[3],
-        m_watchTotals[4], m_watchTotals[5], m_watchTotals[6], m_watchTotals[CLOD_RT_WATCH_NON_FINITE]);
+        words[CLOD_RT_WATCH_PRIMARY_ENDED], words[CLOD_RT_WATCH_PICKED_HIT], words[CLOD_RT_WATCH_NON_FINITE], m_watchTotals[1], m_watchTotals[2],
+        m_watchTotals[3], m_watchTotals[4], m_watchTotals[5], m_watchTotals[6], m_watchTotals[7], m_watchTotals[CLOD_RT_WATCH_NON_FINITE]);
+    // Picked hits (SARP_RT_PIXEL_WATCH_PICK): each record of the first few logged frames.
+    if (words[CLOD_RT_WATCH_PICKED_HIT] != 0u && m_watchLogged[CLOD_RT_WATCH_PICKED_HIT] < 3u) {
+        ++m_watchLogged[CLOD_RT_WATCH_PICKED_HIT];
+        const uint32_t records = std::min(words[CLOD_RT_WATCH_PICKED_HIT], CLOD_RT_WATCH_RECORDS);
+        for (uint32_t index = 0u; index < records; ++index) {
+            const uint32_t* r = words + CLOD_RT_WATCH_HEADER_WORDS + ((CLOD_RT_WATCH_PICKED_HIT - 1u) * CLOD_RT_WATCH_RECORDS + index) * CLOD_RT_WATCH_RECORD_WORDS;
+            if (((r[0] >> 16u) & CLOD_RT_WATCH_PICKED_PALETTE) != 0u) {
+                std::string rows;
+                for (uint32_t word = 2u; word < CLOD_RT_WATCH_RECORD_WORDS; ++word) {
+                    if (r[word] == 0xFFFFFFFFu) break;
+                    rows += std::format("{}{}", rows.empty() ? "" : " ", r[word]);
+                }
+                spdlog::warn("CLod RT pixel watch picked hit: pixel {},{} palette material data [{}]", r[1] & 0xFFFFu, r[1] >> 16u, rows);
+                continue;
+            }
+            spdlog::warn("CLod RT pixel watch picked hit: pixel {},{} terrain {} instance id {:#x} index {} clas {} primitive {} draw {} transform {:#x} group {} "
+                         "meshlet {} assembly material base {} descriptor slot {} (part has slots {}) material slot {} palette base {} count {} "
+                         "material data {}",
+                r[1] & 0xFFFFu, r[1] >> 16u, (r[0] >> 16u) & CLOD_RT_WATCH_TERRAIN ? 1 : 0, r[2], r[3], r[4], r[5], r[7], r[8], r[9],
+                r[10], r[11], r[12] & 0x7FFFFFFFu, r[12] >> 31u, r[13], r[14], r[15], r[6]);
+        }
+    }
     // One example of each kind, a few times each.
-    for (uint32_t kind = 1u; kind <= CLOD_RT_WATCH_KINDS; ++kind) {
+    for (uint32_t kind = 1u; kind < CLOD_RT_WATCH_PICKED_HIT; ++kind) {
         if (words[kind] == 0u || m_watchLogged[kind] >= 20u) continue;
         ++m_watchLogged[kind];
         const uint32_t* r = words + CLOD_RT_WATCH_HEADER_WORDS + (kind - 1u) * CLOD_RT_WATCH_RECORDS * CLOD_RT_WATCH_RECORD_WORDS;

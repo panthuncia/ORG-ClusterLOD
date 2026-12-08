@@ -153,13 +153,17 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
         }
     }
 #if CLOD_WITH_TRANSPARENCY
+    // Every AVBOIT phase reads the surface through the host's clod.material.shade: the occupancy and capture rasters take its
+    // opacity and transmission tint (ClodHostSurfaceOpacity, ClodHostSurfaceTransmissionTint in AVBOITCapture.hlsl), which a
+    // slab host evaluates with its closure tables; the shading raster lights it (AVBOITShade.hlsl's ClodHostShadeSurface).
+    if (m_outputKind == CLodRasterOutputKind::AVBOITOccupancy || m_outputKind == CLodRasterOutputKind::AVBOIT
+        || m_outputKind == CLodRasterOutputKind::AVBOITShading)
+        clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialShade });
     if (m_outputKind == CLodRasterOutputKind::AVBOITOccupancy) {
         oit::DeclarePhase(builder, oit::Phase::Occupancy);
     } else if (m_outputKind == CLodRasterOutputKind::AVBOIT) {
         oit::DeclarePhase(builder, oit::Phase::Capture);
     } else if (m_outputKind == CLodRasterOutputKind::AVBOITShading) {
-        // What the host's shading of the surface reads (clod.material.shade, AVBOITShade.hlsl's ClodHostShadeSurface).
-        clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialShade });
         const oit::PhaseDeclaration phase = oit::DeclarePhase(builder, oit::Phase::Shade);
         bindings.colors = phase.colors;
         bindings.hasColors = true;
@@ -377,8 +381,15 @@ void ClusterRasterizationPass::TakeFrameValues(const org::UpdateExecutionContext
     // One step per bucket whose pipeline exists: an asynchronous build landing adds a step (a new revision).
     const auto numBuckets = frame->rasterBucketCount;
     m_taken.bucketCount = numBuckets;
-    m_taken.steps.reserve(numBuckets);
-    for (uint32_t i = 0; i < numBuckets; ++i) {
+    // The arguments buffer is sized by the compaction pass, whose values (and Update, in a run) come before this pass's. A
+    // buffer already placed grows only in its Update, which a staged recording (RecordStagedCopy) does not run: there it can
+    // still be short. Only the buckets it holds are recorded, and its capacity is in the revision, so the first run after it
+    // grows records again (BF-43; as ClusterSoftwareRasterizationPass). Before, the steps past it read arguments past the
+    // buffer's end, which the RHI skipped with a warning, frame after frame while the recording was kept.
+    m_taken.argumentCapacity = static_cast<uint32_t>(m_rasterBucketsIndirectArgsBuffer->GetSize() / sizeof(RasterizeClustersCommand));
+    const uint32_t recordedBuckets = (std::min)(numBuckets, m_taken.argumentCapacity);
+    m_taken.steps.reserve(recordedBuckets);
+    for (uint32_t i = 0; i < recordedBuckets; ++i) {
         // The host's flag list may be shorter than its bucket count: indexing past it throws, as a checked read always has.
         if (i >= frame->rasterBucketFlags.size()) throw std::out_of_range("CLod raster bucket has no flags");
         const auto flags = frame->rasterBucketFlags[i];
@@ -396,6 +407,7 @@ void ClusterRasterizationPass::Revision(std::vector<uint64_t>& out) const {
     out.push_back(m_taken.disabled ? 1u : 0u);
     if (m_taken.disabled) return;
     out.push_back(m_taken.bucketCount | (uint64_t{m_taken.missingPrograms} << 32));
+    out.push_back(m_taken.argumentCapacity);
     for (const auto& step : m_taken.steps) {
         org::modules::AppendPipelineRevision(out, step.pipeline);
         out.push_back(step.argumentsOffset);

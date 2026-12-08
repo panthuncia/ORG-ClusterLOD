@@ -51,6 +51,12 @@ namespace CLod {
 	inline constexpr std::string_view StreamingTouchedGroupsCounter = "CLod::StreamingTouchedGroupsCounter";
 	inline constexpr std::string_view StreamingNonResidentBits = "CLod::StreamingNonResidentBits";
 	inline constexpr std::string_view StreamingRuntimeState = "CLod::StreamingRuntimeState";
+	// The opaque variant's visible-cluster list, its side band (transform index per entry) and its Reyes dice queue. They are
+	// remade with every graph build (aliased transients), so a tool that reads them across a rebuild (a readback capture
+	// requested by identifier) finds each build's own buffer here rather than holding a retired build's object.
+	inline constexpr std::string_view PrimaryVisibleClusters = "CLod::PrimaryVisibleClusters";
+	inline constexpr std::string_view PrimaryVisibleClusterSideBand = "CLod::PrimaryVisibleClusterSideBand";
+	inline constexpr std::string_view PrimaryReyesDiceQueue = "CLod::PrimaryReyesDiceQueue";
 } // namespace CLod
 
 // The virtual shadow map's resources go by its own logical names (Vsm::*, VSM/VsmNames.h): the VSM owns them, CLod's shadow

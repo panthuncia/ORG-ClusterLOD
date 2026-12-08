@@ -1114,9 +1114,12 @@ uint4 CLodRtLoadCluster(uint index)
     return clusters.Load4(index * 16u);
 }
 
-// A selected cluster's instance key: its draw, or DRAW_KEYS + the assembly transform of the part portal occurrence that
-// reached it (variant A roots are drawn once, so the transform alone names the occurrence). Invalid past the table.
+// A selected cluster's instance key: its draw, or DRAW_KEYS + the slot of its (draw, assembly transform) occurrence in the
+// occurrence table, claimed by the first cluster that reaches it. A part reached through an assembly (a merge hierarchy
+// portal, or a part-library asset's in-asset instance) is one occurrence per drawing draw, since every draw of an asset
+// shares its assembly transforms. Invalid past the table, or when its probe sequence is full.
 #define CLOD_RT_INVALID_KEY 0xFFFFFFFFu
+#define CLOD_RT_OCCURRENCE_PROBES 64u
 
 uint CLodRtClusterTransform(uint index)
 {
@@ -1124,13 +1127,46 @@ uint CLodRtClusterTransform(uint index)
     return sideBand[index].x;
 }
 
+uint CLodRtOccurrenceMix(uint value)
+{
+    value ^= value >> 16u;
+    value *= 0x85EBCA6Bu;
+    value ^= value >> 13u;
+    value *= 0xC2B2AE35u;
+    return value ^ (value >> 16u);
+}
+
+// The occurrence table's owners follow the draw table's entries: per occurrence slot, 8 bytes of (draw + 1, transform), 0
+// when free. CLodRtResetDrawsCS frees the slots last frame listed.
+uint CLodRtOccurrenceOwnersBase()
+{
+    return CLOD_RT_SCENE_DRAW_TABLE_ENTRIES * 16u;
+}
+
 uint CLodRtInstanceKey(uint draw, uint transformIndex)
 {
-    if (transformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL) {
-        return draw < CLOD_RT_SCENE_DRAW_KEYS ? draw : CLOD_RT_INVALID_KEY;
+    if (draw >= CLOD_RT_SCENE_DRAW_KEYS) {
+        return CLOD_RT_INVALID_KEY;
     }
-    return transformIndex < CLOD_RT_SCENE_DRAW_TABLE_ENTRIES - CLOD_RT_SCENE_DRAW_KEYS
-        ? CLOD_RT_SCENE_DRAW_KEYS + transformIndex : CLOD_RT_INVALID_KEY;
+    if (transformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL) {
+        return draw;
+    }
+    const uint occurrences = CLOD_RT_SCENE_DRAW_TABLE_ENTRIES - CLOD_RT_SCENE_DRAW_KEYS;
+    if (occurrences == 0u) {
+        return CLOD_RT_INVALID_KEY;
+    }
+    RWByteAddressBuffer drawTable = ResourceDescriptorHeap[CLOD_RT_SCENE_DRAW_TABLE_UAV];
+    const uint64_t owner = (uint64_t(draw + 1u) << 32u) | uint64_t(transformIndex);
+    uint slot = CLodRtOccurrenceMix(transformIndex ^ CLodRtOccurrenceMix(draw + 0x9E3779B9u)) % occurrences;
+    for (uint probe = 0u; probe < CLOD_RT_OCCURRENCE_PROBES; ++probe) {
+        uint64_t previous = 0ull;
+        drawTable.InterlockedCompareExchange64(CLodRtOccurrenceOwnersBase() + slot * 8u, 0ull, owner, previous);
+        if (previous == 0ull || previous == owner) {
+            return CLOD_RT_SCENE_DRAW_KEYS + slot;
+        }
+        slot = slot + 1u == occurrences ? 0u : slot + 1u;
+    }
+    return CLOD_RT_INVALID_KEY;
 }
 
 // Draw table, per instance key (a draw, or a portal occurrence): a 64-bit [cluster count : 20, signature : 44] updated with one atomic per cluster, then the
@@ -1237,7 +1273,11 @@ void CLodRtResetDrawsCS(uint3 id : SV_DispatchThreadID)
     }
     RWStructuredBuffer<uint> instanceList = ResourceDescriptorHeap[CLOD_RT_SCENE_INSTANCE_LIST_UAV];
     RWByteAddressBuffer drawTable = ResourceDescriptorHeap[CLOD_RT_SCENE_DRAW_TABLE_UAV];
-    drawTable.Store4(instanceList[id.x] * CLOD_RT_DRAW_ENTRY_BYTES, uint4(0u, 0u, 0u, 0u));
+    const uint key = instanceList[id.x];
+    drawTable.Store4(key * CLOD_RT_DRAW_ENTRY_BYTES, uint4(0u, 0u, 0u, 0u));
+    if (key >= CLOD_RT_SCENE_DRAW_KEYS && key < CLOD_RT_SCENE_DRAW_TABLE_ENTRIES) {
+        drawTable.Store2(CLodRtOccurrenceOwnersBase() + (key - CLOD_RT_SCENE_DRAW_KEYS) * 8u, uint2(0u, 0u));
+    }
 }
 
 [numthreads(256, 1, 1)]

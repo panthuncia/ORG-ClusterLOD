@@ -34,7 +34,7 @@
 // its draw's. The side band names the occurrence's assembly transform; its instance key is DRAW_KEYS + transform.
 #define CLOD_RT_SCENE_CLUSTER_SIDE_BAND_SRV UintRootConstant16
 #define CLOD_RT_SCENE_INSTANCE_ROWS_UAV UintRootConstant17 // Per instance row: uint4(draw, assembly transform, a cluster's group, 0).
-#define CLOD_RT_SCENE_DRAW_KEYS UintRootConstant30 // Instance keys below this are draws; above, DRAW_KEYS + assembly transform.
+#define CLOD_RT_SCENE_DRAW_KEYS UintRootConstant30 // Instance keys below this are draws; above, DRAW_KEYS + a (draw, assembly transform) occurrence slot.
 #define CLOD_RT_SCENE_BLAS_ADDRESSES_SRV UintRootConstant18
 #define CLOD_RT_SCENE_TLAS_INSTANCES_UAV UintRootConstant19
 #define CLOD_RT_SCENE_TLAS_INSTANCE_COUNT UintRootConstant20
@@ -382,6 +382,7 @@
 #define CLOD_RT_PT_PROJECTED_DEPTH_UAV UintRootConstant10
 #define CLOD_RT_PT_SPECULAR_ALBEDO_UAV UintRootConstant11
 #define CLOD_RT_PT_SPECULAR_HIT_UAV UintRootConstant12
+#define CLOD_RT_PT_SAMPLE_LIMIT UintRootConstant16 // Accumulation stops at this many samples per pixel; 0 never stops.
 #define CLOD_RT_PT_FLAG_ACCUMULATE 1u
 #define CLOD_RT_PT_FLAG_REORDER_PRIMARY 2u
 #define CLOD_RT_PT_FLAG_REORDER_SECONDARY 4u
@@ -404,11 +405,19 @@
 #define CLOD_RT_WATCH_RESOLVE_FAILED 4u // A hit whose CLAS info didn't resolve to a triangle of the right kind: the path ends black.
 #define CLOD_RT_WATCH_DARK_TERRAIN_ALBEDO 5u // A primary terrain hit whose material came out black, with its RVT state.
 #define CLOD_RT_WATCH_PRIMARY_ENDED 6u // A primary hit with no light to trace and no BSDF sample: the pixel gets only emission.
-#define CLOD_RT_WATCH_KINDS 6u
+#define CLOD_RT_WATCH_PICKED_HIT 7u // The primary hit at a picked pixel (SARP_RT_PIXEL_WATCH_PICK): how its material was found.
+#define CLOD_RT_WATCH_KINDS 7u
 #define CLOD_RT_WATCH_RECORDS 16u
 #define CLOD_RT_WATCH_RECORD_WORDS 16u
 #define CLOD_RT_WATCH_HEADER_WORDS 16u
-// Header words: [kind] the count of each kind (1..6); then these.
+// Picked pixels (SARP_RT_PIXEL_WATCH_PICK="u,v;u,v", up to four, in [0,1) of the render target, as SARP_PICK_ON_STABLE takes
+// them): u * 65535 | v * 65535 << 16, or CLOD_RT_PT_NO_DESCRIPTOR. Every sample's primary hit there is recorded.
+#define CLOD_RT_PT_WATCH_PICK0 UintRootConstant17
+#define CLOD_RT_PT_WATCH_PICK1 UintRootConstant18
+#define CLOD_RT_PT_WATCH_PICK2 UintRootConstant19
+#define CLOD_RT_PT_WATCH_PICK3 UintRootConstant20
+#define CLOD_RT_WATCH_PICKS 4u
+// Header words: [kind] the count of each kind (1..7); then these.
 #define CLOD_RT_WATCH_MAX_LUMINANCE 8u // asuint of the brightest final luminance of a pixel that hit something.
 #define CLOD_RT_WATCH_NON_FINITE 9u // Pixels whose radiance wasn't finite, written black.
 #define CLOD_RT_WATCH_WORDS (CLOD_RT_WATCH_HEADER_WORDS + CLOD_RT_WATCH_KINDS * CLOD_RT_WATCH_RECORDS * CLOD_RT_WATCH_RECORD_WORDS)
@@ -424,6 +433,8 @@
 #define CLOD_RT_WATCH_DIRECT_NON_FINITE 0x100u
 #define CLOD_RT_WATCH_DIRECT_HUGE 0x200u
 #define CLOD_RT_WATCH_TERRAIN 0x8000u
+// Picked hit flags: the record is the palette that follows a picked hit, its draw's first 14 material data rows.
+#define CLOD_RT_WATCH_PICKED_PALETTE 0x1u
 #define CLOD_RT_WATCH_EMISSIVE_LIMIT 64.0f
 #define CLOD_RT_WATCH_WEIGHT_LIMIT 16.0f
 
