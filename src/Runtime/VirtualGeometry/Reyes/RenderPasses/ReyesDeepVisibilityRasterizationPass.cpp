@@ -80,7 +80,7 @@ ReyesDeepVisibilityRasterBindings ReyesDeepVisibilityRasterizationPass::Declare(
     builder->ConstantBuffer(CLod::Frame);
 
     ReyesDeepVisibilityRasterBindings bindings{
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/reyesPatchDeepVisibilityRaster.hlsl",
+        clod::CLodDisplacingPipeline::Declare(org::modules::ComputePipeline(L"CLodShaders/reyesPatchDeepVisibilityRaster.hlsl",
             L"ReyesPatchDeepVisibilityRasterCS", "CLod.ReyesPatchDeepVisibilityRaster.PSO",
             clod::CLodHostPipelineDebugDefines("CLod.ReyesPatchDeepVisibilityRaster.PSO"))),
         clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
@@ -112,6 +112,8 @@ ReyesDeepVisibilityRasterBindings ReyesDeepVisibilityRasterizationPass::Declare(
 void ReyesDeepVisibilityRasterizationPass::Update(const org::UpdateExecutionContext& executionContext)
 {
     const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+    // Before Prepare reads the active displacement variant (a new one becomes active in every displacing pass at once).
+    clod::TickCLodDisplacementVariants(frame->scalars.frameNumber);
 
     const auto numViews = frame->viewCameraBufferSize;
     const auto& views = frame->views;
@@ -203,6 +205,7 @@ ReyesDeepVisibilityRasterFrame ReyesDeepVisibilityRasterizationPass::Prepare(
     frame.viewRasterInfoTableIndex = bindings.viewRasterInfoTable.Publish(preparation, m_viewRasterInfoPublisher,
         std::span<const CLodViewRasterInfo>(m_viewRasterInfos), ViewInputCameras());
     frame.nodeCapacity = m_deepVisibilityNodeCapacity;
+    frame.pipeline = bindings.pipeline.Active();
     return frame;
 }
 
@@ -228,6 +231,6 @@ void ReyesDeepVisibilityRasterizationPass::Record(const ReyesDeepVisibilityRaste
     constants[CLOD_REYES_DEEP_VISIBILITY_RASTER_NODE_COUNTER_DESCRIPTOR_INDEX] = uav(bindings.nodeCounter);
     constants[CLOD_REYES_DEEP_VISIBILITY_RASTER_OVERFLOW_COUNTER_DESCRIPTOR_INDEX] = uav(bindings.overflowCounter);
     constants[CLOD_REYES_DEEP_VISIBILITY_RASTER_NODE_CAPACITY] = frame.nodeCapacity;
-    org::modules::record::DispatchComputeIndirect(recording, bindings.pipeline, constants, bindings.commandSignature,
+    org::modules::record::DispatchComputeIndirect(recording, frame.pipeline, constants, bindings.commandSignature,
         bindings.indirectArgs);
 }

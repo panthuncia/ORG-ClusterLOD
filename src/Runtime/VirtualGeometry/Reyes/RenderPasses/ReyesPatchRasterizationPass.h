@@ -14,13 +14,14 @@
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
 #include <ORGModuleServices/Modules/RecordHelpers.h>
 #include <ORGModuleServices/Modules/PassRevision.h>
+#include <CLod/Runtime/CLodDisplacementVariants.h>
 #include "Resources/PixelBuffer.h"
 
 namespace org { class Buffer; }
 namespace org { class ResourceGroup; }
 
 struct ReyesPatchRasterBindings {
-    org::modules::ModulePipeline pipeline;
+    clod::CLodDisplacingPipeline pipeline; // displaces through the host: one pipeline per host displacement variant
     org::modules::ModuleCommandSignature commandSignature;
     org::DeclaredViewToken visible, transforms, diceQueue, diceCounter, work, workCounter;
     org::DeclaredViewToken tessConfigs, tessVertices, tessTriangles;
@@ -33,7 +34,10 @@ struct ReyesPatchRasterBindings {
 
 struct ReyesPatchRasterFrame {
     uint32_t viewRasterInfoTableIndex = 0xFFFFFFFFu;
-    bool operator==(const ReyesPatchRasterFrame&) const = default;
+    org::modules::ModulePipeline pipeline; // the active displacement variant's, taken in Prepare
+    bool operator==(const ReyesPatchRasterFrame& other) const {
+        return viewRasterInfoTableIndex == other.viewRasterInfoTableIndex && pipeline.Identity() == other.pipeline.Identity();
+    }
 };
 
 class ReyesPatchRasterizationPass final : public org::TypedRenderGraphPass<ReyesPatchRasterizationPass,
@@ -95,5 +99,5 @@ private:
     // Takes this frame's views; returns whether what the pass declares changed.
     bool UpdateViews(const clod::CLodFrame& frame);
     bool m_declaredResourcesChanged = true;
-    org::modules::PipelineRevisionSet m_pipelines;
+    clod::CLodDisplacingPipeline m_pipeline; // for Revision: the active variant's pipeline is the one Record binds
 };

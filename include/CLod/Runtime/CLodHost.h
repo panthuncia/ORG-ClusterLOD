@@ -37,6 +37,7 @@ namespace clod {
 	class ICLodFrameSource;
 	class ICLodInstanceChanges;
 	class ICLodPublishedState;
+	struct CLodDisplacementVariant;
 
 	// What a host's measurement asks of streaming, as bits (CLodHostServices::streamingHold).
 	enum CLodStreamingHold : uint32_t {
@@ -93,6 +94,10 @@ namespace clod {
 		// Read by streaming each frame: what of it the host's measurement (a GPU counter capture, deterministic sampling) holds,
 		// as CLodStreamingHold bits. Empty: nothing.
 		std::function<uint32_t()> streamingHold;
+		// Read once a frame (TickCLodDisplacementVariants): the variant the host's clod.material.displacement implementation wants
+		// to compile with now (CLodDisplacementVariants.h). Every pass that displaces Reyes patches builds it in the background and
+		// switches to it once all of them have it. Empty, or a null result: no variant (id 0, no defines).
+		std::function<std::shared_ptr<const CLodDisplacementVariant>()> displacementVariant;
 	};
 
 	// Installs the services CLod uses from now on. Throws std::invalid_argument when a required one is missing. Install before

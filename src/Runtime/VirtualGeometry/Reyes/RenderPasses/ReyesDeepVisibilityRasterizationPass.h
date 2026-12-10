@@ -7,6 +7,7 @@
 
 #include "Interfaces/IDynamicDeclaredResources.h"
 #include <CLod/Runtime/CLodCommon.h>
+#include <CLod/Runtime/CLodDisplacementVariants.h>
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
 #include "Render/DeclaredTableLayout.h"
 #include "Render/PreparedTablePublisher.h"
@@ -19,7 +20,7 @@ namespace org { class Buffer; }
 namespace org { class ResourceGroup; }
 
 struct ReyesDeepVisibilityRasterBindings {
-    org::modules::ModulePipeline pipeline;
+    clod::CLodDisplacingPipeline pipeline; // displaces through the host: one pipeline per host displacement variant
     org::modules::ModuleCommandSignature commandSignature;
     org::DeclaredViewToken visible, transforms, diceQueue, diceCounter, work, workCounter;
     org::DeclaredViewToken tessConfigs, tessVertices, tessTriangles;
@@ -34,6 +35,7 @@ struct ReyesDeepVisibilityRasterFrame {
     uint32_t viewRasterInfoTableIndex = 0xFFFFFFFFu;
     // This frame's node buffer capacity: Update resizes the buffer every frame, and the declaration doesn't follow it.
     uint32_t nodeCapacity = 1u;
+    org::modules::ModulePipeline pipeline; // the active displacement variant's, taken in Prepare
 };
 
 class ReyesDeepVisibilityRasterizationPass final : public org::TypedRenderGraphPass<ReyesDeepVisibilityRasterizationPass,

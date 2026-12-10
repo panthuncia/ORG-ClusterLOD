@@ -67,7 +67,7 @@ ReyesPatchRasterBindings ReyesPatchRasterizationPass::Declare(org::PassBuilder& 
         clod::kShaderInterfaceMaterialDisplacementTerrain, clod::kShaderInterfaceMaterialResolveCompact });
     builder.ConstantBuffer(CLod::Frame);
     ReyesPatchRasterBindings bindings{
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/reyesPatchRaster.hlsl",
+        clod::CLodDisplacingPipeline::Declare(org::modules::ComputePipeline(L"CLodShaders/reyesPatchRaster.hlsl",
             L"ReyesPatchRasterCS", "CLod.ReyesPatchRaster.PSO",
             // The telemetry blocks sit behind defines that default to 0, so they cost nothing in a normal run.
             clod::CLodHostPipelineDebugDefines("CLod.ReyesPatchRaster.PSO"))),
@@ -93,14 +93,16 @@ ReyesPatchRasterBindings ReyesPatchRasterizationPass::Declare(org::PassBuilder& 
     bindings.phase = m_phaseIndex;
     bindings.patchIndexBase = m_patchVisibilityIndexBase;
     bindings.enabled = !clod::CLodTryGetBoolSetting(CLodDisableNonVoxelVisibilitySettingName).value();
-    m_pipelines.Clear();
-    m_pipelines.Add(bindings.pipeline);
+    m_pipeline = bindings.pipeline;
     return bindings;
 }
 
 void ReyesPatchRasterizationPass::Update(const org::UpdateExecutionContext& executionContext)
 {
-    m_declaredResourcesChanged = UpdateViews(*clod::ReadCLodFrame(executionContext.hostData));
+    const auto& frame = *clod::ReadCLodFrame(executionContext.hostData);
+    // Before Prepare reads the active displacement variant (a new one becomes active in every displacing pass at once).
+    clod::TickCLodDisplacementVariants(frame.scalars.frameNumber);
+    m_declaredResourcesChanged = UpdateViews(frame);
 }
 
 bool ReyesPatchRasterizationPass::UpdateViews(const clod::CLodFrame& frame)
@@ -134,7 +136,7 @@ std::vector<uint32_t> ReyesPatchRasterizationPass::ViewInputCameras() const {
 
 void ReyesPatchRasterizationPass::Revision(std::vector<uint64_t>& out) const
 {
-    m_pipelines.Append(out);
+    org::modules::AppendPipelineRevision(out, m_pipeline.Active());
     org::modules::AppendRevisionRows(out, m_viewRasterInfos.data(), m_viewRasterInfos.size());
     for (const auto& input : m_viewInputs) {
         out.push_back(input.cameraIndex);
@@ -150,6 +152,7 @@ bool ReyesPatchRasterizationPass::DeclaredResourcesChanged() const
 ReyesPatchRasterFrame ReyesPatchRasterizationPass::Prepare(
     const ReyesPatchRasterBindings& bindings, const org::PassPrepareContext& preparation) const {
     ReyesPatchRasterFrame frame{};
+    frame.pipeline = bindings.pipeline.Active();
     // Through the bindings' declaration: a newer one may still be building on a worker (PreparesOnlyDeclaredWork).
     frame.viewRasterInfoTableIndex = bindings.viewRasterInfoTable.Publish(preparation, m_viewRasterInfoPublisher,
         std::span<const CLodViewRasterInfo>(m_viewRasterInfos), ViewInputCameras());
@@ -184,6 +187,6 @@ void ReyesPatchRasterizationPass::Record(const ReyesPatchRasterBindings& binding
     constants[CLOD_REYES_PATCH_RASTER_TESS_TABLE_CONFIGS_DESCRIPTOR_INDEX] = srv(bindings.tessConfigs);
     constants[CLOD_REYES_PATCH_RASTER_TESS_TABLE_VERTICES_DESCRIPTOR_INDEX] = srv(bindings.tessVertices);
     constants[CLOD_REYES_PATCH_RASTER_TESS_TABLE_TRIANGLES_DESCRIPTOR_INDEX] = srv(bindings.tessTriangles);
-    org::modules::record::DispatchComputeIndirect(recording, bindings.pipeline, constants, bindings.commandSignature,
+    org::modules::record::DispatchComputeIndirect(recording, frame.pipeline, constants, bindings.commandSignature,
         bindings.indirectArgs);
 }

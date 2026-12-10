@@ -85,7 +85,7 @@ ReyesVirtualShadowRasterBindings ReyesVirtualShadowRasterizationPass::Declare(or
     signature.args = {{.kind = rhi::IndirectArgKind::Dispatch}};
     signature.byteStride = sizeof(CLodReyesDispatchIndirectCommand);
     signature.name = "CLod.ReyesPatchVirtualShadowRaster.Signature";
-    return {clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/reyesPatchVirtualShadowRaster.hlsl",
+    return {clod::CLodDisplacingPipeline::Declare(org::modules::ComputePipeline(L"CLodShaders/reyesPatchVirtualShadowRaster.hlsl",
                 L"ReyesPatchVirtualShadowRasterCS", "CLod.ReyesPatchVirtualShadowRaster.PSO", std::move(defines))),
         clod::CLodPipelineService().DeclareCommandSignature(signature), builder->ShaderResource(m_visibleClustersBuffer).View(), builder->ShaderResource(m_visibleClusterTransformIndicesBuffer).View(),
         builder->ShaderResource(m_diceQueueBuffer).View(), builder->ShaderResource(m_diceQueueCounterBuffer).View(),
@@ -101,6 +101,8 @@ ReyesVirtualShadowRasterBindings ReyesVirtualShadowRasterizationPass::Declare(or
 void ReyesVirtualShadowRasterizationPass::Update(const org::UpdateExecutionContext& executionContext)
 {
     const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+    // Before Prepare reads the active displacement variant (a new one becomes active in every displacing pass at once).
+    clod::TickCLodDisplacementVariants(frame->scalars.frameNumber);
     const VsmResolutionConfig virtualShadowConfig = CLodVirtualShadowBuildRuntimeResolutionConfig();
     m_shadowConfig = virtualShadowConfig;
 
@@ -142,9 +144,9 @@ bool ReyesVirtualShadowRasterizationPass::DeclaredResourcesChanged() const
 }
 
 ReyesVirtualShadowRasterFrame ReyesVirtualShadowRasterizationPass::Prepare(
-    const ReyesVirtualShadowRasterBindings&, const org::PassPrepareContext&) const
+    const ReyesVirtualShadowRasterBindings& bindings, const org::PassPrepareContext&) const
 {
-    return {m_shadowConfig.pageTableResolution, m_shadowConfig.virtualResolution};
+    return {m_shadowConfig.pageTableResolution, m_shadowConfig.virtualResolution, bindings.pipeline.Active()};
 }
 
 void ReyesVirtualShadowRasterizationPass::Record(const ReyesVirtualShadowRasterBindings& bindings,
@@ -171,5 +173,5 @@ void ReyesVirtualShadowRasterizationPass::Record(const ReyesVirtualShadowRasterB
     constants[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_RESOLUTION] = frame.pageTableResolution;
     constants[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_COUNT] = VsmMaxSupportedClipmapCount;
     constants[CLOD_RASTER_VIRTUAL_SHADOW_VIRTUAL_RESOLUTION] = frame.virtualResolution;
-    org::modules::record::DispatchComputeIndirect(recording, bindings.pipeline, constants, bindings.commandSignature, bindings.indirectArgs);
+    org::modules::record::DispatchComputeIndirect(recording, frame.pipeline, constants, bindings.commandSignature, bindings.indirectArgs);
 }

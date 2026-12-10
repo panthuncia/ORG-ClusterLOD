@@ -10,10 +10,12 @@
 #include <stdexcept>
 #include <utility>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <rhi_interop.h>
 #include <rhi_interop_dx12.h>
+#include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
 
 #include <CLod/Runtime/CLodTelemetry.h>
@@ -35,6 +37,32 @@ namespace {
 // Passes are made on the frame-graph build thread and may be destroyed on the runtime's deleter thread (a retired graph).
 std::mutex g_liveWorkGraphCullingPassesMutex;
 std::vector<WorkGraphCullingPass*> g_liveWorkGraphCullingPasses;
+
+// Built work graphs by description, so a new frame graph's pass takes the graph an earlier one built instead of building it again
+// (a graph build may run on the render thread). A reload empties it. Few distinct descriptions exist in a run (the software
+// raster mode, the shadow and Reyes switches, the displacement variant), so it is not bounded.
+std::mutex g_workGraphCacheMutex;
+std::unordered_map<std::string, org::modules::ModuleWorkGraph> g_workGraphCache;
+
+std::string WorkGraphCacheKey(const org::modules::WorkGraphPipelineDesc& desc)
+{
+    std::string key;
+    const auto add = [&](const std::wstring& text) {
+        for (const wchar_t c : text) key.push_back(static_cast<char>(c));
+        key.push_back('\x1f');
+    };
+    add(desc.library.path);
+    add(desc.library.entry);
+    add(desc.library.target);
+    for (const auto& define : desc.defines) {
+        add(define.name);
+        add(define.value);
+    }
+    for (const auto& name : desc.exports) key += name + '\x1e';
+    for (const auto& entry : desc.entryPoints) key += entry.node + ':' + std::to_string(entry.arrayIndex) + '\x1e';
+    key += desc.programName + '\x1e' + desc.name + '\x1e' + std::to_string(static_cast<uint32_t>(desc.flags));
+    return key;
+}
 
 uint64_t GetNativeBufferDeviceAddress(rhi::Resource resource) noexcept
 {
@@ -59,24 +87,81 @@ WorkGraphCullingPass::WorkGraphCullingPass(CullingPassConfig config, CullingPass
         m_resources.voxelQueues.Enabled())
     , m_settingReaders(m_config)
 {
-    InstallWorkGraph(CompileWorkGraph());
+    // The graph build that makes the pass waits for its first graph, for the active displacement variant, as for its pipelines.
+    const auto active = clod::CLodActiveDisplacementVariant();
+    m_graphVariant = active->id;
+    InstallWorkGraph(BuildOrReuseWorkGraph(WorkGraphDesc(*active)));
+    if (m_resources.reyes.enabled) clod::RegisterCLodDisplacementParticipant(this);
     std::lock_guard lock(g_liveWorkGraphCullingPassesMutex);
     g_liveWorkGraphCullingPasses.push_back(this);
 }
 
 WorkGraphCullingPass::~WorkGraphCullingPass()
 {
+    if (m_resources.reyes.enabled) clod::UnregisterCLodDisplacementParticipant(this);
     std::lock_guard lock(g_liveWorkGraphCullingPassesMutex);
     std::erase(g_liveWorkGraphCullingPasses, this);
 }
 
 size_t WorkGraphCullingPass::ReloadAllWorkGraphs()
 {
+    // The cache holds graphs of the sources before the reload.
+    {
+        std::lock_guard lock(g_workGraphCacheMutex);
+        g_workGraphCache.clear();
+    }
+    // Taken before any pass's variant mutex: the variant tick holds the registry's mutex while it asks the passes.
+    const auto active = clod::CLodActiveDisplacementVariant();
     std::lock_guard lock(g_liveWorkGraphCullingPassesMutex);
     for (WorkGraphCullingPass* pass : g_liveWorkGraphCullingPasses) {
-        pass->InstallWorkGraph(pass->CompileWorkGraph());
+        std::lock_guard variantLock(pass->m_variantMutex);
+        // Rebuilt for the active variant (a pass installs only that one); a pending variant build is asked for again by the tick.
+        pass->m_pendingGraph.reset();
+        pass->RequestWorkGraphLocked(*active);
     }
     return g_liveWorkGraphCullingPasses.size();
+}
+
+bool WorkGraphCullingPass::DisplacementVariantReady(const clod::CLodDisplacementVariant& variant)
+{
+    std::lock_guard lock(m_variantMutex);
+    if (m_graphVariant == variant.id && !m_pendingGraph) return true;
+    if (!m_pendingGraph || m_pendingGraph->variant != variant.id) RequestWorkGraphLocked(variant);
+    // A failed build is ready too (empty): the variant must not wait on it forever, and the pass keeps its graph (logged).
+    return m_pendingGraph->request.Ready();
+}
+
+void WorkGraphCullingPass::RequestWorkGraphLocked(const clod::CLodDisplacementVariant& variant)
+{
+    PendingWorkGraph pending;
+    pending.variant = variant.id;
+    pending.desc = WorkGraphDesc(variant);
+    pending.request = clod::CLodPipelineService().RequestWorkGraph(pending.desc);
+    m_pendingGraph = std::move(pending);
+}
+
+void WorkGraphCullingPass::InstallPendingWorkGraph()
+{
+    std::lock_guard lock(m_variantMutex);
+    if (!m_pendingGraph || !m_pendingGraph->request.Ready()) return;
+    if (m_pendingGraph->variant != clod::CLodActiveDisplacementVariantId()) return;
+    auto built = m_pendingGraph->request.Result();
+    const uint64_t variant = m_pendingGraph->variant;
+    const std::string key = WorkGraphCacheKey(m_pendingGraph->desc);
+    m_pendingGraph.reset();
+    if (!built) {
+        // The host reported why; the installed graph stays.
+        spdlog::error("CLod work graph: the build for displacement variant {:016x} failed; the graph for {:016x} stays", variant,
+            m_graphVariant);
+        return;
+    }
+    m_voxelQueueTable.ValidateInterface(built.slots->pipelineResources, m_voxelQueueTable.Enabled(), "workGraphCulling");
+    {
+        std::lock_guard cacheLock(g_workGraphCacheMutex);
+        g_workGraphCache[key] = built;
+    }
+    InstallWorkGraph(std::move(built));
+    m_graphVariant = variant;
 }
 
 void WorkGraphCullingPass::InstallWorkGraph(org::modules::ModuleWorkGraph compiled)
@@ -96,7 +181,7 @@ void WorkGraphCullingPass::InstallWorkGraph(org::modules::ModuleWorkGraph compil
     m_workGraphInitialization->initialized.store(false, std::memory_order_release);
 }
 
-org::modules::ModuleWorkGraph WorkGraphCullingPass::CompileWorkGraph() const
+org::modules::WorkGraphPipelineDesc WorkGraphCullingPass::WorkGraphDesc(const clod::CLodDisplacementVariant& variant) const
 {
     const bool swClassification = m_config.UsesSWClassification();
     const bool swRasterNode = m_config.softwareRaster == CLodSoftwareRasterMode::WorkGraph;
@@ -118,6 +203,8 @@ org::modules::ModuleWorkGraph WorkGraphCullingPass::CompileWorkGraph() const
         { L"CLOD_WG_VOXEL_RASTER_QUEUE_DESCRIPTOR_BUFFER_ID", m_voxelQueueTable.ShaderDefine() },
         { L"CLOD_FORCE_VIEW_BRANCH", GetClusterLODForcedViewBranch() == 1u ? L"1" : GetClusterLODForcedViewBranch() == 2u ? L"2" : L"0" },
     };
+    // The patch raster node displaces through the host's variant; without Reyes nothing displaces, and no variant applies.
+    if (reyes) desc.defines = clod::CLodWithDisplacementVariant(std::move(desc.defines), variant);
     desc.exports = { "WG_ObjectCull", "WG_TraverseNodes", "WG_LeafNodes", "WG_ClusterCull1", "WG_ClusterCull2", "WG_ClusterCull4",
         "WG_ClusterCull8", "WG_ClusterCull16", "WG_ClusterCull32", "WG_ClusterCull64" };
     if (swRasterNode) desc.exports.push_back("WG_SWRaster");
@@ -140,8 +227,21 @@ org::modules::ModuleWorkGraph WorkGraphCullingPass::CompileWorkGraph() const
     case CLodSoftwareRasterMode::WorkGraph: desc.name = "HierarchicalCullingWG.WorkGraphSW"; break;
     }
 
+    return desc;
+}
+
+org::modules::ModuleWorkGraph WorkGraphCullingPass::BuildOrReuseWorkGraph(const org::modules::WorkGraphPipelineDesc& desc) const
+{
+    const std::string key = WorkGraphCacheKey(desc);
+    {
+        std::lock_guard lock(g_workGraphCacheMutex);
+        if (const auto found = g_workGraphCache.find(key); found != g_workGraphCache.end()) return found->second;
+    }
     auto compiled = clod::CLodPipelineService().BuildWorkGraph(desc);
-    if (compiled) m_voxelQueueTable.ValidateInterface(compiled.slots->pipelineResources, voxels, "workGraphCulling");
+    if (!compiled) return compiled;
+    m_voxelQueueTable.ValidateInterface(compiled.slots->pipelineResources, m_voxelQueueTable.Enabled(), "workGraphCulling");
+    std::lock_guard lock(g_workGraphCacheMutex);
+    g_workGraphCache[key] = compiled;
     return compiled;
 }
 
@@ -571,6 +671,10 @@ void WorkGraphCullingPass::Update(const org::UpdateExecutionContext& executionCo
     if (!frame) {
         return;
     }
+    // A built graph replaces the installed one here (a new displacement variant, a reload); the scratch buffer it may need is
+    // declared again before the frame records (DeclaredResourcesChanged).
+    if (m_resources.reyes.enabled) clod::TickCLodDisplacementVariants(frame->scalars.frameNumber);
+    InstallPendingWorkGraph();
     const auto upload = Uploader();
 
     m_declaredResourcesChanged = false;

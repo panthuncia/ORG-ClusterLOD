@@ -8,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <mutex>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -18,6 +19,7 @@
 #include <rhi.h>
 
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
+#include <CLod/Runtime/CLodDisplacementVariants.h>
 #include "Interfaces/IDynamicDeclaredResources.h"
 #include "Render/PreparedTablePublisher.h"
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
@@ -79,7 +81,8 @@ struct WorkGraphCullingFrame {
 class WorkGraphCullingPass
     : public org::TypedRenderGraphPass<WorkGraphCullingPass,
           WorkGraphCullingFrame, WorkGraphCullingBindings>
-    , public org::IDynamicDeclaredResources {
+    , public org::IDynamicDeclaredResources
+    , public clod::ICLodDisplacementParticipant {
 public:
     WorkGraphCullingPass(CullingPassConfig config, CullingPassResources resources);
     ~WorkGraphCullingPass();
@@ -94,8 +97,13 @@ public:
     std::shared_ptr<org::Resource> ProvideResource(org::ResourceIdentifier const& key) override;
     std::vector<org::ResourceIdentifier> GetSupportedKeys() override;
 
-    // Recompiles every live pass's work graph (shader hot reload).
+    // Rebuilds every live pass's work graph (shader hot reload) in the background; each pass keeps its graph until the new one
+    // is built (Update installs it).
     static size_t ReloadAllWorkGraphs();
+
+    // With Reyes, the graph's patch raster node displaces through the host (clod.material.displacement), so the graph is built per
+    // host displacement variant (CLodDisplacementVariants.h): in the background, installed by Update once the variant is active.
+    bool DisplacementVariantReady(const clod::CLodDisplacementVariant& variant) override;
 
 private:
     struct ObjectCullRecord {
@@ -110,8 +118,15 @@ private:
     };
     struct WorkGraphInitializationState { std::atomic_bool initialized{false}; };
 
-    org::modules::ModuleWorkGraph CompileWorkGraph() const;
+    // The graph's description for a host displacement variant (its defines join the graph's when Reyes is on).
+    org::modules::WorkGraphPipelineDesc WorkGraphDesc(const clod::CLodDisplacementVariant& variant) const;
+    // Built now, or taken from the process's cache of built graphs when another pass (an earlier graph's) built the same one.
+    org::modules::ModuleWorkGraph BuildOrReuseWorkGraph(const org::modules::WorkGraphPipelineDesc& desc) const;
     void InstallWorkGraph(org::modules::ModuleWorkGraph compiled);
+    // Starts a background build for the variant (replacing a pending one for another variant). Holds m_variantMutex.
+    void RequestWorkGraphLocked(const clod::CLodDisplacementVariant& variant);
+    // Installs the pending build once it is ready and its variant is the active one.
+    void InstallPendingWorkGraph();
     org::ResourceBindingToken DeclareSceneInputs(org::PassBuilder& builder);
     std::optional<WorkGraphVirtualShadowBindings> DeclareVirtualShadow(org::PassBuilder& builder);
     std::optional<WorkGraphReyesBindings> DeclareReyes(org::PassBuilder& builder);
@@ -129,6 +144,15 @@ private:
     std::shared_ptr<org::Buffer> m_scratchBuffer;
     std::shared_ptr<WorkGraphInitializationState> m_workGraphInitialization =
         std::make_shared<WorkGraphInitializationState>();
+    // The host displacement variant the installed graph was built for, and a build in the background (a variant or a reload).
+    std::mutex m_variantMutex;
+    uint64_t m_graphVariant = 0;
+    struct PendingWorkGraph {
+        uint64_t variant = 0;
+        org::modules::WorkGraphPipelineDesc desc;
+        org::modules::ModuleWorkGraphRequest request;
+    };
+    std::optional<PendingWorkGraph> m_pendingGraph;
 
     // Tables the graph reads. They embed descriptors, so they are published
     // during preparation from the frame's bindings.

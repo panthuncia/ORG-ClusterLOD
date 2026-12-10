@@ -388,6 +388,7 @@ set(CLOD_RUNTIME_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Rasterization/RenderPasses/RasterBucketCreateCommandPass.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Rasterization/RenderPasses/RasterBucketHistogramPass.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/RayTracing/CLodRayTracingSystem.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/CLodDisplacementVariants.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesBuildRasterWorkPass.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesClassifyPass.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesCreateDispatchArgsPass.cpp"

@@ -63,9 +63,15 @@ link time. It is made of:
   runner, a device, a raster bucket's traits for its raster flags, its published state (`CLod/Runtime/CLodPublishedState.h`: how streaming's residency bitset reaches frames,
   and the host's published buffers a culling pass declares), and
   optionally: a raster bucket's material defines, the host's shading defines, its moved shadow caster query, the
-  descriptor service CLod's own views come from (required for ray tracing), per-pipeline debug defines and what a measurement
-  holds of streaming (`streamingHold`). The accessors read only what was
-  installed; there is no fallback to a particular host;
+  descriptor service CLod's own views come from (required for ray tracing), per-pipeline debug defines, what a measurement
+  holds of streaming (`streamingHold`) and the host's displacement variant (`displacementVariant`). The accessors read only
+  what was installed; there is no fallback to a particular host;
+- the displacement variants (`CLod/Runtime/CLodDisplacementVariants.h`): the host's Reyes displacement code can change at
+  run time (BasicRenderer's material programs). A variant is an id and a define list the host offers. The passes that
+  displace (Reyes raster, deep visibility, VSM raster) declare their pipeline through `CLodDisplacingPipeline`, and the
+  work graph culling pass joins as a participant when its Reyes node is on. The first displacing pass takes the host's
+  variant at once; a later one builds in the background (`RequestPipeline`, `RequestWorkGraph`), and all passes switch in
+  the same frame once every one is ready. Until then the old variant serves;
 - each frame's `clod::CLodFrame` (`CLod/Runtime/CLodFrame.h`): the host makes it once, when it makes the frame's host data, and
   carries it there (`ORGModuleServices/Modules/HostFrame.h`); CLod's passes read it with `ReadCLodFrame`;
 - the runtime's own contract types:

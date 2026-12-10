@@ -7,6 +7,7 @@
 
 #include "Interfaces/IDynamicDeclaredResources.h"
 #include <CLod/Runtime/CLodCommon.h>
+#include <CLod/Runtime/CLodDisplacementVariants.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
 #include <ORGModuleServices/Modules/RecordHelpers.h>
@@ -16,7 +17,7 @@ namespace org { class Buffer; }
 namespace org { class ResourceGroup; }
 
 struct ReyesVirtualShadowRasterBindings {
-    org::modules::ModulePipeline pipeline;
+    clod::CLodDisplacingPipeline pipeline; // displaces through the host: one pipeline per host displacement variant
     org::modules::ModuleCommandSignature commandSignature;
     org::DeclaredViewToken visible, transforms, diceQueue, diceCounter, work, workCounter;
     org::DeclaredViewToken tessConfigs, tessVertices, tessTriangles;
@@ -27,6 +28,7 @@ struct ReyesVirtualShadowRasterBindings {
 };
 struct ReyesVirtualShadowRasterFrame {
     uint32_t pageTableResolution = 0, virtualResolution = 0;
+    org::modules::ModulePipeline pipeline; // the active displacement variant's, taken in Prepare
 };
 
 class ReyesVirtualShadowRasterizationPass final : public org::TypedRenderGraphPass<ReyesVirtualShadowRasterizationPass,
