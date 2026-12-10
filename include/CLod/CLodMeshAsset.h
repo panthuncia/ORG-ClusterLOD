@@ -61,6 +61,8 @@ namespace clod {
 		// What a merged mesh's cache says its portals open and its palette slots take.
 		const std::vector<ClusterLODExternalPart>& ExternalParts() const { return m_externalParts; }
 		const std::vector<uint32_t>& PaletteParts() const { return m_paletteParts; }
+		// The voxel pages the hierarchy holds: nonzero when it has a voxel representation (kept after the upload).
+		uint32_t VoxelPageCount() const { return m_voxelPageCount; }
 
 		// The object-space bounds: the cache's, or the root node's culling sphere when the cache has none.
 		const BoundingSphere& ObjectBounds() const { return m_objectBounds; }
