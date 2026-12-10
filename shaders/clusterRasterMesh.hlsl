@@ -447,7 +447,13 @@ void ClusterLODBucketMSMain(
             viewRasterInfo.viewportScaleX = 1.0f;
             viewRasterInfo.viewportScaleY = 1.0f;
         }
+#if defined(CLOD_AVBOIT_SURFACE_FETCH)
+        // AVBOIT's surface fetch variant: its pixel shaders fetch the triangle from this pass's compacted list
+        // (clodRasterSurfaceFetch.hlsli), so they get the sorted index.
+        context = MSLoadVertexContext(cluster, packedCluster, sortedClusterIndex, viewRasterInfo);
+#else
         context = MSLoadVertexContext(cluster, packedCluster, unsortedClusterIndex, viewRasterInfo);
+#endif
     }
 
     ByteAddressBuffer slab = ResourceDescriptorHeap[cluster.slabDescriptorIndex];

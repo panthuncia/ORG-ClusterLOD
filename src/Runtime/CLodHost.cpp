@@ -230,6 +230,12 @@ uint32_t CLodHostRasterBucketTraits(uint32_t hostRasterFlags)
 	return clod::InstalledCLodHostServices().rasterBucketTraits(hostRasterFlags);
 }
 
+uint32_t CLodHostRasterBucketGeometryFlags(uint32_t hostRasterFlags)
+{
+	const auto& provider = clod::InstalledCLodHostServices().rasterBucketGeometryFlags;
+	return provider ? provider(hostRasterFlags) : hostRasterFlags;
+}
+
 std::vector<org::modules::PipelineShaderDefine> CLodHostRasterBucketDefines(uint32_t hostRasterFlags)
 {
 	const auto& provider = clod::InstalledCLodHostServices().rasterBucketDefines;

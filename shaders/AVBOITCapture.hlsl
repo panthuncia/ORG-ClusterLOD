@@ -1,4 +1,5 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
+#include "CLodShaders/include/clodRasterSurfaceFetch.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodHost/clod_material_raster.hlsli"
@@ -96,7 +97,7 @@ void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFa
     }
 
 #if defined(CLOD_AVBOIT_VBOIT_OCCUPANCY_ONLY)
-    OitWriteOccupancy(lowPixel, sample.linearDepth);
+    OitWriteOccupancy(lowPixel, ClodHostSurfaceLinearDepth(sample));
 #else
 #if defined(CLOD_AVBOIT_LOW_RES_RASTER)
     const float lowResolutionPixelCoverage = 1.0f;
@@ -105,6 +106,6 @@ void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFa
         AVBOIT_DEFAULT_DOWNSAMPLE_FACTOR *
         AVBOIT_DEFAULT_DOWNSAMPLE_FACTOR));
 #endif
-    OitCaptureExtinction(lowPixel, sample.linearDepth, alpha, ClodHostSurfaceTransmissionTint(sample), lowResolutionPixelCoverage);
+    OitCaptureExtinction(lowPixel, ClodHostSurfaceLinearDepth(sample), alpha, ClodHostSurfaceTransmissionTint(sample), lowResolutionPixelCoverage);
 #endif
 }

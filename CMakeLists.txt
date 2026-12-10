@@ -287,6 +287,7 @@ set(CLOD_SHADER_INCLUDE_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRasterCluster.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRasterTypes.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRasterVirtualShadow.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRasterSurfaceFetch.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRayTracingCache.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRayTracingCoverage.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRayTracingGroups.hlsli"

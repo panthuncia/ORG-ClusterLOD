@@ -33,10 +33,22 @@ namespace clod {
 			defines.insert(defines.begin(), PipelineShaderDefine{ name, L"1" });
 		}
 
-		// AVBOIT's mesh passes: forward transparent geometry, Reyes patches in their own batch.
-		void PrependAVBOITDefines(std::vector<PipelineShaderDefine>& defines) {
-			Prepend(defines, L"CLOD_AVBOIT_FORWARD_TRANSPARENT");
+		// AVBOIT's mesh passes: forward transparent geometry (or, for a surface fetch bucket, the fetched triangle), Reyes patches in
+		// their own batch.
+		void PrependAVBOITDefines(std::vector<PipelineShaderDefine>& defines, uint32_t flags) {
+			Prepend(defines, CLodRasterBucketHasTrait(flags, CLodRasterBucketTraitSurfaceFetch) ? L"CLOD_AVBOIT_SURFACE_FETCH"
+																								 : L"CLOD_AVBOIT_FORWARD_TRANSPARENT");
 			Prepend(defines, L"CLOD_AVBOIT_REYES_SEPARATE_BATCH");
+		}
+
+		bool IsAVBOITKind(CLodRasterOutputKind kind) {
+			return kind == CLodRasterOutputKind::AVBOITOccupancy || kind == CLodRasterOutputKind::AVBOIT ||
+				kind == CLodRasterOutputKind::AVBOITShading;
+		}
+
+		// A surface fetch bucket draws with its geometry flags' pipelines outside AVBOIT (CLodRasterBucketTraitSurfaceFetch).
+		uint32_t PassFlags(uint32_t flags, bool avboit) {
+			return !avboit && CLodRasterBucketHasTrait(flags, CLodRasterBucketTraitSurfaceFetch) ? CLodHostRasterBucketGeometryFlags(flags) : flags;
 		}
 
 		org::modules::ModulePipeline RequestOrDeclare(const org::modules::GraphicsPipelineDesc& desc) {
@@ -125,7 +137,7 @@ namespace clod {
 			break;
 		case CLodRasterOutputKind::AVBOITOccupancy:
 		case CLodRasterOutputKind::AVBOIT:
-			PrependAVBOITDefines(defines);
+			PrependAVBOITDefines(defines, flags);
 			if (outputKind == CLodRasterOutputKind::AVBOITOccupancy) defines.push_back({ L"CLOD_AVBOIT_VBOIT_OCCUPANCY_ONLY", L"1" });
 			defines.push_back({ L"CLOD_AVBOIT_LOW_RES_RASTER", L"1" });
 			desc.pixel = PipelineShaderSource{ L"CLodShaders/AVBOITCapture.hlsl", L"AVBOITCapturePSMain", L"ps_6_6" };
@@ -133,7 +145,7 @@ namespace clod {
 			break;
 		case CLodRasterOutputKind::AVBOITShading: {
 			for (auto& define : clod::CLodHostShadingDefines(hostPipelineFlags)) defines.push_back(std::move(define));
-			PrependAVBOITDefines(defines);
+			PrependAVBOITDefines(defines, flags);
 			desc.pixel = PipelineShaderSource{ L"CLodShaders/AVBOITShade.hlsl", L"AVBOITShadePSMain", L"ps_6_6" };
 			desc.name = "CLod.AVBOITShade";
 			// Additive into the accumulation, normalization and extinction targets, tested against the opaque depth.
@@ -196,6 +208,7 @@ namespace clod {
 		// Normalized as the description reads them, so equal descriptions share an entry.
 		if (outputKind != CLodRasterOutputKind::VisibilityBuffer) singleView = false;
 		if (outputKind != CLodRasterOutputKind::AVBOITShading) hostPipelineFlags = 0;
+		flags = PassFlags(flags, IsAVBOITKind(outputKind));
 		const VariantKey key{ &clod::CLodPipelineService(), static_cast<uint32_t>(outputKind), static_cast<uint32_t>(flags), wireframe,
 			singleView, hostPipelineFlags };
 		return FindOrRequest(key, [&] {
@@ -206,6 +219,7 @@ namespace clod {
 	org::modules::ModulePipeline CLodRequestSoftwareRasterPipeline(uint32_t flags, CLodRasterOutputKind outputKind) {
 		// Software raster has two variants per bucket: the virtual shadow map's and everything else's.
 		if (outputKind != CLodRasterOutputKind::VirtualShadow) outputKind = CLodRasterOutputKind::VisibilityBuffer;
+		flags = PassFlags(flags, false);
 		const VariantKey key{ &clod::CLodPipelineService(), 0x100u | static_cast<uint32_t>(outputKind), static_cast<uint32_t>(flags), false,
 			false, 0u };
 		return FindOrRequest(key, [&] { return CLodSoftwareRasterPipelineDesc(flags, outputKind); });
