@@ -111,9 +111,12 @@ StructuralSchedulingPolicy BuildStructuralSchedulingPolicy(
         traits.scheduleMode == CLodVariantTraits::ScheduleMode::SinglePassDeepVisibility ||
         (traits.type == CLodExtensionType::Shadow && CLodVSMRasterModeUsesLegacyRasterOnly(shadowVSMRasterMode));
     const bool useComputeSWRaster = !forceHardwareOnly && CLodSoftwareRasterUsesCompute(softwareRasterMode);
-    // Shadows tessellate Reyes patches only in the Reyes VSM raster mode.
+    // Shadows tessellate Reyes patches only in the Reyes VSM raster mode. Transparency (AVBOIT and deep visibility) rasterizes
+    // clusters only: every transparent fragment is shaded at capture through the host's shade interface, a material program's
+    // kernel in its forward bucket (BR's Materials_Cutover.md stage 14b), and Reyes patches have no such raster.
     const bool useReyesForThisVariant = !disableReyesTessellation &&
-        (traits.type != CLodExtensionType::Shadow || CLodVSMRasterModeUsesReyes(shadowVSMRasterMode));
+        (traits.type != CLodExtensionType::Shadow || CLodVSMRasterModeUsesReyes(shadowVSMRasterMode)) &&
+        traits.scheduleMode != CLodVariantTraits::ScheduleMode::SinglePassDeepVisibility;
     const CLodSoftwareRasterMode cullingSoftwareRaster =
         forceHardwareOnly ? CLodSoftwareRasterMode::Disabled : softwareRasterMode;
     const bool useWorkGraphReyesVisibility =

@@ -185,38 +185,15 @@ void CLodDeepVisibilityResolveCS(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     if (gatheredCount > 0u)
     {
-        StructuredBuffer<ClodCamera> cameras = ClodHostCameras();
-        ClodCamera mainCamera = cameras[perFrameBuffer.mainCameraIndex];
-
         SortDeepVisibilitySamples(gathered, gatheredCount);
-        const ClodHostShadingOptions shadingOptions = ClodHostMakeShadingOptions(
-            (CLOD_DEEP_VISIBILITY_RESOLVE_SHADING_FLAGS & CLOD_SHADING_FLAG_SHADOW_MAP) != 0u,
-            (CLOD_DEEP_VISIBILITY_RESOLVE_SHADING_FLAGS & CLOD_SHADING_FLAG_PUNCTUAL_LIGHTS) != 0u);
 
         [loop]
         for (uint i = 0u; i < gatheredCount; ++i)
         {
-            bool isBackface = (gathered[i].flags & CLOD_DEEP_VISIBILITY_NODE_BACKFACE) != 0u;
-
-            // Premultiplied by the surface's coverage, with its throughput Q (oit.fragment.v3): shaded at capture
-            // (DeepVisibilityOutput.hlsl), or here for a node without them (a Reyes patch's).
-            float3 radiance;
-            float3 through;
-            if ((gathered[i].flags & CLOD_DEEP_VISIBILITY_NODE_SHADED) != 0u)
-            {
-                radiance = UnpackDeepVisibilityHalf3(gathered[i].radiance);
-                through = UnpackDeepVisibilityHalf3(gathered[i].through);
-            }
-            else
-            {
-                ClodHostSurface sample;
-                if (!ClodResolveSurfaceFromVisKey(gathered[i].visKey, pixel, isBackface, sample))
-                {
-                    continue;
-                }
-                radiance = ClodHostShadeSurface(sample, mainCamera, pixel, !isBackface, shadingOptions);
-                through = saturate(ClodHostSurfaceThrough(sample));
-            }
+            // Premultiplied by the surface's coverage, with its throughput Q (oit.fragment.v3), shaded at capture
+            // (DeepVisibilityOutput.hlsl). Every node is shaded: transparency rasterizes clusters only.
+            const float3 radiance = UnpackDeepVisibilityHalf3(gathered[i].radiance);
+            const float3 through = UnpackDeepVisibilityHalf3(gathered[i].through);
             accumulatedPremultiplied += radiance * remaining;
             remaining *= through;
 

@@ -12,7 +12,6 @@
 #include "VirtualGeometry/Rasterization/RenderPasses/ClearDeepVisibilityPass.h"
 #include "VirtualGeometry/Rasterization/RenderPasses/ClusterRasterizationPass.h"
 #include "VirtualGeometry/Rasterization/RenderPasses/DeepVisibilityResolvePass.h"
-#include "VirtualGeometry/Reyes/RenderPasses/ReyesDeepVisibilityRasterizationPass.h"
 #include "Render/MemoryIntrospectionAPI.h"
 #include <CLod/Runtime/CLodPhase.h>
 #include "Resources/PixelBuffer.h"
@@ -98,7 +97,7 @@ void CLodAlphaVariant::AppendSinglePassPasses(
     const std::shared_ptr<org::ResourceGroup>& slabGroup,
     const clod::CLodPhase& renderPhase,
     bool useAVBOIT,
-    bool useReyesForThisVariant,
+    bool /*useReyesForThisVariant: transparency rasterizes clusters only (CLodRasterPipeline.cpp)*/,
     bool disableReyesTessellation,
     std::vector<org::ExternalPassDesc>& outPasses)
 {
@@ -159,30 +158,6 @@ void CLodAlphaVariant::AppendSinglePassPasses(
                 m_deepVisibilityCounterBuffer,
                 m_deepVisibilityOverflowCounterBuffer,
                 m_deepVisibilityStatsBuffer)));
-
-    if (useReyesForThisVariant) {
-        outPasses.push_back(
-            org::ExternalPassDesc::Compute(
-                MakeVariantPassName(traits, "ReyesPatchRasterPass1"),
-                std::make_shared<ReyesDeepVisibilityRasterizationPass>(
-                    m_pipeline.Resources().m_visibleClustersBuffer,
-                    m_pipeline.Resources().m_visibleClusterTransformIndicesBuffer,
-                    m_pipeline.Resources().m_reyesDiceQueueBuffer,
-                    m_pipeline.Resources().m_reyesDiceQueueCounterBuffer,
-                    m_pipeline.Resources().m_reyesRasterWorkBuffer,
-                    m_pipeline.Resources().m_reyesRasterWorkCounterBuffer,
-                    m_pipeline.Resources().m_reyesTessTableConfigsBuffer,
-                    m_pipeline.Resources().m_reyesTessTableVerticesBuffer,
-                    m_pipeline.Resources().m_reyesTessTableTrianglesBuffer,
-                    m_pipeline.Resources().m_reyesRasterWorkIndirectArgsBuffer,
-                    m_pipeline.Resources().m_reyesTelemetryBufferPhase1,
-                    m_deepVisibilityNodesBuffer,
-                    m_deepVisibilityCounterBuffer,
-                    m_deepVisibilityOverflowCounterBuffer,
-                    slabGroup,
-                    MakeVariantResourceName(traits, "Reyes Deep Visibility View Raster Info Buffer"),
-                    CLodReyesPatchVisibilityIndexBase(m_pipeline.Resources().m_visibleClusterCapacity))));
-    }
 
     ClusterRasterizationPassInputs rasterizePassInputs;
     rasterizePassInputs.clearGbuffer = false;
