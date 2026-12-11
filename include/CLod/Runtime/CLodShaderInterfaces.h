@@ -58,16 +58,11 @@ namespace clod {
 	// rasters call only the throughput, which reads the surface alone. The host lists what its light loop reads. v2: throughput
 	// and premultiplied radiance replaced opacity, tint and unpremultiplied radiance.
 	inline constexpr std::string_view kShaderInterfaceMaterialShade = "clod.material.shade.v2";
-	// The compact material evaluation rows clodResolveCommon.hlsli reads under VISUTIL_USE_COMPACT_MATERIAL_EVAL. Only the two
-	// Reyes patch rasterizers declare them today, and their HLSL does not read them; kept so their declarations stay exact.
-	// Stage 5 drops it or gives it a reader.
-	inline constexpr std::string_view kShaderInterfaceMaterialResolveCompact = "clod.material.resolve.compact";
 
 	// The interfaces a host registers.
 	inline constexpr std::string_view kShaderInterfaces[] = {
 		kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay, kShaderInterfaceMaterialDisplacement,
 		kShaderInterfaceMaterialDisplacementTerrain, kShaderInterfaceMaterialResolve, kShaderInterfaceMaterialShade,
-		kShaderInterfaceMaterialResolveCompact,
 	};
 
 	// How a pass uses the interfaces it declares.
