@@ -70,7 +70,7 @@ namespace clod {
 		// Required. How streaming's residency bitset reaches frames, and the host's published buffers culling declares
 		// (CLodPublishedState.h).
 		std::shared_ptr<const ICLodPublishedState> publishedState;
-		// The defines the host's implementations of CLod's shading interfaces compile with (clod.material.shade in the AVBOIT
+		// The defines the host's implementations of CLod's shading interfaces compile with (clod.material.shade.v2 in the AVBOIT
 		// shading pass and the deep visibility resolve), for a frame's host pipeline flags (CLodFrame::hostPipelineFlags). They are
 		// part of the pipelines CLod requests, so they must depend on nothing but the flags. Empty: no defines.
 		std::function<std::vector<org::modules::PipelineShaderDefine>(uint32_t hostPipelineFlags)> shadingDefines;

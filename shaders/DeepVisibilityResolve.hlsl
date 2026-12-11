@@ -195,7 +195,7 @@ void CLodDeepVisibilityResolveCS(uint3 dispatchThreadId : SV_DispatchThreadID)
                 continue;
             }
 
-            // Premultiplied by the surface's coverage, with its throughput Q (clod.material.shade).
+            // Premultiplied by the surface's coverage, with its throughput Q (clod.material.shade.v2).
             const float3 radiance = ClodHostShadeSurface(sample, mainCamera, pixel, !isBackface, shadingOptions);
             accumulatedPremultiplied += radiance * remaining;
             remaining *= saturate(ClodHostSurfaceThrough(sample));

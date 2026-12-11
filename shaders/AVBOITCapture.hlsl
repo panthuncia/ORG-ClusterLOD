@@ -5,6 +5,7 @@
 #include "CLodHost/clod_material_raster.hlsli"
 #include "CLodShaders/include/visibilityPacking.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
+#define OIT_FRAGMENT_EXPECTED_VERSION 3 // oit.fragment.v3
 #include "OitShaders/include/oitFragment.hlsli"
 #include "CLodShaders/include/clodTransparentSurface.hlsli"
 #include "CLodHost/clod_material_shade.hlsli"
@@ -82,7 +83,7 @@ void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFa
         return;
     }
 
-    // The surface's throughput Q (clod.material.shade): a fragment that passes everything adds nothing.
+    // The surface's throughput Q (clod.material.shade.v2): a fragment that passes everything adds nothing.
     const float3 through = saturate(ClodHostSurfaceThrough(sample));
     if (all(through >= 1.0f))
     {

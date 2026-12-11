@@ -7,6 +7,7 @@
 #include "CLodShaders/include/clodScene.hlsli"
 #include "CLodHost/clod_material_raster.hlsli"
 #include "CLodShaders/include/visibilityPacking.hlsli"
+#define OIT_FRAGMENT_EXPECTED_VERSION 3 // oit.fragment.v3
 #include "OitShaders/include/oitFragment.hlsli"
 #include "CLodShaders/include/clodTransparentSurface.hlsli"
 #include "CLodHost/clod_material_shade.hlsli"
@@ -108,7 +109,7 @@ AVBOITShadeOutput AVBOITShadePSMain(VisBufferPSInput input, bool isFrontFace : S
 
     const ClodHostShadingOptions shadingOptions = ClodHostMakeShadingOptions(
         (CLOD_RASTER_SHADING_FLAGS & CLOD_SHADING_FLAG_SHADOW_MAP) != 0u, (CLOD_RASTER_SHADING_FLAGS & CLOD_SHADING_FLAG_PUNCTUAL_LIGHTS) != 0u);
-    // Premultiplied by the surface's coverage (clod.material.shade), as oit.fragment takes it.
+    // Premultiplied by the surface's coverage (clod.material.shade.v2), as oit.fragment.v3 takes it.
     const float3 radiance = ClodHostShadeSurface(sample, mainCamera, pixel, isFrontFace, shadingOptions);
     float4 accumulation;
     float4 normalization;
