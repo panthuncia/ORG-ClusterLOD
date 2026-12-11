@@ -33,22 +33,18 @@ namespace clod {
 			defines.insert(defines.begin(), PipelineShaderDefine{ name, L"1" });
 		}
 
-		// AVBOIT's mesh passes: forward transparent geometry (or, for a surface fetch bucket, the fetched triangle), Reyes patches in
-		// their own batch.
-		void PrependAVBOITDefines(std::vector<PipelineShaderDefine>& defines, uint32_t flags) {
-			Prepend(defines, CLodRasterBucketHasTrait(flags, CLodRasterBucketTraitSurfaceFetch) ? L"CLOD_AVBOIT_SURFACE_FETCH"
-																								 : L"CLOD_AVBOIT_FORWARD_TRANSPARENT");
-			Prepend(defines, L"CLOD_AVBOIT_REYES_SEPARATE_BATCH");
-		}
+		// AVBOIT's mesh passes: the pixel shaders fetch the fragment's triangle from the pass's cluster list and hand it to the host
+		// (clodRasterSurfaceFetch.hlsli).
+		void PrependAVBOITDefines(std::vector<PipelineShaderDefine>& defines) { Prepend(defines, L"CLOD_AVBOIT_SURFACE_FETCH"); }
 
 		bool IsAVBOITKind(CLodRasterOutputKind kind) {
 			return kind == CLodRasterOutputKind::AVBOITOccupancy || kind == CLodRasterOutputKind::AVBOIT ||
 				kind == CLodRasterOutputKind::AVBOITShading;
 		}
 
-		// A surface fetch bucket draws with its geometry flags' pipelines outside AVBOIT (CLodRasterBucketTraitSurfaceFetch).
+		// A shading variant bucket draws with its geometry flags' pipelines outside AVBOIT (CLodRasterBucketTraitShadingVariant).
 		uint32_t PassFlags(uint32_t flags, bool avboit) {
-			return !avboit && CLodRasterBucketHasTrait(flags, CLodRasterBucketTraitSurfaceFetch) ? CLodHostRasterBucketGeometryFlags(flags) : flags;
+			return !avboit && CLodRasterBucketHasTrait(flags, CLodRasterBucketTraitShadingVariant) ? CLodHostRasterBucketGeometryFlags(flags) : flags;
 		}
 
 		org::modules::ModulePipeline RequestOrDeclare(const org::modules::GraphicsPipelineDesc& desc) {
@@ -137,7 +133,7 @@ namespace clod {
 			break;
 		case CLodRasterOutputKind::AVBOITOccupancy:
 		case CLodRasterOutputKind::AVBOIT:
-			PrependAVBOITDefines(defines, flags);
+			PrependAVBOITDefines(defines);
 			if (outputKind == CLodRasterOutputKind::AVBOITOccupancy) defines.push_back({ L"CLOD_AVBOIT_VBOIT_OCCUPANCY_ONLY", L"1" });
 			defines.push_back({ L"CLOD_AVBOIT_LOW_RES_RASTER", L"1" });
 			desc.pixel = PipelineShaderSource{ L"CLodShaders/AVBOITCapture.hlsl", L"AVBOITCapturePSMain", L"ps_6_6" };
@@ -145,7 +141,7 @@ namespace clod {
 			break;
 		case CLodRasterOutputKind::AVBOITShading: {
 			for (auto& define : clod::CLodHostShadingDefines(hostPipelineFlags)) defines.push_back(std::move(define));
-			PrependAVBOITDefines(defines, flags);
+			PrependAVBOITDefines(defines);
 			desc.pixel = PipelineShaderSource{ L"CLodShaders/AVBOITShade.hlsl", L"AVBOITShadePSMain", L"ps_6_6" };
 			desc.name = "CLod.AVBOITShade";
 			// Additive into the accumulation, normalization and extinction targets, tested against the opaque depth.

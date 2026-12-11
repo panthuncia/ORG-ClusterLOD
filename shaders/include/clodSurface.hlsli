@@ -3,7 +3,7 @@
 
 // The host's surface at a visibility key, for CLod's passes that shade what its visibility found (the deep visibility resolve,
 // AVBOIT). CLod fetches the geometry the key names (ClodFetchVisKey, under the main camera); the host evaluates its material
-// on it (ClodHostEvaluateSurface, clod.material.resolve.v2), finishing the fetch as its material needs.
+// on it (ClodHostEvaluateSurface, clod.material.resolve.v3), finishing the fetch as its material needs.
 
 #include "CLodShaders/include/clodFetch.hlsli"
 #include "CLodHost/clod_material_resolve.hlsli"

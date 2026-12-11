@@ -81,7 +81,7 @@ namespace clod {
 		// PSO_ALPHA_TEST, PSO_DOUBLE_SIDED, PSO_GEOMETRIC_DISPLACEMENT and PSO_SKINNED itself). Same rule as rasterBucketTraits.
 		// Empty: no defines.
 		std::function<std::vector<org::modules::PipelineShaderDefine>(uint32_t hostRasterFlags)> rasterBucketDefines;
-		// A CLodRasterBucketTraitSurfaceFetch bucket's geometry flags: the host raster flags whose pipelines draw it in every pass
+		// A CLodRasterBucketTraitShadingVariant bucket's geometry flags: the host raster flags whose pipelines draw it in every pass
 		// but AVBOIT's (visibility, shadow, software and deep visibility raster). Same rule as rasterBucketTraits. Empty: the
 		// flags themselves.
 		std::function<uint32_t(uint32_t hostRasterFlags)> rasterBucketGeometryFlags;

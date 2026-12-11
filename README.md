@@ -46,7 +46,7 @@ link time. It is made of:
   displacement), `ClodFetchUvSet` (a UV set with derivatives, remap included), `ClodFetchNormalSpread` (a coarse cluster's normal
   spread, for the host's roughness widening; `shaders/include/clodNormalSpread.hlsli`) and `ClodFetchStableSceneId`. The sample's
   decode state (the meshlet, its triangle, the Reyes domains) is CLod's to change. CLod's own shading passes fetch, then call
-  the host's `ClodHostEvaluateSurface` (clod.material.resolve.v2, `CLodHost/clod_material_resolve.hlsli`) through
+  the host's `ClodHostEvaluateSurface` (clod.material.resolve.v3, `CLodHost/clod_material_resolve.hlsli`) through
   `shaders/include/clodSurface.hlsli`; the host evaluates its material on the geometry and returns a surface CLod only passes on;
 - the depth pyramid two-phase occlusion culling reads is the host's (BasicRenderer uses the ORG-DepthPyramid module): CLod
   schedules none. The host places a pyramid pass after each opaque raster phase's linear depth copy

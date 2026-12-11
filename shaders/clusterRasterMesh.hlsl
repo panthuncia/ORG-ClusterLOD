@@ -117,11 +117,8 @@ struct MSVertexContext
     // Where the view's [-1, 1] lands in the target, in units of its width: a local light face's mip is a
     // rectangle of its slice's 16K canvas (VsmLocalMipPageOrigin).
     float2 viewportOffset;
-#if defined(PSO_ALPHA_TEST) || defined(CLOD_AVBOIT_FORWARD_TRANSPARENT)
+#if defined(PSO_ALPHA_TEST)
     CLodUvStream uvStream0;
-#endif
-#if defined(CLOD_AVBOIT_FORWARD_TRANSPARENT)
-    ClodInstanceTransform objectBuffer;
 #endif
 };
 
@@ -133,63 +130,6 @@ float4 MSApplyViewportScale(float4 clipPosition, float2 viewportScale, float2 vi
     return clipPosition;
 }
 
-#if defined(CLOD_AVBOIT_FORWARD_TRANSPARENT)
-// Transparent forward shading reads its full surface from interpolants.
-VisBufferPSInput MSBuildVertex(CLodRasterCluster cluster, MSVertexContext context, ByteAddressBuffer slab, uint vertexIndex)
-{
-    const uint vertexAttributeIndex = cluster.vertexAttributeOffset + vertexIndex;
-
-    Vertex vertex = (Vertex)0;
-    vertex.position = CLodRasterLoadPosition(cluster, slab, vertexIndex);
-    vertex.normal = CLodDecodeNormal(slab.Load(cluster.pageByteOffset + cluster.normalArrayOffset + vertexAttributeIndex * 4u));
-    vertex.texcoord = CLodDecodeUv(slab, context.uvStream0, vertexIndex);
-    vertex.color = (cluster.attributeMask & CLOD_PAGE_ATTRIBUTE_COLOR) != 0u
-        ? CLodDecodeColor(slab.Load(cluster.pageByteOffset + cluster.colorArrayOffset + vertexAttributeIndex * 4u))
-        : float3(1.0f, 1.0f, 1.0f);
-#if defined(PSO_SKINNED)
-    ApplyAssemblySkinningToVertex(
-        cluster.skinningInstanceSlot,
-        CLodRasterLoadSkinning(cluster, slab, vertexIndex),
-        cluster.assemblyTransformIndex,
-        vertex);
-#endif
-
-    const float3x3 normalMatrix = ClodNormalMatrix(context.objectBuffer);
-
-    VisBufferPSInput result = (VisBufferPSInput)0;
-    result.position = MSApplyViewportScale(CLodRasterClipPosition(cluster, vertex.position), context.viewportScale, context.viewportOffset);
-    result.linearDepth = CLodRasterLinearDepth(cluster, vertex.position);
-    result.positionWorldSpace = mul(float4(vertex.position, 1.0f), context.objectBuffer.model).xyz;
-    result.normalWorldSpace = normalize(mul(vertex.normal, normalMatrix));
-#if !defined(CLOD_FORWARD_VERTEX_COLOR) || CLOD_FORWARD_VERTEX_COLOR
-    result.color = vertex.color;
-#endif
-    result.rasterMaterial = cluster.rasterMaterial;
-#if !defined(CLOD_RASTER_SINGLE_VIEW)
-    result.viewID = cluster.viewID;
-#endif
-#if defined(PSO_ALPHA_TEST)
-    result.texcoord = vertex.texcoord;
-#endif
-#if CLOD_FORWARD_UV_SET_COUNT > 0
-    result.uvSet01.xy = vertex.texcoord;
-    result.uvSet01.zw = CLodDecodeUv(slab, CLodRasterLoadUvStream(cluster, 1u), vertexIndex);
-#endif
-#if CLOD_FORWARD_UV_SET_COUNT > 2
-    result.uvSet23.xy = CLodDecodeUv(slab, CLodRasterLoadUvStream(cluster, 2u), vertexIndex);
-    result.uvSet23.zw = CLodDecodeUv(slab, CLodRasterLoadUvStream(cluster, 3u), vertexIndex);
-#endif
-#if CLOD_FORWARD_UV_SET_COUNT > 4
-    result.uvSet45.xy = CLodDecodeUv(slab, CLodRasterLoadUvStream(cluster, 4u), vertexIndex);
-    result.uvSet45.zw = CLodDecodeUv(slab, CLodRasterLoadUvStream(cluster, 5u), vertexIndex);
-#endif
-#if CLOD_FORWARD_UV_SET_COUNT > 6
-    result.uvSet67.xy = CLodDecodeUv(slab, CLodRasterLoadUvStream(cluster, 6u), vertexIndex);
-    result.uvSet67.zw = CLodDecodeUv(slab, CLodRasterLoadUvStream(cluster, 7u), vertexIndex);
-#endif
-    return result;
-}
-#else
 VisBufferPSInput MSBuildVertex(CLodRasterCluster cluster, MSVertexContext context, ByteAddressBuffer slab, uint vertexIndex)
 {
     float3 position = CLodRasterLoadPosition(cluster, slab, vertexIndex);
@@ -217,7 +157,6 @@ VisBufferPSInput MSBuildVertex(CLodRasterCluster cluster, MSVertexContext contex
 #endif
     return result;
 }
-#endif
 
 MSVertexContext MSLoadVertexContext(
     CLodRasterCluster cluster,
@@ -238,13 +177,8 @@ MSVertexContext MSLoadVertexContext(
         context.viewportOffset = (float2)VsmLocalMipPageOrigin(localMip) / canvasPages;
     }
 #endif
-#if defined(PSO_ALPHA_TEST) || defined(CLOD_AVBOIT_FORWARD_TRANSPARENT)
+#if defined(PSO_ALPHA_TEST)
     context.uvStream0 = CLodRasterLoadUvStream(cluster, 0u);
-#endif
-#if defined(CLOD_AVBOIT_FORWARD_TRANSPARENT)
-    context.objectBuffer = ClodLoadAssemblyInstanceTransform(
-        ClodHostLoadDrawRecord(cluster.drawRecordIndex),
-        cluster.assemblyTransformIndex);
 #endif
     return context;
 }
@@ -448,8 +382,8 @@ void ClusterLODBucketMSMain(
             viewRasterInfo.viewportScaleY = 1.0f;
         }
 #if defined(CLOD_AVBOIT_SURFACE_FETCH)
-        // AVBOIT's surface fetch variant: its pixel shaders fetch the triangle from this pass's compacted list
-        // (clodRasterSurfaceFetch.hlsli), so they get the sorted index.
+        // AVBOIT: its pixel shaders fetch the triangle from this pass's compacted list (clodRasterSurfaceFetch.hlsli), so they
+        // get the sorted index.
         context = MSLoadVertexContext(cluster, packedCluster, sortedClusterIndex, viewRasterInfo);
 #else
         context = MSLoadVertexContext(cluster, packedCluster, unsortedClusterIndex, viewRasterInfo);

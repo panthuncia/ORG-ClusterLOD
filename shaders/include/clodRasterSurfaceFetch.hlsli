@@ -1,12 +1,12 @@
 #ifndef CLOD_RASTER_SURFACE_FETCH_HLSLI
 #define CLOD_RASTER_SURFACE_FETCH_HLSLI
 
-// AVBOIT's surface fetch variant (CLOD_AVBOIT_SURFACE_FETCH: a bucket with CLodRasterBucketTraitSurfaceFetch). Its pixel
-// shaders resolve the fragment's triangle as the visibility resolve does (ClodFetchVisKey, then the host's
-// ClodHostEvaluateSurface), from the raster pass's own cluster list: the mesh shader hands on the cluster's index in the
-// compacted (bucket-sorted) list, and the fetch reads that list and its transform indices through the raster root constants.
-// No Reyes patch reaches the variant (AVBOIT rasterizes Reyes patches in a separate batch), so the patch decode's constants
-// are unset. Included first, before anything includes clodFetchRootConstants.h, which these definitions replace.
+// AVBOIT's surface fetch (CLOD_AVBOIT_SURFACE_FETCH, set on every AVBOIT raster pipeline). Its pixel shaders resolve the
+// fragment's triangle as the deep visibility resolve does (ClodFetchVisKey, then the host's ClodHostEvaluateSurface), from the
+// raster pass's own cluster list: the mesh shader hands on the cluster's index in the compacted (bucket-sorted) list, and the
+// fetch reads that list and its transform indices through the raster root constants. AVBOIT's passes rasterize clusters only,
+// so the Reyes patch decode's constants are unset. Included first, before anything includes clodFetchRootConstants.h, which
+// these definitions replace.
 
 #if defined(CLOD_AVBOIT_SURFACE_FETCH)
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"

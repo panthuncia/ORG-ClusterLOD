@@ -12,20 +12,12 @@
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 
 [shader("pixel")]
-#if defined(CLOD_AVBOIT_FORWARD_TRANSPARENT)
-void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFace)
-#else
 void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFace, uint primID : SV_PrimitiveID)
-#endif
 {
     ConstantBuffer<ClodFrameConstants> perFrameBuffer = ClodFrame();
     StructuredBuffer<ClodViewRasterInfo> viewRasterInfoBuffer = ResourceDescriptorHeap[CLOD_RASTER_VIEW_RASTER_INFO_BUFFER_DESCRIPTOR_INDEX];
 
-#if defined(CLOD_AVBOIT_FORWARD_TRANSPARENT)
     const ClodViewRasterInfo viewRasterInfo = viewRasterInfoBuffer[input.viewID];
-#else
-    const ClodViewRasterInfo viewRasterInfo = viewRasterInfoBuffer[input.viewID];
-#endif
     if (viewRasterInfo.opaqueVisibilitySRVDescriptorIndex == 0xFFFFFFFFu)
     {
         return;
@@ -51,11 +43,7 @@ void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFa
 #endif
 
 #if defined(PSO_ALPHA_TEST)
-#if defined(CLOD_AVBOIT_FORWARD_TRANSPARENT)
     ClodHostAlphaTest(input.rasterMaterial, input.texcoord);
-#else
-    ClodHostAlphaTest(input.rasterMaterial, input.texcoord);
-#endif
 #endif
 
     Texture2D<uint64_t> opaqueVisibility =
@@ -74,11 +62,7 @@ void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFa
     }
 
     ClodHostSurface sample;
-#if defined(CLOD_AVBOIT_FORWARD_TRANSPARENT)
-    if (!ClodLoadTransparentSurface(input, pixel, !isFrontFace, sample))
-#else
     if (!ClodLoadTransparentSurface(input, pixel, !isFrontFace, primID, sample))
-#endif
     {
         return;
     }

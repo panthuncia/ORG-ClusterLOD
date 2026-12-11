@@ -14,10 +14,9 @@ enum CLodRasterBucketTrait : uint32_t {
 	CLodRasterBucketTraitDoubleSided = 1u << 1, // No face culling.
 	CLodRasterBucketTraitDisplaced = 1u << 2,   // Geometric displacement.
 	CLodRasterBucketTraitSkinned = 1u << 3,     // Deforming geometry: the dynamic shadow layer's clusters.
-	// AVBOIT's passes fetch the fragment's triangle and hand it to the host's ClodHostEvaluateSurface (CLOD_AVBOIT_SURFACE_FETCH)
-	// instead of evaluating the surface from interpolants (CLOD_AVBOIT_FORWARD_TRANSPARENT). Every other pass draws the bucket
-	// with the pipelines of its geometry flags (CLodHostRasterBucketGeometryFlags).
-	CLodRasterBucketTraitSurfaceFetch = 1u << 4,
+	// The bucket differs from the one its geometry flags key (CLodHostRasterBucketGeometryFlags) only in how AVBOIT shades it:
+	// every other pass draws it with those flags' pipelines.
+	CLodRasterBucketTraitShadingVariant = 1u << 4,
 };
 
 // The installed host services' rasterBucketTraits (CLod/Runtime/CLodHost.h): the traits of the bucket keyed by hostRasterFlags,

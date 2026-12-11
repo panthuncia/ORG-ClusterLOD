@@ -50,8 +50,8 @@ namespace clod {
 	// CLodHost/clod_material_resolve.hlsli: the host's material evaluated on the geometry CLod fetched for a visibility key
 	// (ClodHostEvaluateSurface, CLodShaders/include/clodSurface.hlsli), and on a forward transparent fragment's raster outputs.
 	// CLod's deep visibility resolve and AVBOIT rasters declare it.
-	inline constexpr std::string_view kShaderInterfaceMaterialResolve = "clod.material.resolve.v2";
-	// CLodHost/clod_material_shade.hlsli: what a resolved surface (clod.material.resolve.v2's ClodHostSurface) looks like to light
+	inline constexpr std::string_view kShaderInterfaceMaterialResolve = "clod.material.resolve.v3";
+	// CLodHost/clod_material_shade.hlsli: what a resolved surface (clod.material.resolve.v3's ClodHostSurface) looks like to light
 	// passing through it and to the camera: its per-channel throughput (ClodHostSurfaceThrough) and the radiance the host's
 	// lighting gives it, premultiplied by its coverage (ClodHostShadeSurface), with the lighting switches as arguments. These are
 	// oit.fragment.v3's two values. CLod's AVBOIT shading raster and deep visibility resolve declare it; the occupancy and capture
