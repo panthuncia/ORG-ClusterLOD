@@ -20,10 +20,6 @@ static const float REYES_PATCH_RASTER_TINY_TRIANGLE_AREA_EPSILON = 1e-8f;
 #define REYES_PATCH_RASTER_ENABLE_NEAR_PLANE_CLIPPING 0
 #endif
 
-#ifndef CLOD_REYES_PATCH_RASTER_ATLAS_DEBUG_TELEMETRY
-#define CLOD_REYES_PATCH_RASTER_ATLAS_DEBUG_TELEMETRY 0
-#endif
-
 #ifndef REYES_PATCH_RASTER_ENABLE_TINY_TRIANGLE_FALLBACK
 #define REYES_PATCH_RASTER_ENABLE_TINY_TRIANGLE_FALLBACK 0
 #endif
@@ -640,38 +636,6 @@ void ReyesPatchRasterCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     const ClodCullingCamera camera = ClodLoadCullingCamera(diceEntry.viewID);
     const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(meshRasterMaterial);
     const uint displacementUvSet = ClodHostDisplacementUvSet(displacementMaterial);
-#if CLOD_REYES_PATCH_RASTER_ATLAS_DEBUG_TELEMETRY
-    // BR-only diagnostics of baked object height atlases (off by default): they read BR's material row directly.
-    const MaterialInfo materialInfo = ClodHostDisplacementMaterialInfo(displacementMaterial);
-    const bool objectReyesAtlasDebugMaterial =
-        materialInfo.objectSurfaceSamplingMode == OBJECT_SURFACE_SAMPLING_ATLAS_BAKED_HEIGHT;
-    if (objectReyesAtlasDebugMaterial)
-    {
-        InterlockedAdd(telemetryBuffer[0].objectReyesAtlasDebugMaterialCount, 1u);
-        InterlockedMin(telemetryBuffer[0].objectReyesAtlasDebugMinMaterialSlot, meshRasterMaterial);
-        InterlockedMax(telemetryBuffer[0].objectReyesAtlasDebugMaxMaterialSlot, meshRasterMaterial);
-        InterlockedMin(telemetryBuffer[0].objectReyesAtlasDebugMinHeightDescriptor, materialInfo.heightMapIndex);
-        InterlockedMax(telemetryBuffer[0].objectReyesAtlasDebugMaxHeightDescriptor, materialInfo.heightMapIndex);
-        InterlockedMin(telemetryBuffer[0].objectReyesAtlasDebugMinSamplerDescriptor, materialInfo.heightSamplerIndex);
-        InterlockedMax(telemetryBuffer[0].objectReyesAtlasDebugMaxSamplerDescriptor, materialInfo.heightSamplerIndex);
-        if (ReyesGeometricDisplacementEnabled(materialInfo))
-        {
-            InterlockedAdd(telemetryBuffer[0].objectReyesAtlasDebugDisplacementEnabledCount, 1u);
-        }
-        if (materialInfo.heightMapIndex == 0u || materialInfo.heightSamplerIndex == 0u)
-        {
-            InterlockedAdd(telemetryBuffer[0].objectReyesAtlasDebugZeroHeightDescriptorCount, 1u);
-        }
-        InterlockedMin(telemetryBuffer[0].objectReyesAtlasDebugMinPageUvSetCount, hdr.uvSetCount);
-        InterlockedMax(telemetryBuffer[0].objectReyesAtlasDebugMaxPageUvSetCount, hdr.uvSetCount);
-        InterlockedMin(telemetryBuffer[0].objectReyesAtlasDebugMinHeightUvSetIndex, materialInfo.heightUvSetIndex);
-        InterlockedMax(telemetryBuffer[0].objectReyesAtlasDebugMaxHeightUvSetIndex, materialInfo.heightUvSetIndex);
-        if (materialInfo.heightUvSetIndex >= hdr.uvSetCount)
-        {
-            InterlockedAdd(telemetryBuffer[0].objectReyesAtlasDebugInvalidHeightUvSetCount, 1u);
-        }
-    }
-#endif
 
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pageSlabDescriptorIndex)];
     const uint sourceTriangleIndex = diceEntry.sourcePrimitiveAndSplitConfig & 0xFFFFu;
@@ -704,24 +668,6 @@ void ReyesPatchRasterCS(uint3 dispatchThreadId : SV_DispatchThreadID)
             sourceUv1 = DecodeCompressedUV(sourceTriangle.y, displacementUvSet, hdr, meshletDesc, localMeshletIndex, pageSlabByteOffset, pageSlabDescriptorIndex);
             sourceUv2 = DecodeCompressedUV(sourceTriangle.z, displacementUvSet, hdr, meshletDesc, localMeshletIndex, pageSlabByteOffset, pageSlabDescriptorIndex);
         }
-#if CLOD_REYES_PATCH_RASTER_ATLAS_DEBUG_TELEMETRY
-        if (objectReyesAtlasDebugMaterial && materialInfo.heightMapIndex != 0u && materialInfo.heightSamplerIndex != 0u)
-        {
-            Texture2D<float4> objectReyesAtlasDebugHeightTexture =
-                ResourceDescriptorHeap[NonUniformResourceIndex(ResolveMaterialTextureDescriptor(materialInfo.heightMapIndex, materialInfo.heightStreamingTextureID))];
-            SamplerState objectReyesAtlasDebugHeightSampler =
-                SamplerDescriptorHeap[NonUniformResourceIndex(materialInfo.heightSamplerIndex)];
-            const float objectReyesAtlasDebugHeightValue = saturate(ObjectReyesSampleAtlasHeightSmooth(
-                objectReyesAtlasDebugHeightTexture,
-                objectReyesAtlasDebugHeightSampler,
-                saturate(sourceUv0)));
-            const uint objectReyesAtlasDebugHeightValueU16 =
-                (uint)round(objectReyesAtlasDebugHeightValue * 65535.0f);
-            InterlockedAdd(telemetryBuffer[0].objectReyesAtlasDebugSampleCount, 1u);
-            InterlockedMin(telemetryBuffer[0].objectReyesAtlasDebugMinHeightValueU16, objectReyesAtlasDebugHeightValueU16);
-            InterlockedMax(telemetryBuffer[0].objectReyesAtlasDebugMaxHeightValueU16, objectReyesAtlasDebugHeightValueU16);
-        }
-#endif
     }
 
     const float3 domain0 = ReyesPatchDomainUVToBarycentrics(diceEntry.domainVertex0UV);
@@ -826,55 +772,6 @@ void ReyesPatchRasterCS(uint3 dispatchThreadId : SV_DispatchThreadID)
             patchPosition1,
             patchPosition2);
 
-#if CLOD_REYES_PATCH_RASTER_ATLAS_DEBUG_TELEMETRY
-        if (objectReyesAtlasDebugMaterial && displacementEnabled && materialInfo.heightMapIndex != 0u && materialInfo.heightSamplerIndex != 0u)
-        {
-            Texture2D<float4> objectReyesAtlasDebugPatchHeightTexture =
-                ResourceDescriptorHeap[NonUniformResourceIndex(ResolveMaterialTextureDescriptor(materialInfo.heightMapIndex, materialInfo.heightStreamingTextureID))];
-            SamplerState objectReyesAtlasDebugPatchHeightSampler =
-                SamplerDescriptorHeap[NonUniformResourceIndex(materialInfo.heightSamplerIndex)];
-            const float2 patchUv0 = saturate(ReyesInterpolateFloat2Precise(sourceUv0, sourceUv1, sourceUv2, sourceBary0));
-            const float2 patchUv1 = saturate(ReyesInterpolateFloat2Precise(sourceUv0, sourceUv1, sourceUv2, sourceBary1));
-            const float2 patchUv2 = saturate(ReyesInterpolateFloat2Precise(sourceUv0, sourceUv1, sourceUv2, sourceBary2));
-            const float patchHeight0 = saturate(ObjectReyesSampleAtlasHeightSmooth(
-                objectReyesAtlasDebugPatchHeightTexture,
-                objectReyesAtlasDebugPatchHeightSampler,
-                patchUv0));
-            const float patchHeight1 = saturate(ObjectReyesSampleAtlasHeightSmooth(
-                objectReyesAtlasDebugPatchHeightTexture,
-                objectReyesAtlasDebugPatchHeightSampler,
-                patchUv1));
-            const float patchHeight2 = saturate(ObjectReyesSampleAtlasHeightSmooth(
-                objectReyesAtlasDebugPatchHeightTexture,
-                objectReyesAtlasDebugPatchHeightSampler,
-                patchUv2));
-            const uint patchHeight0U16 = (uint)round(patchHeight0 * 65535.0f);
-            const uint patchHeight1U16 = (uint)round(patchHeight1 * 65535.0f);
-            const uint patchHeight2U16 = (uint)round(patchHeight2 * 65535.0f);
-            const uint2 patchUv0U16 = (uint2)round(patchUv0 * 65535.0f);
-            const uint2 patchUv1U16 = (uint2)round(patchUv1 * 65535.0f);
-            const uint2 patchUv2U16 = (uint2)round(patchUv2 * 65535.0f);
-            InterlockedAdd(telemetryBuffer[0].objectReyesAtlasDebugPatchSampleCount, 3u);
-            InterlockedMin(telemetryBuffer[0].objectReyesAtlasDebugMinPatchHeightValueU16, patchHeight0U16);
-            InterlockedMin(telemetryBuffer[0].objectReyesAtlasDebugMinPatchHeightValueU16, patchHeight1U16);
-            InterlockedMin(telemetryBuffer[0].objectReyesAtlasDebugMinPatchHeightValueU16, patchHeight2U16);
-            InterlockedMax(telemetryBuffer[0].objectReyesAtlasDebugMaxPatchHeightValueU16, patchHeight0U16);
-            InterlockedMax(telemetryBuffer[0].objectReyesAtlasDebugMaxPatchHeightValueU16, patchHeight1U16);
-            InterlockedMax(telemetryBuffer[0].objectReyesAtlasDebugMaxPatchHeightValueU16, patchHeight2U16);
-            InterlockedMin(telemetryBuffer[0].objectReyesAtlasDebugMinPatchUvXU16, patchUv0U16.x);
-            InterlockedMin(telemetryBuffer[0].objectReyesAtlasDebugMinPatchUvXU16, patchUv1U16.x);
-            InterlockedMin(telemetryBuffer[0].objectReyesAtlasDebugMinPatchUvXU16, patchUv2U16.x);
-            InterlockedMax(telemetryBuffer[0].objectReyesAtlasDebugMaxPatchUvXU16, patchUv0U16.x);
-            InterlockedMax(telemetryBuffer[0].objectReyesAtlasDebugMaxPatchUvXU16, patchUv1U16.x);
-            InterlockedMax(telemetryBuffer[0].objectReyesAtlasDebugMaxPatchUvXU16, patchUv2U16.x);
-            InterlockedMin(telemetryBuffer[0].objectReyesAtlasDebugMinPatchUvYU16, patchUv0U16.y);
-            InterlockedMin(telemetryBuffer[0].objectReyesAtlasDebugMinPatchUvYU16, patchUv1U16.y);
-            InterlockedMin(telemetryBuffer[0].objectReyesAtlasDebugMinPatchUvYU16, patchUv2U16.y);
-            InterlockedMax(telemetryBuffer[0].objectReyesAtlasDebugMaxPatchUvYU16, patchUv0U16.y);
-            InterlockedMax(telemetryBuffer[0].objectReyesAtlasDebugMaxPatchUvYU16, patchUv1U16.y);
-            InterlockedMax(telemetryBuffer[0].objectReyesAtlasDebugMaxPatchUvYU16, patchUv2U16.y);
-        }
-#endif
 
         const float4 clip0 = mul(float4(patchPosition0, 1.0f), modelViewProjection);
         const float4 clip1 = mul(float4(patchPosition1, 1.0f), modelViewProjection);

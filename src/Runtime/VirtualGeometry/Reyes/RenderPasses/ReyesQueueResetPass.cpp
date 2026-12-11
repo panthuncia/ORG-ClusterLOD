@@ -133,14 +133,5 @@ void ReyesQueueResetPass::Update(const org::UpdateExecutionContext& executionCon
     CLodReyesTelemetry telemetry{};
     telemetry.phaseIndex = m_phaseIndex;
     telemetry.configuredMaxSplitPassCount = CLodReyesMaxSplitPassCount;
-    telemetry.objectReyesAtlasDebugMinMaterialSlot = 0xFFFFFFFFu;
-    telemetry.objectReyesAtlasDebugMinHeightDescriptor = 0xFFFFFFFFu;
-    telemetry.objectReyesAtlasDebugMinSamplerDescriptor = 0xFFFFFFFFu;
-    telemetry.objectReyesAtlasDebugMinHeightValueU16 = 0xFFFFFFFFu;
-    telemetry.objectReyesAtlasDebugMinPatchHeightValueU16 = 0xFFFFFFFFu;
-    telemetry.objectReyesAtlasDebugMinPatchUvXU16 = 0xFFFFFFFFu;
-    telemetry.objectReyesAtlasDebugMinPatchUvYU16 = 0xFFFFFFFFu;
-    telemetry.objectReyesAtlasDebugMinPageUvSetCount = 0xFFFFFFFFu;
-    telemetry.objectReyesAtlasDebugMinHeightUvSetIndex = 0xFFFFFFFFu;
     UploadBufferData(&telemetry, sizeof(CLodReyesTelemetry), org::runtime::UploadTarget::FromShared(m_telemetryBuffer), 0);
 }

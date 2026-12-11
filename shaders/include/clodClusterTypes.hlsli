@@ -169,30 +169,6 @@ struct CLodReyesTelemetry
     uint replayDiceQueueOverflowCount;
     uint replaySplitMergeCount;
     uint replayDiceMergeCount;
-    uint objectReyesAtlasDebugMaterialCount;
-    uint objectReyesAtlasDebugDisplacementEnabledCount;
-    uint objectReyesAtlasDebugZeroHeightDescriptorCount;
-    uint objectReyesAtlasDebugSampleCount;
-    uint objectReyesAtlasDebugMinMaterialSlot;
-    uint objectReyesAtlasDebugMaxMaterialSlot;
-    uint objectReyesAtlasDebugMinHeightDescriptor;
-    uint objectReyesAtlasDebugMaxHeightDescriptor;
-    uint objectReyesAtlasDebugMinSamplerDescriptor;
-    uint objectReyesAtlasDebugMaxSamplerDescriptor;
-    uint objectReyesAtlasDebugMinHeightValueU16;
-    uint objectReyesAtlasDebugMaxHeightValueU16;
-    uint objectReyesAtlasDebugPatchSampleCount;
-    uint objectReyesAtlasDebugMinPatchHeightValueU16;
-    uint objectReyesAtlasDebugMaxPatchHeightValueU16;
-    uint objectReyesAtlasDebugMinPatchUvXU16;
-    uint objectReyesAtlasDebugMaxPatchUvXU16;
-    uint objectReyesAtlasDebugMinPatchUvYU16;
-    uint objectReyesAtlasDebugMaxPatchUvYU16;
-    uint objectReyesAtlasDebugInvalidHeightUvSetCount;
-    uint objectReyesAtlasDebugMinPageUvSetCount;
-    uint objectReyesAtlasDebugMaxPageUvSetCount;
-    uint objectReyesAtlasDebugMinHeightUvSetIndex;
-    uint objectReyesAtlasDebugMaxHeightUvSetIndex;
 };
 
 #endif // CLOD_CLUSTER_TYPES_HLSLI
