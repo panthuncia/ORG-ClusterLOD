@@ -11,6 +11,7 @@
 #include <BasicTelemetry/Tracy.h>
 #include <ORGModuleServices/Modules/PassRevision.h>
 
+#include <CLod/Runtime/CLodRasterBucketTraits.h>
 #include <CLod/Runtime/CLodRasterPipelines.h>
 #include <CLod/Runtime/CLodTelemetry.h>
 #include <CLod/Runtime/CLodCommon.h>
@@ -399,10 +400,15 @@ void ClusterRasterizationPass::TakeFrameValues(const org::UpdateExecutionContext
     m_taken.argumentCapacity = static_cast<uint32_t>(m_rasterBucketsIndirectArgsBuffer->GetSize() / sizeof(RasterizeClustersCommand));
     const uint32_t recordedBuckets = (std::min)(numBuckets, m_taken.argumentCapacity);
     m_taken.steps.reserve(recordedBuckets);
+    // AVBOIT's passes and deep visibility's capture skip the buckets the host has no transparent surface for
+    // (CLodRasterBucketTraitNoTransparentSurface): their fragments would shade nothing.
+    const bool transparent = m_outputKind == CLodRasterOutputKind::AVBOITOccupancy || m_outputKind == CLodRasterOutputKind::AVBOIT ||
+        m_outputKind == CLodRasterOutputKind::AVBOITShading || m_outputKind == CLodRasterOutputKind::DeepVisibility;
     for (uint32_t i = 0; i < recordedBuckets; ++i) {
         // The host's flag list may be shorter than its bucket count: indexing past it throws, as a checked read always has.
         if (i >= frame->rasterBucketFlags.size()) throw std::out_of_range("CLod raster bucket has no flags");
         const auto flags = frame->rasterBucketFlags[i];
+        if (transparent && CLodRasterBucketHasTrait(flags, CLodRasterBucketTraitNoTransparentSurface)) continue;
         auto pipeline = clod::CLodRequestHardwareRasterPipeline(m_outputKind, flags, m_wireframe,
             m_declaredSingleViewVisibility, static_cast<uint32_t>(frame->hostPipelineFlags));
         if (!pipeline.Ready()) {

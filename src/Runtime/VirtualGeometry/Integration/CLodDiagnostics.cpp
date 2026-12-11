@@ -153,7 +153,7 @@ namespace clod {
 					break;
 				}
 				description.palette.push_back(
-					{ entry.materialDataIndex, entry.materialEvalCompileFlagsID, entry.materialReyesEvalCompileFlagsID, entry.rasterBucketIndex });
+					{ entry.materialDataIndex, entry.rasterBucketIndex });
 			}
 			const std::uint32_t requested = key.hasSideBand ? key.sideBandPaletteIndex : 0u;
 			description.paletteIndexUsed = (std::min)(requested, paletteCount - 1u);

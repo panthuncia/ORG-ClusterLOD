@@ -138,8 +138,6 @@ namespace clod {
 
 	struct CLodPaletteEntryDescription {
 		std::uint32_t materialDataIndex = 0;
-		std::uint32_t materialEvalCompileFlagsID = 0;
-		std::uint32_t materialReyesEvalCompileFlagsID = 0;
 		std::uint32_t rasterBucketIndex = 0;
 	};
 

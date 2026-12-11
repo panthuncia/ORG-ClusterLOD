@@ -13,11 +13,9 @@
 // in its material record table, Builtin::PerMeshBuffer).
 struct CLodMaterialPaletteEntry {
     unsigned int materialDataIndex = 0u;
-    unsigned int materialEvalCompileFlagsID = 0u;
-    unsigned int materialReyesEvalCompileFlagsID = 0u;
     unsigned int rasterBucketIndex = 0u;
 };
-static_assert(sizeof(CLodMaterialPaletteEntry) == 16u);
+static_assert(sizeof(CLodMaterialPaletteEntry) == 8u);
 
 // The page pool's GPU-visible page table entry - maps a virtual page ID to a slab + byte offset.
 struct PageTableEntry

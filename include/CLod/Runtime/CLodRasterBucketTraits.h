@@ -17,6 +17,9 @@ enum CLodRasterBucketTrait : uint32_t {
 	// The bucket differs from the one its geometry flags key (CLodHostRasterBucketGeometryFlags) only in how AVBOIT shades it:
 	// every other pass draws it with those flags' pipelines.
 	CLodRasterBucketTraitShadingVariant = 1u << 4,
+	// The host has no surface for the bucket's fragments in the rasters that shade through it (AVBOIT and deep visibility):
+	// those skip the bucket, and build no pipeline for it.
+	CLodRasterBucketTraitNoTransparentSurface = 1u << 5,
 };
 
 // The installed host services' rasterBucketTraits (CLod/Runtime/CLodHost.h): the traits of the bucket keyed by hostRasterFlags,
