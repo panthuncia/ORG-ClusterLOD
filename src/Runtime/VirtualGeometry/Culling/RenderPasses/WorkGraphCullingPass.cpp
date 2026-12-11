@@ -254,7 +254,9 @@ clod::CullingUploader WorkGraphCullingPass::Uploader() const
 
 org::ResourceBindingToken WorkGraphCullingPass::DeclareSceneInputs(org::PassBuilder& builder)
 {
-    const auto scratch = builder.UnorderedAccess(m_scratchBuffer).Resource();
+    // The work graph's backing memory: a plain buffer the graph takes by address, with no descriptor view. Declaring a view would
+    // make the next build's new scratch (a recompiled graph sizes its own) fail the replacement's descriptor check.
+    const auto scratch = builder.UnorderedAccess(m_scratchBuffer, std::span<const org::UavView>{}).Resource();
     builder.UnorderedAccess(
         CLod::StreamingLoadRequestKeys,
         CLod::StreamingLoadRequests,
