@@ -34,8 +34,12 @@ namespace clod {
 		}
 
 		// AVBOIT's mesh passes: the pixel shaders fetch the fragment's triangle from the pass's cluster list and hand it to the host
-		// (clodRasterSurfaceFetch.hlsli).
-		void PrependAVBOITDefines(std::vector<PipelineShaderDefine>& defines) { Prepend(defines, L"CLOD_AVBOIT_SURFACE_FETCH"); }
+		// (clodRasterSurfaceFetch.hlsli). A skinned bucket's fetch skins the triangle as the mesh shader did (PSO_CLOD_SKINNING);
+		// without it the fetch reads the bind pose and resolves barycentrics against the wrong positions.
+		void PrependAVBOITDefines(std::vector<PipelineShaderDefine>& defines, uint32_t flags) {
+			if (CLodHostRasterBucketTraits(flags) & CLodRasterBucketTraitSkinned) Prepend(defines, L"PSO_CLOD_SKINNING");
+			Prepend(defines, L"CLOD_AVBOIT_SURFACE_FETCH");
+		}
 
 		bool IsAVBOITKind(CLodRasterOutputKind kind) {
 			return kind == CLodRasterOutputKind::AVBOITOccupancy || kind == CLodRasterOutputKind::AVBOIT ||
@@ -133,7 +137,7 @@ namespace clod {
 			break;
 		case CLodRasterOutputKind::AVBOITOccupancy:
 		case CLodRasterOutputKind::AVBOIT:
-			PrependAVBOITDefines(defines);
+			PrependAVBOITDefines(defines, flags);
 			if (outputKind == CLodRasterOutputKind::AVBOITOccupancy) defines.push_back({ L"CLOD_AVBOIT_VBOIT_OCCUPANCY_ONLY", L"1" });
 			defines.push_back({ L"CLOD_AVBOIT_LOW_RES_RASTER", L"1" });
 			desc.pixel = PipelineShaderSource{ L"CLodShaders/AVBOITCapture.hlsl", L"AVBOITCapturePSMain", L"ps_6_6" };
@@ -141,7 +145,7 @@ namespace clod {
 			break;
 		case CLodRasterOutputKind::AVBOITShading: {
 			for (auto& define : clod::CLodHostShadingDefines(hostPipelineFlags)) defines.push_back(std::move(define));
-			PrependAVBOITDefines(defines);
+			PrependAVBOITDefines(defines, flags);
 			desc.pixel = PipelineShaderSource{ L"CLodShaders/AVBOITShade.hlsl", L"AVBOITShadePSMain", L"ps_6_6" };
 			desc.name = "CLod.AVBOITShade";
 			// Additive into the accumulation, normalization and extinction targets, tested against the opaque depth.
