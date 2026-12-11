@@ -1,8 +1,6 @@
 // Each fragment is shaded here, through the host's clod.material.shade.v2 as AVBOIT's shading raster does (AVBOITShade.hlsl), and
 // its node keeps the two oit.fragment.v3 values; the resolve sorts the nodes and composites them. A host's forward bucket (a
 // material program, CLodRasterBucketTraitShadingVariant) shades with its own kernel, so deep visibility and AVBOIT share it.
-// Transparent fragments lie anywhere in front of the opaque surface: read the light grid's forward runs (lightGrid.hlsli).
-#define LIGHT_GRID_FORWARD 1
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "CLodShaders/include/clodRasterSurfaceFetch.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"

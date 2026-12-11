@@ -2,6 +2,7 @@
 #define CLOD_FETCH_ROOT_CONSTANTS_H
 
 #ifdef __cplusplus
+#include <cstdint>
 #include "clodRootConstantSlots.h"
 #endif
 
@@ -16,5 +17,14 @@
 #define VISBUF_REYES_TESS_TABLE_VERTICES_DESCRIPTOR_INDEX UintRootConstant10
 #define VISBUF_REYES_TESS_TABLE_TRIANGLES_DESCRIPTOR_INDEX UintRootConstant11
 #define VISBUF_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX UintRootConstant17
+
+#ifdef __cplusplus
+// The slots above, for a host that places its own constants beside them (BasicRenderer static_asserts the overlap).
+inline constexpr std::uint32_t kCLodFetchRootConstantMask = (1u << VISBUF_VISIBLE_CLUSTERS_BUFFER_DESCRIPTOR_INDEX)
+	| (1u << VISBUF_VISIBLE_CLUSTERS_COUNTER_DESCRIPTOR_INDEX) | (1u << VISBUF_REYES_DICE_QUEUE_DESCRIPTOR_INDEX)
+	| (1u << VISBUF_REYES_PATCH_INDEX_BASE) | (1u << VISBUF_REYES_TESS_TABLE_CONFIGS_DESCRIPTOR_INDEX)
+	| (1u << VISBUF_REYES_TESS_TABLE_VERTICES_DESCRIPTOR_INDEX) | (1u << VISBUF_REYES_TESS_TABLE_TRIANGLES_DESCRIPTOR_INDEX)
+	| (1u << VISBUF_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX);
+#endif
 
 #endif // CLOD_FETCH_ROOT_CONSTANTS_H
