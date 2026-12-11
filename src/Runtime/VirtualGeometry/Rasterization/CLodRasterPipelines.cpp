@@ -46,7 +46,13 @@ namespace clod {
 				kind == CLodRasterOutputKind::AVBOITShading;
 		}
 
-		// A shading variant bucket draws with its geometry flags' pipelines outside AVBOIT (CLodRasterBucketTraitShadingVariant).
+		// The rasters that shade their fragments through the host: AVBOIT's shading and deep visibility's capture.
+		bool IsShadingKind(CLodRasterOutputKind kind) {
+			return kind == CLodRasterOutputKind::AVBOITShading || kind == CLodRasterOutputKind::DeepVisibility;
+		}
+
+		// A shading variant bucket draws with its geometry flags' pipelines outside AVBOIT and deep visibility
+		// (CLodRasterBucketTraitShadingVariant).
 		uint32_t PassFlags(uint32_t flags, bool avboit) {
 			return !avboit && CLodRasterBucketHasTrait(flags, CLodRasterBucketTraitShadingVariant) ? CLodHostRasterBucketGeometryFlags(flags) : flags;
 		}
@@ -132,6 +138,9 @@ namespace clod {
 			desc.name = "CLod.VirtualShadowRaster";
 			break;
 		case CLodRasterOutputKind::DeepVisibility:
+			// Shaded at capture (DeepVisibilityOutput.hlsl): the fragment's surface fetched as AVBOIT's passes fetch it.
+			for (auto& define : clod::CLodHostShadingDefines(hostPipelineFlags)) defines.push_back(std::move(define));
+			PrependAVBOITDefines(defines, flags);
 			desc.pixel = PipelineShaderSource{ L"CLodShaders/DeepVisibilityOutput.hlsl", L"DeepVisibilityBufferPSMain", L"ps_6_6" };
 			desc.name = "CLod.DeepVisibilityRaster";
 			break;
@@ -207,8 +216,8 @@ namespace clod {
 		bool wireframe, bool singleView, uint32_t hostPipelineFlags) {
 		// Normalized as the description reads them, so equal descriptions share an entry.
 		if (outputKind != CLodRasterOutputKind::VisibilityBuffer) singleView = false;
-		if (outputKind != CLodRasterOutputKind::AVBOITShading) hostPipelineFlags = 0;
-		flags = PassFlags(flags, IsAVBOITKind(outputKind));
+		if (!IsShadingKind(outputKind)) hostPipelineFlags = 0;
+		flags = PassFlags(flags, IsAVBOITKind(outputKind) || outputKind == CLodRasterOutputKind::DeepVisibility);
 		const VariantKey key{ &clod::CLodPipelineService(), static_cast<uint32_t>(outputKind), static_cast<uint32_t>(flags), wireframe,
 			singleView, hostPipelineFlags };
 		return FindOrRequest(key, [&] {

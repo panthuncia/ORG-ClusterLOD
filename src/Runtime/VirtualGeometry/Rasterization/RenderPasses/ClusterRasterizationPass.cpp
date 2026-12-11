@@ -144,8 +144,9 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
         bindings.deepCounter = builder.UnorderedAccess(m_deepVisibilityCounterBuffer);
         bindings.deepOverflow = builder.UnorderedAccess(m_deepVisibilityOverflowCounterBuffer);
     }
+    // Deep visibility's capture fetches its fragments' surfaces as AVBOIT's passes do (DeepVisibilityOutput.hlsl).
     if (m_outputKind == CLodRasterOutputKind::AVBOITOccupancy || m_outputKind == CLodRasterOutputKind::AVBOIT
-        || m_outputKind == CLodRasterOutputKind::AVBOITShading) {
+        || m_outputKind == CLodRasterOutputKind::AVBOITShading || m_outputKind == CLodRasterOutputKind::DeepVisibility) {
         bindings.avboit = true;
         if (m_visibleClustersResolveBuffer) {
             bindings.visibleResolve = builder.ShaderResource(m_visibleClustersResolveBuffer);
@@ -157,7 +158,7 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
     // throughput (ClodHostSurfaceThrough in AVBOITCapture.hlsl), which a slab host evaluates with its closure tables; the
     // shading raster lights it (AVBOITShade.hlsl's ClodHostShadeSurface, premultiplied radiance).
     if (m_outputKind == CLodRasterOutputKind::AVBOITOccupancy || m_outputKind == CLodRasterOutputKind::AVBOIT
-        || m_outputKind == CLodRasterOutputKind::AVBOITShading)
+        || m_outputKind == CLodRasterOutputKind::AVBOITShading || m_outputKind == CLodRasterOutputKind::DeepVisibility)
         clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialShade });
     if (m_outputKind == CLodRasterOutputKind::AVBOITOccupancy) {
         oit::DeclarePhase(builder, oit::Phase::Occupancy);
@@ -177,6 +178,14 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
         bindings.depth = phase.depth;
         bindings.hasDepth = true;
     }
+#if CLOD_WITH_VIRTUAL_SHADOWS
+    // Deep visibility's capture lights its fragments (DeepVisibilityOutput.hlsl).
+    if (m_outputKind == CLodRasterOutputKind::DeepVisibility && m_declaredShadowsEnabled) {
+        builder.ConstantBuffer(Vsm::Frame);
+        builder.ShaderResource(Vsm::ClipmapInfo, Vsm::PhysicalPageInfo, Vsm::PhysicalPages, Vsm::SliceCameras);
+        builder.ShaderResource(Vsm::PageTable, {static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)});
+    }
+#endif
 #endif
 #if CLOD_WITH_VIRTUAL_SHADOWS
     if (m_outputKind == CLodRasterOutputKind::VirtualShadow) {
@@ -325,7 +334,8 @@ bool ClusterRasterizationPass::UpdateViews(const clod::CLodFrame& frame) {
         m_deepVisibilityNodeCapacity = 1u;
     }
 
-    const bool shadowsEnabled = m_outputKind == CLodRasterOutputKind::AVBOITShading && m_readsVirtualShadowMap;
+    const bool shadowsEnabled = (m_outputKind == CLodRasterOutputKind::AVBOITShading || m_outputKind == CLodRasterOutputKind::DeepVisibility)
+        && m_readsVirtualShadowMap;
     const bool resourcesChanged = m_declaredShadowsEnabled != shadowsEnabled;
     m_declaredShadowsEnabled = shadowsEnabled;
 

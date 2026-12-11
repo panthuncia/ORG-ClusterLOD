@@ -47,9 +47,9 @@ public:
     void Initialize();
     void Update(const org::UpdateExecutionContext& executionContext) override;
     bool DeclaredResourcesChanged() const override;
-    // A head-pointer texture recreated on resize takes the old one's place: a rebind, not a new declaration.
-    bool RebindsConcreteResources() const noexcept override { return true; }
-    bool PreparesOnlyDeclaredWork() const noexcept override { return false; } // Required with RebindsConcreteResources.
+    // A head-pointer texture recreated (a resize, or a graph build's own frame interface) is a new declaration, as in the
+    // capture raster (ClusterRasterizationPass). Rebinding it in place failed every graph rebuild in deep visibility: the
+    // build's texture had no admitted layout (Materials_Cutover.md D14).
     DeepVisibilityResolveFrame Prepare(const DeepVisibilityResolveBindings&,
         const org::PassPrepareContext& preparation) const;
     static void Record(const DeepVisibilityResolveBindings& bindings, const DeepVisibilityResolveFrame& frame,

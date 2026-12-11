@@ -189,6 +189,8 @@ void CLodAlphaVariant::AppendSinglePassPasses(
     rasterizePassInputs.wireframe = false;
     rasterizePassInputs.renderPhase = renderPhase;
     rasterizePassInputs.outputKind = traits.rasterOutputKind;
+    // The capture shades its fragments (DeepVisibilityOutput.hlsl), so it reads the shadow map as AVBOIT's shading does.
+    rasterizePassInputs.readsVirtualShadowMap = traits.rasterOutputKind == CLodRasterOutputKind::DeepVisibility && m_pipeline.Options().shadeWithVirtualShadowMap;
     auto rasterizeDeepVisibilityPassDesc = org::ExternalPassDesc::Render(
         MakeVariantPassName(traits, "RasterizeClustersPass1"),
         std::make_shared<ClusterRasterizationPass>(
@@ -201,7 +203,7 @@ void CLodAlphaVariant::AppendSinglePassPasses(
             m_deepVisibilityNodesBuffer,
             m_deepVisibilityCounterBuffer,
             m_deepVisibilityOverflowCounterBuffer,
-            nullptr,
+            m_pipeline.Resources().m_visibleClustersBuffer, // the surface fetch's cluster list
             slabGroup));
     rasterizeDeepVisibilityPassDesc.GeometryPass();
     outPasses.push_back(std::move(rasterizeDeepVisibilityPassDesc));

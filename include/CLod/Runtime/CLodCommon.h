@@ -248,9 +248,11 @@ struct CLodDeepVisibilityNode
     uint64_t visKey;
     uint32_t next;
     uint32_t flags;
+    uint32_t radiance[2];
+    uint32_t through[2];
 };
 
-static_assert(sizeof(CLodDeepVisibilityNode) == 16u, "CLodDeepVisibilityNode size must match HLSL");
+static_assert(sizeof(CLodDeepVisibilityNode) == 32u, "CLodDeepVisibilityNode size must match HLSL");
 
 struct CLodDeepVisibilityStats
 {

@@ -18,7 +18,14 @@ struct DeepVisibilityResolveSample
     uint64_t visKey;
     uint flags;
     float depth;
+    uint2 radiance;
+    uint2 through;
 };
+
+float3 UnpackDeepVisibilityHalf3(uint2 packed)
+{
+    return float3(f16tof32(packed.x & 0xFFFFu), f16tof32(packed.x >> 16u), f16tof32(packed.y & 0xFFFFu));
+}
 
 bool IsTransparentDebugOutput(uint outputType)
 {
@@ -160,6 +167,8 @@ void CLodDeepVisibilityResolveCS(uint3 dispatchThreadId : SV_DispatchThreadID)
             gathered[gatheredCount].visKey = node.visKey;
             gathered[gatheredCount].flags = node.flags;
             gathered[gatheredCount].depth = depth;
+            gathered[gatheredCount].radiance = node.radiance;
+            gathered[gatheredCount].through = node.through;
             ++gatheredCount;
         }
 
@@ -187,18 +196,29 @@ void CLodDeepVisibilityResolveCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         [loop]
         for (uint i = 0u; i < gatheredCount; ++i)
         {
-            bool isBackface = (gathered[i].flags & 0x1u) != 0u;
+            bool isBackface = (gathered[i].flags & CLOD_DEEP_VISIBILITY_NODE_BACKFACE) != 0u;
 
-            ClodHostSurface sample;
-            if (!ClodResolveSurfaceFromVisKey(gathered[i].visKey, pixel, isBackface, sample))
+            // Premultiplied by the surface's coverage, with its throughput Q (oit.fragment.v3): shaded at capture
+            // (DeepVisibilityOutput.hlsl), or here for a node without them (a Reyes patch's).
+            float3 radiance;
+            float3 through;
+            if ((gathered[i].flags & CLOD_DEEP_VISIBILITY_NODE_SHADED) != 0u)
             {
-                continue;
+                radiance = UnpackDeepVisibilityHalf3(gathered[i].radiance);
+                through = UnpackDeepVisibilityHalf3(gathered[i].through);
             }
-
-            // Premultiplied by the surface's coverage, with its throughput Q (clod.material.shade.v2).
-            const float3 radiance = ClodHostShadeSurface(sample, mainCamera, pixel, !isBackface, shadingOptions);
+            else
+            {
+                ClodHostSurface sample;
+                if (!ClodResolveSurfaceFromVisKey(gathered[i].visKey, pixel, isBackface, sample))
+                {
+                    continue;
+                }
+                radiance = ClodHostShadeSurface(sample, mainCamera, pixel, !isBackface, shadingOptions);
+                through = saturate(ClodHostSurfaceThrough(sample));
+            }
             accumulatedPremultiplied += radiance * remaining;
-            remaining *= saturate(ClodHostSurfaceThrough(sample));
+            remaining *= through;
 
             ++resolvedSampleCount;
             if (max(remaining.r, max(remaining.g, remaining.b)) <= 1.0f - CLOD_DEEP_VISIBILITY_EARLY_ALPHA)

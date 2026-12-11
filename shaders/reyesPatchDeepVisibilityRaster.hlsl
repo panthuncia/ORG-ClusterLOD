@@ -48,7 +48,9 @@ void ReyesTryWriteDeepVisibilityNode(
     CLodDeepVisibilityNode node;
     node.visKey = PackVisKey(depth, patchVisibilityIndex, microTriangleIndex);
     node.next = previousHead;
-    node.flags = isBackface ? 1u : 0u;
+    node.flags = isBackface ? CLOD_DEEP_VISIBILITY_NODE_BACKFACE : 0u; // not shaded: the resolve shades it
+    node.radiance = 0u.xx;
+    node.through = 0u.xx;
     deepVisibilityNodes[nodeIndex] = node;
 }
 
