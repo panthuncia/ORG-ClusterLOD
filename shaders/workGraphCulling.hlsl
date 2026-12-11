@@ -6227,7 +6227,7 @@ void WGReyesSplitCommon(
         }
         if (diceCount != 0u) {
             diceOut[0] = diceEntry;
-            InterlockedAdd(telemetryBuffer[0].splitDiceOutputCounts[min(stageIndex, 4u)], 1u);
+            InterlockedAdd(telemetryBuffer[0].splitDiceOutputCounts[min(stageIndex, 3u)], 1u);
             InterlockedAdd(telemetryBuffer[0].finalDiceQueueEntryCount, 1u);
         }
         for (uint childIndex = 0u; childIndex < splitCount; ++childIndex) {
@@ -6335,7 +6335,7 @@ void WG_ReyesSplit5(
     GroupNodeOutputRecords<CLodReyesDiceQueueEntry> diceOut = diceOutput.GetGroupNodeOutputRecords(valid ? 1u : 0u);
     if (GI == 0u && valid) {
         diceOut[0] = diceEntry;
-        InterlockedAdd(telemetryBuffer[0].splitDiceOutputCounts[4], 1u);
+        InterlockedAdd(telemetryBuffer[0].splitDiceOutputCounts[3], 1u);
         InterlockedAdd(telemetryBuffer[0].finalDiceQueueEntryCount, 1u);
     }
     diceOut.OutputComplete();
@@ -6447,7 +6447,12 @@ void WG_ReyesRaster(
     const CLodMeshletDescriptor meshletDesc = LoadMeshletDescriptor(pageSlabDescriptorIndex, pageSlabByteOffset, hdr.descriptorOffset, diceEntry.localMeshletIndex);
     const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(diceEntry.instanceID);
     const uint meshVertexFlags = CLodLoadDrawMeshMetadataForDraw(diceEntry.instanceID).vertexFlags;
-    const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(diceEntry.instanceID);
+    // The cluster's assembly part and the mesh metadata, as reyesPatchRaster.hlsl reads them: skinning resolves joints per part.
+    RWStructuredBuffer<uint2> visibleClusterTransformIndices = ResourceDescriptorHeap[CLOD_WG_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
+    const uint assemblyTransformIndex = visibleClusterTransformIndices[diceEntry.visibleClusterIndex].x;
+    StructuredBuffer<CLodMeshMetadata> clodMetadataBuffer = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
+    const CLodMeshMetadata clodMetadata = clodMetadataBuffer[ClodLoadMeshMetadataIndexForDraw(diceEntry.instanceID)];
+    const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(diceEntry.instanceID, assemblyTransformIndex);
     const ClodCullingCamera camera = ClodLoadCullingCamera(diceEntry.viewID);
     const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(CLodTemplateMeshRasterMaterial(meshInstance));
     const uint displacementUvSet = ClodHostDisplacementUvSet(displacementMaterial);
@@ -6458,9 +6463,9 @@ void WG_ReyesRaster(
     }
 
     const uint3 sourceTriangle = DecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset, meshletDesc.triangleByteOffset, sourceTriangleIndex);
-    const float3 sourcePosition0 = DecodeSkinnedPosition(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot);
-    const float3 sourcePosition1 = DecodeSkinnedPosition(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot);
-    const float3 sourcePosition2 = DecodeSkinnedPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot);
+    const float3 sourcePosition0 = DecodeSkinnedPosition(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+    const float3 sourcePosition1 = DecodeSkinnedPosition(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+    const float3 sourcePosition2 = DecodeSkinnedPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
     const bool displacementEnabled =
         ClodHostDisplacementEnabled(displacementMaterial) &&
         displacementUvSet < hdr.uvSetCount;
@@ -6471,9 +6476,9 @@ void WG_ReyesRaster(
     float2 sourceUv1 = float2(0.0f, 0.0f);
     float2 sourceUv2 = float2(0.0f, 0.0f);
     if (displacementEnabled) {
-        sourceNormal0 = DecodeSkinnedNormal(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot);
-        sourceNormal1 = DecodeSkinnedNormal(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot);
-        sourceNormal2 = DecodeSkinnedNormal(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot);
+        sourceNormal0 = DecodeSkinnedNormal(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+        sourceNormal1 = DecodeSkinnedNormal(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+        sourceNormal2 = DecodeSkinnedNormal(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
         sourceUv0 = DecodeCompressedUV(sourceTriangle.x, displacementUvSet, hdr, meshletDesc, diceEntry.localMeshletIndex, pageSlabByteOffset, pageSlabDescriptorIndex);
         sourceUv1 = DecodeCompressedUV(sourceTriangle.y, displacementUvSet, hdr, meshletDesc, diceEntry.localMeshletIndex, pageSlabByteOffset, pageSlabDescriptorIndex);
         sourceUv2 = DecodeCompressedUV(sourceTriangle.z, displacementUvSet, hdr, meshletDesc, diceEntry.localMeshletIndex, pageSlabByteOffset, pageSlabDescriptorIndex);
