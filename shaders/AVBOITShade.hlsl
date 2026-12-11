@@ -94,8 +94,8 @@ AVBOITShadeOutput AVBOITShadePSMain(VisBufferPSInput input, bool isFrontFace : S
     }
     const float linearDepth = ClodHostSurfaceLinearDepth(sample);
 
-    const float alpha = saturate(ClodHostSurfaceOpacity(sample));
-    if (alpha <= 0.0f)
+    const float3 through = saturate(ClodHostSurfaceThrough(sample));
+    if (all(through >= 1.0f))
     {
         return MakeAVBOITShadeOutput(0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx);
     }
@@ -108,10 +108,11 @@ AVBOITShadeOutput AVBOITShadePSMain(VisBufferPSInput input, bool isFrontFace : S
 
     const ClodHostShadingOptions shadingOptions = ClodHostMakeShadingOptions(
         (CLOD_RASTER_SHADING_FLAGS & CLOD_SHADING_FLAG_SHADOW_MAP) != 0u, (CLOD_RASTER_SHADING_FLAGS & CLOD_SHADING_FLAG_PUNCTUAL_LIGHTS) != 0u);
-    const float3 lighting = ClodHostShadeSurface(sample, mainCamera, pixel, isFrontFace, shadingOptions);
+    // Premultiplied by the surface's coverage (clod.material.shade), as oit.fragment takes it.
+    const float3 radiance = ClodHostShadeSurface(sample, mainCamera, pixel, isFrontFace, shadingOptions);
     float4 accumulation;
     float4 normalization;
     float4 shadingExtinction;
-    OitShadeOutputs(alpha, ClodHostSurfaceTransmissionTint(sample), transmittance, lighting, accumulation, normalization, shadingExtinction);
+    OitShadeOutputs(through, radiance, transmittance, accumulation, normalization, shadingExtinction);
     return MakeAVBOITShadeOutput(accumulation, normalization, shadingExtinction);
 }

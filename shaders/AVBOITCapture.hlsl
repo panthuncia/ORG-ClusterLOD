@@ -82,8 +82,9 @@ void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFa
         return;
     }
 
-    const float alpha = saturate(ClodHostSurfaceOpacity(sample));
-    if (alpha <= 0.0f)
+    // The surface's throughput Q (clod.material.shade): a fragment that passes everything adds nothing.
+    const float3 through = saturate(ClodHostSurfaceThrough(sample));
+    if (all(through >= 1.0f))
     {
         return;
     }
@@ -106,6 +107,6 @@ void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFa
         AVBOIT_DEFAULT_DOWNSAMPLE_FACTOR *
         AVBOIT_DEFAULT_DOWNSAMPLE_FACTOR));
 #endif
-    OitCaptureExtinction(lowPixel, ClodHostSurfaceLinearDepth(sample), alpha, ClodHostSurfaceTransmissionTint(sample), lowResolutionPixelCoverage);
+    OitCaptureExtinction(lowPixel, ClodHostSurfaceLinearDepth(sample), through, lowResolutionPixelCoverage);
 #endif
 }

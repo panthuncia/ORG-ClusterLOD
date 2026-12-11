@@ -170,8 +170,9 @@ void CLodDeepVisibilityResolveCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     uint truncatedNodeContribution = rawNodeCount > CLOD_DEEP_VISIBILITY_MAX_SAMPLES ? (rawNodeCount - CLOD_DEEP_VISIBILITY_MAX_SAMPLES) : 0u;
 
     uint resolvedSampleCount = 0u;
+    // Front to back: the premultiplied radiance seen through what is in front, and the throughput of everything so far.
     float3 accumulatedPremultiplied = 0.0f.xxx;
-    float accumulatedAlpha = 0.0f;
+    float3 remaining = 1.0f.xxx;
 
     if (gatheredCount > 0u)
     {
@@ -194,15 +195,13 @@ void CLodDeepVisibilityResolveCS(uint3 dispatchThreadId : SV_DispatchThreadID)
                 continue;
             }
 
-            const float3 lighting = ClodHostShadeSurface(sample, mainCamera, pixel, !isBackface, shadingOptions);
-
-            float alpha = saturate(ClodHostSurfaceOpacity(sample));
-            float remaining = 1.0f - accumulatedAlpha;
-            accumulatedPremultiplied += lighting * (alpha * remaining);
-            accumulatedAlpha += alpha * remaining;
+            // Premultiplied by the surface's coverage, with its throughput Q (clod.material.shade).
+            const float3 radiance = ClodHostShadeSurface(sample, mainCamera, pixel, !isBackface, shadingOptions);
+            accumulatedPremultiplied += radiance * remaining;
+            remaining *= saturate(ClodHostSurfaceThrough(sample));
 
             ++resolvedSampleCount;
-            if (accumulatedAlpha >= CLOD_DEEP_VISIBILITY_EARLY_ALPHA)
+            if (max(remaining.r, max(remaining.g, remaining.b)) <= 1.0f - CLOD_DEEP_VISIBILITY_EARLY_ALPHA)
             {
                 break;
             }
@@ -223,14 +222,14 @@ void CLodDeepVisibilityResolveCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         ClodHostWriteDebugPixel(debugVisTex, pixel, MakeTransparentDebugPayload(outputType, rawNodeCount, resolvedSampleCount));
     }
 
-    if (accumulatedAlpha <= 0.0f)
+    if (resolvedSampleCount == 0u)
     {
         return;
     }
 
     float4 existingHdr = hdrTarget[pixel];
-    float oneMinusAlpha = 1.0f - accumulatedAlpha;
-    float3 compositeRgb = accumulatedPremultiplied + existingHdr.rgb * oneMinusAlpha;
-    float compositeAlpha = accumulatedAlpha + existingHdr.a * oneMinusAlpha;
+    const float oneMinusAlpha = (remaining.r + remaining.g + remaining.b) / 3.0f;
+    float3 compositeRgb = accumulatedPremultiplied + existingHdr.rgb * remaining;
+    float compositeAlpha = (1.0f - oneMinusAlpha) + existingHdr.a * oneMinusAlpha;
     hdrTarget[pixel] = float4(compositeRgb, compositeAlpha);
 }
