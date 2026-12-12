@@ -172,6 +172,11 @@ namespace clod {
 		return provider ? provider(pipelineName) : std::vector<org::modules::PipelineShaderDefine>{};
 	}
 
+	std::vector<org::modules::PipelineShaderDefine> CLodHostRayHitDefines() {
+		const auto& provider = Required().services.rayHitDefines;
+		return provider ? provider() : std::vector<org::modules::PipelineShaderDefine>{};
+	}
+
 	uint32_t CLodHostStreamingHold() {
 		const auto& provider = Required().services.streamingHold;
 		return provider ? provider() : CLodStreamingHoldNone;

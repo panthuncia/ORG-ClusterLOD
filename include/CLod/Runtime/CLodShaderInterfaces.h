@@ -39,8 +39,9 @@ namespace clod {
 	// defines ask for (CLOD_HOST_RASTER_SAMPLE_REQUIREMENTS); the software rasterizer hands its per-sample hook
 	// (ClodHostAlphaTestFailed) the same sample, with the triangle's screen gradients.
 	inline constexpr std::string_view kShaderInterfaceMaterialRaster = "clod.material.raster";
-	// CLodHost/clod_material_ray.hlsli: the ray tracing any-hit alpha test (on ClodHostCoverageUvSet's UV set), micromap identity
-	// and the alpha-test mip requests the BVH build makes.
+	// CLodHost/clod_material_ray.hlsli: the ray tracing any-hit alpha test, micromap identity and the alpha-test mip requests the
+	// BVH build makes. The alpha test takes the raster sample at the hit (clodRasterSample.hlsli), its gradients the ray cone's,
+	// with the fields the host asks for per raster material at run time (ClodHostRaySampleRequirements).
 	inline constexpr std::string_view kShaderInterfaceMaterialRay = "clod.material.ray";
 	// CLodHost/clod_material_displacement.hlsli: Reyes geometric displacement of non-terrain patches (the displacement material and
 	// the textures it samples).

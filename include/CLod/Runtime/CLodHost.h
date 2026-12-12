@@ -21,7 +21,7 @@ namespace org::modules {
 	struct PipelineShaderDefine;
 }
 namespace org::runtime { class IDescriptorService; }
-namespace org { class RenderPass; }
+namespace org { class RenderPass; class RenderPassBuilder; }
 
 // What CLod's runtime asks of its host, in one object the host installs before CLod runs (CLodHostServices), and the accessors
 // CLod's code reads it through. Nothing here falls back to a particular host: a host that installed nothing gets an exception
@@ -102,6 +102,12 @@ namespace clod {
 		// to compile with now (CLodDisplacementVariants.h). Every pass that displaces Reyes patches builds it in the background and
 		// switches to it once all of them have it. Empty, or a null result: no variant (id 0, no defines).
 		std::function<std::shared_ptr<const CLodDisplacementVariant>()> displacementVariant;
+		// The host's ray hit test (clod.material.ray, include/clodRayTracingHits.hlsli): the defines every pipeline that traces
+		// CLod's ray tracing scene compiles with (CLodHostRayHitDefines), read each time such a pipeline is declared, so a change
+		// takes effect at the next graph build the host asks for; and what those pipelines read for it beyond the interface's
+		// list, declared by DeclareCLodRayTracing. Empty: no defines, nothing more.
+		std::function<std::vector<org::modules::PipelineShaderDefine>()> rayHitDefines;
+		std::function<void(org::RenderPassBuilder&)> declareRayHits;
 	};
 
 	// Installs the services CLod uses from now on. Throws std::invalid_argument when a required one is missing. Install before
@@ -128,6 +134,8 @@ namespace clod {
 	org::runtime::IDescriptorService& CLodDescriptorService();
 	// CLodHostServices::pipelineDebugDefines for the pipeline; empty without a provider.
 	std::vector<org::modules::PipelineShaderDefine> CLodHostPipelineDebugDefines(std::string_view pipelineName);
+	// CLodHostServices::rayHitDefines; empty without a provider.
+	std::vector<org::modules::PipelineShaderDefine> CLodHostRayHitDefines();
 	// CLodHostServices::streamingHold's bits; none without a provider.
 	uint32_t CLodHostStreamingHold();
 	// CLodHostServices::shadingDefines for the flags; empty without a provider.

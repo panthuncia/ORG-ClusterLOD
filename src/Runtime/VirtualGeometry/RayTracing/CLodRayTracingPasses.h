@@ -19,9 +19,10 @@
 #include "VirtualGeometry/RayTracing/CLodRayTracingSystem.h"
 #include <CLod/RootConstants/clodRayTracingSetupRootConstants.h>
 
-// A compute pipeline with ray queries against clusters, which need shader model 6.10, declared through CLod's pipeline service.
+// A compute pipeline with ray queries against clusters, which need shader model 6.10, declared through CLod's pipeline service,
+// with the host's ray hit defines (CLodHostRayHitDefines).
 inline org::modules::ComputePipelineDesc CLodRtModuleComputePipeline(std::wstring path, std::wstring entry, std::string name) {
-    org::modules::ComputePipelineDesc desc = org::modules::ComputePipeline(std::move(path), std::move(entry), std::move(name));
+    org::modules::ComputePipelineDesc desc = org::modules::ComputePipeline(std::move(path), std::move(entry), std::move(name), clod::CLodHostRayHitDefines());
     desc.shader.target = L"cs_6_10";
     return desc;
 }

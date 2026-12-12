@@ -6,6 +6,8 @@
 #include "CLodShaders/include/clodRayTracingScene.hlsli"
 #include "CLodShaders/include/clodRasterCluster.hlsli"
 #include "CLodHost/clod_material_ray.hlsli"
+// After the host's interface, which may set the sample's requirements (CLOD_HOST_RASTER_SAMPLE_REQUIREMENTS).
+#include "CLodShaders/include/clodRasterSample.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
 
 // RAYQUERY_FLAG_ALLOW_CLUSTERED_GEOMETRY. The current preview DXC has the behaviour but not the name, and a query
@@ -41,6 +43,10 @@ uint4 CLodRtPackHitCluster(uint viewID, uint drawRecord, CLodRtClasInfo info)
 //
 // The mip comes from a ray cone. Hardware raster samples alpha with screen derivatives, and at a distance those pick
 // coarser, denser mips of a foliage texture; testing mip 0 instead would leave trees full of holes raster does not have.
+//
+// The host's hook takes the raster sample (clodRasterSample.hlsli) at the hit, with what the material asks for at run time
+// (ClodHostRaySampleRequirements: the same bits a raster bucket's defines carry). Its gradients are the ray cone's: the UV
+// footprint along both axes, and the triangle's object-space edges scaled to the cone's width.
 bool CLodRtTriangleIsTransparentAt(CLodRtClasInfo info, uint drawRecord, uint transformIndex, uint primitive, float2 barycentrics, float3 rayDirection, float t, float coneSpread)
 {
     CLodRasterClusterSource source = (CLodRasterClusterSource)0;
@@ -64,13 +70,17 @@ bool CLodRtTriangleIsTransparentAt(CLodRtClasInfo info, uint drawRecord, uint tr
     const float2 uv0 = CLodDecodeUv(slab, uvStream, indices.x);
     const float2 uv1 = CLodDecodeUv(slab, uvStream, indices.y);
     const float2 uv2 = CLodDecodeUv(slab, uvStream, indices.z);
-    const float2 uv = uv0 * (1.0f - barycentrics.x - barycentrics.y) + uv1 * barycentrics.x + uv2 * barycentrics.y;
+    const float3 weights = float3(1.0f - barycentrics.x - barycentrics.y, barycentrics.x, barycentrics.y);
+    const float2 uv = uv0 * weights.x + uv1 * weights.y + uv2 * weights.z;
 
     const row_major matrix model = ClodLoadAssemblyInstanceTransform(
         ClodHostLoadDrawRecord(drawRecord), transformIndex).model;
-    const float3 p0 = mul(float4(CLodRasterLoadPosition(cluster, slab, indices.x), 1.0f), model).xyz;
-    const float3 edge1 = mul(float4(CLodRasterLoadPosition(cluster, slab, indices.y), 1.0f), model).xyz - p0;
-    const float3 edge2 = mul(float4(CLodRasterLoadPosition(cluster, slab, indices.z), 1.0f), model).xyz - p0;
+    const float3 q0 = CLodRasterLoadPosition(cluster, slab, indices.x);
+    const float3 q1 = CLodRasterLoadPosition(cluster, slab, indices.y);
+    const float3 q2 = CLodRasterLoadPosition(cluster, slab, indices.z);
+    const float3 p0 = mul(float4(q0, 1.0f), model).xyz;
+    const float3 edge1 = mul(float4(q1, 1.0f), model).xyz - p0;
+    const float3 edge2 = mul(float4(q2, 1.0f), model).xyz - p0;
     const float3 areaVector = cross(edge1, edge2);
     const float worldArea = max(length(areaVector), 1e-12f);
     const float2 uvEdge1 = uv1 - uv0;
@@ -79,7 +89,40 @@ bool CLodRtTriangleIsTransparentAt(CLodRtClasInfo info, uint drawRecord, uint tr
     const float facing = max(abs(dot(areaVector / worldArea, rayDirection)), 0.05f);
     const float footprintUv = t * coneSpread * sqrt(uvArea / worldArea) / facing;
 
-    return ClodHostRayAlphaTransparent(cluster.rasterMaterial, uv, footprintUv, CLodRtClasHasMicromaps(info));
+    CLodRasterSample sample = (CLodRasterSample)0;
+    sample.rasterMaterial = cluster.rasterMaterial;
+    sample.uv = uv;
+    sample.gradients = 1u;
+    sample.uvDx = float2(footprintUv, 0.0f);
+    sample.uvDy = float2(0.0f, footprintUv);
+    const uint wants = ClodHostRaySampleRequirements(cluster.rasterMaterial);
+    if ((wants & CLOD_RASTER_SAMPLE_POSITION) != 0u) {
+        sample.position = q0 * weights.x + q1 * weights.y + q2 * weights.z;
+        // The cone's width at the hit across the triangle, in object space.
+        const float edgeScale = t * coneSpread / facing / sqrt(worldArea);
+        sample.positionDx = (q1 - q0) * edgeScale;
+        sample.positionDy = (q2 - q0) * edgeScale;
+    }
+    if ((wants & CLOD_RASTER_SAMPLE_INSTANCE) != 0u) {
+        sample.drawRecordIndex = drawRecord;
+        sample.assemblyTransformIndex = transformIndex;
+    }
+    [unroll]
+    for (uint set = 0u; set < CLOD_RASTER_SAMPLE_MAX_UV_SETS; ++set) {
+        if ((wants & CLOD_RASTER_SAMPLE_UV_SET(set)) != 0u) {
+            const CLodUvStream stream = CLodRasterLoadUvStream(cluster, set);
+            const float2 a = CLodDecodeUv(slab, stream, indices.x);
+            const float2 b = CLodDecodeUv(slab, stream, indices.y);
+            const float2 c = CLodDecodeUv(slab, stream, indices.z);
+            sample.uvSets[set] = a * weights.x + b * weights.y + c * weights.z;
+            const float2 edgeA = b - a;
+            const float2 edgeB = c - a;
+            const float setFootprint = t * coneSpread * sqrt(abs(edgeA.x * edgeB.y - edgeA.y * edgeB.x) / worldArea) / facing;
+            sample.uvSetsDx[set] = float2(setFootprint, 0.0f);
+            sample.uvSetsDy[set] = float2(0.0f, setFootprint);
+        }
+    }
+    return ClodHostRayAlphaTransparent(sample, footprintUv, CLodRtClasHasMicromaps(info));
 }
 
 // coneSpread: how fast the ray footprint grows with distance, in radians.

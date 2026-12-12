@@ -733,6 +733,10 @@ void DeclareCLodRayTracing(org::RenderPassBuilder& builder) {
     builder.AccelerationStructureRead(CLodRt::MicromapArrays);
     builder.ShaderResource(CLodRt::ClasInfo);
     builder.ShaderResource(CLodRt::InstanceRows);
+    // What the host's hit test reads beyond clod.material.ray (CLodHostServices::declareRayHits).
+    if (CLodHostServicesInstalled()) {
+        if (const auto& declare = InstalledCLodHostServices().declareRayHits) declare(builder);
+    }
 }
 
 void CLodRayTracingSystem::DeclareSceneClas(org::RenderPassBuilder& builder) const {
