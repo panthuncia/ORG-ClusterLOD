@@ -7,10 +7,11 @@
 namespace org { class RenderPassBuilder; }
 
 // CLod's shader interfaces (org::modules::IShaderInterfaceService): the host code CLod's shaders call to evaluate its materials,
-// which the host implements. CLod owns the ids and versions them (a change to the functions or to what a pass expects of them is
-// a new id). The host registers each material id it implements with the resources its HLSL reads by name, the access each
-// needs, and the include path; CLod's passes declare exactly that list (DeclareCLodShaderInterfaces), so CLod never names the
-// host's material data, whose resources follow the host's material model.
+// which the host implements. CLod owns the ids, which carry no version: an interface changes in place, with its host
+// implementations in the same commit, and a change of meaning changes a signature, so a stale host fails to compile. The host
+// registers each material id it implements with the resources its HLSL reads by name, the access each needs, and the include
+// path; CLod's passes declare exactly that list (DeclareCLodShaderInterfaces), so CLod never names the host's material data,
+// whose resources follow the host's material model.
 //
 // The host's scene and skinning data are not interface lists: they are imports (CLodIn::Scene, CLodIn::Deformation,
 // CLodResourceNames.h) that CLod's passes declare themselves (DeclareCLodSceneImports, DeclareCLodDeformationImports) and the
@@ -50,14 +51,13 @@ namespace clod {
 	// CLodHost/clod_material_resolve.hlsli: the host's material evaluated on the geometry CLod fetched for a visibility key
 	// (ClodHostEvaluateSurface, CLodShaders/include/clodSurface.hlsli), and on a forward transparent fragment's raster outputs.
 	// CLod's deep visibility resolve and AVBOIT rasters declare it.
-	inline constexpr std::string_view kShaderInterfaceMaterialResolve = "clod.material.resolve.v3";
-	// CLodHost/clod_material_shade.hlsli: what a resolved surface (clod.material.resolve.v3's ClodHostSurface) looks like to light
+	inline constexpr std::string_view kShaderInterfaceMaterialResolve = "clod.material.resolve";
+	// CLodHost/clod_material_shade.hlsli: what a resolved surface (clod.material.resolve's ClodHostSurface) looks like to light
 	// passing through it and to the camera: its per-channel throughput (ClodHostSurfaceThrough) and the radiance the host's
 	// lighting gives it, premultiplied by its coverage (ClodHostShadeSurface), with the lighting switches as arguments. These are
-	// oit.fragment.v3's two values. CLod's AVBOIT shading raster and deep visibility resolve declare it; the occupancy and capture
-	// rasters call only the throughput, which reads the surface alone. The host lists what its light loop reads. v2: throughput
-	// and premultiplied radiance replaced opacity, tint and unpremultiplied radiance.
-	inline constexpr std::string_view kShaderInterfaceMaterialShade = "clod.material.shade.v2";
+	// oit.fragment's two values. CLod's AVBOIT shading raster and deep visibility resolve declare it; the occupancy and capture
+	// rasters call only the throughput, which reads the surface alone. The host lists what its light loop reads.
+	inline constexpr std::string_view kShaderInterfaceMaterialShade = "clod.material.shade";
 
 	// The interfaces a host registers.
 	inline constexpr std::string_view kShaderInterfaces[] = {

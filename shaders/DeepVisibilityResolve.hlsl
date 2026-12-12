@@ -187,7 +187,7 @@ void CLodDeepVisibilityResolveCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         [loop]
         for (uint i = 0u; i < gatheredCount; ++i)
         {
-            // Premultiplied by the surface's coverage, with its throughput Q (oit.fragment.v3), shaded at capture
+            // Premultiplied by the surface's coverage, with its throughput Q (oit.fragment), shaded at capture
             // (DeepVisibilityOutput.hlsl). Every node is shaded: transparency rasterizes clusters only.
             const float3 radiance = UnpackDeepVisibilityHalf3(gathered[i].radiance);
             const float3 through = UnpackDeepVisibilityHalf3(gathered[i].through);

@@ -1,5 +1,5 @@
-// Each fragment is shaded here, through the host's clod.material.shade.v2 as AVBOIT's shading raster does (AVBOITShade.hlsl), and
-// its node keeps the two oit.fragment.v3 values; the resolve sorts the nodes and composites them. A host's forward bucket (a
+// Each fragment is shaded here, through the host's clod.material.shade as AVBOIT's shading raster does (AVBOITShade.hlsl), and
+// its node keeps the two oit.fragment values; the resolve sorts the nodes and composites them. A host's forward bucket (a
 // material program, CLodRasterBucketTraitShadingVariant) shades with its own kernel, so deep visibility and AVBOIT share it.
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "CLodShaders/include/clodRasterSurfaceFetch.hlsli"
@@ -85,7 +85,7 @@ void DeepVisibilityBufferPSMain(VisBufferPSInput input, bool isFrontFace : SV_Is
     const float3 through = saturate(ClodHostSurfaceThrough(sample));
     const ClodHostShadingOptions shadingOptions = ClodHostMakeShadingOptions(
         (CLOD_RASTER_SHADING_FLAGS & CLOD_SHADING_FLAG_SHADOW_MAP) != 0u, (CLOD_RASTER_SHADING_FLAGS & CLOD_SHADING_FLAG_PUNCTUAL_LIGHTS) != 0u);
-    // Premultiplied by the surface's coverage (clod.material.shade.v2), as oit.fragment.v3 takes it.
+    // Premultiplied by the surface's coverage (clod.material.shade), as oit.fragment takes it.
     const float3 radiance = ClodHostShadeSurface(sample, mainCamera, pixel, isFrontFace, shadingOptions);
 
     uint nodeIndex;

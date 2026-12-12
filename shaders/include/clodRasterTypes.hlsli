@@ -70,7 +70,7 @@ struct ClodViewRasterInfo
     uint pad2;
 };
 
-// flags: bit 0 back face; bit 1 shaded at capture, radiance and through hold the fragment's oit.fragment.v3 values (the
+// flags: bit 0 back face; bit 1 shaded at capture, radiance and through hold the fragment's oit.fragment values (the
 // radiance premultiplied by coverage and the throughput Q, each as three halves). A node without it (Reyes patches) is
 // shaded by the resolve.
 #define CLOD_DEEP_VISIBILITY_NODE_BACKFACE 0x1u

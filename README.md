@@ -37,7 +37,7 @@ link time. It is made of:
   derived from the camera rows and the frame). Every include is spelled through a prefix (`CLodShaders/`, `CLodHost/`, `ORGModuleServices/`,
   `VsmShaders/`, `OitShaders/`); `CLodModuleBoundaryAudit` fails on a bare path. The transparent output draws through the transparency
   module's contract (`OitShaders/include/oitFragment.hlsli`, `OIT/OitPhase.h`) and asks the host what each surface looks like
-  through `CLodHost/clod_material_shade.hlsli` (clod.material.shade.v2: throughput, premultiplied radiance; the lighting switches are
+  through `CLodHost/clod_material_shade.hlsli` (clod.material.shade: throughput, premultiplied radiance; the lighting switches are
   arguments, from the pass's own root constants). BasicRenderer's `CLodShaderBoundaryAudit` counts CLod's shaders' includes into its tree (none);
 - the geometry/material split of a visible surface. CLod owns everything from a visibility key to the surface: `ClodFetchVisKey`
   fills a `ClodGeometrySample` (`shaders/include/clodFetch.hlsli`), and the host reads it through its surface fields and CLod's
@@ -46,7 +46,7 @@ link time. It is made of:
   displacement), `ClodFetchUvSet` (a UV set with derivatives, remap included), `ClodFetchNormalSpread` (a coarse cluster's normal
   spread, for the host's roughness widening; `shaders/include/clodNormalSpread.hlsli`) and `ClodFetchStableSceneId`. The sample's
   decode state (the meshlet, its triangle, the Reyes domains) is CLod's to change. CLod's own shading passes fetch, then call
-  the host's `ClodHostEvaluateSurface` (clod.material.resolve.v3, `CLodHost/clod_material_resolve.hlsli`) through
+  the host's `ClodHostEvaluateSurface` (clod.material.resolve, `CLodHost/clod_material_resolve.hlsli`) through
   `shaders/include/clodSurface.hlsli`; the host evaluates its material on the geometry and returns a surface CLod only passes on;
 - the depth pyramid two-phase occlusion culling reads is the host's (BasicRenderer uses the ORG-DepthPyramid module): CLod
   schedules none. The host places a pyramid pass after each opaque raster phase's linear depth copy
