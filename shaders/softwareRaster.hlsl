@@ -503,7 +503,7 @@ void SWRasterTriangles(SWClusterWork work, CLodRasterCluster cluster, SWClusterF
     if (output.alphaTestEnabled)
     {
         output.alphaMaterial = ClodHostLoadAlphaMaterial(cluster.rasterMaterial);
-        output.uvStream = CLodRasterLoadUvStream(cluster, 0u);
+        output.uvStream = CLodRasterLoadUvStream(cluster, ClodHostCoverageUvSet(cluster.rasterMaterial));
     }
 #endif
 

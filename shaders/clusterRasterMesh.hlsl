@@ -25,6 +25,10 @@
 #include "CLodShaders/include/clodRasterCluster.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodClusterFormat.hlsli"
+#if defined(PSO_ALPHA_TEST)
+// The UV set the host's alpha test samples (ClodHostCoverageUvSet): the mesh shader decodes that stream for the pixel shader.
+#include "CLodHost/clod_material_raster.hlsli"
+#endif
 
 #ifndef CLOD_ENABLE_SOURCE_GROUP_VALIDATION
 #define CLOD_ENABLE_SOURCE_GROUP_VALIDATION 0
@@ -118,7 +122,7 @@ struct MSVertexContext
     // rectangle of its slice's 16K canvas (VsmLocalMipPageOrigin).
     float2 viewportOffset;
 #if defined(PSO_ALPHA_TEST)
-    CLodUvStream uvStream0;
+    CLodUvStream coverageUvStream; // the UV set the host's alpha test samples (ClodHostCoverageUvSet)
 #endif
 };
 
@@ -149,7 +153,7 @@ VisBufferPSInput MSBuildVertex(CLodRasterCluster cluster, MSVertexContext contex
     result.visibleClusterIndex = context.visibleClusterIndex;
 #endif
 #if defined(PSO_ALPHA_TEST)
-    result.texcoord = CLodDecodeUv(slab, context.uvStream0, vertexIndex);
+    result.texcoord = CLodDecodeUv(slab, context.coverageUvStream, vertexIndex);
     result.rasterMaterial = cluster.rasterMaterial;
 #endif
 #if !defined(CLOD_RASTER_SINGLE_VIEW)
@@ -178,7 +182,7 @@ MSVertexContext MSLoadVertexContext(
     }
 #endif
 #if defined(PSO_ALPHA_TEST)
-    context.uvStream0 = CLodRasterLoadUvStream(cluster, 0u);
+    context.coverageUvStream = CLodRasterLoadUvStream(cluster, ClodHostCoverageUvSet(cluster.rasterMaterial));
 #endif
     return context;
 }

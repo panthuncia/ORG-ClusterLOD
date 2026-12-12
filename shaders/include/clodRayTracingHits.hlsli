@@ -60,7 +60,7 @@ bool CLodRtTriangleIsTransparentAt(CLodRtClasInfo info, uint drawRecord, uint tr
     const uint packedIndices = shift == 0u ? word : ((word >> shift) | (nextWord << (32u - shift)));
     const uint3 indices = uint3(packedIndices & 0xFFu, (packedIndices >> 8u) & 0xFFu, (packedIndices >> 16u) & 0xFFu);
 
-    const CLodUvStream uvStream = CLodRasterLoadUvStream(cluster, 0u);
+    const CLodUvStream uvStream = CLodRasterLoadUvStream(cluster, ClodHostCoverageUvSet(cluster.rasterMaterial));
     const float2 uv0 = CLodDecodeUv(slab, uvStream, indices.x);
     const float2 uv1 = CLodDecodeUv(slab, uvStream, indices.y);
     const float2 uv2 = CLodDecodeUv(slab, uvStream, indices.z);

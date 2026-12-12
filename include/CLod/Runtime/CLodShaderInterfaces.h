@@ -33,10 +33,11 @@ namespace clod {
 	inline constexpr std::string_view kShaderInterfaceMaterial = "clod.material";
 	// CLodHost/clod_material_raster.hlsli: raster flags and the rasterizers' alpha tests (hardware and software raster, culling,
 	// raster bucketing, Reyes classification). The alpha tests read the material row and its textures' residency and record
-	// texture streaming feedback.
+	// texture streaming feedback. The host names the UV set each raster material's alpha test samples (ClodHostCoverageUvSet),
+	// and CLod decodes that stream.
 	inline constexpr std::string_view kShaderInterfaceMaterialRaster = "clod.material.raster";
-	// CLodHost/clod_material_ray.hlsli: the ray tracing any-hit alpha test, micromap identity and the alpha-test mip requests the
-	// BVH build makes.
+	// CLodHost/clod_material_ray.hlsli: the ray tracing any-hit alpha test (on ClodHostCoverageUvSet's UV set), micromap identity
+	// and the alpha-test mip requests the BVH build makes.
 	inline constexpr std::string_view kShaderInterfaceMaterialRay = "clod.material.ray";
 	// CLodHost/clod_material_displacement.hlsli: Reyes geometric displacement of non-terrain patches (the displacement material and
 	// the textures it samples).
