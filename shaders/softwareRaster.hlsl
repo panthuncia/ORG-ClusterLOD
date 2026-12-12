@@ -123,6 +123,10 @@ typedef float3 SWVertex;
 typedef float4 SWVertex;
 #endif
 groupshared SWVertex gs_vertices[SW_RASTER_MAX_VERTS];
+#if CLOD_SW_RASTER_MAY_ALPHA_TEST && CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_POSITION)
+// The raster sample's positions (clodRasterSample.hlsli), only for buckets whose host asks for them.
+groupshared float3 gs_samplePositions[SW_RASTER_MAX_VERTS];
+#endif
 
 // ---------------------------------------------------------------------------------------------
 // Stage 1: cluster setup, one lane per cluster
@@ -251,6 +255,9 @@ void SWTransformVertices(SWClusterWork work, CLodRasterCluster cluster, ClodView
     for (uint v = GI; v < cluster.vertexCount; v += SW_CLUSTER_RASTER_THREADS)
     {
         const float3 position = SWLoadVertexPosition(work, cluster, slab, v);
+#if CLOD_SW_RASTER_MAY_ALPHA_TEST && CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_POSITION)
+        gs_samplePositions[v] = position;
+#endif
         const float4 clipPosition = CLodRasterClipPosition(cluster, position);
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
         // Exact for the sun's clips, where w is 1. A local light face's screen position is in its mip 0's pixels;
@@ -365,6 +372,15 @@ struct SWRasterOutput
     bool alphaTestEnabled;
     ClodHostAlphaMaterial alphaMaterial; // Loaded once per cluster (CLodHost/clod_material_raster.hlsli).
     CLodUvStream uvStream;
+    uint rasterMaterial;
+    // What the host's bucket defines ask the raster sample for (clodRasterSample.hlsli).
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_INSTANCE)
+    uint drawRecordIndex;
+    uint assemblyTransformIndex;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SETS)
+    CLodUvStream sampleUvStreams[CLOD_RASTER_SAMPLE_MAX_UV_SETS];
+#endif
 #endif
 };
 
@@ -428,7 +444,43 @@ void SWRasterPixel(
             uv0 * tri.barycentricsDx.x + uv1 * tri.barycentricsDx.y + uv2 * tri.barycentricsDx.z;
         const float2 texcoordDy =
             uv0 * tri.barycentricsDy.x + uv1 * tri.barycentricsDy.y + uv2 * tri.barycentricsDy.z;
-        if (ClodHostAlphaTestFailed(output.alphaMaterial, texcoord, texcoordDx, texcoordDy))
+        // The raster sample (clodRasterSample.hlsli), with the triangle's steps per pixel as its gradients.
+        CLodRasterSample sample = (CLodRasterSample)0;
+        sample.rasterMaterial = output.rasterMaterial;
+        sample.uv = texcoord;
+        sample.gradients = 1u;
+        sample.uvDx = texcoordDx;
+        sample.uvDy = texcoordDy;
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_POSITION)
+        {
+            const float3 p0 = gs_samplePositions[tri.vertices.x];
+            const float3 p1 = gs_samplePositions[tri.vertices.y];
+            const float3 p2 = gs_samplePositions[tri.vertices.z];
+            sample.position = (p0 * perspective.x + p1 * perspective.y + p2 * perspective.z) * invSum;
+            sample.positionDx = p0 * tri.barycentricsDx.x + p1 * tri.barycentricsDx.y + p2 * tri.barycentricsDx.z;
+            sample.positionDy = p0 * tri.barycentricsDy.x + p1 * tri.barycentricsDy.y + p2 * tri.barycentricsDy.z;
+        }
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_INSTANCE)
+        sample.drawRecordIndex = output.drawRecordIndex;
+        sample.assemblyTransformIndex = output.assemblyTransformIndex;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SETS)
+        [unroll]
+        for (uint set = 0u; set < CLOD_RASTER_SAMPLE_MAX_UV_SETS; ++set)
+        {
+            if ((CLOD_HOST_RASTER_SAMPLE_REQUIREMENTS & CLOD_RASTER_SAMPLE_UV_SET(set)) != 0u)
+            {
+                const float2 a = CLodDecodeUv(slab, output.sampleUvStreams[set], tri.vertices.x);
+                const float2 b = CLodDecodeUv(slab, output.sampleUvStreams[set], tri.vertices.y);
+                const float2 c = CLodDecodeUv(slab, output.sampleUvStreams[set], tri.vertices.z);
+                sample.uvSets[set] = (a * perspective.x + b * perspective.y + c * perspective.z) * invSum;
+                sample.uvSetsDx[set] = a * tri.barycentricsDx.x + b * tri.barycentricsDx.y + c * tri.barycentricsDx.z;
+                sample.uvSetsDy[set] = a * tri.barycentricsDy.x + b * tri.barycentricsDy.y + c * tri.barycentricsDy.z;
+            }
+        }
+#endif
+        if (ClodHostAlphaTestFailed(output.alphaMaterial, sample))
         {
             SWTelemetryAdd(SW_COUNTER_ALPHA_REJECTED_PIXELS, 1u);
             return;
@@ -500,10 +552,32 @@ void SWRasterTriangles(SWClusterWork work, CLodRasterCluster cluster, SWClusterF
     output.alphaTestEnabled = flags.alphaTestEnabled != 0u;
     output.alphaMaterial = (ClodHostAlphaMaterial)0;
     output.uvStream = (CLodUvStream)0;
+    output.rasterMaterial = cluster.rasterMaterial;
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_INSTANCE)
+    output.drawRecordIndex = cluster.drawRecordIndex;
+    output.assemblyTransformIndex = cluster.assemblyTransformIndex;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SETS)
+    [unroll]
+    for (uint unusedSet = 0u; unusedSet < CLOD_RASTER_SAMPLE_MAX_UV_SETS; ++unusedSet)
+    {
+        output.sampleUvStreams[unusedSet] = (CLodUvStream)0;
+    }
+#endif
     if (output.alphaTestEnabled)
     {
         output.alphaMaterial = ClodHostLoadAlphaMaterial(cluster.rasterMaterial);
         output.uvStream = CLodRasterLoadUvStream(cluster, ClodHostCoverageUvSet(cluster.rasterMaterial));
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SETS)
+        [unroll]
+        for (uint set = 0u; set < CLOD_RASTER_SAMPLE_MAX_UV_SETS; ++set)
+        {
+            if ((CLOD_HOST_RASTER_SAMPLE_REQUIREMENTS & CLOD_RASTER_SAMPLE_UV_SET(set)) != 0u)
+            {
+                output.sampleUvStreams[set] = CLodRasterLoadUvStream(cluster, set);
+            }
+        }
+#endif
     }
 #endif
 

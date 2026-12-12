@@ -36,7 +36,8 @@ namespace clod {
 	// texture streaming feedback. The host names the UV set each raster material's alpha test samples (ClodHostCoverageUvSet),
 	// and CLod decodes that stream. The hardware rasterizer's pixel shaders hand the host's coverage hook (ClodHostRasterCoverage) a
 	// raster sample (shaders/include/clodRasterSample.hlsli): that UV set, plus the position, instance and UV sets a bucket's host
-	// defines ask for (CLOD_HOST_RASTER_SAMPLE_REQUIREMENTS).
+	// defines ask for (CLOD_HOST_RASTER_SAMPLE_REQUIREMENTS); the software rasterizer hands its per-sample hook
+	// (ClodHostAlphaTestFailed) the same sample, with the triangle's screen gradients.
 	inline constexpr std::string_view kShaderInterfaceMaterialRaster = "clod.material.raster";
 	// CLodHost/clod_material_ray.hlsli: the ray tracing any-hit alpha test (on ClodHostCoverageUvSet's UV set), micromap identity
 	// and the alpha-test mip requests the BVH build makes.
