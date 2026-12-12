@@ -17,6 +17,8 @@
 #define CLOD_VSM_RASTER_BLOCK_CLIP_DISTANCES 1
 #endif
 
+#include "CLodShaders/include/clodRasterSample.hlsli"
+
 struct VisBufferPSInput
 {
     float4 position : SV_POSITION; // Screen-space position, required for rasterization
@@ -36,6 +38,25 @@ struct VisBufferPSInput
 #if defined(CLOD_RASTER_OUTPUT_VIRTUAL_SHADOW) && CLOD_RASTER_OUTPUT_VIRTUAL_SHADOW
     nointerpolation uint shadowClipmapIndex : TEXCOORD5;
 #endif
+    // The raster sample's fields on demand (clodRasterSample.hlsli).
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_POSITION)
+    float3 samplePosition : TEXCOORD6;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_INSTANCE)
+    nointerpolation uint2 sampleInstance : TEXCOORD7; // draw record, assembly transform index
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(0))
+    float2 sampleUv0 : TEXCOORD8;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(1))
+    float2 sampleUv1 : TEXCOORD9;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(2))
+    float2 sampleUv2 : TEXCOORD10;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(3))
+    float2 sampleUv3 : TEXCOORD11;
+#endif
 #else
 #if !CLOD_VSM_RASTER_OUTPUT
     nointerpolation uint visibleClusterIndex : TEXCOORD1;
@@ -48,6 +69,36 @@ struct VisBufferPSInput
 #endif
 #endif
 };
+
+#if defined(PSO_ALPHA_TEST)
+// The pixel's raster sample from the interpolants (clodRasterSample.hlsli).
+CLodRasterSample CLodRasterSampleFromInput(VisBufferPSInput input)
+{
+    CLodRasterSample sample = (CLodRasterSample)0;
+    sample.rasterMaterial = input.rasterMaterial;
+    sample.uv = input.texcoord;
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_POSITION)
+    sample.position = input.samplePosition;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_INSTANCE)
+    sample.drawRecordIndex = input.sampleInstance.x;
+    sample.assemblyTransformIndex = input.sampleInstance.y;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(0))
+    sample.uvSets[0] = input.sampleUv0;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(1))
+    sample.uvSets[1] = input.sampleUv1;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(2))
+    sample.uvSets[2] = input.sampleUv2;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(3))
+    sample.uvSets[3] = input.sampleUv3;
+#endif
+    return sample;
+}
+#endif
 
 struct VisibilityPerPrimitive
 {

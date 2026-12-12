@@ -42,7 +42,7 @@ void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFa
 #endif
 
 #if defined(PSO_ALPHA_TEST)
-    ClodHostAlphaTest(input.rasterMaterial, input.texcoord);
+    ClodHostRasterCoverage(CLodRasterSampleFromInput(input));
 #endif
 
     Texture2D<uint64_t> opaqueVisibility =

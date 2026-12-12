@@ -10,7 +10,7 @@
 // the PSO state and the passes CLod builds per bucket. The shader side of the same boundary is shaders/host/clod/clod_material.hlsli.
 enum CLodRasterBucketTrait : uint32_t {
 	CLodRasterBucketTraitNone = 0,
-	CLodRasterBucketTraitAlphaTest = 1u << 0,   // Pixels alpha test (ClodHostAlphaTest*).
+	CLodRasterBucketTraitAlphaTest = 1u << 0,   // Pixels test coverage (ClodHostRasterCoverage, ClodHostAlphaTestFailed).
 	CLodRasterBucketTraitDoubleSided = 1u << 1, // No face culling.
 	CLodRasterBucketTraitDisplaced = 1u << 2,   // Geometric displacement.
 	CLodRasterBucketTraitSkinned = 1u << 3,     // Deforming geometry: the dynamic shadow layer's clusters.

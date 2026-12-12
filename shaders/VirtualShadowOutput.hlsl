@@ -112,7 +112,7 @@ void VirtualShadowBufferPSMain(VisBufferPSInput input, bool isFrontFace : SV_IsF
     }
 
 #if defined(PSO_ALPHA_TEST)
-    ClodHostAlphaTest(input.rasterMaterial, input.texcoord);
+    ClodHostRasterCoverage(CLodRasterSampleFromInput(input));
 #endif
 
     const uint shadowVsmPayload = input.shadowClipmapIndex;

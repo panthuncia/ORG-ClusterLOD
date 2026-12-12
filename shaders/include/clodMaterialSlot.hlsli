@@ -25,7 +25,7 @@ static const uint CLOD_GEOMETRY_FEATURE_TERRAIN = 1u << 5u;       // The terrain
 // (ClodHostRasterMaterial in CLodHost/clod_material.hlsli). CLod carries it from cluster setup to its pixels, its Reyes queues and
 // its ray hits without reading it. The raster flags (ClodHostRasterFlags) are what CLod itself decides by: which faces it
 // keeps, whether it alpha tests, which hit group a ray tracing instance takes.
-static const uint CLOD_RASTER_FLAG_ALPHA_TEST = 1u << 0u;   // Coverage comes from ClodHostAlphaTest*.
+static const uint CLOD_RASTER_FLAG_ALPHA_TEST = 1u << 0u;   // Coverage comes from the host's hooks (ClodHostRasterCoverage, ClodHostAlphaTestFailed).
 static const uint CLOD_RASTER_FLAG_DOUBLE_SIDED = 1u << 1u; // Back faces draw.
 static const uint CLOD_RASTER_FLAG_TERRAIN = 1u << 2u;      // Terrain surface: ray tracing instances take the terrain hit group.
 

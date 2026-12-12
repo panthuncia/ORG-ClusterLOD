@@ -1,0 +1,42 @@
+#ifndef CLOD_RASTER_SAMPLE_HLSLI
+#define CLOD_RASTER_SAMPLE_HLSLI
+
+// The raster sample (clod.material.raster, Materials_Overhaul_Plan.md OP6.3): what the hardware rasterizer's pixel shaders
+// hand the host's coverage hook, ClodHostRasterCoverage, in buckets that test coverage (PSO_ALPHA_TEST). CLod knows no
+// material: the sample is geometry, and the host decides what it means.
+//
+// Always present: the host's raster material for the cluster's slot, and the UV set the host names for it
+// (ClodHostCoverageUvSet) at the pixel. The rest is on demand: the host's bucket defines (CLodHostRasterBucketDefines) set
+// CLOD_HOST_RASTER_SAMPLE_REQUIREMENTS to the bits below, and the mesh shader interpolates only what they ask for, so a
+// bucket that asks for nothing outputs what it did before the sample existed.
+//
+//   CLOD_RASTER_SAMPLE_POSITION   the pixel's position in the cluster's local (model) space, after skinning
+//   CLOD_RASTER_SAMPLE_INSTANCE   the cluster's draw record and assembly transform index (the instance the host loads its
+//                                 transform and per-instance data by)
+//   CLOD_RASTER_SAMPLE_UV_SET(n)  UV set n (n < 4) besides the coverage set; a set the cluster lacks decodes to zero
+//
+// Per-frame values (time) are the host's own. Gradients are the pixel shader's (ddx, ddy of the fields).
+
+#define CLOD_RASTER_SAMPLE_POSITION 0x1u
+#define CLOD_RASTER_SAMPLE_INSTANCE 0x2u
+#define CLOD_RASTER_SAMPLE_UV_SET(n) (0x10u << (n))
+#define CLOD_RASTER_SAMPLE_UV_SETS 0xF0u
+#define CLOD_RASTER_SAMPLE_MAX_UV_SETS 4u
+
+#ifndef CLOD_HOST_RASTER_SAMPLE_REQUIREMENTS
+#define CLOD_HOST_RASTER_SAMPLE_REQUIREMENTS 0u
+#endif
+
+#define CLOD_RASTER_SAMPLE_WANTS(bits) ((CLOD_HOST_RASTER_SAMPLE_REQUIREMENTS & (bits)) != 0u)
+
+struct CLodRasterSample
+{
+    uint rasterMaterial;
+    float2 uv; // the coverage UV set (ClodHostCoverageUvSet)
+    float3 position;           // CLOD_RASTER_SAMPLE_POSITION, else 0
+    uint drawRecordIndex;      // CLOD_RASTER_SAMPLE_INSTANCE, else 0
+    uint assemblyTransformIndex;
+    float2 uvSets[CLOD_RASTER_SAMPLE_MAX_UV_SETS]; // CLOD_RASTER_SAMPLE_UV_SET(n), else 0
+};
+
+#endif // CLOD_RASTER_SAMPLE_HLSLI

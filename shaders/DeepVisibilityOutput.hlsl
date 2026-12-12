@@ -58,7 +58,7 @@ void DeepVisibilityBufferPSMain(VisBufferPSInput input, bool isFrontFace : SV_Is
     }
 
 #if defined(PSO_ALPHA_TEST)
-    ClodHostAlphaTest(input.rasterMaterial, input.texcoord);
+    ClodHostRasterCoverage(CLodRasterSampleFromInput(input));
 #endif
 
     uint64_t opaqueVisKey = opaqueVisibility[pixel];

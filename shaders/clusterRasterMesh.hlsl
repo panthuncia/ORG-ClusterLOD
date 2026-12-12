@@ -122,9 +122,36 @@ struct MSVertexContext
     // rectangle of its slice's 16K canvas (VsmLocalMipPageOrigin).
     float2 viewportOffset;
 #if defined(PSO_ALPHA_TEST)
-    CLodUvStream coverageUvStream; // the UV set the host's alpha test samples (ClodHostCoverageUvSet)
+    CLodUvStream coverageUvStream; // the UV set the host's coverage hook samples (ClodHostCoverageUvSet)
+    CLodUvStream sampleUvStreams[CLOD_RASTER_SAMPLE_MAX_UV_SETS]; // the raster sample's UV sets on demand (clodRasterSample.hlsli)
 #endif
 };
+
+#if defined(PSO_ALPHA_TEST)
+// The raster sample's per-vertex fields the host asks for (clodRasterSample.hlsli), into the vertex output.
+void MSWriteRasterSample(inout VisBufferPSInput result, CLodRasterCluster cluster, MSVertexContext context, ByteAddressBuffer slab,
+    uint vertexIndex, float3 position)
+{
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_POSITION)
+    result.samplePosition = position;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_INSTANCE)
+    result.sampleInstance = uint2(cluster.drawRecordIndex, cluster.assemblyTransformIndex);
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(0))
+    result.sampleUv0 = CLodDecodeUv(slab, context.sampleUvStreams[0], vertexIndex);
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(1))
+    result.sampleUv1 = CLodDecodeUv(slab, context.sampleUvStreams[1], vertexIndex);
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(2))
+    result.sampleUv2 = CLodDecodeUv(slab, context.sampleUvStreams[2], vertexIndex);
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(3))
+    result.sampleUv3 = CLodDecodeUv(slab, context.sampleUvStreams[3], vertexIndex);
+#endif
+}
+#endif
 
 // Maps the view's [-1, 1] onto [offset, offset + scale] of the target (in target widths, y down).
 float4 MSApplyViewportScale(float4 clipPosition, float2 viewportScale, float2 viewportOffset)
@@ -155,6 +182,7 @@ VisBufferPSInput MSBuildVertex(CLodRasterCluster cluster, MSVertexContext contex
 #if defined(PSO_ALPHA_TEST)
     result.texcoord = CLodDecodeUv(slab, context.coverageUvStream, vertexIndex);
     result.rasterMaterial = cluster.rasterMaterial;
+    MSWriteRasterSample(result, cluster, context, slab, vertexIndex, position);
 #endif
 #if !defined(CLOD_RASTER_SINGLE_VIEW)
     result.viewID = cluster.viewID;
@@ -183,6 +211,14 @@ MSVertexContext MSLoadVertexContext(
 #endif
 #if defined(PSO_ALPHA_TEST)
     context.coverageUvStream = CLodRasterLoadUvStream(cluster, ClodHostCoverageUvSet(cluster.rasterMaterial));
+    [unroll]
+    for (uint set = 0u; set < CLOD_RASTER_SAMPLE_MAX_UV_SETS; ++set)
+    {
+        if (CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(set)))
+        {
+            context.sampleUvStreams[set] = CLodRasterLoadUvStream(cluster, set);
+        }
+    }
 #endif
     return context;
 }
@@ -200,11 +236,14 @@ groupshared float4 gs_positions[MS_MESHLET_SIZE];
 groupshared float gs_linearDepths[MS_MESHLET_SIZE];
 #if defined(PSO_ALPHA_TEST)
 groupshared float2 gs_texcoords[MS_MESHLET_SIZE];
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_POSITION)
+groupshared float3 gs_samplePositions[MS_MESHLET_SIZE];
+#endif
 #endif
 groupshared uint gs_triangleOutputIndex[MS_MESHLET_SIZE];
 groupshared uint gs_keptTriangleCount;
 
-VisBufferPSInput MSVirtualShadowOutputVertex(CLodRasterCluster cluster, MSVertexContext context, uint vertexIndex)
+VisBufferPSInput MSVirtualShadowOutputVertex(CLodRasterCluster cluster, MSVertexContext context, ByteAddressBuffer slab, uint vertexIndex)
 {
     VisBufferPSInput result = (VisBufferPSInput)0;
     result.position = gs_positions[vertexIndex];
@@ -216,6 +255,11 @@ VisBufferPSInput MSVirtualShadowOutputVertex(CLodRasterCluster cluster, MSVertex
 #if defined(PSO_ALPHA_TEST)
     result.texcoord = gs_texcoords[vertexIndex];
     result.rasterMaterial = cluster.rasterMaterial;
+    // The raster sample: the position from groupshared, the rest decoded again (UV sets) or per cluster.
+    MSWriteRasterSample(result, cluster, context, slab, vertexIndex, 0.0f.xxx);
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_POSITION)
+    result.samplePosition = gs_samplePositions[vertexIndex];
+#endif
 #endif
 #if !defined(CLOD_RASTER_SINGLE_VIEW)
     result.viewID = cluster.viewID;
@@ -246,6 +290,9 @@ uint MSFilterVirtualShadowTriangles(
         gs_linearDepths[vertexIndex] = vertex.linearDepth;
 #if defined(PSO_ALPHA_TEST)
         gs_texcoords[vertexIndex] = vertex.texcoord;
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_POSITION)
+        gs_samplePositions[vertexIndex] = vertex.samplePosition;
+#endif
 #endif
     }
     GroupMemoryBarrierWithGroupSync();
@@ -414,7 +461,7 @@ void ClusterLODBucketMSMain(
 
     for (uint vertexIndex = laneIndex; vertexIndex < outputVertexCount; vertexIndex += CLOD_MESH_SHADER_GROUP_SIZE)
     {
-        outputVertices[vertexIndex] = MSVirtualShadowOutputVertex(cluster, context, vertexIndex);
+        outputVertices[vertexIndex] = MSVirtualShadowOutputVertex(cluster, context, slab, vertexIndex);
     }
     if (draw)
     {
