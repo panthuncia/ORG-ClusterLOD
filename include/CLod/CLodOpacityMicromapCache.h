@@ -22,7 +22,8 @@
 namespace CLodCache {
 
 // 2: the exact bilinear range over each micro-triangle, and a level per triangle by its texel area.
-inline constexpr uint32_t kOpacityMicromapCacheVersion = 2;
+// 3: baked from the host's coverage (OpacityMicromapCoverageKey): any channel of each read, a UV set, an affine transform.
+inline constexpr uint32_t kOpacityMicromapCacheVersion = 3;
 // Bytes of indices per cluster: 128 triangles of int32. The BVH's index pool unit (CLOD_RT_OMM_INDEX_UNIT_BYTES).
 inline constexpr uint32_t kOpacityMicromapIndexUnitBytes = 512;
 inline constexpr uint32_t kOpacityMicromapMaxTrianglesPerCluster = kOpacityMicromapIndexUnitBytes / 4u;
@@ -37,22 +38,34 @@ struct OpacityMicromapDesc {
 };
 static_assert(sizeof(OpacityMicromapDesc) == 8);
 
-// What a material's alpha test is, for the bake and for finding its bake again: the alpha textures' processed-cache
-// keys (TextureAsset::PipelineCacheKey), the cutoff and the alpha factor. Sampler address modes aren't part of it: every
-// static material texture samples with wrap (AssetBridge), and the bake assumes it. Where clamping would differ, the
-// conservative bounds already read both, so only an unknown micro-triangle's opaque or transparent subtype could.
-struct OpacityMicromapMaterialKey {
-	std::string_view baseColorTexture;  // Empty when the material has none.
-	std::string_view opacityTexture;
-	uint32_t baseColorUvSet = 0;
-	uint32_t opacityUvSet = 0;
-	float alphaCutoff = 0.5f;
-	float alphaFactor = 1.0f;           // baseColorFactor.a
+inline constexpr uint32_t kOpacityMicromapMaxCoverageReads = 2;
+
+// One texture read of an alpha test: the texture's identity (for a processed texture, its cache key) and the channel the
+// test takes.
+struct OpacityMicromapCoverageRead {
+	std::string_view texture;
+	uint32_t channel = 3;
+};
+
+// What an alpha test computes, for the bake and for finding its bake again: the host's coverage for the raster material,
+//
+//   alpha(uv) = factor * read0(T(uv)).channel0 * read1(T(uv)).channel1,   tested against cutoff,
+//
+// with uv the triangle's UV set uvSet and T the affine map u' = t0 u + t1 v + t2, v' = t3 u + t4 v + t5. Sampler address
+// modes aren't part of it: the bake assumes wrap. Where clamping would differ, the conservative bounds already read both,
+// so only an unknown micro-triangle's opaque or transparent subtype could.
+struct OpacityMicromapCoverageKey {
+	std::array<OpacityMicromapCoverageRead, kOpacityMicromapMaxCoverageReads> reads{};
+	uint32_t readCount = 0;
+	uint32_t uvSet = 0;
+	std::array<float, 6> transform{ 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+	float cutoff = 0.5f;
+	float factor = 1.0f;
 };
 
 // A nonzero 31-bit hash of the key and kOpacityMicromapCacheVersion. The subdivision level is the file's: the BVH builds
 // whatever level was baked.
-uint32_t OpacityMicromapIdentity(const OpacityMicromapMaterialKey& key);
+uint32_t OpacityMicromapIdentity(const OpacityMicromapCoverageKey& key);
 
 // <container stem>.<identity, 8 hex digits>.clodomm, beside the container.
 std::wstring OpacityMicromapPath(const std::wstring& containerPath, uint32_t identity);

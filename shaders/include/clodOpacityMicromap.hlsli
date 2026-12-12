@@ -2,8 +2,10 @@
 #define CLOD_OPACITY_MICROMAP_HLSLI
 
 // Opacity micromap classification, for the preprocessor's bake (CLodShaders/opacityMicromapBake.hlsl). One thread group
-// of 64 classifies one triangle. A micro-triangle is known only when bilinear filtering can give no alpha on the other
-// side of the cutoff anywhere in it: the exact range of the filtered alpha over the micro-triangle itself, per texel
+// of 64 classifies one triangle against the host's coverage: factor x read 0's channel x read 1's channel, against
+// cutoff, at the triangle's coverage UVs (the host's UV set and transform, applied by the caller). A micro-triangle is
+// known only when bilinear filtering can give no alpha on the other side of the cutoff anywhere in it: the exact range
+// of the filtered alpha over the micro-triangle itself, per texel
 // cell it crosses, widened for the hardware's filtering precision. So a known state is always the answer the path
 // tracer's any-hit would give (clodRayTracingAlpha.hlsli); the rest are unknown, opaque or transparent as the test at
 // their centre answers.
@@ -102,6 +104,7 @@ struct CLodRtOmmTexture
 {
     bool present;
     bool atTestMip;
+    uint channel; // the channel the alpha test takes
     uint descriptor;
     uint samplerIndex;
     uint mip;
@@ -217,8 +220,8 @@ void CLodRtOmmAlphaRange(CLodRtOmmTexture texture, float2 uvA, float2 uvB, float
                 const int cy = y + int(corner >> 1u);
                 const uint2 w = uint2(CLodRtOmmWrap(cx, texture.width), CLodRtOmmWrap(cy, texture.height));
                 const uint2 c = uint2(clamp(cx, 0, int(texture.width) - 1), clamp(cy, 0, int(texture.height) - 1));
-                wrapped[corner] = image.Load(int3(w, texture.mip)).a;
-                clamped[corner] = (all(w == c)) ? wrapped[corner] : image.Load(int3(c, texture.mip)).a;
+                wrapped[corner] = image.Load(int3(w, texture.mip))[texture.channel];
+                clamped[corner] = (all(w == c)) ? wrapped[corner] : image.Load(int3(c, texture.mip))[texture.channel];
             }
             boundLo = min(boundLo, min(min(wrapped.x, wrapped.y), min(wrapped.z, wrapped.w)));
             boundHi = max(boundHi, max(max(wrapped.x, wrapped.y), max(wrapped.z, wrapped.w)));
@@ -264,16 +267,17 @@ float CLodRtOmmSampleAlpha(CLodRtOmmTexture texture, float2 uv)
     }
     Texture2D<float4> image = ResourceDescriptorHeap[NonUniformResourceIndex(texture.descriptor)];
     SamplerState imageSampler = SamplerDescriptorHeap[NonUniformResourceIndex(texture.samplerIndex)];
-    return image.SampleLevel(imageSampler, uv, float(texture.mip)).a;
+    return image.SampleLevel(imageSampler, uv, float(texture.mip))[texture.channel];
 }
 
 groupshared uint g_ommStates[256]; // Up to CLOD_OMM_MAX_LEVEL: 4,096 micro-triangles at 2 bits.
 groupshared uint g_ommSeen;       // One bit per state that occurs.
 groupshared uint g_ommSlot;
 
-// A triangle's corner UVs (set 0), decoded as any-hit decodes them: corner order is the index order the CLAS is built from.
+// A triangle's corner UVs in set uvSet (the host's coverage UV set), decoded as any-hit decodes them: corner order is the index
+// order the CLAS is built from.
 void CLodOmmLoadTriangleUvs(uint slabDescriptor, uint pageByteOffset, CLodPageHeader header, uint localMeshlet,
-    CLodMeshletDescriptor descriptor, uint triangleIndex, out float2 uv0, out float2 uv1, out float2 uv2)
+    CLodMeshletDescriptor descriptor, uint triangleIndex, uint uvSet, out float2 uv0, out float2 uv1, out float2 uv2)
 {
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(slabDescriptor)];
     const uint triangleAddress = pageByteOffset + header.triangleStreamOffset + descriptor.triangleByteOffset + triangleIndex * 3u;
@@ -283,7 +287,7 @@ void CLodOmmLoadTriangleUvs(uint slabDescriptor, uint pageByteOffset, CLodPageHe
     const uint packedIndices = shift == 0u ? word : ((word >> shift) | (nextWord << (32u - shift)));
     const uint3 vertexIndices = uint3(packedIndices & 0xFFu, (packedIndices >> 8u) & 0xFFu, (packedIndices >> 16u) & 0xFFu);
     const CLodUvStream uvStream = CLodLoadUvStream(slabDescriptor, pageByteOffset, header.uvSetCount,
-        header.uvDescriptorOffset, header.uvBitstreamDirectoryOffset, localMeshlet, 0u);
+        header.uvDescriptorOffset, header.uvBitstreamDirectoryOffset, localMeshlet, uvSet);
     uv0 = CLodDecodeUv(slab, uvStream, vertexIndices.x);
     uv1 = CLodDecodeUv(slab, uvStream, vertexIndices.y);
     uv2 = CLodDecodeUv(slab, uvStream, vertexIndices.z);
@@ -292,8 +296,8 @@ void CLodOmmLoadTriangleUvs(uint slabDescriptor, uint pageByteOffset, CLodPageHe
 // Classifies one triangle's micro-triangles at level into g_ommStates (2 bits each, in bird-curve order) and the states
 // that occur into g_ommSeen. Every lane of the group must call it. Returns this lane's transparent, opaque and unknown
 // counts; g_ommStates and g_ommSeen are complete when it returns.
-uint3 CLodOmmClassifyTriangle(uint lane, float2 uv0, float2 uv1, float2 uv2, uint level, CLodRtOmmTexture baseTexture,
-    CLodRtOmmTexture opacityTexture, float factor, float cutoff)
+uint3 CLodOmmClassifyTriangle(uint lane, float2 uv0, float2 uv1, float2 uv2, uint level, CLodRtOmmTexture read0,
+    CLodRtOmmTexture read1, float factor, float cutoff)
 {
     const uint microCount = 1u << (2u * level);
     const uint stateWords = max(microCount / 16u, 1u);
@@ -315,11 +319,11 @@ uint3 CLodOmmClassifyTriangle(uint lane, float2 uv0, float2 uv1, float2 uv2, uin
         const float2 uvB = uv0 * (1.0f - b.x - b.y) + uv1 * b.x + uv2 * b.y;
         const float2 uvC = uv0 * (1.0f - c.x - c.y) + uv1 * c.x + uv2 * c.y;
         const float2 microCenter = (a + b + c) / 3.0f;
-        float baseLo, baseHi, opacityLo, opacityHi;
-        CLodRtOmmAlphaRange(baseTexture, uvA, uvB, uvC, baseLo, baseHi);
-        CLodRtOmmAlphaRange(opacityTexture, uvA, uvB, uvC, opacityLo, opacityHi);
-        const float alphaLo = factor * baseLo * opacityLo;
-        const float alphaHi = factor * baseHi * opacityHi;
+        float lo0, hi0, lo1, hi1;
+        CLodRtOmmAlphaRange(read0, uvA, uvB, uvC, lo0, hi0);
+        CLodRtOmmAlphaRange(read1, uvA, uvB, uvC, lo1, hi1);
+        const float alphaLo = factor * lo0 * lo1;
+        const float alphaHi = factor * hi0 * hi1;
 
         uint state;
         if (alphaLo >= cutoff + OMM_ALPHA_MARGIN) {
@@ -331,7 +335,7 @@ uint3 CLodOmmClassifyTriangle(uint lane, float2 uv0, float2 uv1, float2 uv2, uin
         else {
             // What 2-state mode answers: the test at the micro-triangle's center.
             const float2 uvCenter = uv0 * (1.0f - microCenter.x - microCenter.y) + uv1 * microCenter.x + uv2 * microCenter.y;
-            const float alpha = factor * CLodRtOmmSampleAlpha(baseTexture, uvCenter) * CLodRtOmmSampleAlpha(opacityTexture, uvCenter);
+            const float alpha = factor * CLodRtOmmSampleAlpha(read0, uvCenter) * CLodRtOmmSampleAlpha(read1, uvCenter);
             state = CLodRtAlphaIsOpaque(alpha, cutoff) ? OMM_STATE_UNKNOWN_OPAQUE : OMM_STATE_UNKNOWN_TRANSPARENT;
         }
         seen |= 1u << state;

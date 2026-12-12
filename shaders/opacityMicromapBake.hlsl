@@ -1,10 +1,12 @@
 // The preprocessor's opacity micromap bake (src/RendererHost/Preprocessing/OpacityMicromapBake.cpp): one mesh's
-// alpha-tested clusters classified against the test mip of their material's alpha textures, as the path tracer's any-hit
-// tests them (clodRayTracingAlpha.hlsli). It runs on tesworld's GPU context (tesworld/GpuCompute.h), not in the renderer:
+// alpha-tested clusters classified against the test mip of their coverage's textures (the host's coverage row for the
+// raster material: up to two reads, each with its channel), as the path tracer's any-hit tests them
+// (clodRayTracingAlpha.hlsli). It runs on tesworld's GPU context (tesworld/GpuCompute.h), not in the renderer:
 // push constants at b0 and everything else through the descriptor heaps, at the indices the caller passes.
 //
-//   CLodOmmUvsOfflineCS:    one thread group per cluster, a thread per triangle. Writes each triangle's corner UVs, as
-//                           any-hit decodes them, for the CPU to choose subdivision levels by (meshopt_opacityMapMeasure).
+//   CLodOmmUvsOfflineCS:    one thread group per cluster, a thread per triangle. Writes each triangle's corner UVs in the
+//                           coverage's UV set, as any-hit decodes them, for the CPU to apply the coverage's transform to
+//                           and choose subdivision levels by (meshopt_opacityMapMeasure).
 //   CLodOmmBakeOfflineCS:   one thread group per micromap entry (its UVs and level). Writes the entry's 4-state micromap,
 //                           in bird-curve order, at its word offset: compaction is the CPU's (meshopt_opacityMapCompact).
 //   CLodOmmVerifyOfflineCS: one thread group per entry. Classifies it as the bake does, then checks every micro-triangle
@@ -28,11 +30,11 @@
 struct CLodOmmOfflineConstants
 {
     uint input;     // ByteAddressBuffer SRV: the UV pass's pages; the bake's and verification's entries.
-    uint records;   // ByteAddressBuffer SRV: the UV pass's clusters; the bake's and verification's material.
+    uint records;   // ByteAddressBuffer SRV: the UV pass's clusters; the bake's and verification's coverage.
     uint output;    // RWByteAddressBuffer UAV: UVs, micromap words, or verification counts.
     uint count;     // Clusters or entries in this dispatch.
     uint first;     // This dispatch's first cluster or entry.
-    uint padding2;
+    uint uvSet;     // The UV pass's UV set.
     uint padding0;
     uint padding1;
 };
@@ -59,30 +61,35 @@ struct CLodOmmOfflineEntry
     uint wordOffset; // In the output: the entry's micromap words.
 };
 
-#define CLOD_OMM_OFFLINE_HAS_BASE 1u
-#define CLOD_OMM_OFFLINE_HAS_OPACITY 2u
+#define CLOD_OMM_OFFLINE_HAS_READ0 1u
+#define CLOD_OMM_OFFLINE_HAS_READ1 2u
+#define CLOD_OMM_OFFLINE_CHANNEL_SHIFT 2u // 2 bits per read: the channel the test takes
 
-// The material: 32 bytes.
-struct CLodOmmOfflineMaterial
+// The coverage: 32 bytes. alpha = factor x read 0's channel x read 1's channel, against cutoff.
+struct CLodOmmOfflineCoverage
 {
-    uint baseTexture;    // Texture2D SRV holding only the test mip.
-    uint baseSampler;    // SamplerDescriptorHeap index, the material's address modes.
-    uint opacityTexture;
-    uint opacitySampler;
-    float factor;        // baseColorFactor.a
+    uint read0Texture;   // Texture2D SRV holding only the test mip.
+    uint read0Sampler;   // SamplerDescriptorHeap index, the read's address modes.
+    uint read1Texture;
+    uint read1Sampler;
+    float factor;
     float cutoff;
-    uint flags;          // CLOD_OMM_OFFLINE_HAS_*
+    uint flags;          // CLOD_OMM_OFFLINE_HAS_*, channels from CLOD_OMM_OFFLINE_CHANNEL_SHIFT
     uint padding;
 };
 
 // A triangle the UV pass couldn't decode: its micromap is left to any-hit.
 #define CLOD_OMM_OFFLINE_INVALID_UV asfloat(0x7FC00000u)
 
-CLodRtOmmTexture CLodOmmOfflineTexture(bool present, uint textureIndex, uint samplerIndex)
+CLodRtOmmTexture CLodOmmOfflineTexture(CLodOmmOfflineCoverage coverage, uint read)
 {
+    const bool present = (coverage.flags & (read == 0u ? CLOD_OMM_OFFLINE_HAS_READ0 : CLOD_OMM_OFFLINE_HAS_READ1)) != 0u;
+    const uint textureIndex = read == 0u ? coverage.read0Texture : coverage.read1Texture;
+    const uint samplerIndex = read == 0u ? coverage.read0Sampler : coverage.read1Sampler;
     CLodRtOmmTexture texture = (CLodRtOmmTexture)0;
     texture.present = present;
     texture.atTestMip = present;
+    texture.channel = (coverage.flags >> (CLOD_OMM_OFFLINE_CHANNEL_SHIFT + 2u * read)) & 3u;
     if (!present) {
         return texture;
     }
@@ -95,21 +102,21 @@ CLodRtOmmTexture CLodOmmOfflineTexture(bool present, uint textureIndex, uint sam
     return texture;
 }
 
-CLodOmmOfflineMaterial CLodOmmLoadOfflineMaterial()
+CLodOmmOfflineCoverage CLodOmmLoadOfflineCoverage()
 {
-    ByteAddressBuffer materials = ResourceDescriptorHeap[g_bake.records];
-    const uint4 words0 = materials.Load4(0u);
-    const uint4 words1 = materials.Load4(16u);
-    CLodOmmOfflineMaterial material;
-    material.baseTexture = words0.x;
-    material.baseSampler = words0.y;
-    material.opacityTexture = words0.z;
-    material.opacitySampler = words0.w;
-    material.factor = asfloat(words1.x);
-    material.cutoff = asfloat(words1.y);
-    material.flags = words1.z;
-    material.padding = 0u;
-    return material;
+    ByteAddressBuffer records = ResourceDescriptorHeap[g_bake.records];
+    const uint4 words0 = records.Load4(0u);
+    const uint4 words1 = records.Load4(16u);
+    CLodOmmOfflineCoverage coverage;
+    coverage.read0Texture = words0.x;
+    coverage.read0Sampler = words0.y;
+    coverage.read1Texture = words0.z;
+    coverage.read1Sampler = words0.w;
+    coverage.factor = asfloat(words1.x);
+    coverage.cutoff = asfloat(words1.y);
+    coverage.flags = words1.z;
+    coverage.padding = 0u;
+    return coverage;
 }
 
 CLodOmmOfflineEntry CLodOmmLoadOfflineEntry(uint index)
@@ -151,7 +158,7 @@ void CLodOmmUvsOfflineCS(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     if (pageOk) {
         const CLodMeshletDescriptor descriptor = LoadMeshletDescriptor(g_bake.input, cluster.pageByteOffset, header.descriptorOffset, cluster.localMeshlet);
         if (lane < CLodDescTriangleCount(descriptor)) {
-            CLodOmmLoadTriangleUvs(g_bake.input, cluster.pageByteOffset, header, cluster.localMeshlet, descriptor, lane, uv0, uv1, uv2);
+            CLodOmmLoadTriangleUvs(g_bake.input, cluster.pageByteOffset, header, cluster.localMeshlet, descriptor, lane, g_bake.uvSet, uv0, uv1, uv2);
         }
     }
     const uint address = (cluster.firstTriangle + lane) * 24u;
@@ -167,10 +174,10 @@ void CLodOmmBakeOfflineCS(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         return;
     }
     const CLodOmmOfflineEntry entry = CLodOmmLoadOfflineEntry(g_bake.first + group.x);
-    const CLodOmmOfflineMaterial material = CLodOmmLoadOfflineMaterial();
-    const CLodRtOmmTexture baseTexture = CLodOmmOfflineTexture((material.flags & CLOD_OMM_OFFLINE_HAS_BASE) != 0u, material.baseTexture, material.baseSampler);
-    const CLodRtOmmTexture opacityTexture = CLodOmmOfflineTexture((material.flags & CLOD_OMM_OFFLINE_HAS_OPACITY) != 0u, material.opacityTexture, material.opacitySampler);
-    CLodOmmClassifyTriangle(lane, entry.uv0, entry.uv1, entry.uv2, entry.level, baseTexture, opacityTexture, material.factor, material.cutoff);
+    const CLodOmmOfflineCoverage coverage = CLodOmmLoadOfflineCoverage();
+    const CLodRtOmmTexture read0 = CLodOmmOfflineTexture(coverage, 0u);
+    const CLodRtOmmTexture read1 = CLodOmmOfflineTexture(coverage, 1u);
+    CLodOmmClassifyTriangle(lane, entry.uv0, entry.uv1, entry.uv2, entry.level, read0, read1, coverage.factor, coverage.cutoff);
 
     RWByteAddressBuffer output = ResourceDescriptorHeap[g_bake.output];
     const uint stateWords = max((1u << (2u * entry.level)) / 16u, 1u);
@@ -216,11 +223,11 @@ void CLodOmmVerifyOfflineCS(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     }
     GroupMemoryBarrierWithGroupSync();
     const CLodOmmOfflineEntry entry = CLodOmmLoadOfflineEntry(g_bake.first + group.x);
-    const CLodOmmOfflineMaterial material = CLodOmmLoadOfflineMaterial();
-    const CLodRtOmmTexture baseTexture = CLodOmmOfflineTexture((material.flags & CLOD_OMM_OFFLINE_HAS_BASE) != 0u, material.baseTexture, material.baseSampler);
-    const CLodRtOmmTexture opacityTexture = CLodOmmOfflineTexture((material.flags & CLOD_OMM_OFFLINE_HAS_OPACITY) != 0u, material.opacityTexture, material.opacitySampler);
+    const CLodOmmOfflineCoverage coverage = CLodOmmLoadOfflineCoverage();
+    const CLodRtOmmTexture read0 = CLodOmmOfflineTexture(coverage, 0u);
+    const CLodRtOmmTexture read1 = CLodOmmOfflineTexture(coverage, 1u);
     // The bake's classification again (it's deterministic), so this needs nothing from the bake's dispatch.
-    CLodOmmClassifyTriangle(lane, entry.uv0, entry.uv1, entry.uv2, entry.level, baseTexture, opacityTexture, material.factor, material.cutoff);
+    CLodOmmClassifyTriangle(lane, entry.uv0, entry.uv1, entry.uv2, entry.level, read0, read1, coverage.factor, coverage.cutoff);
 
     uint mismatches = 0u;
     uint checked = 0u;
@@ -237,8 +244,8 @@ void CLodOmmVerifyOfflineCS(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         for (uint i = 0u; i < CLOD_OMM_VERIFY_POINTS; ++i) {
             const float2 p = CLodOmmVerifyPoint(i, a, b, c);
             const float2 uv = entry.uv0 * (1.0f - p.x - p.y) + entry.uv1 * p.x + entry.uv2 * p.y;
-            const float alpha = material.factor * CLodRtOmmSampleAlpha(baseTexture, uv) * CLodRtOmmSampleAlpha(opacityTexture, uv);
-            const bool opaque = CLodRtAlphaIsOpaque(alpha, material.cutoff);
+            const float alpha = coverage.factor * CLodRtOmmSampleAlpha(read0, uv) * CLodRtOmmSampleAlpha(read1, uv);
+            const bool opaque = CLodRtAlphaIsOpaque(alpha, coverage.cutoff);
             mismatches += (opaque != (state == OMM_STATE_OPAQUE)) ? 1u : 0u;
             ++checked;
         }

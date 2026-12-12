@@ -90,16 +90,20 @@ bool Fail(std::string* error, std::string message)
 
 } // namespace
 
-uint32_t OpacityMicromapIdentity(const OpacityMicromapMaterialKey& key)
+uint32_t OpacityMicromapIdentity(const OpacityMicromapCoverageKey& key)
 {
 	Fnv hash;
 	hash.U32(kOpacityMicromapCacheVersion);
-	hash.Text(key.baseColorTexture);
-	hash.Text(key.opacityTexture);
-	hash.U32(key.baseColorUvSet);
-	hash.U32(key.opacityUvSet);
-	hash.F32(key.alphaCutoff);
-	hash.F32(key.alphaFactor);
+	const uint32_t reads = std::min(key.readCount, kOpacityMicromapMaxCoverageReads);
+	hash.U32(reads);
+	for (uint32_t i = 0; i < reads; ++i) {
+		hash.Text(key.reads[i].texture);
+		hash.U32(key.reads[i].channel);
+	}
+	hash.U32(key.uvSet);
+	for (const float t : key.transform) hash.F32(t);
+	hash.F32(key.cutoff);
+	hash.F32(key.factor);
 	// 31 bits: the BVH marks a BLAS whose clusters disagree with the top bit (CLOD_RT_OMM_KEY_CONFLICT).
 	const uint32_t folded = static_cast<uint32_t>(hash.value ^ (hash.value >> 32u)) & 0x7FFFFFFFu;
 	return folded != 0u ? folded : 1u;
