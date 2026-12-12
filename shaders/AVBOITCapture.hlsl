@@ -7,7 +7,6 @@
 #include "CLodShaders/include/clodScene.hlsli"
 #include "OitShaders/include/oitFragment.hlsli"
 #include "CLodShaders/include/clodTransparentSurface.hlsli"
-#include "CLodHost/clod_material_shade.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 
 [shader("pixel")]
@@ -60,14 +59,15 @@ void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFa
         }
     }
 
-    ClodHostSurface sample;
-    if (!ClodLoadTransparentSurface(input, pixel, !isFrontFace, primID, sample))
+    // The surface's throughput Q alone (clod.material.resolve's ClodHostEvaluateThroughput): a fragment that passes everything
+    // adds nothing.
+    ClodHostThroughput throughput;
+    float linearDepth;
+    if (!ClodLoadTransparentThroughput(input, pixel, !isFrontFace, primID, throughput, linearDepth))
     {
         return;
     }
-
-    // The surface's throughput Q (clod.material.shade): a fragment that passes everything adds nothing.
-    const float3 through = saturate(ClodHostSurfaceThrough(sample));
+    const float3 through = saturate(ClodHostThroughputThrough(throughput));
     if (all(through >= 1.0f))
     {
         return;
@@ -82,7 +82,7 @@ void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFa
     }
 
 #if defined(CLOD_AVBOIT_VBOIT_OCCUPANCY_ONLY)
-    OitWriteOccupancy(lowPixel, ClodHostSurfaceLinearDepth(sample));
+    OitWriteOccupancy(lowPixel, linearDepth);
 #else
 #if defined(CLOD_AVBOIT_LOW_RES_RASTER)
     const float lowResolutionPixelCoverage = 1.0f;
@@ -91,6 +91,6 @@ void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFa
         AVBOIT_DEFAULT_DOWNSAMPLE_FACTOR *
         AVBOIT_DEFAULT_DOWNSAMPLE_FACTOR));
 #endif
-    OitCaptureExtinction(lowPixel, ClodHostSurfaceLinearDepth(sample), through, lowResolutionPixelCoverage);
+    OitCaptureExtinction(lowPixel, linearDepth, through, lowResolutionPixelCoverage);
 #endif
 }

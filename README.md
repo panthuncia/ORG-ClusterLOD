@@ -47,7 +47,9 @@ link time. It is made of:
   spread, for the host's roughness widening; `shaders/include/clodNormalSpread.hlsli`) and `ClodFetchStableSceneId`. The sample's
   decode state (the meshlet, its triangle, the Reyes domains) is CLod's to change. CLod's own shading passes fetch, then call
   the host's `ClodHostEvaluateSurface` (clod.material.resolve, `CLodHost/clod_material_resolve.hlsli`) through
-  `shaders/include/clodSurface.hlsli`; the host evaluates its material on the geometry and returns a surface CLod only passes on;
+  `shaders/include/clodSurface.hlsli`; the host evaluates its material on the geometry and returns a surface CLod only passes on.
+  AVBOIT's occupancy and capture rasters need only how much light passes: they call `ClodHostEvaluateThroughput`, the
+  throughput alone;
 - the depth pyramid two-phase occlusion culling reads is the host's (BasicRenderer uses the ORG-DepthPyramid module): CLod
   schedules none. The host places a pyramid pass after each opaque raster phase's linear depth copy
   (`clod::CLodDepthPyramidInsertPoint`) and binds CLod's anchors `clod.depth-pyramid-phase1/2` (`CLod/Runtime/CLodAnchors.h`)

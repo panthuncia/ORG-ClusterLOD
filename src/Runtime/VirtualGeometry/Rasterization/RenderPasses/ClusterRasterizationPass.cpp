@@ -155,9 +155,10 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
         }
     }
 #if CLOD_WITH_TRANSPARENCY
-    // Every AVBOIT phase reads the surface through the host's clod.material.shade: the occupancy and capture rasters take its
-    // throughput (ClodHostSurfaceThrough in AVBOITCapture.hlsl), which a slab host evaluates with its closure tables; the
-    // shading raster lights it (AVBOITShade.hlsl's ClodHostShadeSurface, premultiplied radiance).
+    // Every AVBOIT phase declares the host's clod.material.shade: the occupancy and capture rasters take the surface's
+    // throughput alone (ClodHostEvaluateThroughput in AVBOITCapture.hlsl), which a host evaluates with what it lists there
+    // (a slab host's closure tables and program resources); the shading raster lights the surface (AVBOITShade.hlsl's
+    // ClodHostShadeSurface, premultiplied radiance).
     if (m_outputKind == CLodRasterOutputKind::AVBOITOccupancy || m_outputKind == CLodRasterOutputKind::AVBOIT
         || m_outputKind == CLodRasterOutputKind::AVBOITShading || m_outputKind == CLodRasterOutputKind::DeepVisibility)
         clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialShade });

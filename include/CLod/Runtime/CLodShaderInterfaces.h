@@ -54,14 +54,16 @@ namespace clod {
 	// register it.
 	inline constexpr std::string_view kShaderInterfaceMaterialDisplacementTerrain = "clod.material.displacement.terrain";
 	// CLodHost/clod_material_resolve.hlsli: the host's material evaluated on the geometry CLod fetched for a visibility key
-	// (ClodHostEvaluateSurface, CLodShaders/include/clodSurface.hlsli), and on a forward transparent fragment's raster outputs.
-	// CLod's deep visibility resolve and AVBOIT rasters declare it.
+	// (ClodHostEvaluateSurface, CLodShaders/include/clodSurface.hlsli), or only its throughput (ClodHostEvaluateThroughput,
+	// AVBOIT's occupancy and capture rasters), and on a forward transparent fragment's raster outputs. CLod's deep visibility
+	// resolve and AVBOIT rasters declare it.
 	inline constexpr std::string_view kShaderInterfaceMaterialResolve = "clod.material.resolve";
 	// CLodHost/clod_material_shade.hlsli: what a resolved surface (clod.material.resolve's ClodHostSurface) looks like to light
 	// passing through it and to the camera: its per-channel throughput (ClodHostSurfaceThrough) and the radiance the host's
 	// lighting gives it, premultiplied by its coverage (ClodHostShadeSurface), with the lighting switches as arguments. These are
-	// oit.fragment's two values. CLod's AVBOIT shading raster and deep visibility resolve declare it; the occupancy and capture
-	// rasters call only the throughput, which reads the surface alone. The host lists what its light loop reads.
+	// oit.fragment's two values. CLod's AVBOIT shading raster and deep visibility resolve declare it, and so do the occupancy and
+	// capture rasters, which call none of it (they take clod.material.resolve's ClodHostEvaluateThroughput) but whose
+	// evaluation reads what the host lists here for its surfaces. The host lists what its light loop reads.
 	inline constexpr std::string_view kShaderInterfaceMaterialShade = "clod.material.shade";
 
 	// The interfaces a host registers.

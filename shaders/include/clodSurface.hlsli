@@ -27,4 +27,27 @@ bool ClodResolveSurfaceFromVisKey(uint64_t visKey, uint2 pixel, bool isBackface,
     return ClodHostEvaluateSurface(geo, cam, surface);
 }
 
+// The throughput alone at a visibility key (the host's ClodHostEvaluateThroughput), with the surface's linear depth: for passes
+// that need only how much light the surface lets through.
+bool ClodResolveThroughputFromVisKey(uint64_t visKey, uint2 pixel, bool isBackface, out ClodHostThroughput throughput, out float linearDepth)
+{
+    throughput = (ClodHostThroughput)0;
+    linearDepth = 0.0f;
+    if (visKey == 0xFFFFFFFFFFFFFFFF)
+    {
+        return false;
+    }
+
+    ConstantBuffer<ClodFrameConstants> frame = ClodFrame();
+    StructuredBuffer<ClodCamera> cameras = ClodHostCameras();
+    const ClodCamera cam = cameras[frame.mainCameraIndex];
+    ClodGeometrySample geo;
+    if (!ClodFetchVisKey(visKey, pixel, isBackface, cam, geo) || !ClodHostEvaluateThroughput(geo, cam, throughput))
+    {
+        return false;
+    }
+    linearDepth = geo.linearDepth;
+    return true;
+}
+
 #endif // CLOD_SURFACE_HLSLI
