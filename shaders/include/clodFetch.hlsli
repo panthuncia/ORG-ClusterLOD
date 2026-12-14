@@ -2,8 +2,7 @@
 #define CLOD_FETCH_HLSLI
 
 // CLod's geometry fetch: what a visibility buffer pixel, a ray hit or a path hit says about the surface there, decoded from the
-// cluster pages without evaluating a material. Material evaluation (BR's clodResolveCommon.hlsli and pathTracingHit.hlsli)
-// consumes the ClodGeometrySample this produces. This is the seed of the CLod module's public HLSL API.
+// cluster pages without evaluating a material. The host's material evaluation consumes the ClodGeometrySample this produces. This is the seed of the CLod module's public HLSL API.
 //
 // It includes no material header. It still includes BR headers for the scene structs and their loaders (structs,
 // instance draw records, skinning), the page, visible cluster and visibility key formats, and the visUtil root constants;
@@ -270,9 +269,6 @@ uint ClodTriangleFeatureFlags(MeshletResolveData md, ClodResolvedTriangle tri)
     }
 #if defined(PSO_CLOD_REYES_PATCH)
     flags |= CLOD_GEOMETRY_FEATURE_REYES_PATCH;
-#endif
-#if defined(PSO_TERRAIN)
-    flags |= CLOD_GEOMETRY_FEATURE_TERRAIN;
 #endif
     return flags;
 }

@@ -8,6 +8,10 @@
 # interfaces it declares (CLodHost/clod_*.hlsli) or the transparency module declares (OitHost/oit_*.hlsli), and the libraries it
 # draws on through their prefixes (ORGModuleServices/, VsmShaders/, OitShaders/). A bare path such as include/x.hlsli would
 # resolve in the host's shader tree.
+#
+# No public header (include/CLod/) names a host's terrain or one of a host's material bins: what a host does with its terrain
+# reaches CLod only through the host interfaces (clod.material.*), and a material bin is the host's key, which CLod carries as
+# a number (ClodHostMaterialBin).
 if(NOT CLOD_MODULE_ROOT)
     message(FATAL_ERROR "CLOD_MODULE_ROOT is not set")
 endif()
@@ -73,4 +77,18 @@ list(LENGTH _files _count)
 if(_violations)
     message(FATAL_ERROR "The CLod module includes a host's headers:\n${_violations}")
 endif()
-message(STATUS "CLod module boundary: ${_count} C++ files and ${_shaderCount} shaders checked, no host includes")
+
+file(GLOB_RECURSE _public "${_root}/include/CLod/*.h")
+set(_names "")
+foreach(_file IN LISTS _public)
+    file(STRINGS "${_file}" _lines REGEX "[Tt][Ee][Rr][Rr][Aa][Ii][Nn]|MaterialBinKeys|kMaterial[A-Za-z]*Bin|MATERIAL_BIN")
+    foreach(_line IN LISTS _lines)
+        file(RELATIVE_PATH _fileRel "${_root}" "${_file}")
+        string(APPEND _names "  ${_fileRel}: ${_line}\n")
+    endforeach()
+endforeach()
+list(LENGTH _public _publicCount)
+if(_names)
+    message(FATAL_ERROR "A CLod public header names a host's terrain or material bin:\n${_names}")
+endif()
+message(STATUS "CLod module boundary: ${_count} C++ files and ${_shaderCount} shaders checked, no host includes; ${_publicCount} public headers name no host terrain or bin")

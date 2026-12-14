@@ -19,14 +19,12 @@ static const uint CLOD_GEOMETRY_FEATURE_VERTEX_COLOR = 1u << 1u;  // vertexColor
 static const uint CLOD_GEOMETRY_FEATURE_TANGENT_FRAME = 1u << 2u; // tangentWS was decoded from the page.
 static const uint CLOD_GEOMETRY_FEATURE_VOXEL = 1u << 3u;
 static const uint CLOD_GEOMETRY_FEATURE_REYES_PATCH = 1u << 4u;
-static const uint CLOD_GEOMETRY_FEATURE_TERRAIN = 1u << 5u;       // The terrain variant (PSO_TERRAIN) fetched it.
 
 // A raster material is the opaque per-cluster handle the host gives a slot for raster-time questions
 // (ClodHostRasterMaterial in CLodHost/clod_material.hlsli). CLod carries it from cluster setup to its pixels, its Reyes queues and
 // its ray hits without reading it. The raster flags (ClodHostRasterFlags) are what CLod itself decides by: which faces it
-// keeps, whether it alpha tests, which hit group a ray tracing instance takes.
+// keeps, whether it alpha tests. Which hit group a ray tracing instance takes is the host's (ClodHostRayHitGroupContribution).
 static const uint CLOD_RASTER_FLAG_ALPHA_TEST = 1u << 0u;   // Coverage comes from the host's hooks (ClodHostRasterCoverage, ClodHostAlphaTestFailed).
 static const uint CLOD_RASTER_FLAG_DOUBLE_SIDED = 1u << 1u; // Back faces draw.
-static const uint CLOD_RASTER_FLAG_TERRAIN = 1u << 2u;      // Terrain surface: ray tracing instances take the terrain hit group.
 
 #endif // CLOD_MATERIAL_SLOT_HLSLI

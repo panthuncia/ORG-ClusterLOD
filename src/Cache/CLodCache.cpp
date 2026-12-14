@@ -1358,7 +1358,7 @@ namespace CLodCache {
 		boost::hash_combine(seed, static_cast<uint32_t>(2));  // automatic voxel fork decision (double-sided + seed + stall + size + surface)
 		// Asset-local settings must only invalidate caches built for the matching
 		// asset. Including the whole settings document here invalidates unrelated
-		// assets (notably every terrain world) whenever one model is tuned.
+		// assets (notably every large world) whenever one model is tuned.
 		boost::hash_combine(seed, GetCLodAssetSettingsHash(assetIdentifier));
 		hashEnvironmentString("BASICRENDERER_CLOD_COVERAGE_PRESERVATION_MODE");
 		hashEnvironmentString("BASICRENDERER_CLOD_VOXEL_GRID");

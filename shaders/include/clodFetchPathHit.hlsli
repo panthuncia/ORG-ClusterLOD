@@ -3,7 +3,7 @@
 
 // The geometry fetch for DXR path hits: a CLAS hit's triangle and surface, with barycentric derivatives from a ray cone.
 // The caller defines CLOD_RESOLVE_PATH_HIT and CLOD_RESOLVE_RAY_HIT and declares g_clodRtPackedCluster and
-// g_clodRtHitTransformIndex before including this (pathTracingHit.hlsli does).
+// g_clodRtHitTransformIndex before including this (the host's hit shader does).
 //
 // Split in two around the host's material: ClodFetchPathHitCluster finds the cluster and its material, then
 // ClodFetchPathHitSurface decodes the triangle and interpolates it once the host knows whether it wants world derivatives.

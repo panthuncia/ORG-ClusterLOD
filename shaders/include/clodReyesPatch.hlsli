@@ -3,7 +3,7 @@
 
 // CLod's Reyes patch geometry: patch domains, dice rates, tessellation table decode and the barycentric maps between a
 // micro-triangle, its patch and the source triangle. Nothing here samples a material, so the CLod geometry fetch
-// (clod/clodFetch.hlsli) can include it without the host's displacement (reyesPatchCommon.hlsli) and terrain dependencies.
+// (clod/clodFetch.hlsli) can include it without the host's displacement and what it depends on.
 // The camera-derivative estimates are in clodReyesPatchCamera.hlsli and clodReyesPatchScreenDerivatives.hlsli.
 
 #include "CLodShaders/include/clodRasterTypes.hlsli"

@@ -62,9 +62,8 @@ ReyesPatchRasterBindings ReyesPatchRasterizationPass::Declare(org::PassBuilder& 
         CLod::AssemblyBoneRemapIndices);
     clod::DeclareCLodSceneImports(builder);
     clod::DeclareCLodDeformationImports(builder);
-    // The displacement material and the terrain's (with its virtual texture's page requests).
-    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialDisplacement,
-        clod::kShaderInterfaceMaterialDisplacementTerrain });
+    // The displacement material and what the host's displacement reads.
+    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialDisplacement });
     builder.ConstantBuffer(CLod::Frame);
     ReyesPatchRasterBindings bindings{
         clod::CLodDisplacingPipeline::Declare(org::modules::ComputePipeline(L"CLodShaders/reyesPatchRaster.hlsl",

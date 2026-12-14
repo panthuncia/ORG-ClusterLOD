@@ -110,7 +110,8 @@ its implementations of CLod's interfaces.
 
 Public headers are `include/CLod/`. What the libraries ask of their host is `CLod/CLodBuildHost.h`: a task runner for the
 generator's parallel loops and a check of cached skeleton references, both optional. `CLodModuleBoundaryAudit` (ctest)
-fails if anything here includes a host header.
+fails if anything here includes a host header, or if a public header names a host's surface kinds or its material bins:
+what a material palette entry holds is the host's (`CLodMaterialPaletteEntry::hostWords`).
 
 `CLod/clodPageFormat.h` holds the meshlet and page sizes as plain macros, so C++ and HLSL read the same text; shaders read it
 as `CLodShaders/CLod/clodPageFormat.h`.

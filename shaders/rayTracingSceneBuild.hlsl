@@ -2241,8 +2241,8 @@ void CLodRtWriteInstancesCS(uint3 id : SV_DispatchThreadID)
         }
         const uint portalBit = transformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL ? CLOD_RT_INSTANCE_ID_PORTAL : 0u;
         desc.instanceIDAndMask = (draw & CLOD_RT_INSTANCE_ID_DRAW_MASK) | portalBit | (0xFFu << 24u);
-        // Selects the hit groups of pipelines that trace this BVH. See PathTracing/pathTrace.lib.hlsl. Ray queries ignore it.
-        const uint hitGroupContribution = (rasterFlags & CLOD_RASTER_FLAG_TERRAIN) != 0u ? 2u : 0u;
+        // Selects the hit groups of pipelines that trace this BVH: the host's choice by material. Ray queries ignore it.
+        const uint hitGroupContribution = ClodHostRayHitGroupContribution(rowMaterial);
         desc.contributionAndFlags = (flags << 24u) | hitGroupContribution;
         uint blas = instanceBlas[id.x];
         if (blas != CLOD_RT_INSTANCE_BLAS_NONE && (blas & CLOD_RT_INSTANCE_BLAS_VIA_ROW) != 0u) {

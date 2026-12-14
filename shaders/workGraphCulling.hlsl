@@ -4709,7 +4709,7 @@ void ClusterCullBody(
             const ClusterLODGroup ownGrp = groups[UnpackGroupId(b.groupIdPacked)];
             // Page descriptors name refined groups within their part, which a portal may have reached.
             groupsBase = clodMeshMetadataBuffer[ownGrp.partIndex].groupsBase;
-            // Only a part with several material slots stores one in its descriptors (word 15 is terrain data otherwise).
+            // Only a part with several material slots stores one in its descriptors (word 15 is the host's word otherwise).
             partHasMaterialSlots = clodMeshMetadataBuffer[ownGrp.partIndex].materialSlotCount > 1u;
             const float3 ownWorldCenter = mul(float4(ownGrp.bounds.centerAndRadius.xyz, 1.0f), objectModelMatrix).xyz;
             const float ownWorldRadius = ownGrp.bounds.centerAndRadius.w * lodUniformScale;

@@ -109,8 +109,6 @@ DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilde
     bindings.ready = m_primaryHeadPointerTexture && m_pHDRTarget;
     bindings.shadows = shadowsEnabled;
     bindings.useNormalMaps = CLodReyesUseNormalMaps();
-    bindings.terrainNormalBlend = CLodReyesTerrainNormalBlend();
-    bindings.terrainNormalMipBias = CLodReyesTerrainNormalMipBias();
     bindings.objectNormalMapBlend = CLodReyesObjectNormalMapBlend();
     return bindings;
 }
@@ -169,8 +167,6 @@ void DeepVisibilityResolvePass::Record(const DeepVisibilityResolveBindings& bind
     constants[VISBUF_REYES_TESS_TABLE_VERTICES_DESCRIPTOR_INDEX] = bindings.hasTessTables ? context.Index(bindings.tessVertices) : 0xFFFFFFFFu;
     constants[VISBUF_REYES_TESS_TABLE_TRIANGLES_DESCRIPTOR_INDEX] = bindings.hasTessTables ? context.Index(bindings.tessTriangles) : 0xFFFFFFFFu;
     constants[VISBUF_REYES_USE_NORMAL_MAPS] = bindings.useNormalMaps ? 1u : 0u;
-    constants[VISBUF_REYES_TERRAIN_NORMAL_BLEND_AS_UINT] = std::bit_cast<uint32_t>(bindings.terrainNormalBlend);
-    constants[VISBUF_REYES_TERRAIN_NORMAL_MIP_BIAS] = static_cast<uint32_t>(bindings.terrainNormalMipBias);
     constants[VISBUF_REYES_OBJECT_NORMAL_MAP_BLEND_AS_UINT] = std::bit_cast<uint32_t>(bindings.objectNormalMapBlend);
     org::modules::record::DispatchCompute(context, bindings.pipeline, constants,
         (bindings.width + 7u) / 8u, (bindings.height + 7u) / 8u);

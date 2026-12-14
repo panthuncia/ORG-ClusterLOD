@@ -558,7 +558,7 @@ struct ClusterLODBuilderSettings
 	// The host word of each triangle cluster: CLod stores what it returns in the page's host-word array (CLOD_PAGE_ATTRIBUTE_HOST_WORDS,
 	// read with TrianglePage::HostWord or CLodLoadMeshletHostWord) and never interprets it. A page carries the array only when some
 	// cluster of it returned a value; a cluster that returned nothing stores 0 there. Null (or nullopt for every cluster) stores no
-	// array. GetDefaultBuilderSettings fills in BR's (the cluster's Skyrim XY radius, which terrain RVT reads). Called from several
+	// array. GetDefaultBuilderSettings fills in BR's (the cluster's horizontal radius). Called from several
 	// threads at once. The cache key does not cover it: a host that changes what it returns must change its asset identity or cache root.
 	std::function<std::optional<uint32_t>(const ClusterLODClusterHostWordInput&)> clusterHostWord;
 };

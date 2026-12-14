@@ -123,10 +123,6 @@ namespace clod {
 		d.push_back(Decl<bool>(CLodReyesGeometricNormalSettingName, true, kReyes, "Reyes patches shade with their geometric normal."));
 		d.push_back(Ranged(Decl<float>(CLodReyesObjectNormalMapBlendSettingName, CLodReyesObjectNormalMapBlendDefault, kReyes,
 			"Blend of the object normal map into Reyes normals."), 0.0, 1.0));
-		d.push_back(Ranged(Decl<float>(CLodReyesTerrainNormalBlendSettingName, CLodReyesTerrainNormalBlendDefault, kReyes,
-			"Blend of the terrain normal into Reyes normals."), 0.0, 1.0));
-		d.push_back(Decl<uint32_t>(CLodReyesTerrainNormalMipBiasSettingName, CLodReyesTerrainNormalMipBiasDefault, kReyes,
-			"Mip bias of the terrain normal Reyes reads."));
 		d.push_back(Decl<float>(CLodReyesDiceRatePixelsSettingName, CLodReyesDiceRatePixelsDefault, kReyes, "Reyes dice rate in pixels."));
 		d.push_back(Decl<bool>(CLodReyesUseAabbOcclusionSettingName, false, kReyes, "Reyes occlusion tests patch bounding boxes."));
 		d.push_back(Decl<bool>(CLodWorkGraphReyesVisibilitySettingName, false, kReyes, "Reyes visibility through the work graph."));

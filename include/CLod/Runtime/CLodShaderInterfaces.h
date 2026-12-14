@@ -43,16 +43,9 @@ namespace clod {
 	// BVH build makes. The alpha test takes the raster sample at the hit (clodRasterSample.hlsli), its gradients the ray cone's,
 	// with the fields the host asks for per raster material at run time (ClodHostRaySampleRequirements).
 	inline constexpr std::string_view kShaderInterfaceMaterialRay = "clod.material.ray";
-	// CLodHost/clod_material_displacement.hlsli: Reyes geometric displacement of non-terrain patches (the displacement material and
-	// the textures it samples).
+	// CLodHost/clod_material_displacement.hlsli: Reyes geometric displacement of patches (the displacement material and what the
+	// host's displacement reads at a patch's corners).
 	inline constexpr std::string_view kShaderInterfaceMaterialDisplacement = "clod.material.displacement";
-	// CLodHost/clod_material_displacement.hlsli, terrain part: terrain patches displaced from the host's terrain material (with the
-	// layers' shading parameters) and its runtime virtual texture. The displacement reads resident height pages (marking them
-	// visited, which keeps them resident) and, with telemetry, counts into the RVT's statistics; it never requests pages, which
-	// the material evaluation of the same surface does.
-	// Separate from clod.material.displacement because Reyes split displaces without it; a host without terrain does not
-	// register it.
-	inline constexpr std::string_view kShaderInterfaceMaterialDisplacementTerrain = "clod.material.displacement.terrain";
 	// CLodHost/clod_material_resolve.hlsli: the host's material evaluated on the geometry CLod fetched for a visibility key
 	// (ClodHostEvaluateSurface, CLodShaders/include/clodSurface.hlsli), or only its throughput (ClodHostEvaluateThroughput,
 	// AVBOIT's occupancy and capture rasters), and on a forward transparent fragment's raster outputs. CLod's deep visibility
@@ -69,7 +62,7 @@ namespace clod {
 	// The interfaces a host registers.
 	inline constexpr std::string_view kShaderInterfaces[] = {
 		kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay, kShaderInterfaceMaterialDisplacement,
-		kShaderInterfaceMaterialDisplacementTerrain, kShaderInterfaceMaterialResolve, kShaderInterfaceMaterialShade,
+		kShaderInterfaceMaterialResolve, kShaderInterfaceMaterialShade,
 	};
 
 	// How a pass uses the interfaces it declares.

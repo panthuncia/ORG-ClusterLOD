@@ -102,16 +102,14 @@ namespace clod {
 		// through clod.material.shade. Shadow's Reyes raster is the shadow one. The ray tracing view's culling does not run Reyes.
 		constexpr std::string_view kCoreInterfaces[] = {
 			kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay,
-			kShaderInterfaceMaterialDisplacement, kShaderInterfaceMaterialDisplacementTerrain, kShaderInterfaceMaterialResolve,
+			kShaderInterfaceMaterialDisplacement, kShaderInterfaceMaterialResolve,
 		};
 		constexpr std::string_view kAlphaInterfaces[] = {
-			kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialDisplacement,
-			kShaderInterfaceMaterialDisplacementTerrain, kShaderInterfaceMaterialResolve,
+			kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialDisplacement, kShaderInterfaceMaterialResolve,
 			kShaderInterfaceMaterialShade,
 		};
 		constexpr std::string_view kShadowInterfaces[] = {
-			kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialDisplacement,
-			kShaderInterfaceMaterialDisplacementTerrain, kShaderInterfaceMaterialResolve,
+			kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialDisplacement, kShaderInterfaceMaterialResolve,
 		};
 		constexpr std::string_view kRayTracingInterfaces[] = {
 			kShaderInterfaceMaterial, kShaderInterfaceMaterialRaster, kShaderInterfaceMaterialRay,

@@ -160,7 +160,7 @@ CLodRayTracingSystem::CLodRayTracingSystem() {
             std::fputs("ms,frame,instances,coarse,clusters,requests,persistent,transient,transient_clusters,refused,evicted,stale,"
                 "admitted,not_built,discarded,discarded_clusters,missing,cached_groups,cached_pages,free_pages,builds,"
                 "ms_count,ms_cache,ms_allocate,ms_place,ms_blas,ms_instances,ms_tlas,"
-                "watch_bright,watch_bad_material,watch_dark_terrain,watch_resolve_failed,watch_dark_albedo,watch_primary_ended,watch_max_luminance,watch_non_finite\n", file);
+                "watch_bright,watch_bad_material,watch_resolve_failed,watch_primary_ended,watch_max_luminance,watch_non_finite\n", file);
             m_frameCsvStartTicks = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
         }
         else {
@@ -1069,14 +1069,14 @@ void CLodRayTracingSystem::BeginFrame(clod::CLodGeometryStore& store) {
             static_cast<int64_t>(static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()) - m_frameCsvStartTicks))).count();
         float maxLuminance = 0.0f;
         std::memcpy(&maxLuminance, &watchCounts[CLOD_RT_WATCH_MAX_LUMINANCE], 4u);
-        std::fprintf(m_frameCsv.get(), "%.1f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%.1f,%u\n",
+        std::fprintf(m_frameCsv.get(), "%.1f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%u,%u,%u,%.1f,%u\n",
             ms, m_frame, c.instances, c.coarseConsumers, c.clustersInBvh, c.requestsLastFrame, c.persistentLastFrame, c.transientLastFrame,
             c.transientClustersLastFrame, c.refusedLastFrame, c.evictedLastFrame, c.staleLastFrame,
             c.admittedLastFrame, c.notBuiltLastFrame, c.discardedLastFrame, c.discardedClustersLastFrame, c.missingClustersLastFrame,
             c.cachedGroups, c.cachedPages, c.freePages, c.clasBuildsLastFrame,
             c.msCount, c.msClasBuild, c.msAllocate, c.msPlace, c.msBlasBuild, c.msWriteInstances, c.msTlasBuild,
-            watchCounts[CLOD_RT_WATCH_BRIGHT_PIXEL], watchCounts[CLOD_RT_WATCH_BAD_MATERIAL], watchCounts[CLOD_RT_WATCH_DARK_TERRAIN_PIXEL],
-            watchCounts[CLOD_RT_WATCH_RESOLVE_FAILED], watchCounts[CLOD_RT_WATCH_DARK_TERRAIN_ALBEDO], watchCounts[CLOD_RT_WATCH_PRIMARY_ENDED],
+            watchCounts[CLOD_RT_WATCH_BRIGHT_PIXEL], watchCounts[CLOD_RT_WATCH_BAD_MATERIAL], watchCounts[CLOD_RT_WATCH_RESOLVE_FAILED],
+            watchCounts[CLOD_RT_WATCH_PRIMARY_ENDED],
             maxLuminance, watchCounts[CLOD_RT_WATCH_NON_FINITE]);
     }
 
@@ -2071,8 +2071,8 @@ void CLodRayTracingSystem::RecordPixelWatchEnd(org::RecordingContext& recording)
 }
 
 void CLodRayTracingSystem::ReadPixelWatch(const uint32_t* words) {
-    static constexpr const char* kKindNames[CLOD_RT_WATCH_KINDS + 1u] = { "", "bright pixel", "bad material", "dark terrain pixel", "resolve failed",
-        "dark terrain albedo", "primary path ended", "picked hit" };
+    static constexpr const char* kKindNames[CLOD_RT_WATCH_KINDS + 1u] = { "", "bright pixel", "bad material", "resolve failed",
+        "primary path ended", "picked hit" };
     bool any = false;
     for (uint32_t kind = 1u; kind <= CLOD_RT_WATCH_KINDS; ++kind) {
         m_watchTotals[kind] += words[kind];
@@ -2102,7 +2102,6 @@ void CLodRayTracingSystem::ReadPixelWatch(const uint32_t* words) {
             hit.frame = m_frame;
             hit.x = x;
             hit.y = y;
-            hit.terrain = ((r[0] >> 16u) & CLOD_RT_WATCH_TERRAIN) != 0u;
             hit.instanceId = r[2];
             hit.instanceIndex = r[3];
             hit.clasSlot = r[4];
@@ -2139,12 +2138,11 @@ void CLodRayTracingSystem::ReadPixelWatch(const uint32_t* words) {
     const auto now = std::chrono::steady_clock::now();
     if (now - m_watchLastLog < std::chrono::seconds(1)) return;
     m_watchLastLog = now;
-    spdlog::warn("CLod RT pixel watch, frame {}: bright pixels={} (max luminance {:.0f}) bad materials={} dark terrain pixels={} resolve failures={} "
-                 "dark terrain albedo={} primary paths ended={} picked hits={} non-finite={} | totals {} {} {} {} {} {} {} {}",
+    spdlog::warn("CLod RT pixel watch, frame {}: bright pixels={} (max luminance {:.0f}) bad materials={} resolve failures={} "
+                 "primary paths ended={} picked hits={} non-finite={} | totals {} {} {} {} {} {}",
         m_frame, words[CLOD_RT_WATCH_BRIGHT_PIXEL], asFloat(words[CLOD_RT_WATCH_MAX_LUMINANCE]), words[CLOD_RT_WATCH_BAD_MATERIAL],
-        words[CLOD_RT_WATCH_DARK_TERRAIN_PIXEL], words[CLOD_RT_WATCH_RESOLVE_FAILED], words[CLOD_RT_WATCH_DARK_TERRAIN_ALBEDO],
-        words[CLOD_RT_WATCH_PRIMARY_ENDED], words[CLOD_RT_WATCH_PICKED_HIT], words[CLOD_RT_WATCH_NON_FINITE], m_watchTotals[1], m_watchTotals[2],
-        m_watchTotals[3], m_watchTotals[4], m_watchTotals[5], m_watchTotals[6], m_watchTotals[7], m_watchTotals[CLOD_RT_WATCH_NON_FINITE]);
+        words[CLOD_RT_WATCH_RESOLVE_FAILED], words[CLOD_RT_WATCH_PRIMARY_ENDED], words[CLOD_RT_WATCH_PICKED_HIT], words[CLOD_RT_WATCH_NON_FINITE],
+        m_watchTotals[1], m_watchTotals[2], m_watchTotals[3], m_watchTotals[4], m_watchTotals[5], m_watchTotals[CLOD_RT_WATCH_NON_FINITE]);
     // Picked hits (SARP_RT_PIXEL_WATCH_PICK): each record of the first few logged frames.
     if (words[CLOD_RT_WATCH_PICKED_HIT] != 0u && m_watchLogged[CLOD_RT_WATCH_PICKED_HIT] < 3u) {
         ++m_watchLogged[CLOD_RT_WATCH_PICKED_HIT];
@@ -2160,10 +2158,10 @@ void CLodRayTracingSystem::ReadPixelWatch(const uint32_t* words) {
                 spdlog::warn("CLod RT pixel watch picked hit: pixel {},{} palette material data [{}]", r[1] & 0xFFFFu, r[1] >> 16u, rows);
                 continue;
             }
-            spdlog::warn("CLod RT pixel watch picked hit: pixel {},{} terrain {} instance id {:#x} index {} clas {} primitive {} draw {} transform {:#x} group {} "
+            spdlog::warn("CLod RT pixel watch picked hit: pixel {},{} instance id {:#x} index {} clas {} primitive {} draw {} transform {:#x} group {} "
                          "meshlet {} assembly material base {} descriptor slot {} (part has slots {}) material slot {} palette base {} count {} "
                          "material data {}",
-                r[1] & 0xFFFFu, r[1] >> 16u, (r[0] >> 16u) & CLOD_RT_WATCH_TERRAIN ? 1 : 0, r[2], r[3], r[4], r[5], r[7], r[8], r[9],
+                r[1] & 0xFFFFu, r[1] >> 16u, r[2], r[3], r[4], r[5], r[7], r[8], r[9],
                 r[10], r[11], r[12] & 0x7FFFFFFFu, r[12] >> 31u, r[13], r[14], r[15], r[6]);
         }
     }

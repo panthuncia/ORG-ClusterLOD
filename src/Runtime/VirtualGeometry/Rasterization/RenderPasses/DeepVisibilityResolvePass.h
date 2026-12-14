@@ -20,7 +20,7 @@ struct DeepVisibilityResolveBindings {
     bool ready = false, shadows = false;
     bool hasDiceQueue = false, hasTessTables = false;
     bool useNormalMaps = false;
-    float terrainNormalBlend = 0, terrainNormalMipBias = 0, objectNormalMapBlend = 0;
+    float objectNormalMapBlend = 0;
 };
 struct DeepVisibilityResolveFrame {
     bool ready = false;

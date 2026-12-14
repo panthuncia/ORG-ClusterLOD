@@ -25,7 +25,7 @@ float ReyesEstimatePointDepth(ClodCullingCamera camera, float3 positionWS)
     return max(viewDepth, max(camera.zNear, 1.0e-3f));
 }
 
-void ReyesEstimateStableTerrainDerivatives(ClodCullingCamera camera, float3 positionWS, out float3 dpdxWS, out float3 dpdyWS)
+void ReyesEstimateStableDerivatives(ClodCullingCamera camera, float3 positionWS, out float3 dpdxWS, out float3 dpdyWS)
 {
     const float worldUnitsPerPixel = ReyesEstimateWorldUnitsPerPixel(camera, ReyesEstimatePointDepth(camera, positionWS));
     dpdxWS = camera.viewRightWorld.xyz * worldUnitsPerPixel;

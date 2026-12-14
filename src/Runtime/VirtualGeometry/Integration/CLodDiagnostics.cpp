@@ -142,24 +142,20 @@ namespace clod {
 	}
 
 	CLodMaterialResolveDescription DescribeCLodMaterialResolve(std::uint32_t paletteBase, std::uint32_t paletteCount,
-		std::uint32_t drawMaterialDataIndex, const CLodVisKeyDescription& key, const CLodVisKeyTables& tables) {
+		const CLodVisKeyDescription& key, const CLodVisKeyTables& tables) {
 		// CLodResolveMaterial: a palette only when it has more than one row; the side band's index, clamped.
 		CLodMaterialResolveDescription description;
-		description.resolvedMaterialDataIndex = drawMaterialDataIndex;
 		if (paletteCount > 1u) {
 			for (std::uint32_t slot = 0; slot < paletteCount; ++slot) {
 				CLodMaterialPaletteEntry entry{};
 				if (!Row(tables.materialRecords, paletteBase + slot, entry)) {
 					break;
 				}
-				description.palette.push_back(
-					{ entry.materialDataIndex, entry.rasterBucketIndex });
+				description.palette.push_back({ { entry.hostWords[0], entry.hostWords[1] } });
 			}
 			const std::uint32_t requested = key.hasSideBand ? key.sideBandPaletteIndex : 0u;
 			description.paletteIndexUsed = (std::min)(requested, paletteCount - 1u);
-			if (description.paletteIndexUsed < description.palette.size()) {
-				description.resolvedMaterialDataIndex = description.palette[description.paletteIndexUsed].materialDataIndex;
-			}
+			description.fromPalette = description.paletteIndexUsed < description.palette.size();
 		}
 		return description;
 	}

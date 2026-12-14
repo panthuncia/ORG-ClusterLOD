@@ -30,8 +30,6 @@ inline constexpr const char* CLodDisableReyesRasterizationSettingName = "clodDis
 inline constexpr const char* CLodDisableNonVoxelVisibilitySettingName = "clodDisableNonVoxelVisibility";
 inline constexpr const char* CLodReyesGeometricNormalSettingName = "clodReyesGeometricNormal";
 inline constexpr const char* CLodReyesObjectNormalMapBlendSettingName = "clodReyesObjectNormalMapBlend";
-inline constexpr const char* CLodReyesTerrainNormalBlendSettingName = "clodReyesTerrainNormalBlend";
-inline constexpr const char* CLodReyesTerrainNormalMipBiasSettingName = "clodReyesTerrainNormalMipBias";
 inline constexpr const char* CLodReyesDiceRatePixelsSettingName = "clodReyesDiceRatePixels";
 inline constexpr const char* CLodReyesUseAabbOcclusionSettingName = "clodReyesUseAabbOcclusion";
 inline constexpr const char* CLodWorkGraphReyesVisibilitySettingName = "clodWorkGraphReyesVisibility";
@@ -81,10 +79,7 @@ inline constexpr uint32_t CLodPureComputePhase2ExpansionFactorMax = 64u;
 inline constexpr uint32_t CLodForceTraversalDepthRootDisabled = 0xFFFFFFFFu;
 // The hierarchy level infos' graph name (CLodResourceNames.h). Kept for existing callers.
 inline constexpr std::string_view CLodLevelInfosBufferId = CLod::LevelInfos;
-inline constexpr float CLodReyesTerrainNormalBlendDefault = 0.35f;
 inline constexpr float CLodReyesObjectNormalMapBlendDefault = 0.0f;
-inline constexpr uint32_t CLodReyesTerrainNormalMipBiasDefault = 2u;
-inline constexpr uint32_t CLodReyesTerrainNormalMipBiasMax = 8u;
 inline constexpr float CLodReyesDiceRatePixelsDefault = 1.0f;
 inline constexpr float CLodReyesDiceRatePixelsMin = 0.125f;
 inline constexpr float CLodReyesDiceRatePixelsMax = 8.0f;
@@ -103,21 +98,6 @@ inline float CLodReyesObjectNormalMapBlend()
         static_cast<float>(clod::CLodTryGetFloatSetting(CLodReyesObjectNormalMapBlendSettingName).value()),
         0.0f,
         1.0f);
-}
-
-inline float CLodReyesTerrainNormalBlend()
-{
-    return std::clamp(
-        static_cast<float>(clod::CLodTryGetFloatSetting(CLodReyesTerrainNormalBlendSettingName).value()),
-        0.0f,
-        1.0f);
-}
-
-inline uint32_t CLodReyesTerrainNormalMipBias()
-{
-    return std::min(
-        static_cast<uint32_t>(clod::CLodTryGetIntSetting(CLodReyesTerrainNormalMipBiasSettingName).value()),
-        CLodReyesTerrainNormalMipBiasMax);
 }
 
 inline float CLodReyesDiceRatePixels()

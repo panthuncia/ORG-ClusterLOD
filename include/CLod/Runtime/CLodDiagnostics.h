@@ -136,19 +136,19 @@ namespace clod {
 	};
 	CLodClusterMeshDescription DescribeCLodClusterMeshes(std::uint32_t meshTemplateIndex, std::uint32_t globalGroup, const CLodVisKeyTables& tables);
 
+	// A palette row as the host stored it (CLodMaterialPaletteEntry): the host's words, which the host names.
 	struct CLodPaletteEntryDescription {
-		std::uint32_t materialDataIndex = 0;
-		std::uint32_t rasterBucketIndex = 0;
+		std::uint32_t hostWords[2] = {};
 	};
 
-	// The material the resolve picks: a palette only when it has more than one row, the side band's index clamped to it;
-	// otherwise (or when the row is missing) `drawMaterialDataIndex`, the draw mesh's own material.
+	// The palette row the resolve picks: a palette only when it has more than one row, the side band's index clamped to it;
+	// otherwise (fromPalette false, or the row is missing from `palette`) the draw mesh's own material.
 	struct CLodMaterialResolveDescription {
+		bool fromPalette = false;
 		std::uint32_t paletteIndexUsed = 0;
-		std::uint32_t resolvedMaterialDataIndex = kCLodDiagnosticInvalid;
 		std::vector<CLodPaletteEntryDescription> palette;  // the rows read, from paletteBase on
 	};
 	CLodMaterialResolveDescription DescribeCLodMaterialResolve(std::uint32_t paletteBase, std::uint32_t paletteCount,
-		std::uint32_t drawMaterialDataIndex, const CLodVisKeyDescription& key, const CLodVisKeyTables& tables);
+		const CLodVisKeyDescription& key, const CLodVisKeyTables& tables);
 
 } // namespace clod

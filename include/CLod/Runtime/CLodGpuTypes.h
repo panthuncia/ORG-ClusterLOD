@@ -9,11 +9,11 @@
 // CLod's GPU structures and packed-record constants. Each layout matches its HLSL mirror byte for byte; BasicRenderer's
 // ShaderBuffers.h includes this header, so the names stay where its users find them.
 
-// One root palette row: a material's bindings, a host material record with PerMeshCB's layout (the host stores palette rows
-// in its material record table, Builtin::PerMeshBuffer).
+// One root palette row: the host's material record for one material of a hierarchy root, two words. The host stores palette
+// rows in its material record table and its shaders read them through clod.material; CLod carries the words and never reads
+// them.
 struct CLodMaterialPaletteEntry {
-    unsigned int materialDataIndex = 0u;
-    unsigned int rasterBucketIndex = 0u;
+    unsigned int hostWords[2] = {};
 };
 static_assert(sizeof(CLodMaterialPaletteEntry) == 8u);
 

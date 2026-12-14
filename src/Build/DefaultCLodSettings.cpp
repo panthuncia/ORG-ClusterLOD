@@ -121,26 +121,26 @@ namespace
     }
 
     // BR's cluster host word (ClusterLODBuilderSettings::clusterHostWord): half the larger side of the cluster's bounds in
-    // Skyrim's horizontal plane (x, -z), as float bits. Terrain RVT's visible-cluster marking read it as the cluster's radius;
+    // Skyrim's horizontal plane (x, -z), as float bits. A host's virtual texture marking read it as the cluster's radius;
     // that marking was never enabled and is gone, so nothing reads it now. It stays because it is part of the cache format.
     // A cluster without vertices takes its sphere's radius. This is the computation the builder made itself before the hook,
     // kept exactly, so the stored radii are bit for bit what descriptor word 15 used to hold.
-    // Every mesh gets it, not only terrain: the builder does not know a mesh's materials here.
+    // Every mesh gets it: the builder does not know a mesh's materials here.
     std::optional<uint32_t> SkyrimXYRadiusHostWord(const ClusterLODClusterHostWordInput& cluster)
     {
-        float minTerrainX = (std::numeric_limits<float>::max)();
-        float minTerrainY = (std::numeric_limits<float>::max)();
-        float maxTerrainX = -(std::numeric_limits<float>::max)();
-        float maxTerrainY = -(std::numeric_limits<float>::max)();
+        float minPlaneX = (std::numeric_limits<float>::max)();
+        float minPlaneY = (std::numeric_limits<float>::max)();
+        float maxPlaneX = -(std::numeric_limits<float>::max)();
+        float maxPlaneY = -(std::numeric_limits<float>::max)();
         for (uint32_t vi = 0; vi < cluster.vertexCount; ++vi) {
             const DirectX::XMFLOAT3& position = cluster.positions[cluster.vertexIndices[vi]];
-            minTerrainX = (std::min)(minTerrainX, position.x);
-            minTerrainY = (std::min)(minTerrainY, -position.z);
-            maxTerrainX = (std::max)(maxTerrainX, position.x);
-            maxTerrainY = (std::max)(maxTerrainY, -position.z);
+            minPlaneX = (std::min)(minPlaneX, position.x);
+            minPlaneY = (std::min)(minPlaneY, -position.z);
+            maxPlaneX = (std::max)(maxPlaneX, position.x);
+            maxPlaneY = (std::max)(maxPlaneY, -position.z);
         }
         const float radius = cluster.vertexCount > 0u
-            ? 0.5f * (std::max)(maxTerrainX - minTerrainX, maxTerrainY - minTerrainY)
+            ? 0.5f * (std::max)(maxPlaneX - minPlaneX, maxPlaneY - minPlaneY)
             : cluster.boundingSphere.w;
         return std::bit_cast<uint32_t>(radius);
     }
@@ -292,7 +292,7 @@ ClusterLODBuilderSettings GetDefaultBuilderSettings(std::string_view assetIdenti
     settings.voxelTailMaxLevels = 4u;
     settings.voxelTailGrowthFactor = 1.5f;
     // An asset's mesh forks into triangles and voxels where voxels are shown to win (ClusterLODVoxelForkMode::Auto).
-    // Builds without an asset (terrain) do not.
+    // Builds without an asset do not.
     settings.voxelFork = assetIdentifier.empty() ? ClusterLODVoxelForkMode::Off : ClusterLODVoxelForkMode::Auto;
     // Not part of the cache key (CLodCache::ComputeBuildConfigHash hashes named fields only).
     settings.clusterHostWord = &SkyrimXYRadiusHostWord;

@@ -163,7 +163,7 @@ struct CLodRtPickedHit {
     uint32_t instanceId = 0, instanceIndex = 0, clasSlot = 0, primitive = 0;
     uint32_t drawRecord = 0, assemblyTransform = 0, globalGroup = 0, localMeshlet = 0;
     uint32_t assemblyMaterialBase = 0, descriptorMaterialSlot = 0;
-    bool partHasMaterialSlots = false, terrain = false;
+    bool partHasMaterialSlots = false;
     uint32_t materialSlot = 0, paletteBase = 0, paletteCount = 0, materialDataIndex = 0;
     std::vector<uint32_t> paletteMaterialData; // The material data rows of the draw's first palette entries.
 };

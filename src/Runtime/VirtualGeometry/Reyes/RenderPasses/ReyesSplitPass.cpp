@@ -75,7 +75,7 @@ ReyesSplitBindings ReyesSplitPass::Declare(org::PassBuilder& declaration)
         CLod::AssemblyMaterialBases,
         CLodIn::View::Cameras);
     clod::DeclareCLodSceneImports(*builder);
-    // The displacement material, and the material reads of clodResolveCommon.hlsli.
+    // The displacement material, and the host's material reads.
     clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceMaterialDisplacement, clod::kShaderInterfaceMaterialResolve });
     ReyesSplitBindings bindings;
     bindings.clearCountersPipeline = clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",

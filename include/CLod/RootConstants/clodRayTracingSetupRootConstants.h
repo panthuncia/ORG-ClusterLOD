@@ -401,12 +401,10 @@
 #define CLOD_RT_PT_WATCH_BRIGHT UintRootConstant15 // asfloat: final luminance above which a pixel that hit something is recorded.
 #define CLOD_RT_WATCH_BRIGHT_PIXEL 1u // Final radiance above the threshold. The record names the bounce that added most.
 #define CLOD_RT_WATCH_BAD_MATERIAL 2u // Material inputs or BSDF results out of range or not finite, at any bounce.
-#define CLOD_RT_WATCH_DARK_TERRAIN_PIXEL 3u // A primary terrain hit whose pixel came out black.
-#define CLOD_RT_WATCH_RESOLVE_FAILED 4u // A hit whose CLAS info didn't resolve to a triangle of the right kind: the path ends black.
-#define CLOD_RT_WATCH_DARK_TERRAIN_ALBEDO 5u // A primary terrain hit whose material came out black, with its RVT state.
-#define CLOD_RT_WATCH_PRIMARY_ENDED 6u // A primary hit with no light to trace and no BSDF sample: the pixel gets only emission.
-#define CLOD_RT_WATCH_PICKED_HIT 7u // The primary hit at a picked pixel (SARP_RT_PIXEL_WATCH_PICK): how its material was found.
-#define CLOD_RT_WATCH_KINDS 7u
+#define CLOD_RT_WATCH_RESOLVE_FAILED 3u // A hit whose CLAS info didn't resolve to a triangle of the right kind: the path ends black.
+#define CLOD_RT_WATCH_PRIMARY_ENDED 4u // A primary hit with no light to trace and no BSDF sample: the pixel gets only emission.
+#define CLOD_RT_WATCH_PICKED_HIT 5u // The primary hit at a picked pixel (SARP_RT_PIXEL_WATCH_PICK): how its material was found.
+#define CLOD_RT_WATCH_KINDS 5u
 #define CLOD_RT_WATCH_RECORDS 16u
 #define CLOD_RT_WATCH_RECORD_WORDS 16u
 #define CLOD_RT_WATCH_HEADER_WORDS 16u
@@ -417,7 +415,7 @@
 #define CLOD_RT_PT_WATCH_PICK2 UintRootConstant19
 #define CLOD_RT_PT_WATCH_PICK3 UintRootConstant20
 #define CLOD_RT_WATCH_PICKS 4u
-// Header words: [kind] the count of each kind (1..7); then these.
+// Header words: [kind] the count of each kind (1..5); then these.
 #define CLOD_RT_WATCH_MAX_LUMINANCE 8u // asuint of the brightest final luminance of a pixel that hit something.
 #define CLOD_RT_WATCH_NON_FINITE 9u // Pixels whose radiance wasn't finite, written black.
 #define CLOD_RT_WATCH_WORDS (CLOD_RT_WATCH_HEADER_WORDS + CLOD_RT_WATCH_KINDS * CLOD_RT_WATCH_RECORDS * CLOD_RT_WATCH_RECORD_WORDS)
@@ -432,7 +430,6 @@
 #define CLOD_RT_WATCH_WEIGHT_NON_FINITE 0x80u
 #define CLOD_RT_WATCH_DIRECT_NON_FINITE 0x100u
 #define CLOD_RT_WATCH_DIRECT_HUGE 0x200u
-#define CLOD_RT_WATCH_TERRAIN 0x8000u
 // Picked hit flags: the record is the palette that follows a picked hit, its draw's first 14 material data rows.
 #define CLOD_RT_WATCH_PICKED_PALETTE 0x1u
 #define CLOD_RT_WATCH_EMISSIVE_LIMIT 64.0f
