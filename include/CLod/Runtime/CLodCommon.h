@@ -44,6 +44,11 @@ inline constexpr const char* CLodPureComputeReplayExpansionFactorSettingName = "
 inline constexpr const char* CLodFrustumCullingSettingName = "clodFrustumCulling";
 inline constexpr const char* CLodLodHeightModeSettingName = "clodLodHeightMode";
 inline constexpr const char* CLodLodErrorPixelsSettingName = "clodLodErrorPixels";
+// The depth offset of CLodRasterBucketTraitDepthOffset buckets (CLodFrameConstants::depthOffset; float, world units, 0 = none)
+// and the view depth it holds to before fading out (float, world units). SARP_CLOD_RASTER_DEPTH_OFFSET and
+// SARP_CLOD_RASTER_DEPTH_OFFSET_NEAR set the starting values for headless runs.
+inline constexpr const char* CLodRasterDepthOffsetSettingName = "clodRasterDepthOffset";
+inline constexpr const char* CLodRasterDepthOffsetNearSettingName = "clodRasterDepthOffsetNear";
 // LOD selection with error channels (docs/clod-simplification-validation.md, "Stage 3"), for caches built with
 // BASICRENDERER_CLOD_ERROR_CHANNELS. The appearance channel's weight (float, 0 = unused) and which geometric error selects
 // (uint32: CLodLodGeometricChannel*). Their defaults select by the quadric error alone, as before. Shadow views ignore the

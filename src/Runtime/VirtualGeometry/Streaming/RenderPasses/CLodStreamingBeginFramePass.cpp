@@ -1,6 +1,7 @@
 #include "VirtualGeometry/Streaming/RenderPasses/CLodStreamingBeginFramePass.h"
 
 #include <algorithm>
+#include <cmath>
 #include <tracy/Tracy.hpp>
 
 #include <CLod/Runtime/CLodCommon.h>
@@ -38,6 +39,10 @@ namespace {
         constants.lodGeometricChannel = static_cast<uint32_t>((std::min<int64_t>)(
             (std::max<int64_t>)(clod::CLodTryGetIntSetting(CLodLodGeometricChannelSettingName).value_or(0), 0), CLodLodGeometricChannelMax));
         constants.reyesDiceRatePixels = CLodReyesDiceRatePixels();
+        const double depthOffset = clod::CLodTryGetFloatSetting(CLodRasterDepthOffsetSettingName).value_or(0.0);
+        const double depthOffsetNear = clod::CLodTryGetFloatSetting(CLodRasterDepthOffsetNearSettingName).value_or(1024.0);
+        constants.depthOffset = std::isfinite(depthOffset) && depthOffset > 0.0 ? static_cast<float>(depthOffset) : 0.0f;
+        constants.depthOffsetNear = std::isfinite(depthOffsetNear) && depthOffsetNear > 0.0 ? static_cast<float>(depthOffsetNear) : 0.0f;
         return constants;
     }
 }

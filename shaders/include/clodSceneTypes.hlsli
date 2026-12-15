@@ -61,8 +61,8 @@ struct ClodFrameConstants
     float lodAppearanceWeight; // the error channels' appearance weight (0: unused; shadow views always use 0)
     uint lodGeometricChannel;  // CLOD_LOD_GEOMETRIC_CHANNEL_*: which geometric error selects
     float reyesDiceRatePixels; // the Reyes dice rate, in pixels
-    uint pad0;
-    uint pad1;
+    float depthOffset;         // depth-offset buckets' view depth offset (world units, 0 none; ClodRasterDepthOffset)
+    float depthOffsetNear;     // the view depth the offset holds to before it fades out
     uint pad2;
 };
 

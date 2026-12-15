@@ -109,6 +109,7 @@ namespace clod {
 		if (traits & CLodRasterBucketTraitDoubleSided) Prepend(defines, L"PSO_DOUBLE_SIDED");
 		if (traits & CLodRasterBucketTraitDisplaced) Prepend(defines, L"PSO_GEOMETRIC_DISPLACEMENT");
 		if (traits & CLodRasterBucketTraitSkinned) Prepend(defines, L"PSO_SKINNED");
+		if (traits & CLodRasterBucketTraitDepthOffset) Prepend(defines, L"PSO_DEPTH_OFFSET");
 		return defines;
 	}
 

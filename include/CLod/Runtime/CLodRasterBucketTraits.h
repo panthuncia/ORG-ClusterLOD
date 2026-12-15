@@ -20,6 +20,10 @@ enum CLodRasterBucketTrait : uint32_t {
 	// The host has no surface for the bucket's fragments in the rasters that shade through it (AVBOIT and deep visibility):
 	// those skip the bucket, and build no pipeline for it.
 	CLodRasterBucketTraitNoTransparentSurface = 1u << 5,
+	// The bucket's fragments write the visibility buffer at an offset view depth (PSO_DEPTH_OFFSET; clodScene.hlsli
+	// ClodRasterDepthOffset, CLodFrameConstants::depthOffset): pushed back near the camera, so geometry up to the offset behind
+	// them stays visible. Hardware and software visibility rasters only: shadow, Reyes, voxel and traced visibility are unchanged.
+	CLodRasterBucketTraitDepthOffset = 1u << 6,
 };
 
 // The installed host services' rasterBucketTraits (CLod/Runtime/CLodHost.h): the traits of the bucket keyed by hostRasterFlags,

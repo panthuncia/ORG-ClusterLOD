@@ -496,7 +496,12 @@ void SWRasterPixel(
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
     SWCommitVirtualShadowTexel(texel, encodedDepth, dynamicLayer);
 #else
-    InterlockedMin(visBuffer[pixel], PackVisKey(depth, output.visibleClusterIndex, tri.triangleIndex));
+#if defined(PSO_DEPTH_OFFSET)
+    const float visibilityDepth = ClodRasterDepthOffset(depth);
+#else
+    const float visibilityDepth = depth;
+#endif
+    InterlockedMin(visBuffer[pixel], PackVisKey(visibilityDepth, output.visibleClusterIndex, tri.triangleIndex));
 #endif
     SWTelemetryAdd(SW_COUNTER_VISIBILITY_WRITES, 1u);
 }

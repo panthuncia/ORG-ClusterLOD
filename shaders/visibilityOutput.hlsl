@@ -4,6 +4,9 @@
 #include "CLodHost/clod_material_raster.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 #include "CLodShaders/include/visibilityPacking.hlsli"
+#if defined(PSO_DEPTH_OFFSET)
+#include "CLodShaders/include/clodScene.hlsli"
+#endif
 
 static const uint CLOD_TELEMETRY_DISABLED_DESCRIPTOR = 0xFFFFFFFFu;
 static const uint WG_COUNTER_RASTER_PIXEL_SHADER_INVOCATIONS = 96u;
@@ -63,7 +66,10 @@ void VisibilityBufferPSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFron
 
     // Perspective clip W is linear depth, and reading it costs less than interpolating an attribute.
     // Orthographic views have a W of exactly 1. If a perspective pixel does too, both values agree.
-    const float linearDepth = input.position.w == 1.0f ? input.linearDepth : input.position.w;
+    float linearDepth = input.position.w == 1.0f ? input.linearDepth : input.position.w;
+#if defined(PSO_DEPTH_OFFSET) && !CLOD_VSM_RASTER_OUTPUT
+    linearDepth = ClodRasterDepthOffset(linearDepth);
+#endif
     uint64_t output = PackVisKey(linearDepth, input.visibleClusterIndex, primID);
 
     InterlockedMin(visBuffer[pixel], output);

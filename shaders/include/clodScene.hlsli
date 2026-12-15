@@ -105,4 +105,33 @@ ClodCullingCamera ClodLoadCullingCamera(uint cameraIndex)
 #include "CLodShaders/include/clodMaterialPalette.hlsli"
 #include "CLodShaders/include/clodAssemblyTransforms.hlsli"
 
+// A depth-offset bucket's visibility depth (CLodRasterBucketTraitDepthOffset, PSO_DEPTH_OFFSET): the view depth z pushed back
+// by the frame's offset b (ClodFrameConstants::depthOffset) up to its near depth n, then fading out at half the rate, so the
+// offset is gone at n + 2b and the depth stays increasing in z (ClodRasterDepthOffsetInverse undoes it):
+//   z < n: z + b;  n <= z < n + 2b: z + b - (z - n) / 2;  else z.
+float ClodRasterDepthOffset(float linearDepth)
+{
+    ConstantBuffer<ClodFrameConstants> frame = ClodFrame();
+    const float b = frame.depthOffset;
+    const float n = frame.depthOffsetNear;
+    if (!(b > 0.0f) || linearDepth >= n + 2.0f * b)
+    {
+        return linearDepth;
+    }
+    return linearDepth < n ? linearDepth + b : linearDepth + b - 0.5f * (linearDepth - n);
+}
+
+// The view depth a depth-offset bucket's visibility depth came from (ClodRasterDepthOffset's inverse).
+float ClodRasterDepthOffsetInverse(float offsetDepth)
+{
+    ConstantBuffer<ClodFrameConstants> frame = ClodFrame();
+    const float b = frame.depthOffset;
+    const float n = frame.depthOffsetNear;
+    if (!(b > 0.0f) || offsetDepth >= n + 2.0f * b)
+    {
+        return offsetDepth;
+    }
+    return offsetDepth < n + b ? offsetDepth - b : 2.0f * (offsetDepth - b) - n;
+}
+
 #endif // CLOD_SCENE_HLSLI

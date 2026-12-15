@@ -137,6 +137,15 @@ namespace clod {
 			"Capacity of the visible cluster buffer, in clusters."));
 		d.push_back(Decl<bool>(CLodFrustumCullingSettingName, true, kCulling, "Frustum culling of clusters."));
 		d.push_back(Decl<float>(CLodLodErrorPixelsSettingName, 1.0f, kLod, "LOD error threshold in pixels."));
+		const auto environmentFloat = [](const char* name, float fallback) {
+			const char* value = std::getenv(name);
+			const float parsed = value ? static_cast<float>(std::atof(value)) : fallback;
+			return std::isfinite(parsed) && parsed >= 0.0f ? parsed : fallback;
+		};
+		d.push_back(Decl<float>(CLodRasterDepthOffsetSettingName, environmentFloat("SARP_CLOD_RASTER_DEPTH_OFFSET", 0.0f), kRaster,
+			"View depth offset of depth-offset raster buckets (world units; 0 none)."));
+		d.push_back(Decl<float>(CLodRasterDepthOffsetNearSettingName, environmentFloat("SARP_CLOD_RASTER_DEPTH_OFFSET_NEAR", 1024.0f), kRaster,
+			"View depth the raster depth offset holds to before fading out (world units)."));
 		// Error-channel LOD selection (CLodCommon.h). SARP_CLOD_LOD_APPEARANCE_WEIGHT and SARP_CLOD_LOD_GEOMETRIC_CHANNEL
 		// (0 quadric, 1 measured, 2 max) set the starting values for headless runs.
 		d.push_back(Decl<float>(CLodLodAppearanceWeightSettingName, [] {

@@ -45,8 +45,8 @@ namespace clod {
 		float lodAppearanceWeight = 0.0f;
 		uint32_t lodGeometricChannel = 0u;
 		float reyesDiceRatePixels = 1.0f;
-		uint32_t pad0 = 0u;
-		uint32_t pad1 = 0u;
+		float depthOffset = 0.0f;        // CLodRasterBucketTraitDepthOffset's offset (CLodRasterDepthOffsetSettingName), 0 none
+		float depthOffsetNear = 1024.0f; // the view depth it holds to (CLodRasterDepthOffsetNearSettingName)
 		uint32_t pad2 = 0u;
 	};
 
