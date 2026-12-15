@@ -54,6 +54,8 @@ public:
 	bool HasColors() const { return (m_header.attributeMask & CLOD_PAGE_ATTRIBUTE_COLOR) != 0u; }
 	// A meshlet vertex's UV in `uvSet` (0 when the page has fewer sets), as the resolve shaders decode it.
 	DirectX::XMFLOAT2 Uv(uint32_t meshletIndex, const TriangleMeshlet& meshlet, uint32_t uvSet, uint32_t vertexIndex) const;
+	// The component count of a meshlet's `uvSet` (clod::UvSetData::components: 1 or 2; 0 when the page has fewer sets).
+	uint32_t UvComponents(uint32_t meshletIndex, uint32_t uvSet) const;
 	DirectX::XMFLOAT3 Color(const TriangleMeshlet& meshlet, uint32_t vertexIndex) const;
 	// Stage 6 step 2: whether some cluster of the page has a UV remap block, and a cluster's block (ClusterLODUvRemap.h; empty
 	// when it has none). Parse validates every block against its cluster.

@@ -995,6 +995,8 @@ namespace
 			{
 				clod::UvSetData groupUvSet;
 				groupUvSet.name = sourceUvSet.name;
+				groupUvSet.components = sourceUvSet.components;
+				groupUvSet.weight = sourceUvSet.weight;
 				groupUvSet.values.resize(groupLocalToGlobal.size(), DirectX::XMFLOAT2(0.0f, 0.0f));
 
 				if (sourceUvSet.values.size() == sourceVertexCount)
@@ -1147,6 +1149,7 @@ namespace
 				float uvScaleV = 0.0f;
 				uint32_t uvBitsU = 0;
 				uint32_t uvBitsV = 0;
+				uint32_t components = 2; // an attribute set's (clod::UvSetData::components)
 				uint64_t totalUvBits = 0;
 			};
 
@@ -1312,6 +1315,14 @@ namespace
 							uvComp.uvScaleV = CLOD_UV_QUANTIZATION_INV_SCALE;
 							uvComp.uvBitsU = BitsNeededForRange(maxEncodedU);
 							uvComp.uvBitsV = BitsNeededForRange(maxEncodedV);
+							// A one-component attribute set stores no second component: it decodes to 0.
+							uvComp.components = groupUvSets[uvSetIndex].components == 1u ? 1u : 2u;
+							if (uvComp.components == 1u)
+							{
+								uvComp.uvMinV = 0.0f;
+								uvComp.uvScaleV = 0.0f;
+								uvComp.uvBitsV = 0u;
+							}
 							uvComp.totalUvBits = static_cast<uint64_t>(meshlet.vertex_count) * (uvComp.uvBitsU + uvComp.uvBitsV);
 						}
 					}
@@ -1722,7 +1733,9 @@ namespace
 								uvDesc.uvMinV = uvComp.uvMinV;
 								uvDesc.uvScaleU = uvComp.uvScaleU;
 								uvDesc.uvScaleV = uvComp.uvScaleV;
-								uvDesc.uvBits = (uvComp.uvBitsU & 0xFFu) | ((uvComp.uvBitsV & 0xFFu) << 8u);
+								// Bits 16-23 the component count, 0 meaning 2: two-component sets keep their bytes.
+							uvDesc.uvBits = (uvComp.uvBitsU & 0xFFu) | ((uvComp.uvBitsV & 0xFFu) << 8u) |
+								(uvComp.components != 2u ? ((uvComp.components & 0xFFu) << 16u) : 0u);
 							}
 							else
 							{
@@ -2032,6 +2045,15 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 			++updateUvSetsSolved;
 		}
 		updateAttributeWeights.assign(((updateTexcoordSolved ? 1u : 0u) + updateUvSetsSolved) * 2u, kUpdateUvWeight);
+		// An attribute set's own simplification weight (clod::UvSetData::weight; 0 the default); a one-component set's second
+		// float is 0 throughout and weighs nothing.
+		for (uint32_t set = 0; set < updateUvSetsSolved; ++set)
+		{
+			const size_t first = (updateTexcoordSolved ? 2u : 0u) + static_cast<size_t>(set) * 2u;
+			const float weight = uvSets[set].weight > 0.0f ? uvSets[set].weight : kUpdateUvWeight;
+			updateAttributeWeights[first] = weight;
+			updateAttributeWeights[first + 1u] = uvSets[set].components == 1u ? 0.0f : weight;
+		}
 	}
 	const uint32_t simplifyAttributeStride = simplifyAttributeCount + static_cast<uint32_t>(updateAttributeWeights.size());
 

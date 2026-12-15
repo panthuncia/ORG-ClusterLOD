@@ -16,10 +16,15 @@
 
 namespace clod {
 
-// One UV set of a mesh's vertices, parallel to its vertices.
+// One named attribute set of a mesh's vertices, parallel to its vertices: a UV set, or any other per-vertex value of one or two
+// components a host names (a mask, a weight). The cache stores it as a UV set: a one-component set keeps the first component
+// (the second is 0, and stores no bits) and marks its descriptor (CLodMeshletUvDescriptor::uvBits bits 16-23, 0 meaning 2).
+// `weight` is how strongly simplification keeps the set's values when it moves a vertex (0: the UV default, light).
 struct UvSetData {
 	std::string name;
 	std::vector<DirectX::XMFLOAT2> values;
+	std::uint32_t components = 2; // 1 or 2
+	float weight = 0.0f;
 };
 
 // The content digest of a skeleton the host stores. The cache stores the 32 bytes as they are.

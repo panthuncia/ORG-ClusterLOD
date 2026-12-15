@@ -167,7 +167,7 @@ struct CLodMeshletUvDescriptor
 	float    uvMinV = 0.0f;               // [2]
 	float    uvScaleU = 0.0f;             // [3]
 	float    uvScaleV = 0.0f;             // [4]
-	uint32_t uvBits = 0;                  // [5] bitsU:8 | bitsV:8
+	uint32_t uvBits = 0;                  // [5] bitsU:8 | bitsV:8 | components:8 (0 meaning 2; a one-component attribute set has bitsV 0)
 	uint32_t reserved0 = 0;               // [6]
 	uint32_t reserved1 = 0;               // [7]
 };

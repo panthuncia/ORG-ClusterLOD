@@ -253,6 +253,18 @@ DirectX::XMFLOAT2 TrianglePage::Uv(uint32_t meshletIndex, const TriangleMeshlet&
 	return DirectX::XMFLOAT2(desc.uvMinU + static_cast<float>(u) * desc.uvScaleU, desc.uvMinV + static_cast<float>(v) * desc.uvScaleV);
 }
 
+uint32_t TrianglePage::UvComponents(uint32_t meshletIndex, uint32_t uvSet) const
+{
+	if (uvSet >= m_header.uvSetCount || m_header.uvDescriptorOffset == 0u) {
+		return 0u;
+	}
+	const CLodMeshletUvDescriptor desc = Load<CLodMeshletUvDescriptor>(
+		m_page, static_cast<size_t>(m_header.uvDescriptorOffset) +
+			(static_cast<size_t>(meshletIndex) * m_header.uvSetCount + uvSet) * sizeof(CLodMeshletUvDescriptor));
+	const uint32_t components = (desc.uvBits >> 16u) & 0xFFu;
+	return components == 0u ? 2u : components;
+}
+
 DirectX::XMFLOAT3 TrianglePage::Color(const TriangleMeshlet& meshlet, uint32_t vertexIndex) const
 {
 	if (!HasColors()) return DirectX::XMFLOAT3(1.0f, 1.0f, 1.0f);
