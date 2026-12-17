@@ -150,6 +150,12 @@ void MSWriteRasterSample(inout VisBufferPSInput result, CLodRasterCluster cluste
 #if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(3))
     result.sampleUv3 = CLodDecodeUv(slab, context.sampleUvStreams[3], vertexIndex);
 #endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_COLOR)
+    result.sampleColor = CLodRasterLoadColor(cluster, slab, vertexIndex);
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_NORMAL)
+    result.sampleNormal = CLodRasterLoadNormal(cluster, slab, vertexIndex);
+#endif
 }
 #endif
 

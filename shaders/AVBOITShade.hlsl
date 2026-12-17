@@ -48,7 +48,7 @@ AVBOITShadeOutput AVBOITShadePSMain(VisBufferPSInput input, bool isFrontFace : S
     }
 
 #if defined(PSO_ALPHA_TEST)
-    ClodHostRasterCoverage(CLodRasterSampleFromInput(input));
+    ClodHostRasterCoverage(CLodRasterSampleFromInput(input, isFrontFace));
 #endif
 
     Texture2D<uint64_t> opaqueVisibility =

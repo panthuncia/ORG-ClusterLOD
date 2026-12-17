@@ -61,7 +61,7 @@ void VisibilityBufferPSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFron
 
     // Need to check alpha for alpha-tested materials
 #if defined(PSO_ALPHA_TEST)
-    ClodHostRasterCoverage(CLodRasterSampleFromInput(input));
+    ClodHostRasterCoverage(CLodRasterSampleFromInput(input, isFrontFace));
 #endif
 
     // Perspective clip W is linear depth, and reading it costs less than interpolating an attribute.

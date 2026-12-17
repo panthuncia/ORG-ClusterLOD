@@ -322,6 +322,40 @@ float3 CLodRasterSkinPosition(CLodRasterCluster cluster, ByteAddressBuffer slab,
         position);
 }
 
+// The raster sample's vertex colour (clodRasterSample.hlsli): white where the page has no colour stream, as the shading fetch.
+float3 CLodRasterLoadColor(CLodRasterCluster cluster, ByteAddressBuffer slab, uint vertexIndex)
+{
+    if ((cluster.attributeMask & CLOD_PAGE_ATTRIBUTE_COLOR) == 0u)
+    {
+        return 1.0f.xxx;
+    }
+    const uint packed = slab.Load(cluster.pageByteOffset + cluster.colorArrayOffset + (cluster.vertexAttributeOffset + vertexIndex) * 4u);
+    return float3(float(packed & 0xFFu), float((packed >> 8u) & 0xFFu), float((packed >> 16u) & 0xFFu)) / 255.0f;
+}
+
+// The raster sample's vertex normal in local space, skinned as the position is (CLodRasterSkinPosition). The page's normal is
+// two snorm16 octahedral components (clodResolveMeshlet.hlsli's DecodeCompressedNormal, which raster shaders do not include).
+float3 CLodRasterLoadNormal(CLodRasterCluster cluster, ByteAddressBuffer slab, uint vertexIndex)
+{
+    const int packed = asint(slab.Load(cluster.pageByteOffset + cluster.normalArrayOffset + (cluster.vertexAttributeOffset + vertexIndex) * 4u));
+    const float2 e = max(-1.0f.xx, float2((packed << 16) >> 16, packed >> 16) / 32767.0f);
+    float3 normal = float3(e.x, e.y, 1.0f - abs(e.x) - abs(e.y));
+    if (normal.z < 0.0f)
+    {
+        normal.xy = (1.0f - abs(normal.yx)) * float2(normal.x >= 0.0f ? 1.0f : -1.0f, normal.y >= 0.0f ? 1.0f : -1.0f);
+    }
+    normal = normalize(normal);
+#if defined(PSO_SKINNED)
+    if (ClodHostIsValidSkinningSlot(cluster.skinningInstanceSlot))
+    {
+        const float4x4 skin = BuildAssemblyLocalSkinMatrix(cluster.skinningInstanceSlot, CLodRasterLoadSkinning(cluster, slab, vertexIndex),
+            cluster.assemblyTransformIndex);
+        normal = normalize(mul(normal, (float3x3)skin));
+    }
+#endif
+    return normal;
+}
+
 float4 CLodRasterClipPosition(CLodRasterCluster cluster, float3 position)
 {
     const float4 homogeneous = float4(position, 1.0f);

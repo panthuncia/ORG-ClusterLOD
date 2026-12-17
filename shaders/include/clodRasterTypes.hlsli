@@ -57,6 +57,12 @@ struct VisBufferPSInput
 #if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(3))
     float2 sampleUv3 : TEXCOORD11;
 #endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_COLOR)
+    float3 sampleColor : TEXCOORD12;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_NORMAL)
+    float3 sampleNormal : TEXCOORD13;
+#endif
 #else
 #if !CLOD_VSM_RASTER_OUTPUT
     nointerpolation uint visibleClusterIndex : TEXCOORD1;
@@ -71,8 +77,8 @@ struct VisBufferPSInput
 };
 
 #if defined(PSO_ALPHA_TEST)
-// The pixel's raster sample from the interpolants (clodRasterSample.hlsli).
-CLodRasterSample CLodRasterSampleFromInput(VisBufferPSInput input)
+// The pixel's raster sample from the interpolants (clodRasterSample.hlsli); isFrontFace is the pixel shader's SV_IsFrontFace.
+CLodRasterSample CLodRasterSampleFromInput(VisBufferPSInput input, bool isFrontFace)
 {
     CLodRasterSample sample = (CLodRasterSample)0;
     sample.rasterMaterial = input.rasterMaterial;
@@ -95,6 +101,14 @@ CLodRasterSample CLodRasterSampleFromInput(VisBufferPSInput input)
 #endif
 #if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(3))
     sample.uvSets[3] = input.sampleUv3;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_COLOR)
+    sample.color = input.sampleColor;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_NORMAL)
+    const float normalLength = length(input.sampleNormal);
+    sample.normal = normalLength > 0.0f ? input.sampleNormal / normalLength : 0.0f.xxx;
+    sample.normal = isFrontFace ? sample.normal : -sample.normal;
 #endif
     return sample;
 }

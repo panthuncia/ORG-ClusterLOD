@@ -127,6 +127,10 @@ groupshared SWVertex gs_vertices[SW_RASTER_MAX_VERTS];
 // The raster sample's positions (clodRasterSample.hlsli), only for buckets whose host asks for them.
 groupshared float3 gs_samplePositions[SW_RASTER_MAX_VERTS];
 #endif
+#if CLOD_SW_RASTER_MAY_ALPHA_TEST && CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_NORMAL)
+// The raster sample's skinned vertex normals, only for buckets whose host asks for them.
+groupshared float3 gs_sampleNormals[SW_RASTER_MAX_VERTS];
+#endif
 
 // ---------------------------------------------------------------------------------------------
 // Stage 1: cluster setup, one lane per cluster
@@ -258,6 +262,9 @@ void SWTransformVertices(SWClusterWork work, CLodRasterCluster cluster, ClodView
 #if CLOD_SW_RASTER_MAY_ALPHA_TEST && CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_POSITION)
         gs_samplePositions[v] = position;
 #endif
+#if CLOD_SW_RASTER_MAY_ALPHA_TEST && CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_NORMAL)
+        gs_sampleNormals[v] = CLodRasterLoadNormal(cluster, slab, v);
+#endif
         const float4 clipPosition = CLodRasterClipPosition(cluster, position);
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
         // Exact for the sun's clips, where w is 1. A local light face's screen position is in its mip 0's pixels;
@@ -299,6 +306,7 @@ struct SWRasterTriangle
     // Barycentric steps per pixel, for the alpha test's UV gradients.
     float3 barycentricsDx;
     float3 barycentricsDy;
+    bool backFace; // a double-sided triangle rastered from behind (its winding swapped): the raster sample's normal turns over
 #endif
 };
 
@@ -380,6 +388,9 @@ struct SWRasterOutput
 #endif
 #if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SETS)
     CLodUvStream sampleUvStreams[CLOD_RASTER_SAMPLE_MAX_UV_SETS];
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_COLOR)
+    CLodRasterCluster cluster; // the colour stream's page addresses (CLodRasterLoadColor)
 #endif
 #endif
 };
@@ -480,6 +491,20 @@ void SWRasterPixel(
             }
         }
 #endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_COLOR)
+        sample.color = (CLodRasterLoadColor(output.cluster, slab, tri.vertices.x) * perspective.x
+            + CLodRasterLoadColor(output.cluster, slab, tri.vertices.y) * perspective.y
+            + CLodRasterLoadColor(output.cluster, slab, tri.vertices.z) * perspective.z) * invSum;
+#endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_NORMAL)
+        {
+            const float3 n = (gs_sampleNormals[tri.vertices.x] * perspective.x + gs_sampleNormals[tri.vertices.y] * perspective.y
+                + gs_sampleNormals[tri.vertices.z] * perspective.z) * invSum;
+            const float nLength = length(n);
+            sample.normal = nLength > 0.0f ? n / nLength : 0.0f.xxx;
+            sample.normal = tri.backFace ? -sample.normal : sample.normal;
+        }
+#endif
         if (ClodHostAlphaTestFailed(output.alphaMaterial, sample))
         {
             SWTelemetryAdd(SW_COUNTER_ALPHA_REJECTED_PIXELS, 1u);
@@ -562,6 +587,9 @@ void SWRasterTriangles(SWClusterWork work, CLodRasterCluster cluster, SWClusterF
     output.drawRecordIndex = cluster.drawRecordIndex;
     output.assemblyTransformIndex = cluster.assemblyTransformIndex;
 #endif
+#if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_COLOR)
+    output.cluster = cluster;
+#endif
 #if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SETS)
     [unroll]
     for (uint unusedSet = 0u; unusedSet < CLOD_RASTER_SAMPLE_MAX_UV_SETS; ++unusedSet)
@@ -638,7 +666,8 @@ void SWRasterTriangles(SWClusterWork work, CLodRasterCluster cluster, SWClusterF
         const float2 e01 = s1 - s0;
         const float2 e02 = s2 - s0;
         float twiceArea = e01.x * e02.y - e01.y * e02.x;
-        if (twiceArea >= 0.0f)
+        const bool backFace = twiceArea >= 0.0f;
+        if (backFace)
         {
             if (!drawBackFaces || twiceArea == 0.0f)
             {
@@ -753,6 +782,7 @@ void SWRasterTriangles(SWClusterWork work, CLodRasterCluster cluster, SWClusterF
 #if CLOD_SW_RASTER_MAY_ALPHA_TEST
         tri.barycentricsDx = float3(dxB0, dxB1, dxB2);
         tri.barycentricsDy = float3(dyB0, dyB1, -(dyB0 + dyB1));
+        tri.backFace = backFace;
 #endif
 
         const int rectWidth = maxPixel.x - minPixel.x + 1;

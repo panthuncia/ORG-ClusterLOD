@@ -122,6 +122,19 @@ bool CLodRtTriangleIsTransparentAt(CLodRtClasInfo info, uint drawRecord, uint tr
             sample.uvSetsDy[set] = float2(0.0f, setFootprint);
         }
     }
+    if ((wants & CLOD_RASTER_SAMPLE_COLOR) != 0u) {
+        sample.color = CLodRasterLoadColor(cluster, slab, indices.x) * weights.x + CLodRasterLoadColor(cluster, slab, indices.y) * weights.y
+            + CLodRasterLoadColor(cluster, slab, indices.z) * weights.z;
+    }
+    if ((wants & CLOD_RASTER_SAMPLE_NORMAL) != 0u) {
+        const float3 n = CLodRasterLoadNormal(cluster, slab, indices.x) * weights.x + CLodRasterLoadNormal(cluster, slab, indices.y) * weights.y
+            + CLodRasterLoadNormal(cluster, slab, indices.z) * weights.z;
+        const float nLength = length(n);
+        // The raster's front face (counter-clockwise on the target in a right-handed world, CLodRasterPipelines frontCCW): the
+        // world winding's normal faces the ray's origin; a cluster the rasterizers rewind (a mirroring transform) the other way.
+        const bool frontFace = (dot(areaVector, rayDirection) < 0.0f) != (cluster.reverseWinding != 0u);
+        sample.normal = nLength > 0.0f ? (frontFace ? n : -n) / nLength : 0.0f.xxx;
+    }
     return ClodHostRayAlphaTransparent(sample, footprintUv, CLodRtClasHasMicromaps(info));
 }
 
