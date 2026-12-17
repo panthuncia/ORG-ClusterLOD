@@ -739,7 +739,7 @@ void DeclareCLodRayTracing(org::RenderPassBuilder& builder) {
     }
 }
 
-void CLodRayTracingSystem::DeclareSceneClas(org::RenderPassBuilder& builder) const {
+void CLodRayTracingSystem::DeclareSceneClas(org::RenderPassBuilder& builder, SceneTransients& transients) const {
     // The first frame's clears, last frame's cleanup, count, and the cache's passes.
     for (const GraphBuffer* buffer : { &m_groupState, &m_cacheCtrl, &m_cacheEntries, &m_pageNext, &m_pageRefs, &m_cacheQueues, &m_transient, &m_cacheRanges,
              &m_cachePending, &m_buildArgs, &m_moveArgs, &m_moveDestinations, &m_packScratch, &m_requests, &m_demand, &m_clasInfo, &m_clasAddresses,
@@ -749,9 +749,9 @@ void CLodRayTracingSystem::DeclareSceneClas(org::RenderPassBuilder& builder) con
     }
     builder.ShaderResource(m_slabAddresses.buffer);
     // The CLAS build and move.
-    builder.AccelerationStructureBuild(m_buildArena);
+    transients.buildArena = builder.AccelerationStructureBuild(m_buildArena).Resource();
     builder.AccelerationStructureBuild(m_clasPool.buffer);
-    builder.AccelerationStructureBuildOutput(m_buildScratch);
+    transients.buildScratch = builder.AccelerationStructureBuildOutput(m_buildScratch).Resource();
     builder.AccelerationStructureBuildOutput(m_arenaAddresses.buffer);
     builder.AccelerationStructureBuildOutput(m_arenaSizes.buffer);
     // Micromap arrays are built from the upload heap at the start of the pass, and the CLAS built reference them.
@@ -759,7 +759,7 @@ void CLodRayTracingSystem::DeclareSceneClas(org::RenderPassBuilder& builder) con
     builder.AccelerationStructureBuildInput(org::modules::ResourceGroupResolver(m_ommIndices));
     if (m_ommUpload) {
         builder.CopySource(m_ommUpload.buffer);
-        builder.AccelerationStructureBuildOutput(m_ommScratch);
+        transients.ommScratch = builder.AccelerationStructureBuildOutput(m_ommScratch).Resource();
     }
     // As RecordCache leaves them.
     for (const GraphBuffer* buffer : { &m_buildArgs, &m_moveArgs, &m_moveDestinations, &m_cacheCtrl, &m_arenaAddresses, &m_arenaSizes }) {
@@ -767,7 +767,7 @@ void CLodRayTracingSystem::DeclareSceneClas(org::RenderPassBuilder& builder) con
     }
 }
 
-void CLodRayTracingSystem::DeclareSceneBlas(org::RenderPassBuilder& builder) const {
+void CLodRayTracingSystem::DeclareSceneBlas(org::RenderPassBuilder& builder, SceneTransients& transients) const {
     // Allocate, coarse consumers, place.
     for (const GraphBuffer* buffer : { &m_counters, &m_drawTable, &m_instanceList, &m_instanceBlas, &m_shareTable, &m_instanceRows, &m_coarseCut,
              &m_cacheCtrl, &m_cacheEntries, &m_transient, &m_groupState, &m_clasAddresses, &m_slotOmmKeys, &m_blasOmmKeys, &m_blasArgs,
@@ -776,8 +776,8 @@ void CLodRayTracingSystem::DeclareSceneBlas(org::RenderPassBuilder& builder) con
     }
     // The BLAS build, from the CLAS in the pool.
     builder.AccelerationStructureRead(m_clasPool.buffer);
-    builder.AccelerationStructureBuild(m_blasResult);
-    builder.AccelerationStructureBuildOutput(m_blasScratch);
+    transients.blasResult = builder.AccelerationStructureBuild(m_blasResult).Resource();
+    transients.blasScratch = builder.AccelerationStructureBuildOutput(m_blasScratch).Resource();
     builder.AccelerationStructureBuildOutput(m_blasSizes.buffer);
     if (m_bcEnabled) {
         // The cache: its tables, then two builds, into its blocks and into the batch; then where the batch's BLASes went.
@@ -802,7 +802,7 @@ void CLodRayTracingSystem::DeclareSceneBlas(org::RenderPassBuilder& builder) con
     }
 }
 
-org::DeclaredViewToken CLodRayTracingSystem::DeclareSceneTlas(org::RenderPassBuilder& builder, bool kept) const {
+org::DeclaredViewToken CLodRayTracingSystem::DeclareSceneTlas(org::RenderPassBuilder& builder, bool kept, SceneTransients& transients) const {
     // Write instances; unless kept, the readback, the coarse cut's clear and the end of frame too (DeclareSceneEnd).
     for (const GraphBuffer* buffer : { &m_counters, &m_instanceBlas, &m_instanceRows, &m_shareTable, &m_blasOmmKeys, &m_cacheCtrl }) {
         builder.UnorderedAccess(buffer->buffer);
@@ -812,10 +812,11 @@ org::DeclaredViewToken CLodRayTracingSystem::DeclareSceneTlas(org::RenderPassBui
     }
     builder.ShaderResource(m_blasAddresses.buffer);
     const org::DeclaredViewToken rows = builder.UnorderedAccess(m_tlasInstances).View();
+    transients.tlasInstances = rows.Resource();
     // The TLAS build.
     builder.AccelerationStructureRead(m_blasResult);
     builder.AccelerationStructureBuild(m_tlasStorage.buffer);
-    builder.AccelerationStructureBuildOutput(m_tlasScratch);
+    transients.tlasScratch = builder.AccelerationStructureBuildOutput(m_tlasScratch).Resource();
     if (!kept) builder.CopyDestination(m_readback.buffer);
     builder.InternalTransition(m_tlasInstances, kLeftAsBuildInput);
     if (m_tlasOps) { // Written by the instance passes, then read by the build.
@@ -837,7 +838,7 @@ org::DeclaredViewToken CLodRayTracingSystem::DeclareSceneTlas(org::RenderPassBui
     return rows;
 }
 
-void CLodRayTracingSystem::DeclareSceneOmm(org::RenderPassBuilder& builder) const {
+void CLodRayTracingSystem::DeclareSceneOmm(org::RenderPassBuilder& builder, SceneTransients& transients) const {
     // As the CLAS pass declares them (RecordOmmUploads copies into the table, the rebuild list and the index pool, and builds
     // micromap arrays from the upload heap).
     builder.UnorderedAccess(m_ommTable.buffer);
@@ -846,7 +847,7 @@ void CLodRayTracingSystem::DeclareSceneOmm(org::RenderPassBuilder& builder) cons
     builder.AccelerationStructureBuildInput(org::modules::ResourceGroupResolver(m_ommIndices));
     if (m_ommUpload) {
         builder.CopySource(m_ommUpload.buffer);
-        builder.AccelerationStructureBuildOutput(m_ommScratch);
+        transients.ommScratch = builder.AccelerationStructureBuildOutput(m_ommScratch).Resource();
     }
 }
 
@@ -1374,7 +1375,7 @@ void CLodRayTracingSystem::StageOmmLoads() {
     m_ommStaged = true;
 }
 
-void CLodRayTracingSystem::RecordOmmUploads(rhi::CommandList& commands) {
+void CLodRayTracingSystem::RecordOmmUploads(rhi::CommandList& commands, rhi::Resource scratch) {
     if (!m_ommEnabled || !m_ommStaged) return;
     const uint64_t sliceBase = SliceOffset(m_ommUploadSliceBytes, m_frame % m_framesInFlight);
     uint8_t* upload = m_ommUpload.mapped + sliceBase;
@@ -1418,7 +1419,7 @@ void CLodRayTracingSystem::RecordOmmUploads(rhi::CommandList& commands) {
             build.inputBuffer = { m_ommUpload.Handle(), array.dataOffset };
             build.perOmmDescs = { m_ommUpload.Handle(), array.descsOffset, uint64_t(array.count) * sizeof(CLodCache::OpacityMicromapDesc), sizeof(CLodCache::OpacityMicromapDesc) };
             build.destination = { m_ommArrayPool.Handle(), array.destination - m_ommArrayPool.address };
-            build.scratch = { m_ommScratch->GetAPIResource().GetHandle(), array.scratchOffset };
+            build.scratch = { scratch.GetHandle(), array.scratchOffset };
         }
         commands.BuildOpacityMicromapArrays(builds.data(), static_cast<uint32_t>(builds.size()));
         Transition(commands, { m_ommArrayPool.Handle() }, kAsWritten, kAsRead); // This pass's CLAS builds read them.
@@ -1481,8 +1482,10 @@ void CLodRayTracingSystem::LogStats() {
     }
 }
 
-void CLodRayTracingSystem::RecordCache(org::RecordingContext& recording, const ScenePipelines& pipelines) {
+void CLodRayTracingSystem::RecordCache(org::RecordingContext& recording, const ScenePipelines& pipelines, const SceneTransients& transients) {
     auto& commands = recording.Commands();
+    // As this pass bound them (SceneTransients), not where the objects are now.
+    const rhi::Resource arena = recording.Resolve(transients.buildArena), scratch = recording.Resolve(transients.buildScratch);
     const uint32_t budget = m_limits.clusterBuildBudget;
     org::modules::record::MiscConstants cache = CacheConstants();
     const auto dispatch = [&](const org::modules::ModulePipeline& pipeline, uint32_t threads, uint32_t groupWidth) {
@@ -1527,8 +1530,8 @@ void CLodRayTracingSystem::RecordCache(org::RecordingContext& recording, const S
     build.inputs.flags = rhi::RTASBuild_PreferFastTrace;
     build.inputs.maxAccelerationStructureCount = budget;
     build.inputs.triangleClusters = &triangles;
-    build.batched.dstImplicitData = { m_buildArena->GetAPIResource().GetHandle(), 0u };
-    build.batched.scratchData = { m_buildScratch->GetAPIResource().GetHandle(), 0u };
+    build.batched.dstImplicitData = { arena.GetHandle(), 0u };
+    build.batched.scratchData = { scratch.GetHandle(), 0u };
     build.batched.dstAddressesArray = { m_arenaAddresses.Handle(), 0u, m_arenaAddresses.bytes, 8u };
     build.batched.dstSizesArray = { m_arenaSizes.Handle(), 0u, m_arenaSizes.bytes, 8u };
     build.batched.srcInfosArray = { m_buildArgs.Handle(), 0u, m_buildArgs.bytes, m_clusterInfoStride };
@@ -1541,8 +1544,8 @@ void CLodRayTracingSystem::RecordCache(org::RecordingContext& recording, const S
     dispatch(pipelines.cachePack, CLOD_RT_CACHE_GROUP_THREADS, CLOD_RT_CACHE_GROUP_THREADS);
     // The move reads pack's arguments, destinations and count, the CLAS just built, and the scratch the build used.
     Transition(commands, { m_moveArgs.Handle(), m_moveDestinations.Handle(), m_cacheCtrl.Handle() }, kUav, kBuildInput);
-    Transition(commands, { m_buildArena->GetAPIResource().GetHandle() }, kAsWritten, kAsRead);
-    Transition(commands, { m_buildScratch->GetAPIResource().GetHandle() }, kBuildOutput, kBuildOutput);
+    Transition(commands, { arena.GetHandle() }, kAsWritten, kAsRead);
+    Transition(commands, { scratch.GetHandle() }, kBuildOutput, kBuildOutput);
 
     rhi::RayTracingClusterMovesDesc moves{};
     moves.type = rhi::RayTracingClusterAccelerationStructureType::TriangleCluster;
@@ -1554,7 +1557,7 @@ void CLodRayTracingSystem::RecordCache(org::RecordingContext& recording, const S
     move.inputs.maxAccelerationStructureCount = budget;
     move.inputs.moveObjects = &moves;
     move.inputs.allowOpacityMicromaps = m_ommEnabled;
-    move.batched.scratchData = { m_buildScratch->GetAPIResource().GetHandle(), 0u };
+    move.batched.scratchData = { scratch.GetHandle(), 0u };
     move.batched.dstAddressesArray = { m_moveDestinations.Handle(), 0u, m_moveDestinations.bytes, 8u };
     move.batched.srcInfosArray = { m_moveArgs.Handle(), 0u, m_moveArgs.bytes, sizeof(rhi::PackedRayTracingClusterMoveObjectsInfo) };
     move.batched.srcInfosCount = { m_cacheCtrl.Handle(), CLOD_RT_CTRL_MOVE_COUNT * 4u };
@@ -1728,7 +1731,7 @@ void CLodRayTracingSystem::RecordSceneClas(org::RecordingContext& recording, con
             clear(m_drawTable, m_drawTable.bytes);
             GlobalUavBarrier(commands);
         }
-        if (!inputs.kept) RecordOmmUploads(commands); // Kept: RecordSceneOmm, before this pass.
+        if (!inputs.kept && SceneOmmPending()) RecordOmmUploads(commands, recording.Resolve(inputs.transients.ommScratch)); // Kept: RecordSceneOmm, before this pass.
     }
 
     // ---- Group selected clusters by instance
@@ -1745,7 +1748,7 @@ void CLodRayTracingSystem::RecordSceneClas(org::RecordingContext& recording, con
     org::modules::record::PushMiscConstants(recording, scene);
     commands.Dispatch(clusterGroups, 1u, 1u);
     SceneStamp(commands, 1u);
-    RecordCache(recording, pipelines); // Starts by waiting for count.
+    RecordCache(recording, pipelines, inputs.transients); // Starts by waiting for count.
     SceneStamp(commands, 2u);
 }
 
@@ -1777,7 +1780,7 @@ void CLodRayTracingSystem::RecordSceneBlas(org::RecordingContext& recording, con
     if (m_bcEnabled) {
         GlobalUavBarrier(commands);
         const bool initialized = m_bcInitialized;
-        RecordBlasCache(recording, pipelines);
+        RecordBlasCache(recording, pipelines, inputs.transients);
         if (inputs.kept) m_bcInitialized = initialized; // Kept: RecordSceneEnd sets it, once the frame is submitted.
         return;
     }
@@ -1795,8 +1798,8 @@ void CLodRayTracingSystem::RecordSceneBlas(org::RecordingContext& recording, con
     blas.inputs.clustersBottomLevel = &blasInputs;
     blas.inputs.allowOpacityMicromaps = m_ommEnabled;
     constexpr uint64_t blasArgStride = sizeof(rhi::PackedRayTracingClusterBuildBottomLevelInfo);
-    blas.batched.dstImplicitData = { m_blasResult->GetAPIResource().GetHandle(), 0u };
-    blas.batched.scratchData = { m_blasScratch->GetAPIResource().GetHandle(), 0u };
+    blas.batched.dstImplicitData = { recording.Resolve(inputs.transients.blasResult).GetHandle(), 0u };
+    blas.batched.scratchData = { recording.Resolve(inputs.transients.blasScratch).GetHandle(), 0u };
     blas.batched.dstAddressesArray = { m_blasAddresses.Handle(), 0u, m_blasAddresses.bytes, 8u };
     blas.batched.dstSizesArray = { m_blasSizes.Handle(), 0u, m_blasSizes.bytes, 8u };
     blas.batched.srcInfosArray = { m_blasArgs.Handle(), 0u, m_blasArgs.bytes, blasArgStride };
@@ -1805,7 +1808,7 @@ void CLodRayTracingSystem::RecordSceneBlas(org::RecordingContext& recording, con
     SceneStamp(commands, 5u);
 }
 
-void CLodRayTracingSystem::RecordBlasCache(org::RecordingContext& recording, const ScenePipelines& pipelines) {
+void CLodRayTracingSystem::RecordBlasCache(org::RecordingContext& recording, const ScenePipelines& pipelines, const SceneTransients& transients) {
     auto& commands = recording.Commands();
     org::modules::record::MiscConstants bc{};
     bc[CLOD_RT_BC_COUNTERS_UAV] = m_counters.uav;
@@ -1862,7 +1865,7 @@ void CLodRayTracingSystem::RecordBlasCache(org::RecordingContext& recording, con
     blas.inputs.maxAccelerationStructureCount = m_limits.maxBlases;
     blas.inputs.clustersBottomLevel = &blasInputs;
     blas.inputs.allowOpacityMicromaps = m_ommEnabled;
-    blas.batched.scratchData = { m_blasScratch->GetAPIResource().GetHandle(), 0u };
+    blas.batched.scratchData = { recording.Resolve(transients.blasScratch).GetHandle(), 0u };
     blas.batched.dstAddressesArray = { m_bcExplicitDst.Handle(), 0u, m_bcExplicitDst.bytes, 8u };
     blas.batched.srcInfosArray = { m_bcExplicitArgs.Handle(), 0u, m_bcExplicitArgs.bytes, argStride };
     blas.batched.srcInfosCount = { m_bcCtrl.Handle(), CLOD_RT_BC_EXPLICIT_COUNT * 4u };
@@ -1870,7 +1873,7 @@ void CLodRayTracingSystem::RecordBlasCache(org::RecordingContext& recording, con
     GlobalUavBarrier(commands);
 
     blas.inputs.operationMode = rhi::RayTracingRtasOperationMode::ImplicitDestinations;
-    blas.batched.dstImplicitData = { m_blasResult->GetAPIResource().GetHandle(), 0u };
+    blas.batched.dstImplicitData = { recording.Resolve(transients.blasResult).GetHandle(), 0u };
     blas.batched.dstAddressesArray = { m_bcBatchAddresses.Handle(), 0u, m_bcBatchAddresses.bytes, 8u };
     blas.batched.dstSizesArray = { m_blasSizes.Handle(), 0u, m_blasSizes.bytes, 8u };
     blas.batched.srcInfosArray = { m_bcBatchArgs.Handle(), 0u, m_bcBatchArgs.bytes, argStride };
@@ -1888,13 +1891,14 @@ void CLodRayTracingSystem::RecordBlasCache(org::RecordingContext& recording, con
 void CLodRayTracingSystem::RecordSceneTlas(org::RecordingContext& recording, const ScenePipelines& pipelines, const SceneInputs& inputs) {
     auto& commands = recording.Commands();
     const org::modules::record::MiscConstants scene = SceneConstants(inputs);
+    const rhi::Resource rows = recording.Resolve(inputs.transients.tlasInstances), scratch = recording.Resolve(inputs.transients.tlasScratch);
 
     // ---- TLAS: the rows are written, then the build's input, and stay that way (DeclareSceneTlas).
     if (m_partitionedTlas) {
         // The rows go where the graph placed them this frame; the operation the instance pass writes points there. The pass
         // covers the capacity, since only the GPU knows the count; threads past it leave at once.
         org::modules::record::MiscConstants tlasScene = scene;
-        const uint64_t rowsAddress = m_device.GetBufferDeviceAddress({ m_tlasInstances->GetAPIResource().GetHandle(), 0u });
+        const uint64_t rowsAddress = m_device.GetBufferDeviceAddress({ rows.GetHandle(), 0u });
         tlasScene[CLOD_RT_SCENE_TLAS_ROWS_LOW] = Low(rowsAddress);
         tlasScene[CLOD_RT_SCENE_TLAS_ROWS_HIGH] = High(rowsAddress);
         tlasScene[CLOD_RT_SCENE_TLAS_INSTANCE_COUNT] = m_tlasInstanceCount;
@@ -1920,7 +1924,7 @@ void CLodRayTracingSystem::RecordSceneTlas(org::RecordingContext& recording, con
         run(pipelines.writeInstances, slotGroups);
         run(pipelines.ptlasRetire, slotGroups);
         run(pipelines.ptlasFinish, 1u);
-        Transition(commands, { m_tlasInstances->GetAPIResource().GetHandle(), m_tlasOps.Handle() }, kUav, kBuildInput);
+        Transition(commands, { rows.GetHandle(), m_tlasOps.Handle() }, kUav, kBuildInput);
         SceneStamp(commands, 6u);
 
         rhi::RayTracingRtasOperationDesc ptlas{};
@@ -1930,7 +1934,7 @@ void CLodRayTracingSystem::RecordSceneTlas(org::RecordingContext& recording, con
         // In place after the first build, which starts from empty: only the operations change it.
         if (m_ptlasBuilt) ptlas.partitionedTopLevel.srcAccelerationStructureData = { m_tlasStorage.Handle(), 0u };
         ptlas.partitionedTopLevel.dstAccelerationStructureData = { m_tlasStorage.Handle(), 0u };
-        ptlas.partitionedTopLevel.scratchData = { m_tlasScratch->GetAPIResource().GetHandle(), 0u };
+        ptlas.partitionedTopLevel.scratchData = { scratch.GetHandle(), 0u };
         ptlas.partitionedTopLevel.srcInfos = { m_tlasOps.Handle(), 0u };
         ptlas.partitionedTopLevel.srcInfosCount = { m_tlasOps.Handle(), CLOD_RT_TLAS_OPS_COUNT_OFFSET };
         commands.ExecuteIndirectRtasOperations(&ptlas, 1u);
@@ -1940,12 +1944,12 @@ void CLodRayTracingSystem::RecordSceneTlas(org::RecordingContext& recording, con
         org::modules::record::PushMiscConstants(recording, scene);
         const uint32_t buildRows = m_tlasBuildCount; // In the kept stages' revision.
         commands.Dispatch((buildRows + 63u) / 64u, 1u, 1u);
-        Transition(commands, { m_tlasInstances->GetAPIResource().GetHandle() }, kUav, kBuildInput);
+        Transition(commands, { rows.GetHandle() }, kUav, kBuildInput);
         SceneStamp(commands, 6u);
 
         rhi::RayTracingGeometryDesc geometry{};
         geometry.type = rhi::RayTracingGeometryType::Instances;
-        geometry.instances.instanceBuffer = { m_tlasInstances->GetAPIResource().GetHandle(), 0u, uint64_t(buildRows) * sizeof(rhi::PackedRayTracingInstanceDesc) };
+        geometry.instances.instanceBuffer = { rows.GetHandle(), 0u, uint64_t(buildRows) * sizeof(rhi::PackedRayTracingInstanceDesc) };
         geometry.instances.stride = sizeof(rhi::PackedRayTracingInstanceDesc);
         geometry.instances.count = buildRows;
         rhi::AccelerationStructureBuildDesc build{};
@@ -1954,7 +1958,7 @@ void CLodRayTracingSystem::RecordSceneTlas(org::RecordingContext& recording, con
         build.inputs.type = rhi::RayTracingAccelerationStructureType::TopLevel;
         build.inputs.flags = rhi::RTASBuild_PreferFastBuild; // Measured: 0.2 ms cheaper, and no slower to trace.
         build.inputs.geometries = { &geometry, 1u };
-        build.scratch = { m_tlasScratch->GetAPIResource().GetHandle(), 0u, m_tlasScratch->GetSize() };
+        build.scratch = { scratch.GetHandle(), 0u, m_tlasScratch->GetSize() };
         commands.BuildAccelerationStructures(&build, 1u);
     }
     SceneStamp(commands, 7u);
@@ -1962,10 +1966,10 @@ void CLodRayTracingSystem::RecordSceneTlas(org::RecordingContext& recording, con
     RecordSceneEnd(recording, pipelines);
 }
 
-void CLodRayTracingSystem::RecordSceneOmm(org::RecordingContext& recording) {
+void CLodRayTracingSystem::RecordSceneOmm(org::RecordingContext& recording, const SceneTransients& transients) {
     if (!SceneOmmPending()) return;
     ++m_sceneOmmSerial;
-    RecordOmmUploads(recording.Commands());
+    RecordOmmUploads(recording.Commands(), recording.Resolve(transients.ommScratch));
 }
 
 void CLodRayTracingSystem::AppendSceneRevision(std::vector<uint64_t>& out) const {

@@ -68,6 +68,8 @@ inline void AppendScenePipelinesRevision(std::vector<uint64_t>& out, const clod:
 struct CLodRayTracingSceneBindings {
     clod::CLodRayTracingSystem::ScenePipelines pipelines;
     org::DeclaredViewToken clusters, sideBand, counter, tlasInstances;
+    // The stage's transients as bound here: Record reaches them only through these (CLodRayTracingSystem::SceneTransients).
+    clod::CLodRayTracingSystem::SceneTransients transients;
     uint32_t clusterCapacity = 0u;
     CLodRayTracingSceneStage stage = CLodRayTracingSceneStage::Clas;
 };
@@ -148,7 +150,7 @@ public:
         builder.ConstantBuffer(CLod::Frame); // The texture image table's index (materialTextureBinding.hlsli).
         switch (m_stage) {
         case Stage::Clas:
-            m_system->DeclareSceneClas(builder);
+            m_system->DeclareSceneClas(builder, bindings.transients);
             // Read by the cache's shaders, and by the CLAS build, which builds from the pages' vertices and indices.
             if (m_slabs) builder.AccelerationStructureBuildInput(org::modules::ResourceGroupResolver(m_slabs));
             builder.ShaderResource(CLod::MeshTemplates, CLod::AssemblyMaterialBases, CLod::MeshMetadata, CLod::Groups,
@@ -158,11 +160,11 @@ public:
             clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterial }); // The slots' host material rows.
             break;
         case Stage::Blas:
-            m_system->DeclareSceneBlas(builder);
+            m_system->DeclareSceneBlas(builder, bindings.transients);
             builder.ShaderResource(CLod::Groups, CLod::Segments, CLod::GroupPageMap); // Place finds each cluster's CLAS.
             break;
         case Stage::Tlas:
-            bindings.tlasInstances = m_system->DeclareSceneTlas(builder, Kept);
+            bindings.tlasInstances = m_system->DeclareSceneTlas(builder, Kept, bindings.transients);
             builder.ShaderResource(
                 CLod::MeshTemplates,
                 CLod::AssemblyMaterialBases,
@@ -196,6 +198,7 @@ public:
         clod::CLodRayTracingSystem::SceneInputs inputs{};
         inputs.clusterCapacity = bindings.clusterCapacity;
         inputs.kept = Kept;
+        inputs.transients = bindings.transients;
         if (bindings.stage == CLodRayTracingSceneStage::Tlas) {
             inputs.tlasInstancesUav = recording.Index(bindings.tlasInstances);
             frame.system->RecordSceneTlas(recording, bindings.pipelines, inputs);
@@ -231,31 +234,37 @@ struct CLodRayTracingSceneSystemFrame {
     bool operator==(const CLodRayTracingSceneSystemFrame&) const = default;
 };
 
+struct CLodRayTracingSceneOmmBindings {
+    clod::CLodRayTracingSystem::SceneTransients transients; // The micromap scratch, as bound here.
+};
+
 // A kept scene build's micromap uploads, before the CLAS pass, recorded at execution. A run without uploads skips it, and its late
 // batch keeps its list while it skips (RecordKeyAtExecution: the uploads' serial).
 class CLodRayTracingSceneOmmPass
-    : public org::TypedRenderGraphPass<CLodRayTracingSceneOmmPass, CLodRayTracingSceneSystemFrame> {
+    : public org::TypedRenderGraphPass<CLodRayTracingSceneOmmPass, CLodRayTracingSceneSystemFrame, CLodRayTracingSceneOmmBindings> {
 public:
     static constexpr bool kRecordKeyedBySkip = true;
     explicit CLodRayTracingSceneOmmPass(std::shared_ptr<clod::CLodRayTracingSystem> system) : m_system(std::move(system)) {}
 
-    void Declare(org::PassBuilder& builder) {
-        m_system->DeclareSceneOmm(builder);
+    CLodRayTracingSceneOmmBindings Declare(org::PassBuilder& builder) {
+        CLodRayTracingSceneOmmBindings bindings{};
+        m_system->DeclareSceneOmm(builder, bindings.transients);
         builder.RecordAtExecution();
+        return bindings;
     }
     void Revision(std::vector<uint64_t>&) const {}
-    CLodRayTracingSceneSystemFrame Prepare(const org::PassPrepareContext&) const { return { m_system }; }
-    static bool SkipsAtExecution(const CLodRayTracingSceneSystemFrame& frame, const org::PassRecordContext&) {
+    CLodRayTracingSceneSystemFrame Prepare(const CLodRayTracingSceneOmmBindings&, const org::PassPrepareContext&) const { return { m_system }; }
+    static bool SkipsAtExecution(const CLodRayTracingSceneOmmBindings&, const CLodRayTracingSceneSystemFrame& frame, const org::PassRecordContext&) {
         std::scoped_lock lock(frame.system->FrameOperationMutex());
         return !frame.system->SceneOmmPending();
     }
-    static uint64_t RecordKeyAtExecution(const CLodRayTracingSceneSystemFrame& frame, const org::PassRecordContext&) {
+    static uint64_t RecordKeyAtExecution(const CLodRayTracingSceneOmmBindings&, const CLodRayTracingSceneSystemFrame& frame, const org::PassRecordContext&) {
         std::scoped_lock lock(frame.system->FrameOperationMutex());
         return frame.system->SceneOmmPending() ? frame.system->SceneOmmSerial() + 1u : 0u;
     }
-    static void Record(const CLodRayTracingSceneSystemFrame& frame, org::PassRecordContext& recording) {
+    static void Record(const CLodRayTracingSceneOmmBindings& bindings, const CLodRayTracingSceneSystemFrame& frame, org::PassRecordContext& recording) {
         std::scoped_lock lock(frame.system->FrameOperationMutex());
-        frame.system->RecordSceneOmm(recording);
+        frame.system->RecordSceneOmm(recording, bindings.transients);
     }
 
 private:

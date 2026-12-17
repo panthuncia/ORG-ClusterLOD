@@ -100,15 +100,21 @@ public:
     static void DeclareTracing(org::RenderPassBuilder& builder) { DeclareCLodRayTracing(builder); }
     // The names DeclareTracing declares. Once the graph exists, before its passes are declared.
     void RegisterGraphResources(org::RenderGraph& graph) override;
-    // The scene build's passes, in this order.
-    void DeclareSceneClas(org::RenderPassBuilder& builder) const;
-    void DeclareSceneBlas(org::RenderPassBuilder& builder) const;
+    // The scene build's transients (its scratch buffers, the CLAS arena, the BLAS data and the TLAS rows) as a pass's
+    // declaration bound them. A recording reads them through these, never through the objects: another graph may place the
+    // objects anew while this one's execution still records (an attach that places its transients, D115).
+    struct SceneTransients {
+        org::ResourceBindingToken buildScratch, buildArena, ommScratch, blasScratch, blasResult, tlasScratch, tlasInstances;
+    };
+    // The scene build's passes, in this order. Each fills the transients it declares.
+    void DeclareSceneClas(org::RenderPassBuilder& builder, SceneTransients& transients) const;
+    void DeclareSceneBlas(org::RenderPassBuilder& builder, SceneTransients& transients) const;
     // Returns the TLAS rows' view: a placed buffer, whose descriptor is the recording's to give. kept: the scene build is kept
     // (SceneInputs::kept), and the end pass (DeclareSceneEnd) does the readback the TLAS pass does otherwise.
-    org::DeclaredViewToken DeclareSceneTlas(org::RenderPassBuilder& builder, bool kept = false) const;
+    org::DeclaredViewToken DeclareSceneTlas(org::RenderPassBuilder& builder, bool kept, SceneTransients& transients) const;
     // A kept scene build's two passes recorded at execution (M6 step 9c): the micromap uploads before the CLAS pass, and after
     // the TLAS pass the readback into this frame's slice, the coarse cut's clear and the cache's end of frame.
-    void DeclareSceneOmm(org::RenderPassBuilder& builder) const;
+    void DeclareSceneOmm(org::RenderPassBuilder& builder, SceneTransients& transients) const;
     void DeclareSceneEnd(org::RenderPassBuilder& builder) const;
     // Raytraced visibility, which clears the hash (and the comparison, which it then reads back when readStats).
     void DeclareVisibility(org::RenderPassBuilder& builder, bool readStats) const;
@@ -135,6 +141,7 @@ public:
         // replays them. The frame's arena slice and BLAS cache frame come from the per-frame buffer (rayTracingSceneBuild.hlsl);
         // the micromap uploads, the readback and the first-frame flags are RecordSceneOmm's and RecordSceneEnd's.
         bool kept = false;
+        SceneTransients transients;
     };
     // What a kept stage's recording depends on beyond its bindings: the first-frame flags, the TLAS row count, micromap state.
     // Under FrameOperationMutex.
@@ -143,7 +150,7 @@ public:
     bool SceneOmmPending() const noexcept { return m_ommEnabled && m_ommStaged && m_tablesCleared; }
     // Counts the frames RecordSceneOmm recorded uploads: the late batch keeps its list while it stays the same.
     uint64_t SceneOmmSerial() const noexcept { return m_sceneOmmSerial; }
-    void RecordSceneOmm(org::RecordingContext& recording);
+    void RecordSceneOmm(org::RecordingContext& recording, const SceneTransients& transients);
     // A kept scene build's end of frame: the readback into this frame's slice, the coarse cut's clear, the cache's end, and
     // the flags the stages' first recordings read (set here, once the frame that used them is submitted).
     void RecordSceneEnd(org::RecordingContext& recording, const ScenePipelines& pipelines);
@@ -202,10 +209,10 @@ private:
     // High: over budget, the OS demotes what it likes, and the per-instance reads here get about twenty times slower.
     bool CreateBuffer(GraphBuffer& out, uint64_t bytes, rhi::HeapType heap, rhi::ResourceFlags flags, const char* name, View view = View::None, uint32_t stride = 0,
         bool highPriority = false);
-    void RecordCache(org::RecordingContext& recording, const ScenePipelines& pipelines);
+    void RecordCache(org::RecordingContext& recording, const ScenePipelines& pipelines, const SceneTransients& transients);
     org::modules::record::MiscConstants CacheConstants() const;
     org::modules::record::MiscConstants SceneConstants(const SceneInputs& inputs) const;
-    void RecordBlasCache(org::RecordingContext& recording, const ScenePipelines& pipelines);
+    void RecordBlasCache(org::RecordingContext& recording, const ScenePipelines& pipelines, const SceneTransients& transients);
     void RecordSceneClear(org::RecordingContext& recording, const ScenePipelines& pipelines, const GraphBuffer& buffer, uint64_t bytes);
     void SceneStamp(rhi::CommandList& commands, uint32_t index);
     void LogStats();
@@ -269,7 +276,8 @@ private:
     // scene baked without them never pays for them. Their scratch is placed by the graph.
     bool EnsureOmmPools();
     bool OmmArraySize(const std::array<uint32_t, 13>& levelCounts, uint64_t& resultBytes, uint64_t& scratchBytes);
-    void RecordOmmUploads(rhi::CommandList& commands);
+    // scratch: the micromap scratch as the recording's pass bound it (SceneTransients::ommScratch).
+    void RecordOmmUploads(rhi::CommandList& commands, rhi::Resource scratch);
     uint64_t SliceOffset(uint64_t sliceBytes, uint32_t slice) const noexcept { return sliceBytes * slice; }
 
     std::mutex m_frameOperationMutex;

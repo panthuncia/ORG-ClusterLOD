@@ -35,7 +35,9 @@ struct CLodVirtualShadowInvalidateMovedInstancesFrame {
 
 // The CLod writer's preparation pass: invalidates the shadow pages under the casters that moved since last frame (their previous
 // and current bounds, from CLod's scene tables), and marks them in the moved-instance bitset CLod's shadow culling reads to draw
-// them again. It runs after the VSM frees wrapped pages and before the VSM's own invalidation (vsm::IWriter::GatherPreparation).
+// them again. Casters that settled (clod::CLodInstanceSettled) invalidate the pages under their current bounds and stay unmarked,
+// so the static layer is rerendered with them. It runs after the VSM frees wrapped pages and before the VSM's own invalidation
+// (vsm::IWriter::GatherPreparation).
 class CLodVirtualShadowInvalidateMovedInstancesPass final : public org::TypedRenderGraphPass<CLodVirtualShadowInvalidateMovedInstancesPass,
     CLodVirtualShadowInvalidateMovedInstancesFrame, CLodVirtualShadowInvalidateMovedInstancesBindings> {
 public:

@@ -23,9 +23,12 @@ namespace clod {
 	enum CLodInstanceFlags : uint32_t {
 		CLodInstanceSkinned = 1u << 0,
 		CLodInstanceShadowCaster = 1u << 1,
+		// The object stopped moving: its transform changed last frame and not this frame (its previous transform is its current
+		// one again). Its shadow pages are invalidated once more and it is drawn into them as a static caster (D116).
+		CLodInstanceSettled = 1u << 2,
 	};
 
-	// The instances of one host object whose transform changed, with the flags they share.
+	// The instances of one host object whose transform changed, or that settled, with the flags they share.
 	struct CLodInstanceChange {
 		std::span<const CLodInstanceHandle> instances;
 		uint32_t flags = 0;  // CLodInstanceFlags
@@ -35,7 +38,10 @@ namespace clod {
 	class ICLodInstanceChanges {
 	public:
 		virtual ~ICLodInstanceChanges() = default;
-		// Calls visit once per host object whose transform changed this frame and that casts shadows, in the host's order.
+		// Calls visit once per host object that casts shadows and whose transform changed this frame, in the host's order, and once
+		// per such object the frame after its last change, with CLodInstanceSettled. A moved caster draws into the shadow map's
+		// dynamic layer, which lasts one frame, while the static layer under it is rerendered without it; the settled frame
+		// rerenders the static layer with it. A host that never reports settled casters loses their static shadows once they stop.
 		// Called on the thread the host syncs its scene on, after that sync and before the host clears its change marks.
 		virtual void ForEachMovedShadowCaster(const std::function<void(const CLodInstanceChange&)>& visit) const = 0;
 	};
