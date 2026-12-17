@@ -164,8 +164,9 @@ struct CLodRtPickedHit {
     uint32_t drawRecord = 0, assemblyTransform = 0, globalGroup = 0, localMeshlet = 0;
     uint32_t assemblyMaterialBase = 0, descriptorMaterialSlot = 0;
     bool partHasMaterialSlots = false;
-    uint32_t materialSlot = 0, paletteBase = 0, paletteCount = 0, materialDataIndex = 0;
-    std::vector<uint32_t> paletteMaterialData; // The material data rows of the draw's first palette entries.
+    uint32_t materialSlot = 0, paletteBase = 0, paletteCount = 0;
+    uint32_t hostWord = 0; // The word the host's hit shader recorded for the material it resolved (opaque to CLod).
+    std::vector<uint32_t> paletteHostWords; // The first host word of each of the draw's first palette entries (CLodMaterialPaletteEntry::hostWords).
 };
 
 // What a host pass that traces the scene reads.

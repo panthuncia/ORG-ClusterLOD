@@ -2096,8 +2096,8 @@ void CLodRayTracingSystem::ReadPixelWatch(const uint32_t* words) {
             const uint32_t x = r[1] & 0xFFFFu, y = r[1] >> 16u;
             if (((r[0] >> 16u) & CLOD_RT_WATCH_PICKED_PALETTE) != 0u) {
                 for (auto& hit : hits) {
-                    if (hit.x != x || hit.y != y || !hit.paletteMaterialData.empty()) continue;
-                    for (uint32_t word = 2u; word < CLOD_RT_WATCH_RECORD_WORDS && r[word] != 0xFFFFFFFFu; ++word) hit.paletteMaterialData.push_back(r[word]);
+                    if (hit.x != x || hit.y != y || !hit.paletteHostWords.empty()) continue;
+                    for (uint32_t word = 2u; word < CLOD_RT_WATCH_RECORD_WORDS && r[word] != 0xFFFFFFFFu; ++word) hit.paletteHostWords.push_back(r[word]);
                     break;
                 }
                 continue;
@@ -2110,7 +2110,7 @@ void CLodRayTracingSystem::ReadPixelWatch(const uint32_t* words) {
             hit.instanceIndex = r[3];
             hit.clasSlot = r[4];
             hit.primitive = r[5];
-            hit.materialDataIndex = r[6];
+            hit.hostWord = r[6];
             hit.drawRecord = r[7];
             hit.assemblyTransform = r[8];
             hit.globalGroup = r[9];

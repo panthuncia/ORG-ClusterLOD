@@ -42,6 +42,10 @@ namespace clod {
 		// per such object the frame after its last change, with CLodInstanceSettled. A moved caster draws into the shadow map's
 		// dynamic layer, which lasts one frame, while the static layer under it is rerendered without it; the settled frame
 		// rerenders the static layer with it. A host that never reports settled casters loses their static shadows once they stop.
+		// "Changed" is as the frame's GPU work sees it: CLod reads the transforms the frame binds, and invalidates the pages
+		// under the bounds they give. A host whose bound transforms trail its writes keeps reporting a caster moved until the
+		// frame binds its final transform (with the previous transform equal to it), and only then settled; reported settled
+		// earlier, the pages under the new bounds are never invalidated and the static layer keeps them without the caster.
 		// Called on the thread the host syncs its scene on, after that sync and before the host clears its change marks.
 		virtual void ForEachMovedShadowCaster(const std::function<void(const CLodInstanceChange&)>& visit) const = 0;
 	};

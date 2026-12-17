@@ -430,7 +430,7 @@
 #define CLOD_RT_WATCH_WEIGHT_NON_FINITE 0x80u
 #define CLOD_RT_WATCH_DIRECT_NON_FINITE 0x100u
 #define CLOD_RT_WATCH_DIRECT_HUGE 0x200u
-// Picked hit flags: the record is the palette that follows a picked hit, its draw's first 14 material data rows.
+// Picked hit flags: the record is the palette that follows a picked hit: the first host word of its draw's first 14 palette entries.
 #define CLOD_RT_WATCH_PICKED_PALETTE 0x1u
 #define CLOD_RT_WATCH_EMISSIVE_LIMIT 64.0f
 #define CLOD_RT_WATCH_WEIGHT_LIMIT 16.0f
