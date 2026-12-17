@@ -102,7 +102,7 @@ public:
     void RegisterGraphResources(org::RenderGraph& graph) override;
     // The scene build's transients (its scratch buffers, the CLAS arena, the BLAS data and the TLAS rows) as a pass's
     // declaration bound them. A recording reads them through these, never through the objects: another graph may place the
-    // objects anew while this one's execution still records (an attach that places its transients, D115).
+    // objects anew while this one's execution still records (an attach that places its transients).
     struct SceneTransients {
         org::ResourceBindingToken buildScratch, buildArena, ommScratch, blasScratch, blasResult, tlasScratch, tlasInstances;
     };

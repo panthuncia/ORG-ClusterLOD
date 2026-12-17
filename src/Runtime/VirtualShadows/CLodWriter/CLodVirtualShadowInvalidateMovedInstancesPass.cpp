@@ -81,7 +81,7 @@ void CLodVirtualShadowInvalidateMovedInstancesPass::Update(const org::UpdateExec
         }
         // A moved caster: the pages under where it was and where it is, and it is marked, so the culling draws it into the dynamic
         // layer this frame. A settled one: the pages under where it is, unmarked, so they are rerendered with it in the static
-        // layer (D116). Marked, it would be left out of that layer for good.
+        // layer. Marked, it would be left out of that layer for good.
         const bool settled = (change.flags & clod::CLodInstanceSettled) != 0u;
         const uint32_t flags = settled
             ? VsmInvalidationFlagUseCurrentBounds

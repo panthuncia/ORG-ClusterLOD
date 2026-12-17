@@ -24,7 +24,7 @@ namespace clod {
 		CLodInstanceSkinned = 1u << 0,
 		CLodInstanceShadowCaster = 1u << 1,
 		// The object stopped moving: its transform changed last frame and not this frame (its previous transform is its current
-		// one again). Its shadow pages are invalidated once more and it is drawn into them as a static caster (D116).
+		// one again). Its shadow pages are invalidated once more and it is drawn into them as a static caster.
 		CLodInstanceSettled = 1u << 2,
 	};
 
