@@ -264,13 +264,13 @@ bool CLodRayTracingSystem::CreateBuffer(GraphBuffer& out, uint64_t bytes, rhi::H
     const bool unorderedAccess = (static_cast<uint32_t>(flags) & rhi::RF_AllowUnorderedAccess) != 0u;
     std::shared_ptr<org::Buffer> buffer;
     if (view == View::Structured) {
-        buffer = org::Buffer::CreateUnmaterializedStructuredBuffer(static_cast<uint32_t>(bytes / stride), stride, unorderedAccess, false, false, heap);
+        buffer = org::Buffer::CreateUnmaterializedStructuredBuffer(rhi::ContentLifetime::Persistent, static_cast<uint32_t>(bytes / stride), stride, unorderedAccess, false, false, heap);
     }
     else if (view == View::Raw) {
         buffer = CreateAliasedUnmaterializedRawBuffer(bytes, unorderedAccess, false, false);
     }
     else {
-        buffer = org::Buffer::CreateSharedUnmaterialized(heap, bytes, unorderedAccess);
+        buffer = org::Buffer::CreateSharedUnmaterialized(rhi::ContentLifetime::Persistent, heap, bytes, unorderedAccess);
     }
     // Persistent: the GPU keeps addresses into these, and their contents carry over between frames.
     buffer->SetAllowAlias(false);
@@ -445,7 +445,7 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
         return buffer;
     };
     m_buildScratch = makeScratch(std::max(buildPrebuild.scratchDataSizeInBytes, movePrebuild.scratchDataSizeInBytes), "CLod RT CLAS scratch");
-    m_buildArena = org::Buffer::CreateSharedUnmaterialized(rhi::HeapType::DeviceLocal, AlignUp(m_arenaBytes, 256u), true);
+    m_buildArena = org::Buffer::CreateSharedUnmaterialized(rhi::ContentLifetime::Transient, rhi::HeapType::DeviceLocal, AlignUp(m_arenaBytes, 256u), true);
     m_buildArena->SetAccelerationStructureStorage(true);
     m_buildArena->SetAllowAlias(true);
     m_buildArena->SetName("CLod RT CLAS build arena");
@@ -471,7 +471,7 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
     ok = ok && CreateBuffer(m_counters, kCountersBytes, local, uavFlag, "CLod RT counters", View::Raw, 0u, true);
     ok = ok && CreateBuffer(m_blasArgs, uint64_t(m_limits.maxBlases) * sizeof(rhi::PackedRayTracingClusterBuildBottomLevelInfo), local, uavFlag, "CLod RT BLAS args", View::Structured, sizeof(rhi::PackedRayTracingClusterBuildBottomLevelInfo), true);
     ok = ok && CreateBuffer(m_blasAddressArray, uint64_t(m_limits.maxClusterReferences) * 8u, local, uavFlag, "CLod RT BLAS CLAS references", View::Structured, 8u, true);
-    m_blasResult = org::Buffer::CreateSharedUnmaterialized(rhi::HeapType::DeviceLocal, AlignUp(blasPrebuild.resultDataMaxSizeInBytes, 256u), true);
+    m_blasResult = org::Buffer::CreateSharedUnmaterialized(rhi::ContentLifetime::Transient, rhi::HeapType::DeviceLocal, AlignUp(blasPrebuild.resultDataMaxSizeInBytes, 256u), true);
     m_blasResult->SetAccelerationStructureStorage(true);
     m_blasResult->SetAllowAlias(true);
     m_blasResult->SetName("CLod RT BLAS data");

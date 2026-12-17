@@ -744,6 +744,9 @@ private:
         std::shared_ptr<org::Buffer> virtualShadowDependenciesStaging;
         uint64_t fenceValue = 0;
         std::atomic<State> state{State::Free};
+        // Whether the copy failed on the host's submission thread, as for CLodUploadTicket: false until SubmitTo has the flag.
+        std::shared_ptr<const std::atomic<bool>> failed;
+        std::atomic<bool> outcomeKnown{true};
 
         ReadbackStagingSlot() = default;
         ReadbackStagingSlot(const ReadbackStagingSlot&) = delete;
@@ -758,7 +761,9 @@ private:
             , virtualShadowDependencyCountStaging(std::move(other.virtualShadowDependencyCountStaging))
             , virtualShadowDependenciesStaging(std::move(other.virtualShadowDependenciesStaging))
             , fenceValue(other.fenceValue)
-            , state(other.state.load(std::memory_order_relaxed)) {}
+            , state(other.state.load(std::memory_order_relaxed))
+            , failed(std::move(other.failed))
+            , outcomeKnown(other.outcomeKnown.load(std::memory_order_relaxed)) {}
         ReadbackStagingSlot& operator=(ReadbackStagingSlot&& other) noexcept {
             counterStaging = std::move(other.counterStaging);
             requestsStaging = std::move(other.requestsStaging);
@@ -770,6 +775,8 @@ private:
             virtualShadowDependenciesStaging = std::move(other.virtualShadowDependenciesStaging);
             fenceValue = other.fenceValue;
             state.store(other.state.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            failed = std::move(other.failed);
+            outcomeKnown.store(other.outcomeKnown.load(std::memory_order_relaxed), std::memory_order_relaxed);
             return *this;
         }
     };

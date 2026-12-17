@@ -11,7 +11,7 @@
 namespace {
 	std::shared_ptr<org::Buffer> CreatePagePoolSlabBuffer(uint64_t byteSize, const std::string& name)
 	{
-		auto buffer = org::Buffer::CreateShared(rhi::HeapType::DeviceLocal, byteSize, false);
+		auto buffer = org::Buffer::CreateShared(rhi::ContentLifetime::Persistent, rhi::HeapType::DeviceLocal, byteSize, false);
 		buffer->SetName(name);
 
 		org::BufferBase::DescriptorRequirements requirements{};
@@ -33,6 +33,7 @@ namespace {
 	std::shared_ptr<org::Buffer> CreatePageTableBuffer(uint32_t pageCount, const std::string& name)
 	{
 		auto buffer = org::Buffer::CreateUnmaterializedStructuredBuffer(
+			rhi::ContentLifetime::Persistent,
 			pageCount,
 			static_cast<uint32_t>(sizeof(PageTableEntry)),
 			false,

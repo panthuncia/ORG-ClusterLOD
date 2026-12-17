@@ -33,7 +33,7 @@ std::shared_ptr<org::Buffer> AcquireCLodFrameConstantsBuffer() {
 	std::lock_guard lock(mutex);
 	if (auto buffer = cached.lock()) return buffer;
 	constexpr uint32_t size = (sizeof(CLodFrameConstants) + 255u) & ~255u;
-	auto buffer = org::Buffer::CreateShared(rhi::HeapType::DeviceLocal, size, false);
+	auto buffer = org::Buffer::CreateShared(rhi::ContentLifetime::Persistent, rhi::HeapType::DeviceLocal, size, false);
 	buffer->SetName("CLod Frame Constants");
 	org::BufferBase::DescriptorRequirements views{};
 	views.createCBV = true;

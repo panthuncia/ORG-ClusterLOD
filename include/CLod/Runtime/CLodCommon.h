@@ -634,6 +634,13 @@ inline uint32_t CLodVoxelRasterWorkCapacity(uint32_t maxVisibleClusters)
     return std::max(1u, maxVisibleClusters /** 16u*/);
 }
 
+// What the buffers below state about their contents. One the graph may alias is written before it is read every frame. The others
+// keep theirs: counters and lists read in a later frame, and what an upload fills.
+inline rhi::ContentLifetime CLodBufferLifetime(bool aliased)
+{
+    return aliased ? rhi::ContentLifetime::Transient : rhi::ContentLifetime::Persistent;
+}
+
 inline std::shared_ptr<org::Buffer> CreateAliasedUnmaterializedStructuredBuffer(
     uint32_t numElements,
     uint32_t elementSize,
@@ -643,6 +650,7 @@ inline std::shared_ptr<org::Buffer> CreateAliasedUnmaterializedStructuredBuffer(
     bool allowAlias = true)
 {
     auto buffer = org::Buffer::CreateUnmaterializedStructuredBuffer(
+        CLodBufferLifetime(allowAlias && unorderedAccess),
         numElements,
         elementSize,
         unorderedAccess,
@@ -667,7 +675,7 @@ inline std::shared_ptr<org::Buffer> CreateAliasedUnmaterializedRawBuffer(
         throw std::runtime_error("Raw buffer requires a non-zero byte size that is divisible by 4");
     }
 
-    auto buffer = org::Buffer::CreateSharedUnmaterialized(rhi::HeapType::DeviceLocal, bufferSizeBytes, unorderedAccess);
+    auto buffer = org::Buffer::CreateSharedUnmaterialized(CLodBufferLifetime(allowAlias && unorderedAccess), rhi::HeapType::DeviceLocal, bufferSizeBytes, unorderedAccess);
 
     org::BufferBase::DescriptorRequirements requirements{};
     requirements.createSRV = true;

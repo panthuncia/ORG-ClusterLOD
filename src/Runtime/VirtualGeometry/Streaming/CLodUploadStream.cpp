@@ -190,7 +190,7 @@ std::shared_ptr<CLodUploadPage> CLodUploadStream::AcquirePage(size_t minimumSize
     } else {
         page = std::make_shared<CLodUploadPage>();
         page->capacity = capacity;
-        page->buffer = org::Buffer::CreateShared(rhi::HeapType::Upload, capacity, false);
+        page->buffer = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Upload, capacity, false);
         page->buffer->SetName("CLodStreamingUploadPage_" + std::to_string(++m_nextPageId));
         org::memory::SetResourceUsageHint(*page->buffer, "Cluster LOD streaming upload staging");
     }

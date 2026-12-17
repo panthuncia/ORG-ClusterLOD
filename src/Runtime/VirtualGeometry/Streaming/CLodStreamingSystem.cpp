@@ -20,6 +20,7 @@
 
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
+#include <BasicTelemetry/Tracy.h>
 #include <nlohmann/json.hpp>
 
 #include <CLod/Runtime/CLodRuntime.h>
@@ -374,8 +375,8 @@ namespace {
                         copy.destinationOffset, copy.stagingOffset, copy.size});
                 }
             }
-            auto cancel = [&] {
-                for (const auto& batch : snapshot.batches) {
+            auto cancel = [](const std::vector<std::shared_ptr<CLodUploadBatch>>& cancelled) {
+                for (const auto& batch : cancelled) {
                     if (!batch || !batch->ticket) continue;
                     for (auto state : {CLodUploadTicketState::Claimed, CLodUploadTicketState::Submitted}) {
                         auto expected = state;
@@ -384,34 +385,36 @@ namespace {
                     }
                 }
             };
-            if (copies.empty() || !m_submitSnapshot) { cancel(); return; }
+            if (copies.empty() || !m_submitSnapshot) { cancel(snapshot.batches); return; }
+            for (const auto& batch : snapshot.batches) {
+                if (!batch || !batch->ticket) continue;
+                batch->ticket->failed.reset();
+                batch->ticket->outcomeKnown.store(false, std::memory_order_relaxed);  // m_submitSnapshot's release publishes it
+            }
             const auto submission = m_submitSnapshot(snapshot);
             if (submission.fence || submission.fenceValue || submission.externalSignalsAfterCompletion.size() != 1u) {
-                cancel();
+                cancel(snapshot.batches);
                 return;
             }
             const rhi::TimelinePoint signal{snapshot.completionTimeline.GetHandle(), snapshot.completionValue};
-            // Queued behind the submission thread and failed there: the batches are cancelled, as when Submit throws. It runs on the
-            // submission thread before the completion value is signalled; the ticket states are atomics.
-            auto cancelQueued = [batches = snapshot.batches] {
-                spdlog::error("CLod async upload submission failed on the submission thread; its batches are cancelled");
-                for (const auto& batch : batches) {
-                    if (!batch || !batch->ticket) continue;
-                    for (auto state : {CLodUploadTicketState::Claimed, CLodUploadTicketState::Submitted}) {
-                        auto expected = state;
-                        if (batch->ticket->state.compare_exchange_strong(expected, CLodUploadTicketState::Cancelled,
-                                std::memory_order_acq_rel, std::memory_order_acquire)) break;
-                    }
-                }
-            };
+            // Queued behind the submission thread, it can still fail there: the tickets keep the flag, and ObserveUploadBatchTickets
+            // cancels the batches then.
+            const auto batches = snapshot.batches;
             try {
-                client.Submit(queueSlot, accesses, [&](rhi::CommandList& list) {
+                const auto submitted = client.Submit(queueSlot, accesses, [&](rhi::CommandList& list) {
                     for (const auto& copy : copies)
                         list.CopyBufferRegion(copy.destination, copy.destinationOffset, copy.source, copy.sourceOffset, copy.size);
-                }, {&signal, 1}, std::make_shared<CLodAsyncUploadSnapshot>(std::move(snapshot)), {}, true, std::move(cancelQueued));
+                }, {&signal, 1}, std::make_shared<CLodAsyncUploadSnapshot>(std::move(snapshot)), {}, true);
+                for (const auto& batch : batches) {
+                    if (!batch || !batch->ticket) continue;
+                    batch->ticket->failed = submitted.failed;
+                    batch->ticket->outcomeKnown.store(true, std::memory_order_release);
+                }
             } catch (const std::exception& error) {
                 spdlog::error("CLod async upload submission failed: {}", error.what());
-                cancel();
+                cancel(batches);
+                for (const auto& batch : batches)
+                    if (batch && batch->ticket) batch->ticket->outcomeKnown.store(true, std::memory_order_release);
             }
         }
 
@@ -487,14 +490,18 @@ namespace {
         using TryAcquireSnapshotFn = std::function<bool(CLodStreamingReadbackSnapshot&)>;
         using CompleteSnapshotFn = std::function<org::PassReturn(uint32_t)>;
         using CancelSnapshotFn = std::function<void(uint32_t)>;
+        // After a successful Submit: the slot and the submission's failure flag (org::ExternalClient::Signal::failed).
+        using NoteSubmittedFn = std::function<void(uint32_t, std::shared_ptr<const std::atomic<bool>>)>;
 
         CLodStructuralStreamingReadbackCopyPass(
             TryAcquireSnapshotFn tryAcquireSnapshot,
             CompleteSnapshotFn completeSnapshot,
-            CancelSnapshotFn cancelSnapshot)
+            CancelSnapshotFn cancelSnapshot,
+            NoteSubmittedFn noteSubmitted)
             : m_tryAcquireSnapshot(std::move(tryAcquireSnapshot))
             , m_completeSnapshot(std::move(completeSnapshot))
-            , m_cancelSnapshot(std::move(cancelSnapshot)) {}
+            , m_cancelSnapshot(std::move(cancelSnapshot))
+            , m_noteSubmitted(std::move(noteSubmitted)) {}
 
         // Prepare copies the snapshot DeclaredResourcesChanged took last, not the declaration's, so a declaration
         // must be in place before the frame that copies it.
@@ -616,14 +623,10 @@ namespace {
             }
             const rhi::TimelinePoint signal{completed.fence->GetHandle(), completed.fenceValue};
             try {
-                client.Submit(queueSlot, accesses, [&](rhi::CommandList& list) {
+                const auto submitted = client.Submit(queueSlot, accesses, [&](rhi::CommandList& list) {
                     for (const auto& copy : copies) list.CopyBufferRegion(copy.destination, 0u, copy.source, 0u, copy.bytes);
-                }, {&signal, 1}, std::make_shared<CLodStreamingReadbackSnapshot>(std::move(snapshot)), {}, true,
-                    [cancel = m_cancelSnapshot, selectedSlot] {
-                        // Queued behind the submission thread and failed there: the slot is freed, as when Submit throws.
-                        spdlog::error("CLod streaming readback submission failed on the submission thread");
-                        if (cancel) cancel(selectedSlot);
-                    });
+                }, {&signal, 1}, std::make_shared<CLodStreamingReadbackSnapshot>(std::move(snapshot)), {}, true);
+                if (m_noteSubmitted) m_noteSubmitted(selectedSlot, submitted.failed);
             } catch (const std::exception& error) {
                 spdlog::error("CLod streaming readback submission failed: {}", error.what());
                 if (m_cancelSnapshot) m_cancelSnapshot(selectedSlot);
@@ -655,6 +658,7 @@ namespace {
         TryAcquireSnapshotFn m_tryAcquireSnapshot;
         CompleteSnapshotFn m_completeSnapshot;
         CancelSnapshotFn m_cancelSnapshot;
+        NoteSubmittedFn m_noteSubmitted;
         mutable CLodStreamingReadbackSnapshot m_snapshot;
         mutable std::vector<uint64_t> m_snapshotKey;
         mutable bool m_armed = false;
@@ -955,35 +959,35 @@ CLodStreamingSystem::CLodStreamingSystem() {
     m_readbackStagingSlots.resize(m_streamingReadbackRingSize);
     for (uint32_t i = 0; i < m_streamingReadbackRingSize; ++i) {
         auto& slot = m_readbackStagingSlots[i];
-        slot.counterStaging = org::Buffer::CreateShared(rhi::HeapType::Readback, counterStagingBytes);
+        slot.counterStaging = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, counterStagingBytes);
         slot.counterStaging->SetName(("CLodReadbackCounter_" + std::to_string(i)).c_str());
         tagBufferUsage(slot.counterStaging, "Cluster LOD streaming readback");
-        slot.requestsStaging = org::Buffer::CreateShared(rhi::HeapType::Readback, requestsStagingBytes);
+        slot.requestsStaging = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, requestsStagingBytes);
         slot.requestsStaging->SetName(("CLodReadbackRequests_" + std::to_string(i)).c_str());
         tagBufferUsage(slot.requestsStaging, "Cluster LOD streaming readback");
-        slot.usedGroupsCounterStaging = org::Buffer::CreateShared(rhi::HeapType::Readback, usedGroupsCounterStagingBytes);
+        slot.usedGroupsCounterStaging = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, usedGroupsCounterStagingBytes);
         slot.usedGroupsCounterStaging->SetName(("CLodReadbackUsedGroupsCounter_" + std::to_string(i)).c_str());
         tagBufferUsage(slot.usedGroupsCounterStaging, "Cluster LOD streaming readback");
-        slot.usedGroupsBufferStaging = org::Buffer::CreateShared(rhi::HeapType::Readback, usedGroupsBufferStagingBytes);
+        slot.usedGroupsBufferStaging = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, usedGroupsBufferStagingBytes);
         slot.usedGroupsBufferStaging->SetName(("CLodReadbackUsedGroupsBuffer_" + std::to_string(i)).c_str());
         tagBufferUsage(slot.usedGroupsBufferStaging, "Cluster LOD streaming readback");
         const uint64_t sourceGroupMismatchCounterStagingBytes = sizeof(uint32_t);
         const uint64_t sourceGroupMismatchDetailsStagingBytes =
             static_cast<uint64_t>(CLodSourceGroupMismatchDetailCapacity) * sizeof(CLodSourceGroupMismatchDetail);
-        slot.sourceGroupMismatchCounterStaging = org::Buffer::CreateShared(rhi::HeapType::Readback, sourceGroupMismatchCounterStagingBytes);
+        slot.sourceGroupMismatchCounterStaging = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, sourceGroupMismatchCounterStagingBytes);
         slot.sourceGroupMismatchCounterStaging->SetName(("CLodReadbackSourceGroupMismatchCounter_" + std::to_string(i)).c_str());
         tagBufferUsage(slot.sourceGroupMismatchCounterStaging, "Cluster LOD diagnostics readback");
-        slot.sourceGroupMismatchDetailsStaging = org::Buffer::CreateShared(rhi::HeapType::Readback, sourceGroupMismatchDetailsStagingBytes);
+        slot.sourceGroupMismatchDetailsStaging = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, sourceGroupMismatchDetailsStagingBytes);
         slot.sourceGroupMismatchDetailsStaging->SetName(("CLodReadbackSourceGroupMismatchDetails_" + std::to_string(i)).c_str());
         tagBufferUsage(slot.sourceGroupMismatchDetailsStaging, "Cluster LOD diagnostics readback");
 #if CLOD_WITH_VIRTUAL_SHADOWS
         slot.virtualShadowDependencyCountStaging =
-            org::Buffer::CreateShared(rhi::HeapType::Readback, virtualShadowDependencyCountStagingBytes);
+            org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, virtualShadowDependencyCountStagingBytes);
         slot.virtualShadowDependencyCountStaging->SetName(
             ("CLodReadbackVsmFallbackDependencyCount_" + std::to_string(i)).c_str());
         tagBufferUsage(slot.virtualShadowDependencyCountStaging, "Cluster LOD virtual shadow dependency readback");
         slot.virtualShadowDependenciesStaging =
-            org::Buffer::CreateShared(rhi::HeapType::Readback, virtualShadowDependenciesStagingBytes);
+            org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, virtualShadowDependenciesStagingBytes);
         slot.virtualShadowDependenciesStaging->SetName(
             ("CLodReadbackVsmFallbackDependencies_" + std::to_string(i)).c_str());
         tagBufferUsage(slot.virtualShadowDependenciesStaging, "Cluster LOD virtual shadow dependency readback");
@@ -1782,6 +1786,8 @@ CLodStreamingTailWork CLodStreamingSystem::GatherStructuralTailPasses(
 
             const uint64_t fenceValue = m_streamingReadbackFenceCounter.fetch_add(1, std::memory_order_relaxed) + 1;
             armedSlot.fenceValue = fenceValue;
+            armedSlot.failed.reset();
+            armedSlot.outcomeKnown.store(false, std::memory_order_relaxed);
             armedSlot.state.store(ReadbackStagingSlot::State::Submitted, std::memory_order_release);
             RequestStreamingFrameWork();
             return { m_streamingReadbackFenceHandle, fenceValue };
@@ -1798,6 +1804,13 @@ CLodStreamingTailWork CLodStreamingSystem::GatherStructuralTailPasses(
             owner->m_readbackStagingSlots[selectedSlot].state.compare_exchange_strong(
                 expected, ReadbackStagingSlot::State::Free,
                 std::memory_order_acq_rel, std::memory_order_acquire);
+        },
+        [wakeState = m_streamingWakeState](uint32_t selectedSlot, std::shared_ptr<const std::atomic<bool>> failed) {
+            std::lock_guard lock(wakeState->mutex);
+            auto* owner = wakeState->owner;
+            if (!owner || selectedSlot >= owner->m_readbackStagingSlots.size()) return;
+            owner->m_readbackStagingSlots[selectedSlot].failed = std::move(failed);
+            owner->m_readbackStagingSlots[selectedSlot].outcomeKnown.store(true, std::memory_order_release);
         });
 
     // The streaming feedback readback is submitted through the graph's external client after each frame, so it copies
@@ -2666,7 +2679,7 @@ void CLodStreamingSystem::CreateResidencyStorage(uint32_t capacity) {
     // bindable until its filled revision is published through the state graph.
     org::Resource::ScopedECSRegistrationSuppression suppressECS;
     auto buffer = org::Buffer::CreateUnmaterializedStructuredBuffer(
-        CLodBitsetWordCount(capacity), static_cast<uint32_t>(sizeof(uint32_t)), true, false, false, rhi::HeapType::DeviceLocal);
+        rhi::ContentLifetime::Persistent, CLodBitsetWordCount(capacity), static_cast<uint32_t>(sizeof(uint32_t)), true, false, false, rhi::HeapType::DeviceLocal);
     buffer->Materialize();
     buffer->SetName("CLod Streaming NonResident Bits");
     org::memory::SetResourceUsageHint(*buffer, "Cluster LOD streaming");
@@ -2836,6 +2849,15 @@ void CLodStreamingSystem::ObserveUploadBatchTickets() {
         }
 
         auto state = batch->ticket->state.load(std::memory_order_acquire);
+        const bool outcomeKnown = batch->ticket->outcomeKnown.load(std::memory_order_acquire);
+        if (state == CLodUploadTicketState::Submitted && outcomeKnown) {
+            const uint64_t fenceValue = batch->ticket->completionValue.load(std::memory_order_acquire);
+            const auto& failed = batch->ticket->failed;
+            if (fenceValue != 0u && completed >= fenceValue && failed && failed->load(std::memory_order_acquire)) {
+                spdlog::error("CLod async upload submission failed on the submission thread; its batch is cancelled");
+                state = CLodUploadTicketState::Cancelled;
+            }
+        }
         if (state == CLodUploadTicketState::Cancelled) {
             ++m_cancelledUploadBatchCount;
             batch->submissionObserved = false;
@@ -2883,7 +2905,7 @@ void CLodStreamingSystem::ObserveUploadBatchTickets() {
 
         if (state == CLodUploadTicketState::Submitted && batch->submissionObserved) {
             const uint64_t fenceValue = batch->ticket->completionValue.load(std::memory_order_acquire);
-            if (fenceValue != 0u && completed >= fenceValue) {
+            if (fenceValue != 0u && completed >= fenceValue && outcomeKnown) {
                 batch->ticket->state.store(CLodUploadTicketState::Completed, std::memory_order_release);
                 state = CLodUploadTicketState::Completed;
             }
@@ -2984,7 +3006,17 @@ void CLodStreamingSystem::StreamingDrainTask(const clod::CLodTaskContext& contex
 
                 for (auto& slot : m_readbackStagingSlots) {
                     if (slot.state.load(std::memory_order_acquire) != ReadbackStagingSlot::State::Submitted ||
-                        slot.fenceValue == 0 || slot.fenceValue > decodeTarget) {
+                        slot.fenceValue == 0 || slot.fenceValue > decodeTarget ||
+                        !slot.outcomeKnown.load(std::memory_order_acquire)) {
+                        continue;
+                    }
+                    if (slot.failed && slot.failed->load(std::memory_order_acquire)) {
+                        // Queued behind the submission thread and failed there: nothing was copied. The slot is freed, as when
+                        // Submit throws.
+                        spdlog::error("CLod streaming readback submission failed on the submission thread");
+                        auto submittedState = ReadbackStagingSlot::State::Submitted;
+                        slot.state.compare_exchange_strong(submittedState, ReadbackStagingSlot::State::Free,
+                            std::memory_order_acq_rel, std::memory_order_acquire);
                         continue;
                     }
                     auto expected = ReadbackStagingSlot::State::Submitted;

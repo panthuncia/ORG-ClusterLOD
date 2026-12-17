@@ -24,6 +24,12 @@ enum class CLodUploadTicketState : uint8_t {
 struct CLodUploadTicket {
     std::atomic<CLodUploadTicketState> state{CLodUploadTicketState::Published};
     std::atomic<uint64_t> completionValue{0};
+    // Whether the submission failed on the host's submission thread (org::ExternalClient::Signal::failed). Its completion value
+    // is signalled then too, so ObserveUploadBatchTickets checks it once the value is reached and cancels the batch instead of
+    // completing it. outcomeKnown is false from before the batch is submitted until `failed` is in place: the value can be
+    // reached first.
+    std::shared_ptr<const std::atomic<bool>> failed;
+    std::atomic<bool> outcomeKnown{true};
     uint64_t generation = 0;
     uint64_t batchId = 0;
 };

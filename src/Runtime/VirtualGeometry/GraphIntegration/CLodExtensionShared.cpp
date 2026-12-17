@@ -122,6 +122,7 @@ std::string GetVariantTechniquePath(const CLodVariantTraits& traits, std::string
 org::TextureDescription CreateCLodVisibilityBufferDescription(uint32_t width, uint32_t height)
 {
     org::TextureDescription desc;
+    desc.contentLifetime = rhi::ContentLifetime::Transient;
     desc.channels = 2;
     desc.format = rhi::Format::R32G32_UInt;
     desc.hasRTV = desc.hasSRV = desc.hasUAV = desc.hasNonShaderVisibleUAV = true;

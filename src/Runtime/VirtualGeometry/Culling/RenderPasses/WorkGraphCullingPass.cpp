@@ -169,7 +169,8 @@ void WorkGraphCullingPass::InstallWorkGraph(org::modules::ModuleWorkGraph compil
     if (!compiled) throw std::runtime_error("CLod work-graph compilation returned a null work graph");
     const uint64_t scratchSize = (*compiled.graph)->GetRequiredScratchMemorySize();
     if (!m_scratchBuffer || scratchSize != (*m_workGraph)->GetRequiredScratchMemorySize()) {
-        m_scratchBuffer = org::Buffer::CreateShared(rhi::HeapType::DeviceLocal, scratchSize, true);
+        // Persistent: the work graph initializes its backing memory once and uses it every frame.
+        m_scratchBuffer = org::Buffer::CreateShared(rhi::ContentLifetime::Persistent, rhi::HeapType::DeviceLocal, scratchSize, true);
         m_scratchBuffer->SetName("CLod Work Graph Scratch Buffer");
         m_scratchBuffer->SetMemoryUsageHint("Work graph scratch buffer");
         m_scratchChanged = true; // The pass declares the scratch buffer.
