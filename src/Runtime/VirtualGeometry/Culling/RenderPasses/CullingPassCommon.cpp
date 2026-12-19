@@ -75,6 +75,8 @@ uint32_t BuildCullingFlags(const CullingPassConfig& config, const CullingSetting
 void DeclareCullingWorkloadInputs(org::RenderPassBuilder& builder, const CullingPassConfig& config)
 {
     clod::CLodPublishedState().DeclareCullingInputs(builder, config.renderPhase, config.clodOnlyWorkloads);
+    if (!config.rayTracingOnlyPhase.Empty())
+        clod::CLodPublishedState().DeclareCullingInputs(builder, config.rayTracingOnlyPhase, config.clodOnlyWorkloads);
 }
 
 void ResetCullingCounter(const std::shared_ptr<org::Buffer>& counter, const CullingUploader& upload)

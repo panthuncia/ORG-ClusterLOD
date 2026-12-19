@@ -53,6 +53,11 @@ static_assert(
     CLOD_PC_OBJECT_CULL_INVALIDATION_COUNT_SRV_INDEX !=
         CLOD_WG_VIRTUAL_SHADOW_RECEIVER_MASK_DESCRIPTOR_INDEX,
     "Object-cull-only constants must not overwrite shared CLod traversal state");
+// The ray-tracing-only constant sits in the one slot the shared state leaves free between the dynamic wind's and the ray
+// tracing view's.
+static_assert(CLOD_PC_OBJECT_CULL_RAY_TRACING_ONLY > CLOD_WG_RT_VISIBLE_CLUSTERS_CAPACITY &&
+        CLOD_PC_OBJECT_CULL_RAY_TRACING_ONLY < CLOD_WG_RT_COARSE_CUT_DESCRIPTOR_INDEX,
+    "Object-cull-only constants must not overwrite shared CLod traversal state");
 
 constexpr uint32_t kTraverseThreadsPerGroup = 64u;
 constexpr uint32_t kReplayClusterThreadsPerGroup = 32u;
@@ -335,6 +340,7 @@ private:
             constants[CLOD_PC_OBJECT_CULL_VISIBILITY_GENERATION_SRV_INDEX] = workload.drawRecordVisibilityGenerationSRVIndex;
             constants[CLOD_PC_OBJECT_CULL_VISIBILITY_GENERATION_COUNT] = workload.drawRecordVisibilityGenerationCount;
             constants[CLOD_PC_OBJECT_CULL_SHADOW_CASTER_CLASS] = workload.shadowCasterClass;
+            constants[CLOD_PC_OBJECT_CULL_RAY_TRACING_ONLY] = workload.rayTracingOnly ? 1u : 0u;
             Push(constants);
             m_context.Commands().Dispatch(workload.dispatchGridX, workload.dispatchGridY, workload.dispatchGridZ);
         }

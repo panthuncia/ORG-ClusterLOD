@@ -22,11 +22,22 @@ struct PureComputeClusterRunRecord
     uint assemblyTransformIndex;
 };
 
+// Unified culling (CLOD_UNIFIED_RT) marks the records of a ray-tracing-only workload (CLOD_PC_OBJECT_CULL_RAY_TRACING_ONLY):
+// a node id's bit 28 and a group id's bit 30, which ids never reach. A record's stage takes the mark into g_clodRtOnly and
+// strips it; the records it writes carry it on.
+static const uint CLOD_PC_RT_ONLY_NODE_BIT = 1u << 28u;
+static const uint CLOD_PC_RT_ONLY_GROUP_BIT = 1u << 30u;
+
 PureComputeTraverseNodeRecord PackPureComputeTraverseNodeRecord(TraverseNodeRecord record)
 {
     PureComputeTraverseNodeRecord packed;
     packed.instanceAndView = (record.instanceIndex & 0x003fffffu) | ((record.viewId & 0x3ffu) << 22u);
     packed.nodeIdPacked = record.nodeIdPacked;
+#if CLOD_UNIFIED_RT
+    if (g_clodRtOnly) {
+        packed.nodeIdPacked |= CLOD_PC_RT_ONLY_NODE_BIT;
+    }
+#endif
     packed.assemblyTransformIndex = record.assemblyTransformIndex;
     return packed;
 }
@@ -46,6 +57,11 @@ PureComputeClusterRunRecord PackPureComputeClusterRunRecord(CLodClusterRunRecord
     PureComputeClusterRunRecord packed;
     packed.instanceAndView = (record.instanceIndex & 0x003fffffu) | ((record.viewId & 0x3ffu) << 22u);
     packed.groupIdPacked = record.groupIdPacked;
+#if CLOD_UNIFIED_RT
+    if (g_clodRtOnly) {
+        packed.groupIdPacked |= CLOD_PC_RT_ONLY_GROUP_BIT;
+    }
+#endif
     packed.clusterIndexAndCount = record.clusterIndexAndCount;
     packed.pageSlabDescriptorIndex = record.pageSlabDescriptorIndex;
     packed.pageSlabByteOffset = record.pageSlabByteOffset;
@@ -402,6 +418,12 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
 #endif
 #if CLOD_UNIFIED_RT
     const bool unifiedRt = CLodDrawIsRayTracingCovered(instanceData, clodMeshMetadata);
+    // A ray-tracing-only workload (the transparent phase's lists): only what the BVH can hold, and its records write no raster
+    // work.
+    g_clodRtOnly = CLOD_PC_OBJECT_CULL_RAY_TRACING_ONLY != 0u;
+    if (g_clodRtOnly && !unifiedRt) {
+        return;
+    }
 #else
     const bool unifiedRt = false;
 #endif
@@ -537,8 +559,8 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
         return;
     }
 #elif CLOD_UNIFIED_RT
-    // Only off screen: raster needs the clusters of what it sees.
-    if (unifiedRt && !unifiedInFrustum
+    // Only off screen, or ray tracing only: raster needs the clusters of what it sees.
+    if (unifiedRt && (!unifiedInFrustum || g_clodRtOnly)
         && CLodRtTakeCoarseCutWithoutTraversal(clodMeshMetadata, clodMeshMetadataIndex, drawRecordIndex, objectModelMatrix, CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX)) {
         return;
     }
@@ -596,7 +618,12 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         return;
     }
 
-    const TraverseNodeRecord rec = UnpackPureComputeTraverseNodeRecord(inputFrontier[index]);
+    PureComputeTraverseNodeRecord packedRec = inputFrontier[index];
+#if CLOD_UNIFIED_RT
+    g_clodRtOnly = (packedRec.nodeIdPacked & CLOD_PC_RT_ONLY_NODE_BIT) != 0u;
+    packedRec.nodeIdPacked &= ~CLOD_PC_RT_ONLY_NODE_BIT;
+#endif
+    const TraverseNodeRecord rec = UnpackPureComputeTraverseNodeRecord(packedRec);
     const bool parentAllowsRefine = (UnpackAllowRefine(rec.nodeIdPacked) != 0u);
     if (UnpackSourceTag(rec.nodeIdPacked) == CLOD_RECORD_SOURCE_REPLAY) {
         WGTelemetryAdd(WG_COUNTER_PHASE2_REPLAY_TRAVERSE_RECORDS_CONSUMED, 1);
@@ -880,6 +907,11 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         if (leaf.isVoxel)
         {
 #if CLOD_WG_ENABLE_VOXEL_OUTPUT
+            // Voxels are raster's only: a ray-tracing-only record writes none.
+            if (g_clodRtOnly)
+            {
+                return;
+            }
             if (assemblyPartVoxelLeaf)
             {
                 WGTelemetryAdd(WG_COUNTER_ASSEMBLY_PART_VOXEL_RASTER_WORK_RECORDS, 1);
@@ -1193,6 +1225,10 @@ void PureComputeDenseClusterWorkCS(
     }
 
     CLodClusterRunRecord bucket = inputBucket;
+#if CLOD_UNIFIED_RT
+    g_clodRtOnly = (bucket.groupIdPacked & CLOD_PC_RT_ONLY_GROUP_BIT) != 0u;
+    bucket.groupIdPacked &= ~CLOD_PC_RT_ONLY_GROUP_BIT;
+#endif
     bucket.clusterIndexAndCount =
         PackClusterIndexAndCount(UnpackClusterFirstIndex(inputBucket.clusterIndexAndCount) + laneInRecord, 1u);
 

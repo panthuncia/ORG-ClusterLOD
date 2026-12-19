@@ -24,6 +24,10 @@ struct CullingPassConfig {
     CLodSoftwareRasterMode softwareRaster = CLodSoftwareRasterMode::WorkGraph;
     CLodRasterOutputKind rasterOutputKind = CLodRasterOutputKind::VisibilityBuffer;
     clod::CLodPhase renderPhase;
+    // A phase whose draw lists the first pass also culls, for the ray tracing selection only (CLodCullingWorkload::rayTracingOnly):
+    // the transparent phase's, on the ray tracing view and the unified main view, so blended content is in the BVH. Empty: none.
+    // Pure compute only.
+    clod::CLodPhase rayTracingOnlyPhase;
     bool clodOnlyWorkloads = false;
     bool useShadowCascadeViews = false;
     // The BVH's view: no frustum or occlusion culling, and only draws the BVH can represent.

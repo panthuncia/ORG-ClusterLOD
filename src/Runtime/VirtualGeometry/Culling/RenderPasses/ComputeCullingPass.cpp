@@ -404,7 +404,8 @@ ComputeCullingFrame ComputeCullingPass::Prepare(
             if (m_viewRasterInfoLayout.Admits(declared.viewRasterInfoLayout, view.cameraBufferIndex)) admitted.push_back(view);
         frame.workloads = clod::PrepareCLodCullingWorkloads(admitted, hostFrame->scene.get(),
             m_config.renderPhase, m_config.clodOnlyWorkloads, m_config.useShadowCascadeViews,
-            m_config.rasterOutputKind, kComputeCullingObjectThreadsPerGroup, "ComputeCullingPass");
+            m_config.rasterOutputKind, kComputeCullingObjectThreadsPerGroup, "ComputeCullingPass",
+            m_config.rayTracingOnlyPhase.Empty() ? nullptr : &m_config.rayTracingOnlyPhase);
         clod::CLodSetGauge("CLod.Culling.GraphWorkloadRecords.Dispatch",
             static_cast<std::int64_t>(frame.workloads.size()));
     }

@@ -17,7 +17,8 @@ namespace clod {
 		bool useShadowCascadeViews,
 		CLodRasterOutputKind rasterOutputKind,
 		uint32_t threadsPerGroup,
-		std::string_view diagnosticName) {
+		std::string_view diagnosticName,
+		const CLodPhase* rayTracingOnlyPhase) {
 		std::vector<CLodCullingWorkload> result;
 		// Without a published scene there are no draw lists, and the gauges report epoch and revisions 0.
 		CLodSceneFrame frame{};
@@ -33,11 +34,15 @@ namespace clod {
 
 			lists.clear();
 			if (hasFrame) scene->FindDrawLists(view.id, renderPhase, clodOnlyWorkloads, lists);
+			const size_t renderPhaseListCount = lists.size();
+			if (hasFrame && rayTracingOnlyPhase) scene->FindDrawLists(view.id, *rayTracingOnlyPhase, clodOnlyWorkloads, lists);
 			if (!lists.empty() && !frame.hasVisibilityGenerations) {
 				spdlog::error("{}: skipping indirect snapshot without its exact visibility-generation resource", diagnosticName);
 				continue;
 			}
-			for (const auto& list : lists) {
+			for (size_t listIndex = 0; listIndex < lists.size(); ++listIndex) {
+				const auto& list = lists[listIndex];
+				const bool rayTracingOnly = listIndex >= renderPhaseListCount;
 				if (list.stale) {
 					spdlog::warn("{}: skipping stale workload without active draw set indices", diagnosticName);
 					continue;
@@ -54,7 +59,9 @@ namespace clod {
 						? (list.skinnedShadowCaster ? 2u : 1u)
 						: 0u,
 					.dispatchGridX = (list.count + threadsPerGroup - 1u) / threadsPerGroup,
+					.rayTracingOnly = rayTracingOnly,
 				});
+				if (rayTracingOnly) continue;
 				submittedPlacements += list.count;
 				++submittedWorkloads;
 			}

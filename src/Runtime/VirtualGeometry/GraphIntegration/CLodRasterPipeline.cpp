@@ -1338,6 +1338,10 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                 config.rayTracingViewPathTraced = m_options.pathTraced;
                 config.rtCoarseCut = AsCLodRayTracingSystem(m_options.rayTracingSystem)->GetCoarseCut();
                 config.rtCoarseCutDescriptor = AsCLodRayTracingSystem(m_options.rayTracingSystem)->GetCoarseCutUav();
+                // Blended content is in the BVH too (its rays decide what they see through it), except when rays replace
+                // raster's primary visibility: raster's transparent variant draws it over that.
+                if (isPhase1 && (m_options.pathTraced || !m_options.rayTracedPrimaryVisibility))
+                    config.rayTracingOnlyPhase = clod::CLodPhase(clod::kCLodTransparentPhase);
             }
             else if (traits.type == CLodExtensionType::VisiblityBuffer && m_options.rayTracedPrimaryVisibility) {
                 config.skipRayTracingCoveredDraws = true;
@@ -1351,6 +1355,9 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                     config.rtVisibleClusterCapacity = m_rtVisibleClusterCapacity;
                     config.rtCoarseCut = AsCLodRayTracingSystem(m_options.rayTracingSystem)->GetCoarseCut();
                     config.rtCoarseCutDescriptor = AsCLodRayTracingSystem(m_options.rayTracingSystem)->GetCoarseCutUav();
+                    // The transparent phase's draws for the BVH only (the work graph backend leaves them out).
+                    if (schedulingPolicy.cullingBackend == CLodCullingBackend::PureCompute)
+                        config.rayTracingOnlyPhase = clod::CLodPhase(clod::kCLodTransparentPhase);
                 }
             }
         }

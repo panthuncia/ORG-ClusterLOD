@@ -21,6 +21,8 @@
 // Rows owned by the published visibility-generation version; see
 // PublishedIndirectState::visibilityGenerationCount.
 #define CLOD_PC_OBJECT_CULL_VISIBILITY_GENERATION_COUNT UintRootConstant41
+// 1: the workload is ray tracing only (CLodCullingWorkload::rayTracingOnly; read under CLOD_UNIFIED_RT).
+#define CLOD_PC_OBJECT_CULL_RAY_TRACING_ONLY UintRootConstant46
 
 #define CLOD_PC_DISPATCH_COUNTER_DESCRIPTOR_INDEX UintRootConstant20
 #define CLOD_PC_DISPATCH_ARGS_DESCRIPTOR_INDEX UintRootConstant21

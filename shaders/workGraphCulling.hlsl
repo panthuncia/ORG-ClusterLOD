@@ -2832,6 +2832,9 @@ bool CLodInstanceRootWantsTraversal(
 // touch and request groups. Off screen, as in the ray tracing view, it uses what raster keeps resident.
 static bool g_clodUnifiedRt = false;
 static bool g_clodMayStream = true;
+// Unified main view, per thread: the record is of a ray-tracing-only workload (pure compute: computeCulling.hlsl's
+// CLOD_PC_RT_ONLY_*_BIT), so its clusters go to the ray tracing view's list only.
+static bool g_clodRtOnly = false;
 
 bool CLodUnifiedRtCovered(ClodMeshTemplate meshTemplate, CLodMeshMetadata metadata)
 {
@@ -5013,7 +5016,7 @@ void ClusterCullBody(
                 g_clodMayStream = true;
                 if (g_clodUnifiedRt && !replaySource) {
                     unifiedRtEmit = survives;
-                    survives = survives && unifiedFrustumSurvives;
+                    survives = survives && unifiedFrustumSurvives && !g_clodRtOnly;
                 }
 #endif
 

@@ -88,11 +88,16 @@ namespace clod {
 		uint32_t dispatchGridX = 0;
 		uint32_t dispatchGridY = 1;
 		uint32_t dispatchGridZ = 1;
+		// A list of rayTracingOnlyPhase: unified culling (CLOD_UNIFIED_RT) writes its clusters to the ray tracing view's list
+		// only, not to raster's lists (the phase's own variant rasterizes them).
+		bool rayTracingOnly = false;
 		bool operator==(const CLodCullingWorkload&) const = default;
 	};
 
 	// The culling dispatches for views: primary views, or with useShadowCascadeViews the shadow views. Publishes the
-	// CLod.Culling.PrimaryCLod.* gauges for primary CLod work, as PrepareCullingWorkloads did.
+	// CLod.Culling.PrimaryCLod.* gauges for primary CLod work, as PrepareCullingWorkloads did. With rayTracingOnlyPhase, the
+	// views' lists of that phase follow, marked rayTracingOnly (the ray tracing selection's blended content); the gauges
+	// count renderPhase's lists only.
 	std::vector<CLodCullingWorkload> PrepareCLodCullingWorkloads(
 		std::span<const CLodViewInput> views,
 		const ICLodSceneSource* scene,
@@ -101,6 +106,7 @@ namespace clod {
 		bool useShadowCascadeViews,
 		CLodRasterOutputKind rasterOutputKind,
 		uint32_t threadsPerGroup,
-		std::string_view diagnosticName);
+		std::string_view diagnosticName,
+		const CLodPhase* rayTracingOnlyPhase = nullptr);
 
 } // namespace clod
