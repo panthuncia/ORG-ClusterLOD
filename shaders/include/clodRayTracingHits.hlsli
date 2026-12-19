@@ -47,15 +47,21 @@ uint4 CLodRtPackHitCluster(uint viewID, uint drawRecord, CLodRtClasInfo info)
 // The host's hook takes the raster sample (clodRasterSample.hlsli) at the hit, with what the material asks for at run time
 // (ClodHostRaySampleRequirements: the same bits a raster bucket's defines carry). Its gradients are the ray cone's: the UV
 // footprint along both axes, and the triangle's object-space edges scaled to the cone's width.
-bool CLodRtTriangleIsTransparentAt(CLodRtClasInfo info, uint drawRecord, uint transformIndex, uint primitive, float2 barycentrics, float3 rayDirection, float t, float coneSpread)
+//
+// The raster sample at a hit, with the ray cone's footprint in its UV space and whether the ray meets the raster's front face.
+// False when the cluster does not load (the hit counts as transparent).
+bool CLodRtLoadHitSample(CLodRtClasInfo info, uint drawRecord, uint transformIndex, uint primitive, float2 barycentrics, float3 rayDirection, float t,
+    float coneSpread, out CLodRasterSample sample, out float footprintUv)
 {
+    sample = (CLodRasterSample)0;
+    footprintUv = 0.0f;
     CLodRasterClusterSource source = (CLodRasterClusterSource)0;
     source.packedCluster = CLodRtPackHitCluster(0u, drawRecord, info);
     source.assemblyTransformIndex = transformIndex;
     source.paletteIndex = CLOD_PALETTE_INDEX_FROM_PAGE;
     CLodRasterCluster cluster;
     if (CLodLoadRasterCluster(source, cluster) != CLOD_RASTER_CLUSTER_OK) {
-        return true;
+        return false;
     }
 
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(cluster.slabDescriptorIndex)];
@@ -87,9 +93,8 @@ bool CLodRtTriangleIsTransparentAt(CLodRtClasInfo info, uint drawRecord, uint tr
     const float2 uvEdge2 = uv2 - uv0;
     const float uvArea = abs(uvEdge1.x * uvEdge2.y - uvEdge1.y * uvEdge2.x);
     const float facing = max(abs(dot(areaVector / worldArea, rayDirection)), 0.05f);
-    const float footprintUv = t * coneSpread * sqrt(uvArea / worldArea) / facing;
+    footprintUv = t * coneSpread * sqrt(uvArea / worldArea) / facing;
 
-    CLodRasterSample sample = (CLodRasterSample)0;
     sample.rasterMaterial = cluster.rasterMaterial;
     sample.uv = uv;
     sample.gradients = 1u;
@@ -135,15 +140,88 @@ bool CLodRtTriangleIsTransparentAt(CLodRtClasInfo info, uint drawRecord, uint tr
         const bool frontFace = (dot(areaVector, rayDirection) < 0.0f) != (cluster.reverseWinding != 0u);
         sample.normal = nLength > 0.0f ? (frontFace ? n : -n) / nLength : 0.0f.xxx;
     }
-    return ClodHostRayAlphaTransparent(sample, footprintUv, CLodRtClasHasMicromaps(info));
+    return true;
+}
+
+// What a candidate hit lets through. Alpha-tested materials answer by their test (transparent or not); a
+// CLOD_RASTER_FLAG_RAY_TRANSLUCENT material by the host's translucency (ClodHostRayThrough), which the caller weighs: a
+// shadow ray multiplies it in (CLodRtTraceTransmittance), a ray that must take one hit passes it at random (CLodRtThroughPasses).
+struct CLodRtCandidateThrough
+{
+    bool transparent; // the alpha test let it through, or the cluster does not load
+    bool translucent; // translucency holds the answer
+    CLodRtTranslucency translucency;
+};
+
+CLodRtCandidateThrough CLodRtTriangleThroughAt(CLodRtClasInfo info, uint drawRecord, uint transformIndex, uint primitive, float2 barycentrics, float3 rayDirection,
+    float t, float coneSpread)
+{
+    CLodRtCandidateThrough through = (CLodRtCandidateThrough)0;
+    CLodRasterSample sample;
+    float footprintUv;
+    if (!CLodRtLoadHitSample(info, drawRecord, transformIndex, primitive, barycentrics, rayDirection, t, coneSpread, sample, footprintUv)) {
+        through.transparent = true;
+        return through;
+    }
+    through.transparent = ClodHostRayThrough(sample, footprintUv, CLodRtClasHasMicromaps(info), through.translucent, through.translucency);
+    return through;
 }
 
 // coneSpread: how fast the ray footprint grows with distance, in radians.
 // instanceID and instanceIndex are the candidate's InstanceID() and InstanceIndex().
-bool CLodRtCandidateIsTransparent(StructuredBuffer<CLodRtClasInfo> clasInfo, uint instanceID, uint instanceIndex, uint slot, uint primitive, float2 barycentrics, float3 rayDirection, float t, float coneSpread)
+CLodRtCandidateThrough CLodRtCandidateThroughOf(StructuredBuffer<CLodRtClasInfo> clasInfo, uint instanceID, uint instanceIndex, uint slot, uint primitive,
+    float2 barycentrics, float3 rayDirection, float t, float coneSpread)
 {
-    return CLodRtTriangleIsTransparentAt(clasInfo[slot], CLodRtInstanceDraw(instanceID), CLodRtInstanceTransform(instanceID, instanceIndex),
+    return CLodRtTriangleThroughAt(clasInfo[slot], CLodRtInstanceDraw(instanceID), CLodRtInstanceTransform(instanceID, instanceIndex),
         primitive, barycentrics, rayDirection, t, coneSpread);
+}
+
+float CLodRtLuminance(float3 c)
+{
+    return dot(c, float3(0.2126f, 0.7152f, 0.0722f));
+}
+
+// What a translucent hit keeps of a ray crossing it, without the volume's absorption: the uncovered share, and the covered
+// share's transmission.
+float3 CLodRtTranslucencyThrough(CLodRtTranslucency translucency)
+{
+    return (1.0f - translucency.opacity).xxx + translucency.opacity * translucency.transmission;
+}
+
+// Whether a ray that takes one hit (visibility, reflections) passes a candidate, with u uniform in [0, 1): a translucent one
+// with the probability of what it lets through (coverageOnly: its uncovered share alone, for a caller that shades the
+// surface's own transmission, the path tracer).
+bool CLodRtThroughPasses(CLodRtCandidateThrough through, float u, bool coverageOnly)
+{
+    if (!through.translucent) {
+        return through.transparent;
+    }
+    const float pass = coverageOnly ? 1.0f - through.translucency.opacity : CLodRtLuminance(CLodRtTranslucencyThrough(through.translucency));
+    return u < pass;
+}
+
+uint CLodRtHashUint(uint value)
+{
+    const uint state = value * 747796405u + 2891336453u;
+    const uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+// A number in [0, 1) for a candidate of a ray that brings no random numbers: from the ray and the hit, so it differs per
+// pixel and, for rays drawn anew each frame, per frame.
+float CLodRtCandidateRandom(float3 rayOrigin, float3 rayDirection, float t, uint primitive)
+{
+    uint h = CLodRtHashUint(asuint(rayOrigin.x) ^ CLodRtHashUint(asuint(rayOrigin.y) ^ CLodRtHashUint(asuint(rayOrigin.z))));
+    h = CLodRtHashUint(h ^ asuint(rayDirection.x) ^ (asuint(rayDirection.y) * 3u) ^ (asuint(rayDirection.z) * 7u));
+    h = CLodRtHashUint(h ^ asuint(t) ^ (primitive * 0x9E3779B9u));
+    return float(h >> 8u) * (1.0f / 16777216.0f);
+}
+
+bool CLodRtCandidateIsTransparent(StructuredBuffer<CLodRtClasInfo> clasInfo, uint instanceID, uint instanceIndex, uint slot, uint primitive, float2 barycentrics,
+    float3 rayOrigin, float3 rayDirection, float t, float coneSpread)
+{
+    const CLodRtCandidateThrough through = CLodRtCandidateThroughOf(clasInfo, instanceID, instanceIndex, slot, primitive, barycentrics, rayDirection, t, coneSpread);
+    return CLodRtThroughPasses(through, through.translucent ? CLodRtCandidateRandom(rayOrigin, rayDirection, t, primitive) : 0.0f, false);
 }
 
 CLodRtHit CLodRtTrace(RaytracingAccelerationStructure scene, StructuredBuffer<CLodRtClasInfo> clasInfo, RayDesc ray, uint rayFlags, uint instanceMask, float coneSpread)
@@ -153,7 +231,7 @@ CLodRtHit CLodRtTrace(RaytracingAccelerationStructure scene, StructuredBuffer<CL
     while (query.Proceed()) {
         if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE
             && !CLodRtCandidateIsTransparent(clasInfo, query.CandidateInstanceID(), query.CandidateInstanceIndex(), query.CandidateClusterID(),
-                query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(), ray.Direction, query.CandidateTriangleRayT(), coneSpread)) {
+                query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(), ray.Origin, ray.Direction, query.CandidateTriangleRayT(), coneSpread)) {
             query.CommitNonOpaqueTriangleHit();
         }
     }
@@ -170,6 +248,52 @@ CLodRtHit CLodRtTrace(RaytracingAccelerationStructure scene, StructuredBuffer<CL
         hit.frontFace = query.CommittedTriangleFrontFace();
     }
     return hit;
+}
+
+// A shadow ray's transmittance: 0 where an opaque hit stops it, else the product of what each translucent hit lets through
+// (CLodRtTranslucencyThrough), with Beer-Lambert absorption between the faces of thick ones. Each candidate is reported once
+// (RTAS_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT), in no order, so the absorption is summed as sigma_a t over the leaving faces less the
+// entering ones; it applies only when they pair up (a ray that starts or ends inside, or a mirrored instance's swapped facing,
+// counts the difference's size or nothing). Translucent instances keep both faces (rayTracingSceneBuild.hlsl), so a back-face
+// culling ray still meets where it leaves.
+float3 CLodRtTraceTransmittance(RaytracingAccelerationStructure scene, StructuredBuffer<CLodRtClasInfo> clasInfo, RayDesc ray, uint rayFlags, uint instanceMask, float coneSpread)
+{
+    RayQuery<RAY_FLAG_NONE, CLOD_RT_RAYQUERY_FLAGS> query;
+    query.TraceRayInline(scene, rayFlags, instanceMask, ray);
+    float3 transmittance = 1.0f.xxx;
+    float3 absorbed = 0.0f.xxx;
+    int faces = 0;
+    while (query.Proceed()) {
+        if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) {
+            continue;
+        }
+        const CLodRtCandidateThrough through = CLodRtCandidateThroughOf(clasInfo, query.CandidateInstanceID(), query.CandidateInstanceIndex(),
+            query.CandidateClusterID(), query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(), ray.Direction,
+            query.CandidateTriangleRayT(), coneSpread);
+        if (!through.translucent) {
+            if (!through.transparent) {
+                query.CommitNonOpaqueTriangleHit();
+            }
+            continue;
+        }
+        transmittance *= CLodRtTranslucencyThrough(through.translucency);
+        if (through.translucency.thick) {
+            const float3 path = through.translucency.opacity * through.translucency.sigmaA * query.CandidateTriangleRayT();
+            const bool entering = query.CandidateTriangleFrontFace();
+            absorbed += entering ? -path : path;
+            faces += entering ? 1 : -1;
+        }
+        if (all(transmittance <= 0.0f)) {
+            query.CommitNonOpaqueTriangleHit();
+        }
+    }
+    if (query.CommittedStatus() != COMMITTED_NOTHING) {
+        return 0.0f.xxx;
+    }
+    if (faces == 0) {
+        transmittance *= exp(-abs(absorbed));
+    }
+    return transmittance;
 }
 
 // The angular size of one pixel, from the focal length of the projection.

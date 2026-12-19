@@ -26,5 +26,17 @@ static const uint CLOD_GEOMETRY_FEATURE_REYES_PATCH = 1u << 4u;
 // keeps, whether it alpha tests. Which hit group a ray tracing instance takes is the host's (ClodHostRayHitGroupContribution).
 static const uint CLOD_RASTER_FLAG_ALPHA_TEST = 1u << 0u;   // Coverage comes from the host's hooks (ClodHostRasterCoverage, ClodHostAlphaTestFailed).
 static const uint CLOD_RASTER_FLAG_DOUBLE_SIDED = 1u << 1u; // Back faces draw.
+// Rays see partly through it (blended coverage, or a surface that transmits): its ray tracing instances are not opaque and keep
+// both faces, and each hit asks the host what it lets through (ClodHostRayThrough, CLodRtTranslucency below).
+static const uint CLOD_RASTER_FLAG_RAY_TRANSLUCENT = 1u << 2u;
+
+// What a ray hit on a CLOD_RASTER_FLAG_RAY_TRANSLUCENT material lets through (ClodHostRayThrough).
+struct CLodRtTranslucency
+{
+    float opacity;       // The covered share of the hit (blending's alpha); the rest passes untouched.
+    float3 transmission; // What a ray keeps crossing the covered share, per face crossed (0: the surface stops it).
+    float3 sigmaA;       // With thick: the absorption per unit length inside, between an entering and a leaving face.
+    bool thick;
+};
 
 #endif // CLOD_MATERIAL_SLOT_HLSLI

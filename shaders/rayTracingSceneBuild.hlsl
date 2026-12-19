@@ -2220,11 +2220,13 @@ void CLodRtWriteInstancesCS(uint3 id : SV_DispatchThreadID)
         const uint rasterFlags = ClodHostRasterFlags(rowMaterial);
         bool anyDoubleSided = (rasterFlags & CLOD_RASTER_FLAG_DOUBLE_SIDED) != 0u;
         bool anyAlpha = (rasterFlags & CLOD_RASTER_FLAG_ALPHA_TEST) != 0u;
+        bool anyTranslucent = (rasterFlags & CLOD_RASTER_FLAG_RAY_TRANSLUCENT) != 0u;
         if (rowMaterialCount > 1u) {
             for (uint k = 1u; k < min(rowMaterialCount, 64u); ++k) {
                 const uint other = ClodHostRasterFlags(ClodHostRasterMaterial(paletteFirst + k));
                 anyDoubleSided = anyDoubleSided || (other & CLOD_RASTER_FLAG_DOUBLE_SIDED) != 0u;
                 anyAlpha = anyAlpha || (other & CLOD_RASTER_FLAG_ALPHA_TEST) != 0u;
+                anyTranslucent = anyTranslucent || (other & CLOD_RASTER_FLAG_RAY_TRANSLUCENT) != 0u;
             }
         }
 
@@ -2232,11 +2234,13 @@ void CLodRtWriteInstancesCS(uint3 id : SV_DispatchThreadID)
         // objects don't swap: DXR decides facing in object space, which the instance transform doesn't change. Swapping
         // them culled the front faces of every single-sided mirrored instance, and rays saw their insides (black stairs,
         // roofs and floors on Zorah).
+        // A translucent material's instance keeps both faces too: a ray that crosses it sees where it leaves (a shadow ray's
+        // absorption runs between the two, CLodRtTraceTransmittance).
         uint flags = 0u;
-        if (anyDoubleSided) {
+        if (anyDoubleSided || anyTranslucent) {
             flags |= RTAS_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
         }
-        if (!anyAlpha) {
+        if (!anyAlpha && !anyTranslucent) {
             flags |= RTAS_INSTANCE_FLAG_FORCE_OPAQUE;
         }
         const uint portalBit = transformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL ? CLOD_RT_INSTANCE_ID_PORTAL : 0u;
