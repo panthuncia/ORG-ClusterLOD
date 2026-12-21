@@ -162,11 +162,11 @@ public:
     void RecordSceneTlas(org::RecordingContext& recording, const ScenePipelines& pipelines, const SceneInputs& inputs);
     void RecordVisibilityBegin(org::RecordingContext& recording, const org::modules::ModulePipeline& clearPipeline, bool clearStats);
     void RecordVisibilityEnd(org::RecordingContext& recording, bool readStats);
-    // Pixel watch (SARP_RT_PIXEL_WATCH=<luminance>): the path trace pass clears it before tracing and reads it back after.
+    // Pixel watch (BR_RT_PIXEL_WATCH=<luminance>): the path trace pass clears it before tracing and reads it back after.
     // GetPixelWatchUav is CLOD_RT_PT_NO_DESCRIPTOR when it's off.
     uint32_t GetPixelWatchUav() const noexcept override;
     float GetPixelWatchBright() const noexcept override { return m_watchBright; }
-    // Whether the pixel watch exists (SARP_RT_PIXEL_WATCH): its readback takes a slice per frame, so the path tracer that copies it
+    // Whether the pixel watch exists (BR_RT_PIXEL_WATCH): its readback takes a slice per frame, so the path tracer that copies it
     // is recorded at execution.
     bool HasPixelWatch() const noexcept override { return static_cast<bool>(m_pixelWatch); }
     std::vector<CLodRtPickedHit> GetPickedHits() const override {

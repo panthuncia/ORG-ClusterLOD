@@ -155,7 +155,7 @@ struct CLodRayTracingStats {
     bool comparisonValid = false;
 };
 
-// A path traced primary hit at a picked pixel (SARP_RT_PIXEL_WATCH_PICK, CLOD_RT_WATCH_PICKED_HIT): what the hit shader
+// A path traced primary hit at a picked pixel (BR_RT_PIXEL_WATCH_PICK, CLOD_RT_WATCH_PICKED_HIT): what the hit shader
 // resolved its material through, the fields a raster pick reads from the visibility key, its cluster and its side band.
 struct CLodRtPickedHit {
     uint64_t frame = 0;
@@ -183,7 +183,7 @@ public:
     // Per TLAS row (InstanceIndex()): uint4(draw, assembly transform, a cluster's group, 0). See CLOD_RT_INSTANCE_ID_PORTAL.
     virtual uint32_t GetInstanceRowsSrv() const noexcept = 0;
 
-    // Pixel watch (SARP_RT_PIXEL_WATCH=<luminance>): the path trace pass clears it before tracing and reads it back after.
+    // Pixel watch (BR_RT_PIXEL_WATCH=<luminance>): the path trace pass clears it before tracing and reads it back after.
     // GetPixelWatchUav is CLOD_RT_PT_NO_DESCRIPTOR when it's off. Its readback takes a slice per frame, so a pass that copies
     // it is recorded at execution.
     virtual bool HasPixelWatch() const noexcept = 0;
@@ -194,7 +194,7 @@ public:
     virtual void RecordPixelWatchBegin(org::RecordingContext& recording,
         const std::shared_ptr<const org::PipelineStatePayload>& clearPipeline) = 0;
     virtual void RecordPixelWatchEnd(org::RecordingContext& recording) = 0;
-    // The latest picked hits the pixel watch read back, one per picked pixel; empty without SARP_RT_PIXEL_WATCH_PICK.
+    // The latest picked hits the pixel watch read back, one per picked pixel; empty without BR_RT_PIXEL_WATCH_PICK.
     virtual std::vector<CLodRtPickedHit> GetPickedHits() const = 0;
 };
 

@@ -169,13 +169,13 @@ CLodRayTracingSystem::CLodRayTracingSystem() {
     }
     std::free(csvPath);
 
-    if (const char* watch = std::getenv("SARP_RT_PIXEL_WATCH"); watch && watch[0] != '\0') {
+    if (const char* watch = std::getenv("BR_RT_PIXEL_WATCH"); watch && watch[0] != '\0') {
         m_watchBright = std::strtof(watch, nullptr);
         if (!(m_watchBright > 0.0f)) m_watchBright = 0.0f;
     }
     char* watchCsvPath = nullptr;
     size_t watchCsvLength = 0;
-    if (m_watchBright > 0.0f && _dupenv_s(&watchCsvPath, &watchCsvLength, "SARP_RT_PIXEL_WATCH_CSV") == 0 && watchCsvPath && watchCsvPath[0] != '\0') {
+    if (m_watchBright > 0.0f && _dupenv_s(&watchCsvPath, &watchCsvLength, "BR_RT_PIXEL_WATCH_CSV") == 0 && watchCsvPath && watchCsvPath[0] != '\0') {
         std::FILE* file = nullptr;
         if (fopen_s(&file, watchCsvPath, "w") == 0 && file) {
             m_watchCsv.reset(file);
@@ -2147,7 +2147,7 @@ void CLodRayTracingSystem::ReadPixelWatch(const uint32_t* words) {
         m_frame, words[CLOD_RT_WATCH_BRIGHT_PIXEL], asFloat(words[CLOD_RT_WATCH_MAX_LUMINANCE]), words[CLOD_RT_WATCH_BAD_MATERIAL],
         words[CLOD_RT_WATCH_RESOLVE_FAILED], words[CLOD_RT_WATCH_PRIMARY_ENDED], words[CLOD_RT_WATCH_PICKED_HIT], words[CLOD_RT_WATCH_NON_FINITE],
         m_watchTotals[1], m_watchTotals[2], m_watchTotals[3], m_watchTotals[4], m_watchTotals[5], m_watchTotals[CLOD_RT_WATCH_NON_FINITE]);
-    // Picked hits (SARP_RT_PIXEL_WATCH_PICK): each record of the first few logged frames.
+    // Picked hits (BR_RT_PIXEL_WATCH_PICK): each record of the first few logged frames.
     if (words[CLOD_RT_WATCH_PICKED_HIT] != 0u && m_watchLogged[CLOD_RT_WATCH_PICKED_HIT] < 3u) {
         ++m_watchLogged[CLOD_RT_WATCH_PICKED_HIT];
         const uint32_t records = std::min(words[CLOD_RT_WATCH_PICKED_HIT], CLOD_RT_WATCH_RECORDS);

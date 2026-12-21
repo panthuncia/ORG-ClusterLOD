@@ -394,7 +394,7 @@
 #define CLOD_RT_PT_FLAG_OMM_2_STATE_PRIMARY 256u
 #define CLOD_RT_PT_FLAG_LENS 512u // Primary rays through the physical lens (Builtin::RayTracing::LensData, lensCamera.hlsli).
 
-// Pixel watch (SARP_RT_PIXEL_WATCH): path traced pixels and hits that look wrong, with what made them, for the CPU to log.
+// Pixel watch (BR_RT_PIXEL_WATCH): path traced pixels and hits that look wrong, with what made them, for the CPU to log.
 // A header of counters, then CLOD_RT_WATCH_RECORDS records of each kind. A kind's counter is its record cursor too: only the
 // first records of a frame are kept, and the count goes on.
 #define CLOD_RT_PT_WATCH_UAV UintRootConstant14
@@ -403,12 +403,12 @@
 #define CLOD_RT_WATCH_BAD_MATERIAL 2u // Material inputs or BSDF results out of range or not finite, at any bounce.
 #define CLOD_RT_WATCH_RESOLVE_FAILED 3u // A hit whose CLAS info didn't resolve to a triangle of the right kind: the path ends black.
 #define CLOD_RT_WATCH_PRIMARY_ENDED 4u // A primary hit with no light to trace and no BSDF sample: the pixel gets only emission.
-#define CLOD_RT_WATCH_PICKED_HIT 5u // The primary hit at a picked pixel (SARP_RT_PIXEL_WATCH_PICK): how its material was found.
+#define CLOD_RT_WATCH_PICKED_HIT 5u // The primary hit at a picked pixel (BR_RT_PIXEL_WATCH_PICK): how its material was found.
 #define CLOD_RT_WATCH_KINDS 5u
 #define CLOD_RT_WATCH_RECORDS 16u
 #define CLOD_RT_WATCH_RECORD_WORDS 16u
 #define CLOD_RT_WATCH_HEADER_WORDS 16u
-// Picked pixels (SARP_RT_PIXEL_WATCH_PICK="u,v;u,v", up to four, in [0,1) of the render target, as SARP_PICK_ON_STABLE takes
+// Picked pixels (BR_RT_PIXEL_WATCH_PICK="u,v;u,v", up to four, in [0,1) of the render target, as SARP_PICK_ON_STABLE takes
 // them): u * 65535 | v * 65535 << 16, or CLOD_RT_PT_NO_DESCRIPTOR. Every sample's primary hit there is recorded.
 #define CLOD_RT_PT_WATCH_PICK0 UintRootConstant17
 #define CLOD_RT_PT_WATCH_PICK1 UintRootConstant18
