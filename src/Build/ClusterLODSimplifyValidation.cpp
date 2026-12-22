@@ -19,7 +19,7 @@
 #include <oneapi/tbb/task_arena.h>
 #include <tracy/Tracy.hpp>
 
-namespace clod_detail {
+namespace org::clod::clod_detail {
 
 	namespace {
 
@@ -42,7 +42,7 @@ namespace clod_detail {
 		std::array<QueryCounters, static_cast<size_t>(QuerySite::Count)> g_queryCounters;
 		thread_local QuerySite t_querySite = QuerySite::Other;
 		const bool g_queryStatsEnabled = [] {
-			const char* value = std::getenv("BASICRENDERER_CLOD_QUERY_STATS");
+			const char* value = std::getenv("ORGCLOD_QUERY_STATS");
 			return value != nullptr && value[0] != 0 && value[0] != '0';
 		}();
 

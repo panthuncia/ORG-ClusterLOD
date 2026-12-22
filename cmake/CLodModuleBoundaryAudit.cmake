@@ -2,14 +2,14 @@
 #
 # Every C++ file under include/, src/, tests/ and tools/ may include its own tree's headers and outside libraries (the standard
 # library, meshoptimizer, oneTBB, spdlog, Tracy, BasicTelemetry, ...). It may not include a host's headers: a name under
-# BasicRenderer/ or a path that climbs out of this tree. What CLod needs from a host it asks through CLod/CLodBuildHost.h.
+# BasicRenderer/ or a path that climbs out of this tree. What CLod needs from a host it asks through ORGClusterLOD/CLodBuildHost.h.
 #
 # Every shader under shaders/ includes only a file beside it, its own tree through the CLodShaders/ prefix, the host
 # interfaces it declares (CLodHost/clod_*.hlsli) or the transparency module declares (OitHost/oit_*.hlsli), and the libraries it
 # draws on through their prefixes (ORGModuleServices/, VsmShaders/, OitShaders/). A bare path such as include/x.hlsli would
 # resolve in the host's shader tree.
 #
-# No public header (include/CLod/) names a host's terrain or one of a host's material bins: what a host does with its terrain
+# No public header (include/ORGClusterLOD/) names a host's terrain or one of a host's material bins: what a host does with its terrain
 # reaches CLod only through the host interfaces (clod.material.*), and a material bin is the host's key, which CLod carries as
 # a number (ClodHostMaterialBin).
 if(NOT CLOD_MODULE_ROOT)
@@ -78,7 +78,7 @@ if(_violations)
     message(FATAL_ERROR "The CLod module includes a host's headers:\n${_violations}")
 endif()
 
-file(GLOB_RECURSE _public "${_root}/include/CLod/*.h")
+file(GLOB_RECURSE _public "${_root}/include/ORGClusterLOD/*.h")
 set(_names "")
 foreach(_file IN LISTS _public)
     file(STRINGS "${_file}" _lines REGEX "[Tt][Ee][Rr][Rr][Aa][Ii][Nn]|MaterialBinKeys|kMaterial[A-Za-z]*Bin|MATERIAL_BIN")

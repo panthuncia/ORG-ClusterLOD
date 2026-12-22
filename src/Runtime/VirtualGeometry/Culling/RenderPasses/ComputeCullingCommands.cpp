@@ -10,11 +10,13 @@
 
 #include <ORGModuleServices/Modules/RecordHelpers.h>
 #include <rhi_debug.h>
-#include <CLod/RootConstants/clodClearUintBufferRootConstants.h>
-#include <CLod/RootConstants/clodCreateCommandRootConstants.h>
-#include <CLod/RootConstants/clodPureComputeCullingRootConstants.h>
-#include <CLod/RootConstants/clodWorkGraphRootConstants.h>
-#include <CLod/Runtime/CLodTelemetry.h>
+#include <ORGClusterLOD/RootConstants/clodClearUintBufferRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodCreateCommandRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodPureComputeCullingRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodWorkGraphRootConstants.h>
+#include <ORGClusterLOD/Runtime/CLodTelemetry.h>
+
+namespace org::clod {
 
 namespace {
 
@@ -523,3 +525,5 @@ void RecordComputeCulling(const ComputeCullingBindings& bindings, const ComputeC
     if (!frame.active) return;
     ComputeCullingRecorder(bindings, frame, context).Record();
 }
+
+} // namespace org::clod

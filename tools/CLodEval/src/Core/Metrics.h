@@ -8,7 +8,7 @@
 
 // The one result format everything produces. Because a metric is plain data, comparison, budgets
 // and export work on any new metric with no extra code.
-namespace clodeval {
+namespace org::clod::eval {
 
 enum class Unit { Count, Bytes, Ratio, Pixels, MeshUnits, MeshArea, Milliseconds, Texels, Radians, None };
 enum class Better { Lower, Higher, Neutral };

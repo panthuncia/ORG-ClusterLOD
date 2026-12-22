@@ -13,14 +13,14 @@
 #include "Core/Results.h"
 #include "Core/SourceTextures.h"
 
-namespace clodeval {
+namespace org::clod::eval {
 
 struct SuiteAsset {
 	std::string name;
 	std::filesystem::path path;  // absolute
 };
 
-// A way of building the assets. Settings are BASICRENDERER_CLOD_* environment values, which feed the
+// A way of building the assets. Settings are ORGCLOD_* environment values, which feed the
 // build-config hash, so the process that later renders these caches must be given the same ones.
 struct SuiteVariant {
 	std::string name;

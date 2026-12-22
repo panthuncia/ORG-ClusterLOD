@@ -1,5 +1,7 @@
 #include "VirtualGeometry/Streaming/CLodPageLRU.h"
 
+namespace org::clod {
+
 CLodPageLRU::~CLodPageLRU() {
 }
 
@@ -102,3 +104,5 @@ void CLodPageLRU::PushBack(uint32_t pageID) {
 
     m_tail = pageID;
 }
+
+} // namespace org::clod

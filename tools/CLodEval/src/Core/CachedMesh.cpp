@@ -6,7 +6,7 @@
 #include <format>
 
 
-namespace clodeval {
+namespace org::clod::eval {
 
 namespace {
 	constexpr std::string_view kFullMeshSubset = "__clod_full_mesh__";

@@ -1,5 +1,6 @@
-#include <CLod/CachePaths.h>
+#include <ORGClusterLOD/CachePaths.h>
 
+#include <atomic>
 #include <filesystem>
 #include <mutex>
 #include <optional>
@@ -10,13 +11,7 @@
 
 #include <windows.h>
 
-// The environment variable that names the cache root. A host chooses it when it adds this directory
-// (CLOD_CACHE_ROOT_ENVIRONMENT_VARIABLE in the module's CMakeLists.txt).
-#ifndef CLOD_CACHE_ROOT_ENV
-#define CLOD_CACHE_ROOT_ENV "CLOD_CACHE_ROOT"
-#endif
-
-namespace clod {
+namespace org::clod {
 
 std::wstring s2ws(const std::string_view& utf8)
 {
@@ -114,12 +109,19 @@ namespace {
 	std::mutex g_cacheRootMutex;
 	std::optional<std::filesystem::path> g_cacheRootOverride;
 	bool g_cacheRootResolved = false;
+	// Constant-initialized, so a host may install from a static initializer in any translation unit.
+	std::atomic<CacheRootProvider> g_cacheRootProvider{ nullptr };
+}
+
+void SetCacheRootProvider(CacheRootProvider provider) noexcept
+{
+	g_cacheRootProvider.store(provider, std::memory_order_release);
 }
 
 std::filesystem::path GetCacheRootPath()
 {
 	// Cache root selection is process-wide configuration. Resolving the module
-	// path and querying the environment for every artifact was a substantial
+	// path and asking the host for every artifact was a substantial
 	// source of contention during parallel scene preparation.
 	static const std::filesystem::path cacheRoot = [] {
 		std::lock_guard lock(g_cacheRootMutex);
@@ -127,11 +129,9 @@ std::filesystem::path GetCacheRootPath()
 		if (g_cacheRootOverride) {
 			return *g_cacheRootOverride;
 		}
-		const DWORD envLength = ::GetEnvironmentVariableA(CLOD_CACHE_ROOT_ENV, nullptr, 0);
-		if (envLength > 1) {
-			std::vector<char> envRoot(envLength);
-			if (::GetEnvironmentVariableA(CLOD_CACHE_ROOT_ENV, envRoot.data(), envLength) != 0 && envRoot.front() != '\0') {
-				return std::filesystem::path(envRoot.data());
+		if (const CacheRootProvider provider = g_cacheRootProvider.load(std::memory_order_acquire)) {
+			if (std::filesystem::path hostRoot = provider(); !hostRoot.empty()) {
+				return hostRoot;
 			}
 		}
 
@@ -218,4 +218,4 @@ std::wstring GetCacheFilePathUnder(const std::filesystem::path& cacheRoot, const
 	return (cacheDir / fileName).wstring();
 }
 
-} // namespace clod
+} // namespace org::clod

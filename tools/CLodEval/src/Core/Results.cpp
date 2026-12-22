@@ -6,7 +6,7 @@
 #include <fstream>
 #include <unordered_map>
 
-namespace clodeval {
+namespace org::clod::eval {
 
 namespace {
 	constexpr int kResultsFormatVersion = 1;

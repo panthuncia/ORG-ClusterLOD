@@ -9,7 +9,7 @@
 
 #include "Core/Metrics.h"
 
-namespace clodeval {
+namespace org::clod::eval {
 
 // A results file is JSON lines: one header, then one object per metric.
 struct ResultSet {

@@ -1,13 +1,15 @@
 #pragma once
 
-#include <CLod/ClusterLODUtilities.h>
-#include <CLod/VoxelGroupBuilder.h>
+#include <ORGClusterLOD/ClusterLODUtilities.h>
+#include <ORGClusterLOD/VoxelGroupBuilder.h>
 #include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <cstring>
 #include <span>
 #include <vector>
+
+namespace org::clod {
 
 	template<typename T>
 	static inline void StorePod(std::vector<std::byte>& bytes, size_t offset, const T& value)
@@ -52,3 +54,5 @@ void SplitVoxelClustersIntoPageSegments(
     std::vector<ClusterLODGroupSegment>& outSegments,
     std::vector<BoundingSphere>& outSegmentBounds,
     uint32_t nodeBoneLimit);
+
+} // namespace org::clod

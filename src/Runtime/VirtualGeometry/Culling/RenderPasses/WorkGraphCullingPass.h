@@ -19,12 +19,14 @@
 #include <rhi.h>
 
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodDisplacementVariants.h>
+#include <ORGClusterLOD/Runtime/CLodDisplacementVariants.h>
 #include "Interfaces/IDynamicDeclaredResources.h"
 #include "Render/PreparedTablePublisher.h"
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
 #include "VirtualGeometry/Culling/RenderPasses/CullingPassCommon.h"
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
+
+namespace org::clod {
 
 // Virtual shadow state the graph reads and writes.
 struct WorkGraphVirtualShadowBindings {
@@ -65,7 +67,7 @@ struct WorkGraphCullingFrame {
     std::shared_ptr<const rhi::WorkGraphPtr> workGraph;
     // The graph's ResourceDescriptorIndex slots and the global root signature, as a payload without a pipeline.
     std::shared_ptr<const org::PipelineStatePayload> workGraphSlots;
-    clod::CullingSettings settings;
+    org::clod::CullingSettings settings;
     uint32_t cullingFlags = 0u;
     uint32_t viewRasterInfoTable = 0u;
     uint32_t viewDepthTable = 0u;
@@ -82,7 +84,7 @@ class WorkGraphCullingPass
     : public org::TypedRenderGraphPass<WorkGraphCullingPass,
           WorkGraphCullingFrame, WorkGraphCullingBindings>
     , public org::IDynamicDeclaredResources
-    , public clod::ICLodDisplacementParticipant {
+    , public org::clod::ICLodDisplacementParticipant {
 public:
     WorkGraphCullingPass(CullingPassConfig config, CullingPassResources resources);
     ~WorkGraphCullingPass();
@@ -103,7 +105,7 @@ public:
 
     // With Reyes, the graph's patch raster node displaces through the host (clod.material.displacement), so the graph is built per
     // host displacement variant (CLodDisplacementVariants.h): in the background, installed by Update once the variant is active.
-    bool DisplacementVariantReady(const clod::CLodDisplacementVariant& variant) override;
+    bool DisplacementVariantReady(const org::clod::CLodDisplacementVariant& variant) override;
 
 private:
     struct ObjectCullRecord {
@@ -119,23 +121,23 @@ private:
     struct WorkGraphInitializationState { std::atomic_bool initialized{false}; };
 
     // The graph's description for a host displacement variant (its defines join the graph's when Reyes is on).
-    org::modules::WorkGraphPipelineDesc WorkGraphDesc(const clod::CLodDisplacementVariant& variant) const;
+    org::modules::WorkGraphPipelineDesc WorkGraphDesc(const org::clod::CLodDisplacementVariant& variant) const;
     // Built now, or taken from the process's cache of built graphs when another pass (an earlier graph's) built the same one.
     org::modules::ModuleWorkGraph BuildOrReuseWorkGraph(const org::modules::WorkGraphPipelineDesc& desc) const;
     void InstallWorkGraph(org::modules::ModuleWorkGraph compiled);
     // Starts a background build for the variant (replacing a pending one for another variant). Holds m_variantMutex.
-    void RequestWorkGraphLocked(const clod::CLodDisplacementVariant& variant);
+    void RequestWorkGraphLocked(const org::clod::CLodDisplacementVariant& variant);
     // Installs the pending build once it is ready and its variant is the active one.
     void InstallPendingWorkGraph();
     org::ResourceBindingToken DeclareSceneInputs(org::PassBuilder& builder);
     std::optional<WorkGraphVirtualShadowBindings> DeclareVirtualShadow(org::PassBuilder& builder);
     std::optional<WorkGraphReyesBindings> DeclareReyes(org::PassBuilder& builder);
-    clod::CullingUploader Uploader() const;
+    org::clod::CullingUploader Uploader() const;
 
     CullingPassConfig m_config;
     CullingPassResources m_resources;
-    clod::CullingVoxelQueueTable m_voxelQueueTable;
-    clod::CullingSettingReaders m_settingReaders;
+    org::clod::CullingVoxelQueueTable m_voxelQueueTable;
+    org::clod::CullingSettingReaders m_settingReaders;
 
     // Work-graph generations are immutable shared owners so prepared packets
     // may safely outlive a live-reload replacement on the pass object.
@@ -165,3 +167,5 @@ private:
     bool m_declaredResourcesChanged = true;
     bool m_scratchChanged = false; // A recompiled work graph needed a new scratch buffer (Declare clears it).
 };
+
+} // namespace org::clod

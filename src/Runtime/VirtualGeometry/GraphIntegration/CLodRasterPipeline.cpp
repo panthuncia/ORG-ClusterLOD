@@ -15,16 +15,16 @@
 
 #include <spdlog/spdlog.h>
 
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 #include "VirtualGeometry/GraphIntegration/CLodExtensionComponents.h"
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "VirtualGeometry/Streaming/CLodStreamingSystem.h"
 #include "VirtualGeometry/Rasterization/RenderPasses/ClusterRasterizationPass.h"
 #include "VirtualGeometry/Rasterization/RenderPasses/ClusterSoftwareRasterizationPass.h"
 #include "VirtualGeometry/Culling/RenderPasses/ComputeCullingPass.h"
 #include "VirtualGeometry/Culling/RenderPasses/WorkGraphCullingPass.h"
 #include "VirtualGeometry/Rasterization/RenderPasses/PerViewLinearDepthCopyPass.h"
-#include <CLod/Runtime/CLodAnchors.h>
+#include <ORGClusterLOD/Runtime/CLodAnchors.h>
 #include "VirtualGeometry/Rasterization/RenderPasses/RasterBucketBlockOffsetsPass.h"
 #include "VirtualGeometry/Rasterization/RenderPasses/RasterBucketBlockScanPass.h"
 #include "VirtualGeometry/Rasterization/RenderPasses/RasterBucketCompactAndArgsPass.h"
@@ -39,7 +39,7 @@
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesReplayMergePass.h"
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesSeedPatchesPass.h"
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesSplitPass.h"
-#include <CLod/Runtime/ReyesTessellationTable.h>
+#include <ORGClusterLOD/Runtime/ReyesTessellationTable.h>
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesTessellationTableUploadPass.h"
 #if CLOD_WITH_VIRTUAL_SHADOWS
 #include "VirtualShadows/Rasterization/RenderPasses/VirtualShadowBlockExpandPass.h"
@@ -47,10 +47,12 @@
 #endif
 #include "VirtualGeometry/Voxels/RenderPasses/VoxelSoftwareRasterizationPass.h"
 #include "Render/MemoryIntrospectionAPI.h"
-#include <CLod/Runtime/CLodPhase.h>
+#include <ORGClusterLOD/Runtime/CLodPhase.h>
 #include "Resources/PixelBuffer.h"
 #include "Resources/Buffers/Buffer.h"
-#include <CLod/Util/ProportionalBudgetAllocator.h>
+#include <ORGClusterLOD/Util/ProportionalBudgetAllocator.h>
+
+namespace org::clod {
 
 namespace {
     template <typename... Args>
@@ -76,7 +78,7 @@ CLodTransparencyMode GetTransparencyMode(CLodExtensionType type)
         return CLodTransparencyMode::LinkedListDeepVisibility;
     }
 
-    return clod::CLodEnumSetting<CLodTransparencyMode>(CLodTransparencyModeSettingName);
+    return org::clod::CLodEnumSetting<CLodTransparencyMode>(CLodTransparencyModeSettingName);
 }
 
 struct StructuralSchedulingPolicy {
@@ -88,7 +90,7 @@ struct StructuralSchedulingPolicy {
     // Software raster mode the culling pass classifies for (Disabled when this variant rasterizes in hardware only).
     CLodSoftwareRasterMode cullingSoftwareRaster;
     CLodCullingBackend cullingBackend;
-    clod::CLodPhase renderPhase;
+    org::clod::CLodPhase renderPhase;
 };
 
 StructuralSchedulingPolicy BuildStructuralSchedulingPolicy(
@@ -97,12 +99,12 @@ StructuralSchedulingPolicy BuildStructuralSchedulingPolicy(
     bool enableReyes)
 {
     const auto softwareRasterMode =
-        clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName);
+        org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName);
     const auto cullingBackendMode =
-        clod::CLodEnumSetting<CLodCullingBackend>(CLodCullingBackendSettingName);
+        org::clod::CLodEnumSetting<CLodCullingBackend>(CLodCullingBackendSettingName);
     const auto shadowVSMRasterMode =
         traits.type == CLodExtensionType::Shadow
-            ? clod::CLodEnumSetting<CLodVSMRasterMode>(CLodVSMRasterModeSettingName)
+            ? org::clod::CLodEnumSetting<CLodVSMRasterMode>(CLodVSMRasterModeSettingName)
             : CLodVSMRasterMode::Standard;
     const CLodTransparencyMode transparencyMode = GetTransparencyMode(type);
     const bool disableReyesTessellation = !enableReyes;
@@ -113,7 +115,7 @@ StructuralSchedulingPolicy BuildStructuralSchedulingPolicy(
     const bool useComputeSWRaster = !forceHardwareOnly && CLodSoftwareRasterUsesCompute(softwareRasterMode);
     // Shadows tessellate Reyes patches only in the Reyes VSM raster mode. Transparency (AVBOIT and deep visibility) rasterizes
     // clusters only: every transparent fragment is shaded at capture through the host's shade interface, a material program's
-    // kernel in its forward bucket (BR's Materials_Cutover.md stage 14b), and Reyes patches have no such raster.
+    // kernel in its forward bucket (BasicRenderer's Materials_Cutover.md stage 14b), and Reyes patches have no such raster.
     const bool useReyesForThisVariant = !disableReyesTessellation &&
         (traits.type != CLodExtensionType::Shadow || CLodVSMRasterModeUsesReyes(shadowVSMRasterMode)) &&
         traits.scheduleMode != CLodVariantTraits::ScheduleMode::SinglePassDeepVisibility;
@@ -125,7 +127,7 @@ StructuralSchedulingPolicy BuildStructuralSchedulingPolicy(
         traits.rasterOutputKind == CLodRasterOutputKind::VisibilityBuffer &&
         cullingBackendMode == CLodCullingBackend::WorkGraph &&
         cullingSoftwareRaster == CLodSoftwareRasterMode::WorkGraph &&
-        clod::CLodBoolSetting(CLodWorkGraphReyesVisibilitySettingName);
+        org::clod::CLodBoolSetting(CLodWorkGraphReyesVisibilitySettingName);
 
     return StructuralSchedulingPolicy{
         .transparencyMode = transparencyMode,
@@ -135,13 +137,13 @@ StructuralSchedulingPolicy BuildStructuralSchedulingPolicy(
         .useWorkGraphReyesVisibility = useWorkGraphReyesVisibility,
         .cullingSoftwareRaster = cullingSoftwareRaster,
         .cullingBackend = cullingBackendMode,
-        .renderPhase = clod::CLodPhase(traits.renderPhaseName),
+        .renderPhase = org::clod::CLodPhase(traits.renderPhaseName),
     };
 }
 
 template<typename... Tags>
 void SyncTaggedBufferEntity(
-    clod::CLodBuildContext* context, const CLodVariantTraits& traits, const std::shared_ptr<org::Buffer>& buffer, bool enabled)
+    org::clod::CLodBuildContext* context, const CLodVariantTraits& traits, const std::shared_ptr<org::Buffer>& buffer, bool enabled)
 {
     if (enabled) {
         PublishCLodResource<Tags...>(context, traits, buffer);
@@ -283,7 +285,7 @@ ReyesResourceSizing BuildReyesResourceSizing(const CLodVariantTraits& traits, ui
         idealBudgetBytes += item.idealBytes;
     }
 
-    const uint64_t configuredBudgetBytes = static_cast<uint64_t>(static_cast<uint32_t>(clod::CLodIntSetting(CLodReyesResourceBudgetBytesSettingName)));
+    const uint64_t configuredBudgetBytes = static_cast<uint64_t>(static_cast<uint32_t>(org::clod::CLodIntSetting(CLodReyesResourceBudgetBytesSettingName)));
     const uint64_t effectiveBudgetBytes = configuredBudgetBytes == 0u ? idealBudgetBytes : configuredBudgetBytes;
     const budget::ProportionalBudgetResult budgetResult = budget::AllocateProportionalBudget(budgetItems, effectiveBudgetBytes);
 
@@ -1200,7 +1202,7 @@ CLodRasterPipeline::CLodRasterPipeline(
     // The owning extension makes its own resources next, then tags the pipeline's (TagResourceUsages) and its own.
 }
 
-CLodStreamingGraphBinding* BuildCLodStreamingBinding(clod::CLodBuildContext* context)
+CLodStreamingGraphBinding* BuildCLodStreamingBinding(org::clod::CLodBuildContext* context)
 {
     // Graphs are built only inside a build (the context's); without one there is no binding.
     return context ? context->StreamingBinding() : nullptr;
@@ -1341,7 +1343,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                 // Blended content is in the BVH too (its rays decide what they see through it), except when rays replace
                 // raster's primary visibility: raster's transparent variant draws it over that.
                 if (isPhase1 && (m_options.pathTraced || !m_options.rayTracedPrimaryVisibility))
-                    config.rayTracingOnlyPhase = clod::CLodPhase(clod::kCLodTransparentPhase);
+                    config.rayTracingOnlyPhase = org::clod::CLodPhase(org::clod::kCLodTransparentPhase);
             }
             else if (traits.type == CLodExtensionType::VisiblityBuffer && m_options.rayTracedPrimaryVisibility) {
                 config.skipRayTracingCoveredDraws = true;
@@ -1357,7 +1359,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                     config.rtCoarseCutDescriptor = AsCLodRayTracingSystem(m_options.rayTracingSystem)->GetCoarseCutUav();
                     // The transparent phase's draws for the BVH only (the work graph backend leaves them out).
                     if (schedulingPolicy.cullingBackend == CLodCullingBackend::PureCompute)
-                        config.rayTracingOnlyPhase = clod::CLodPhase(clod::kCLodTransparentPhase);
+                        config.rayTracingOnlyPhase = org::clod::CLodPhase(org::clod::kCLodTransparentPhase);
                 }
             }
         }
@@ -1495,7 +1497,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                 streamingMismatchDetails,
                 shadowDynamicPhysicalPages));
         if (phaseFeedsPrimaryVisibility(phaseIndex)) {
-            rasterizePassDesc.At(org::ExternalInsertPoint::Before(std::string(clod::kAnchorVisibilityRead)));
+            rasterizePassDesc.At(org::ExternalInsertPoint::Before(std::string(org::clod::kAnchorVisibilityRead)));
         }
         rasterizePassDesc.GeometryPass();
         outPasses.push_back(std::move(rasterizePassDesc));
@@ -1730,7 +1732,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                     slabGroup,
                     true));
         if (phaseFeedsPrimaryVisibility(phaseIndex)) {
-            softwareRasterPassDesc.At(org::ExternalInsertPoint::Before(std::string(clod::kAnchorVisibilityRead)));
+            softwareRasterPassDesc.At(org::ExternalInsertPoint::Before(std::string(org::clod::kAnchorVisibilityRead)));
         }
         outPasses.push_back(std::move(softwareRasterPassDesc));
 
@@ -1753,7 +1755,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
             // Shading's passes (AO, deferred shading) read the linear depth: they run in a later epoch's graph, or after it in a
             // shared one (their reads order it), so the AO settings are not read here.
             org::ExternalInsertPoint depthCopyInsertPoint;
-            depthCopyInsertPoint.AlsoBeforeIfPresent(std::string(clod::kAnchorLighting));
+            depthCopyInsertPoint.AlsoBeforeIfPresent(std::string(org::clod::kAnchorLighting));
             depthCopyPassDesc.At(std::move(depthCopyInsertPoint));
         }
         outPasses.push_back(std::move(depthCopyPassDesc));
@@ -1795,7 +1797,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                     m_voxelRasterWorkCapacity));
         if (phaseFeedsPrimaryVisibility(phaseIndex)) {
             auto voxelInsertPoint = org::ExternalInsertPoint::After(lastRasterPassName);
-            voxelInsertPoint.AlsoBefore(std::string(clod::kAnchorVisibilityRead));
+            voxelInsertPoint.AlsoBefore(std::string(org::clod::kAnchorVisibilityRead));
             voxelInsertPoint.AlsoBefore("BuildPixelListPass");
             voxelRasterPassDesc.At(std::move(voxelInsertPoint));
         }
@@ -1810,8 +1812,8 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
         return lastRasterPassName;
     };
     const auto appendReplayPhase = [&]() {
-        // After the host's phase-1 depth pyramid (clod::kAnchorDepthPyramidPhase1), which follows this phase's depth copy.
-        appendHierarchicalCullingPass(2u, std::string(clod::kAnchorDepthPyramidPhase1));
+        // After the host's phase-1 depth pyramid (org::clod::kAnchorDepthPyramidPhase1), which follows this phase's depth copy.
+        appendHierarchicalCullingPass(2u, std::string(org::clod::kAnchorDepthPyramidPhase1));
 
         if (useReyesForThisVariant && !useWorkGraphReyesVisibility) {
             AppendPhaseReyesStructuralPasses(
@@ -1839,7 +1841,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
     std::string phase1CullAfterPassName;
     if (traits.scheduleMode == CLodVariantTraits::ScheduleMode::SinglePassCullOnly ||
         traits.scheduleMode == CLodVariantTraits::ScheduleMode::SinglePassDeepVisibility) {
-        phase1CullAfterPassName = m_options.pathTraced ? "CLod::StreamingBeginFramePass" : std::string(clod::kAnchorDepthPyramidPhase2);
+        phase1CullAfterPassName = m_options.pathTraced ? "CLod::StreamingBeginFramePass" : std::string(org::clod::kAnchorDepthPyramidPhase2);
     }
     else {
         if (traits.type == CLodExtensionType::Shadow) {
@@ -1942,4 +1944,6 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
 
     applyTechniqueTags();
 }
+
+} // namespace org::clod
 

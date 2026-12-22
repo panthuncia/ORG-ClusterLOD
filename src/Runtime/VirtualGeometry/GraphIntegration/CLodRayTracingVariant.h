@@ -11,13 +11,16 @@ namespace org { class RenderGraph; }
 
 namespace org { class Buffer; }
 namespace org { class ResourceGroup; }
-namespace clod { class CLodRayTracingSystem; }
-namespace clod { class CLodBuildContext; }
+
+namespace org::clod {
+
+class CLodRayTracingSystem;
+class CLodBuildContext;
 struct CLodVariantTraits;
 
 // The cluster list the ray tracing scene build reads, and what the ray tracing passes need besides.
 struct CLodRayTracingPassInputs {
-    std::shared_ptr<clod::CLodRayTracingSystem> rayTracingSystem;
+    std::shared_ptr<org::clod::CLodRayTracingSystem> rayTracingSystem;
     std::shared_ptr<org::ResourceGroup> slabResourceGroup;
     std::shared_ptr<org::Buffer> visibleClusters;
     std::shared_ptr<org::Buffer> visibleClusterTransformIndices;
@@ -30,7 +33,7 @@ struct CLodRayTracingPassInputs {
     uint32_t rayTracedVisibilityMode = 0u;
     // The build's CLod context: ray traced primary visibility reads the opaque variant's buffers from it (CLodBuildContext::primary).
     // Null over the core's culling, whose inputs the core's exports hold (a context there would hold itself).
-    std::shared_ptr<clod::CLodBuildContext> buildContext;
+    std::shared_ptr<org::clod::CLodBuildContext> buildContext;
 };
 
 // The CLod ray tracing extension (the future clod-rt module, "CLodRayTracing"): the ray tracing scene build (CLAS, BLAS and
@@ -51,7 +54,7 @@ public:
     // CLod as a module (CLodManifestRole::RayTracing): its CLodIn imports.
     const org::ModuleManifest* GetManifest() const override
     {
-        static const org::ModuleManifest manifest = clod::MakeCLodManifest(clod::CLodManifestRole::RayTracing);
+        static const org::ModuleManifest manifest = org::clod::MakeCLodManifest(org::clod::CLodManifestRole::RayTracing);
         return &manifest;
     }
     void PrepareForBuild(org::RenderGraph& rg) override;
@@ -74,3 +77,5 @@ private:
 // phase-1 pass, then ray traced primary visibility when it is on.
 void AppendCLodRayTracingPasses(
     const CLodVariantTraits& traits, const CLodRayTracingPassInputs& inputs, std::vector<org::ExternalPassDesc>& outPasses);
+
+} // namespace org::clod

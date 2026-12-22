@@ -5,11 +5,11 @@
 #include <string>
 #include <string_view>
 
-#include <CLod/Runtime/CLodAnchors.h>
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodAnchors.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
 
-namespace clod {
+namespace org::clod {
 
 	namespace {
 		struct CLodImport {
@@ -17,10 +17,9 @@ namespace clod {
 			bool required;
 		};
 
-		// The logical name of a CLodIn constant is its qualified name. Naming the constant makes a misspelt row fail to compile.
-		constexpr std::string_view LogicalName(std::string_view /*constant*/, std::string_view logical) { return logical; }
-#define CLOD_REQUIRED(name) CLodImport{ LogicalName(name, #name), true }
-#define CLOD_OPTIONAL(name) CLodImport{ LogicalName(name, #name), false }
+		// Naming the constant (CLodResourceNames.h) makes a misspelt row fail to compile; its value is the logical name.
+#define CLOD_REQUIRED(name) CLodImport{ name, true }
+#define CLOD_OPTIONAL(name) CLodImport{ name, false }
 
 		// Each role lists the CLodIn constants the passes it builds declare. A role whose passes depend on options lists the union
 		// over them. Required: what the role's passes use whenever it builds any, which the host must register (its cameras);
@@ -40,56 +39,56 @@ namespace clod {
 		//   culling it builds no passes, so its manifest is never checked.
 
 		constexpr CLodImport kCoreImports[] = {
-			CLOD_REQUIRED(CLodIn::View::Cameras),
-			CLOD_REQUIRED(CLodIn::Scene::DrawRecords),
-			CLOD_REQUIRED(CLodIn::Scene::InstanceTransforms),
-			CLOD_REQUIRED(CLodIn::Scene::SkinnedAssemblyPlacements),
-			CLOD_REQUIRED(CLodIn::Deformation::SkinningInstances),
-			CLOD_REQUIRED(CLodIn::Deformation::BoneTransforms),
-			CLOD_REQUIRED(CLodIn::Deformation::InverseSkinMatrices),
-			CLOD_OPTIONAL(CLodIn::Deformation::WindSkeletonMembership), // with a wind cache on (culling, software raster)
-			CLOD_OPTIONAL(CLodIn::View::PrimaryVisibility), // ray traced primary visibility, with unified culling
-			CLOD_OPTIONAL(CLodIn::Outputs::ProjectedDepth),
-			CLOD_OPTIONAL(CLodIn::Outputs::DeviceDepth),
-			CLOD_OPTIONAL(CLodIn::Outputs::DebugVisualization),
+			CLOD_REQUIRED(org::clod::in::view::Cameras),
+			CLOD_REQUIRED(org::clod::in::scene::DrawRecords),
+			CLOD_REQUIRED(org::clod::in::scene::InstanceTransforms),
+			CLOD_REQUIRED(org::clod::in::scene::SkinnedAssemblyPlacements),
+			CLOD_REQUIRED(org::clod::in::deformation::SkinningInstances),
+			CLOD_REQUIRED(org::clod::in::deformation::BoneTransforms),
+			CLOD_REQUIRED(org::clod::in::deformation::InverseSkinMatrices),
+			CLOD_OPTIONAL(org::clod::in::deformation::WindSkeletonMembership), // with a wind cache on (culling, software raster)
+			CLOD_OPTIONAL(org::clod::in::view::PrimaryVisibility), // ray traced primary visibility, with unified culling
+			CLOD_OPTIONAL(org::clod::in::outputs::ProjectedDepth),
+			CLOD_OPTIONAL(org::clod::in::outputs::DeviceDepth),
+			CLOD_OPTIONAL(org::clod::in::outputs::DebugVisualization),
 		};
 
 		constexpr CLodImport kAlphaImports[] = {
-			CLOD_REQUIRED(CLodIn::View::Cameras),
-			CLOD_REQUIRED(CLodIn::Scene::DrawRecords),
-			CLOD_REQUIRED(CLodIn::Scene::InstanceTransforms),
-			CLOD_REQUIRED(CLodIn::Scene::SkinnedAssemblyPlacements),
-			CLOD_REQUIRED(CLodIn::Deformation::SkinningInstances),
-			CLOD_REQUIRED(CLodIn::Deformation::BoneTransforms),
-			CLOD_REQUIRED(CLodIn::Deformation::InverseSkinMatrices),
-			CLOD_OPTIONAL(CLodIn::Deformation::WindSkeletonMembership), // with a wind cache on (culling, software raster)
-			CLOD_OPTIONAL(CLodIn::Outputs::HDRColor),
-			CLOD_OPTIONAL(CLodIn::Outputs::DebugVisualization),
+			CLOD_REQUIRED(org::clod::in::view::Cameras),
+			CLOD_REQUIRED(org::clod::in::scene::DrawRecords),
+			CLOD_REQUIRED(org::clod::in::scene::InstanceTransforms),
+			CLOD_REQUIRED(org::clod::in::scene::SkinnedAssemblyPlacements),
+			CLOD_REQUIRED(org::clod::in::deformation::SkinningInstances),
+			CLOD_REQUIRED(org::clod::in::deformation::BoneTransforms),
+			CLOD_REQUIRED(org::clod::in::deformation::InverseSkinMatrices),
+			CLOD_OPTIONAL(org::clod::in::deformation::WindSkeletonMembership), // with a wind cache on (culling, software raster)
+			CLOD_OPTIONAL(org::clod::in::outputs::HDRColor),
+			CLOD_OPTIONAL(org::clod::in::outputs::DebugVisualization),
 		};
 
 		constexpr CLodImport kShadowImports[] = {
-			CLOD_REQUIRED(CLodIn::View::Cameras),
-			CLOD_REQUIRED(CLodIn::Scene::DrawRecords),
-			CLOD_REQUIRED(CLodIn::Scene::InstanceTransforms),
-			CLOD_REQUIRED(CLodIn::Scene::SkinnedAssemblyPlacements),
-			CLOD_REQUIRED(CLodIn::Deformation::SkinningInstances),
-			CLOD_REQUIRED(CLodIn::Deformation::BoneTransforms),
-			CLOD_REQUIRED(CLodIn::Deformation::InverseSkinMatrices),
-			CLOD_OPTIONAL(CLodIn::Deformation::WindSkeletonMembership), // with a wind cache on (culling, software raster)
-			CLOD_OPTIONAL(CLodIn::Outputs::DebugVisualization),
+			CLOD_REQUIRED(org::clod::in::view::Cameras),
+			CLOD_REQUIRED(org::clod::in::scene::DrawRecords),
+			CLOD_REQUIRED(org::clod::in::scene::InstanceTransforms),
+			CLOD_REQUIRED(org::clod::in::scene::SkinnedAssemblyPlacements),
+			CLOD_REQUIRED(org::clod::in::deformation::SkinningInstances),
+			CLOD_REQUIRED(org::clod::in::deformation::BoneTransforms),
+			CLOD_REQUIRED(org::clod::in::deformation::InverseSkinMatrices),
+			CLOD_OPTIONAL(org::clod::in::deformation::WindSkeletonMembership), // with a wind cache on (culling, software raster)
+			CLOD_OPTIONAL(org::clod::in::outputs::DebugVisualization),
 		};
 
 		constexpr CLodImport kRayTracingImports[] = {
-			CLOD_REQUIRED(CLodIn::View::Cameras),
-			CLOD_REQUIRED(CLodIn::Scene::DrawRecords),
-			CLOD_REQUIRED(CLodIn::Scene::InstanceTransforms),
-			CLOD_REQUIRED(CLodIn::Scene::SkinnedAssemblyPlacements),
-			CLOD_REQUIRED(CLodIn::Deformation::SkinningInstances),
-			CLOD_REQUIRED(CLodIn::Deformation::BoneTransforms),
-			CLOD_REQUIRED(CLodIn::Deformation::InverseSkinMatrices),
-			CLOD_OPTIONAL(CLodIn::Deformation::WindSkeletonMembership), // with a wind cache on (culling, software raster)
-			CLOD_OPTIONAL(CLodIn::View::PrimaryVisibility), // ray traced primary visibility, when it is on
-			CLOD_OPTIONAL(CLodIn::Outputs::DebugVisualization),
+			CLOD_REQUIRED(org::clod::in::view::Cameras),
+			CLOD_REQUIRED(org::clod::in::scene::DrawRecords),
+			CLOD_REQUIRED(org::clod::in::scene::InstanceTransforms),
+			CLOD_REQUIRED(org::clod::in::scene::SkinnedAssemblyPlacements),
+			CLOD_REQUIRED(org::clod::in::deformation::SkinningInstances),
+			CLOD_REQUIRED(org::clod::in::deformation::BoneTransforms),
+			CLOD_REQUIRED(org::clod::in::deformation::InverseSkinMatrices),
+			CLOD_OPTIONAL(org::clod::in::deformation::WindSkeletonMembership), // with a wind cache on (culling, software raster)
+			CLOD_OPTIONAL(org::clod::in::view::PrimaryVisibility), // ray traced primary visibility, when it is on
+			CLOD_OPTIONAL(org::clod::in::outputs::DebugVisualization),
 		};
 
 #undef CLOD_OPTIONAL
@@ -173,4 +172,4 @@ namespace clod {
 		return {};
 	}
 
-} // namespace clod
+} // namespace org::clod

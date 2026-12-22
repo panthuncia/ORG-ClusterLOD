@@ -7,15 +7,16 @@
 
 #include "Render/DeclaredTableLayout.h"
 #include "Render/PreparedTablePublisher.h"
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
-#include <CLod/Runtime/CLodSceneInput.h>
-#include <CLod/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodSceneInput.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
 
 namespace org { class PixelBuffer; }
 
-// The frame's views in CLod's terms (clod::CLodViewInput), as passes read them from their frame (ReadCLodFrame(...)->views).
-using CLodFrameViews = clod::CLodFrameViews;
+namespace org::clod {
+
+// The frame's views in CLod's terms (org::clod::CLodViewInput), as passes read them from their frame (ReadCLodFrame(...)->views).
 
 // Per-camera inputs are copied during Update. Declare binds the table fields,
 // and Publish resolves those tokens against the frame's frozen backing.
@@ -25,7 +26,7 @@ using CLodFrameViews = clod::CLodFrameViews;
 class CLodDeclaredViewDepthTable {
 public:
     CLodDeclaredViewDepthTable();
-    bool Update(std::span<const clod::CLodViewInput> views, bool useHistoryDepth);
+    bool Update(std::span<const org::clod::CLodViewInput> views, bool useHistoryDepth);
     void Declare(org::PassBuilder& builder);
     // Publishes the rows through `layout`, the one the pass's bindings carry. Cameras without depth history get index 0.
     uint32_t Publish(const org::PassPrepareContext& preparation, const org::PreparedTablePublisher& publisher,
@@ -69,7 +70,7 @@ struct CLodViewRasterDeclaration {
 
 class CLodDeclaredViewRasterTable {
 public:
-    bool Update(std::span<const clod::CLodViewInput> views, uint32_t viewCount,
+    bool Update(std::span<const org::clod::CLodViewInput> views, uint32_t viewCount,
         CLodRasterOutputKind outputKind, bool bindVisibility = true);
     void Declare(org::PassBuilder& builder);
     // What the last Declare declared; the pass keeps it in its bindings.
@@ -96,5 +97,7 @@ private:
 
 // Descriptor-free rows also feed the shared culling/page-job buffers.
 std::vector<CLodViewRasterInfo> BuildCLodVisibilityViewRasterInfoRows(
-    std::span<const clod::CLodViewInput> views,
+    std::span<const org::clod::CLodViewInput> views,
     uint32_t viewCount, CLodRasterOutputKind outputKind);
+
+} // namespace org::clod

@@ -1,4 +1,4 @@
-#include <CLod/VoxelGroupBuilder.h>
+#include <ORGClusterLOD/VoxelGroupBuilder.h>
 
 #include <algorithm>
 #include <array>
@@ -25,12 +25,14 @@
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
 
-#include <CLod/CLodBuildHost.h>
+#include <ORGClusterLOD/CLodBuildHost.h>
 #include <atomic>
 #include <condition_variable>
 #include <exception>
-#include <CLod/SGGX.h>
-#include <CLod/CLodVertexFormat.h>
+#include <ORGClusterLOD/SGGX.h>
+#include <ORGClusterLOD/CLodVertexFormat.h>
+
+namespace org::clod {
 
 uint32_t ComputeVoxelClusterCullMetadata(
 	std::span<const CLodVoxelCubeRecord> cubeRecords,
@@ -65,13 +67,13 @@ namespace
 {
 	// Helpers
 
-	using clod::sggx::CompressSGGXToAxial;
-	using clod::sggx::EncodeAxialSGGX;
-	using clod::sggx::Float3;
-	using clod::sggx::SGGXFromNormal;
-	using clod::sggx::SymmetricMatrix3;
-	using clod::sggx::BuildSGGXFromNormals;
-	using clod::sggx::BuildSGGXFromWeightedNormals;
+	using org::clod::sggx::CompressSGGXToAxial;
+	using org::clod::sggx::EncodeAxialSGGX;
+	using org::clod::sggx::Float3;
+	using org::clod::sggx::SGGXFromNormal;
+	using org::clod::sggx::SymmetricMatrix3;
+	using org::clod::sggx::BuildSGGXFromNormals;
+	using org::clod::sggx::BuildSGGXFromWeightedNormals;
 
 	std::pmr::memory_resource*& CurrentVoxelizationScratchResource()
 	{
@@ -195,13 +197,13 @@ namespace
 
 	Float3 ReadNormal(const std::vector<std::byte>& vertices, size_t stride, uint32_t index)
 	{
-		if (stride < clod::VertexLayout::NormalOffset + sizeof(float) * 3u)
+		if (stride < org::clod::VertexLayout::NormalOffset + sizeof(float) * 3u)
 		{
 			return Float3(0.0f, 0.0f, 0.0f);
 		}
 
 		Float3 n;
-		const size_t offset = static_cast<size_t>(index) * stride + clod::VertexLayout::NormalOffset;
+		const size_t offset = static_cast<size_t>(index) * stride + org::clod::VertexLayout::NormalOffset;
 		std::memcpy(&n.x, vertices.data() + offset, sizeof(float));
 		std::memcpy(&n.y, vertices.data() + offset + sizeof(float), sizeof(float));
 		std::memcpy(&n.z, vertices.data() + offset + sizeof(float) * 2, sizeof(float));
@@ -210,7 +212,7 @@ namespace
 
 	DirectX::XMFLOAT2 ReadTexcoord(const std::vector<std::byte>& vertices, size_t stride, uint32_t index)
 	{
-		const size_t texcoordOffset = clod::VertexLayout::TexcoordOffset(clod::kVertexTexcoords);
+		const size_t texcoordOffset = org::clod::VertexLayout::TexcoordOffset(org::clod::kVertexTexcoords);
 		if (stride < texcoordOffset + sizeof(float) * 2u || stride == 0u || index >= vertices.size() / stride)
 		{
 			return DirectX::XMFLOAT2(0.0f, 0.0f);
@@ -1238,7 +1240,7 @@ namespace
 			scratch.voxelRasterBrickOutputs[brickIndex]->Begin();
 		}
 
-		clod::ParallelFor("VoxelRaster::RasterizeBricks", scratch.voxelRasterActiveBrickIndices.size(),
+		org::clod::ParallelFor("VoxelRaster::RasterizeBricks", scratch.voxelRasterActiveBrickIndices.size(),
 			[&](size_t activeBrickWorkIndex)
 		{
 			const uint32_t brickIndex = scratch.voxelRasterActiveBrickIndices[activeBrickWorkIndex];
@@ -1504,7 +1506,7 @@ namespace
 			perTriangleCells[triIdx].clear();
 		}
 
-		clod::ParallelFor("VoxelGroupBuilder::RasterizeTriangles", triangleCount,
+		org::clod::ParallelFor("VoxelGroupBuilder::RasterizeTriangles", triangleCount,
 			[&](size_t triangleWorkIndex)
 		{
 			const uint32_t triIdx = static_cast<uint32_t>(triangleWorkIndex);
@@ -3331,7 +3333,7 @@ VoxelizeTrianglesResult VoxelizeTrianglesDetailed(const VoxelizeTrianglesInput& 
 		}
 		{
 			ZoneNamedN(voxelTraceCoverageZone, "VoxelGroupBuilder::VoxelizeTrianglesDetailed::TraceCoverage", true);
-			clod::ParallelFor("VoxelGroupBuilder::TraceCoverage", coverageWorkRangeCount,
+			org::clod::ParallelFor("VoxelGroupBuilder::TraceCoverage", coverageWorkRangeCount,
 				[&](size_t coverageWorkRangeIndex)
 			{
 				VoxelCoverageWorkResult& workResult = coverageWorkResults[coverageWorkRangeIndex];
@@ -3946,3 +3948,5 @@ std::vector<std::vector<uint32_t>> MergeGroupsSpatial(
 
 	return batches;
 }
+
+} // namespace org::clod

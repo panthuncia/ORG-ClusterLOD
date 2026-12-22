@@ -3,11 +3,13 @@
 
 #include <algorithm>
 
-#include <CLod/Runtime/CLodCommon.h>
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 #include "Resources/Buffers/Buffer.h"
 
-#include <CLod/RootConstants/clodVirtualShadowReportCompletionRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodVirtualShadowReportCompletionRootConstants.h>
+
+namespace org::clod {
 
 CLodVirtualShadowReportCompletionPass::CLodVirtualShadowReportCompletionPass(
     std::shared_ptr<org::Buffer> replayStateBuffer,
@@ -23,7 +25,7 @@ CLodVirtualShadowReportCompletionBindings CLodVirtualShadowReportCompletionPass:
 {
     builder.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     CLodVirtualShadowReportCompletionBindings bindings{
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodVsmWriter.hlsl",
+        org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodVsmWriter.hlsl",
             L"CLodVirtualShadowReportWriterCompletionCSMain", "CLod.VirtualShadow.ReportWriterCompletion.PSO")),
         builder.ShaderResource(m_replayStateBuffer),
         builder.UnorderedAccess(m_writersIncompleteBuffer)};
@@ -50,3 +52,5 @@ void CLodVirtualShadowReportCompletionPass::Record(const CLodVirtualShadowReport
     }
     org::modules::record::DispatchCompute(recording, bindings.pipeline, constants, 1u);
 }
+
+} // namespace org::clod

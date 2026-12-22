@@ -18,15 +18,15 @@
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
 
-#include <CLod/CLodBuildHost.h>
+#include <ORGClusterLOD/CLodBuildHost.h>
 #include <condition_variable>
 #include <exception>
 #include <mutex>
-#include <CLod/ClusterLODTextureColor.h>
-#include <CLod/ClusterLODNormalSpread.h>
-#include <CLod/CLodVertexFormat.h>
+#include <ORGClusterLOD/ClusterLODTextureColor.h>
+#include <ORGClusterLOD/ClusterLODNormalSpread.h>
+#include <ORGClusterLOD/CLodVertexFormat.h>
 
-namespace clod_detail {
+namespace org::clod::clod_detail {
 
 	namespace {
 
@@ -340,7 +340,7 @@ namespace clod_detail {
 						for (uint32_t corner = 0; corner < 3u; ++corner)
 						{
 							float p[3];
-							ReadFloat3(vertices, vertexStrideBytes, corners[corner], clod::VertexLayout::PositionOffset, p);
+							ReadFloat3(vertices, vertexStrideBytes, corners[corner], org::clod::VertexLayout::PositionOffset, p);
 							centroid[0] += p[0] / 3.0f;
 							centroid[1] += p[1] / 3.0f;
 							centroid[2] += p[2] / 3.0f;
@@ -591,7 +591,7 @@ namespace clod_detail {
 				}
 			}
 
-			clod::ParallelFor("ClusterLODErrorChannels::MeasureDepth", groupsAtDepth.size(), [&](size_t taskIndex)
+			org::clod::ParallelFor("ClusterLODErrorChannels::MeasureDepth", groupsAtDepth.size(), [&](size_t taskIndex)
 				{
 					const uint32_t group = groupsAtDepth[taskIndex];
 					if (outputs[group].empty())
@@ -615,11 +615,11 @@ namespace clod_detail {
 							triangle.triangleInMeshlet = triangleInMeshlet;
 							for (uint32_t corner = 0; corner < 3u; ++corner)
 							{
-								ReadFloat3(vertices, vertexStrideBytes, corners[corner], clod::VertexLayout::PositionOffset, triangle.position[corner]);
+								ReadFloat3(vertices, vertexStrideBytes, corners[corner], org::clod::VertexLayout::PositionOffset, triangle.position[corner]);
 								if (hasNormals)
 								{
 									float stored[3];
-									ReadFloat3(vertices, vertexStrideBytes, corners[corner], clod::VertexLayout::NormalOffset, stored);
+									ReadFloat3(vertices, vertexStrideBytes, corners[corner], org::clod::VertexLayout::NormalOffset, stored);
 									DecodedNormal(stored, triangle.normal[corner]);
 								}
 							}
@@ -810,7 +810,7 @@ namespace clod_detail {
 					{
 						// Isolated: this thread, waiting for the ranges, takes only their tasks.
 						oneapi::tbb::this_task_arena::isolate([&] {
-							clod::ParallelFor("ClusterLODErrorChannels::MeasureGroup", chunks, measureRange);
+							org::clod::ParallelFor("ClusterLODErrorChannels::MeasureGroup", chunks, measureRange);
 						});
 					}
 					float outside = 0.0f;
@@ -888,7 +888,7 @@ namespace clod_detail {
 									const uint32_t local = corners[corner];
 									const uint32_t id = ids[local];
 									float p[3];
-									ReadFloat3(vertices, vertexStrideBytes, local, clod::VertexLayout::PositionOffset, p);
+									ReadFloat3(vertices, vertexStrideBytes, local, org::clod::VertexLayout::PositionOffset, p);
 									float uv[2];
 									std::memcpy(uv, reinterpret_cast<const std::byte*>(texture->buildUvs) + static_cast<size_t>(id) * texture->buildUvStride, sizeof(uv));
 									flatIndices.push_back(static_cast<uint32_t>(flatCharts.size()));
@@ -1017,7 +1017,7 @@ namespace clod_detail {
 					else
 					{
 						oneapi::tbb::this_task_arena::isolate([&] {
-							clod::ParallelFor("ClusterLODErrorChannels::FollowOwned", ownedChunks, followRange);
+							org::clod::ParallelFor("ClusterLODErrorChannels::FollowOwned", ownedChunks, followRange);
 						});
 					}
 					float inside = 0.0f;
@@ -1077,7 +1077,7 @@ namespace clod_detail {
 					damaged.push_back(group);
 				}
 			}
-			clod::ParallelFor("ClusterLODErrorChannels::UvRemapRegions", damaged.size(), [&](size_t taskIndex)
+			org::clod::ParallelFor("ClusterLODErrorChannels::UvRemapRegions", damaged.size(), [&](size_t taskIndex)
 				{
 					const uint32_t group = damaged[taskIndex];
 					const DeferredRemap& stash = *deferredRemaps[group];
@@ -1113,7 +1113,7 @@ namespace clod_detail {
 			state.meshletNormalSpreads.resize(groupCount);
 			std::vector<double> groupArea(groupCount, 0.0), groupQ(groupCount, 0.0);
 			std::vector<std::array<uint64_t, 7>> groupCounts(groupCount, std::array<uint64_t, 7>{}); // clusters, vertices, bytes, then vertices by spreadVertexBands
-			clod::ParallelFor("ClusterLODErrorChannels::NormalSpread", groupCount, [&](size_t taskIndex)
+			org::clod::ParallelFor("ClusterLODErrorChannels::NormalSpread", groupCount, [&](size_t taskIndex)
 				{
 					const uint32_t holder = static_cast<uint32_t>(taskIndex);
 					const std::vector<meshopt_Meshlet>& meshlets = state.groupMeshletChunks[holder];
@@ -1137,7 +1137,7 @@ namespace clod_detail {
 								{
 									return;
 								}
-								ReadFloat3(vertices, vertexStrideBytes, corners[corner], clod::VertexLayout::PositionOffset, p[corner]);
+								ReadFloat3(vertices, vertexStrideBytes, corners[corner], org::clod::VertexLayout::PositionOffset, p[corner]);
 							}
 							const float ab[3] = { p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2] };
 							const float ac[3] = { p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2] };
@@ -1274,7 +1274,7 @@ namespace clod_detail {
 		}
 
 		// Diagnostics only (not hashed): one line per group with its own measurements and the monotone channels.
-		if (!GetClusterLODEnvironmentVariable("BASICRENDERER_CLOD_ERROR_CHANNELS_LOG").empty())
+		if (!GetClusterLODEnvironmentVariable("ORGCLOD_ERROR_CHANNELS_LOG").empty())
 		{
 			for (uint32_t group = 0; group < groupCount; ++group)
 			{

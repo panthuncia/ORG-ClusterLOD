@@ -1,9 +1,9 @@
-#include <CLod/CLodCacheStore.h>
-#include <CLod/CachePack.h>
+#include <ORGClusterLOD/CLodCacheStore.h>
+#include <ORGClusterLOD/CachePack.h>
 
-#include <CLod/CLodCache.h>
-#include <CLod/CLodBuildHost.h>
-#include <CLod/DefaultCLodSettings.h>
+#include <ORGClusterLOD/CLodCache.h>
+#include <ORGClusterLOD/CLodBuildHost.h>
+#include <ORGClusterLOD/DefaultCLodSettings.h>
 
 #include <atomic>
 #include <cstdio>
@@ -17,9 +17,10 @@
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
 
-#include <CLod/CachePaths.h>
+#include <ORGClusterLOD/CachePaths.h>
 
-using clod::ws2s;
+namespace org::clod {
+
 
 namespace CLodCacheLoader {
 
@@ -110,13 +111,13 @@ namespace {
 			effectiveSettings.voxelRaysPerCell,
 			effectiveSettings.voxelFallbackScalingFactor,
 			effectiveSettings.voxelFallbackOpacityThreshold,
-			GetClusterLODEnvironmentVariable("BASICRENDERER_CLOD_DISABLE_SLOPPY_FALLBACK"),
-			GetClusterLODEnvironmentVariable("BASICRENDERER_CLOD_SLOPPY_ERROR_FACTOR"),
-			GetClusterLODEnvironmentVariable("BASICRENDERER_CLOD_COVERAGE_PRESERVATION_MODE"),
-			GetClusterLODEnvironmentVariable("BASICRENDERER_CLOD_VOXEL_GRID"),
-			GetClusterLODEnvironmentVariable("BASICRENDERER_CLOD_VOXEL_RAYS"),
-			GetClusterLODEnvironmentVariable("BASICRENDERER_CLOD_VOXEL_SCALE"),
-			GetClusterLODEnvironmentVariable("BASICRENDERER_CLOD_VOXEL_OPACITY_THRESHOLD"));
+			GetClusterLODEnvironmentVariable("ORGCLOD_DISABLE_SLOPPY_FALLBACK"),
+			GetClusterLODEnvironmentVariable("ORGCLOD_SLOPPY_ERROR_FACTOR"),
+			GetClusterLODEnvironmentVariable("ORGCLOD_COVERAGE_PRESERVATION_MODE"),
+			GetClusterLODEnvironmentVariable("ORGCLOD_VOXEL_GRID"),
+			GetClusterLODEnvironmentVariable("ORGCLOD_VOXEL_RAYS"),
+			GetClusterLODEnvironmentVariable("ORGCLOD_VOXEL_SCALE"),
+			GetClusterLODEnvironmentVariable("ORGCLOD_VOXEL_OPACITY_THRESHOLD"));
 	}
 }
 
@@ -137,7 +138,7 @@ std::optional<ClusterLODPrebuiltData> TryLoadPrebuilt(const MeshCacheIdentity& i
 	auto cached = CLodCache::TryLoad(cacheKey, buildHash);
 	std::string skeletonArtifactError;
 	// The host checks the skeleton a cached assembly references (BasicRenderer: its skeleton artifact on disk).
-	const clod::SkeletonReferenceValidator validateSkeleton = clod::GetSkeletonReferenceValidator();
+	const org::clod::SkeletonReferenceValidator validateSkeleton = org::clod::GetSkeletonReferenceValidator();
 	if (cached && cached->prebuiltData.assemblySkeletonArtifact.jointCount != 0u && validateSkeleton != nullptr &&
 		!validateSkeleton(cached->prebuiltData.assemblySkeletonArtifact, &skeletonArtifactError)) {
 		spdlog::info(
@@ -269,3 +270,5 @@ bool SavePrebuiltLocked(const MeshCacheIdentity& identity, const ClusterLODPrebu
 }
 
 }
+
+} // namespace org::clod

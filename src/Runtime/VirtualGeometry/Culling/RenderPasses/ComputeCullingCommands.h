@@ -19,8 +19,10 @@
 #include "Render/DeclaredTableLayout.h"
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
-#include <CLod/Runtime/CLodSceneInput.h>
+#include <ORGClusterLOD/Runtime/CLodSceneInput.h>
 #include "VirtualGeometry/Culling/RenderPasses/CullingPassCommon.h"
+
+namespace org::clod {
 
 inline constexpr uint32_t kComputeCullingMaxTraversalLevels = 64u;
 inline constexpr uint32_t kComputeCullingObjectThreadsPerGroup = 64u;
@@ -98,9 +100,9 @@ struct ComputeCullingBindings {
 };
 
 struct ComputeCullingFrame {
-    std::vector<clod::CLodCullingWorkload> workloads;
+    std::vector<org::clod::CLodCullingWorkload> workloads;
     std::shared_ptr<const void> publication;
-    clod::CullingSettings settings;
+    org::clod::CullingSettings settings;
     uint32_t cullingFlags = 0u;
     uint32_t traversalDepth = 0u;
     // Lanes each cluster record expands across in dense cluster culling.
@@ -126,3 +128,5 @@ struct ComputeCullingFrame {
 
 void RecordComputeCulling(const ComputeCullingBindings& bindings, const ComputeCullingFrame& frame,
     org::PassRecordContext& context);
+
+} // namespace org::clod

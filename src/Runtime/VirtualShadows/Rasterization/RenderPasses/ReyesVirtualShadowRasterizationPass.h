@@ -6,8 +6,8 @@
 #include <rhi.h>
 
 #include "Interfaces/IDynamicDeclaredResources.h"
-#include <CLod/Runtime/CLodCommon.h>
-#include <CLod/Runtime/CLodDisplacementVariants.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodDisplacementVariants.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
 #include <ORGModuleServices/Modules/RecordHelpers.h>
@@ -16,8 +16,10 @@
 namespace org { class Buffer; }
 namespace org { class ResourceGroup; }
 
+namespace org::clod {
+
 struct ReyesVirtualShadowRasterBindings {
-    clod::CLodDisplacingPipeline pipeline; // displaces through the host: one pipeline per host displacement variant
+    org::clod::CLodDisplacingPipeline pipeline; // displaces through the host: one pipeline per host displacement variant
     org::modules::ModuleCommandSignature commandSignature;
     org::DeclaredViewToken visible, transforms, diceQueue, diceCounter, work, workCounter;
     org::DeclaredViewToken tessConfigs, tessVertices, tessTriangles;
@@ -82,5 +84,7 @@ private:
     uint32_t m_phaseIndex = 0u;
     std::vector<CLodViewRasterInfo> m_viewRasterInfos;
     bool m_declaredResourcesChanged = true;
-    VsmResolutionConfig m_shadowConfig{};
+    org::vsm::VsmResolutionConfig m_shadowConfig{};
 };
+
+} // namespace org::clod

@@ -5,25 +5,27 @@
 #include <vector>
 
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
-#include <CLod/Runtime/CLodTelemetry.h>
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodTelemetry.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "Render/Runtime/UploadTypes.h"
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
-#include <CLod/RootConstants/clodClearUintBufferRootConstants.h>
-#include <CLod/RootConstants/clodHistogramRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodClearUintBufferRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodHistogramRootConstants.h>
+
+namespace org::clod {
 
 namespace {
 // The frame's raster bucket count; `enabled` is false without buckets or while the pass is gated off (software raster in
 // compute only).
 uint32_t TakeRasterBucketCount(const org::UpdateExecutionContext& execution, bool computeSoftwareRasterOnly, bool& enabled) {
-    const auto context = clod::ReadCLodFrame(execution.hostData);
+    const auto context = org::clod::ReadCLodFrame(execution.hostData);
     const uint32_t numBuckets = context ? context->rasterBucketCount : 0u;
     enabled = numBuckets != 0u && (!computeSoftwareRasterOnly || CLodSoftwareRasterUsesCompute(
-        clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName)));
+        org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName)));
     return numBuckets;
 }
 }
@@ -57,26 +59,26 @@ RasterBucketHistogramPass::RasterBucketHistogramPass(
 RasterBucketHistogramPass::~RasterBucketHistogramPass() = default;
 
 RasterBucketHistogramBindings RasterBucketHistogramPass::Declare(org::PassBuilder& builder) {
-    // Sized for the build's bucket count (clod::ReadCLodBuildSeed) as the first Update would size them: the graph then
+    // Sized for the build's bucket count (org::clod::ReadCLodBuildSeed) as the first Update would size them: the graph then
     // places them at that size, so a recording of the new graph made ahead (staged, M6 step 9) still binds them at its first
     // run.
-    if (const auto seed = clod::ReadCLodBuildSeed(); seed && (!m_runWhenComputeSWRasterEnabledOnly ||
-        CLodSoftwareRasterUsesCompute(clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName))))
+    if (const auto seed = org::clod::ReadCLodBuildSeed(); seed && (!m_runWhenComputeSWRasterEnabledOnly ||
+        CLodSoftwareRasterUsesCompute(org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName))))
         SizeBuffers(seed->rasterBucketCount);
     RasterBucketHistogramBindings bindings{
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
+        org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
             L"ClearUintStructuredBufferCSMain", "ClearUintStructuredBufferCSMain")),
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
+        org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
             L"ClusterRasterBucketsHistogramCSMain", "ClusterRasterBucketsHistogramCSMain")),
-        clod::CLodPipelineService().DeclareCommandSignature(org::modules::ConstantsDispatchCommandSignature(2,
+        org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::ConstantsDispatchCommandSignature(2,
             sizeof(RasterBucketsHistogramIndirectCommand), "CLod_RasterBucketsHistogram.Signature")),
         builder.ShaderResource(m_visibleClustersBuffer), builder.ShaderResource(m_visibleClustersCounterBuffer),
         builder.IndirectArguments(m_histogramIndirectCommand), builder.UnorderedAccess(m_histogramBuffer)};
     builder.ShaderResource(
-        CLod::AssemblyMaterialBases,
-        CLod::MeshTemplates);
-    clod::DeclareCLodSceneImports(builder);
-    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster });
+        org::clod::res::AssemblyMaterialBases,
+        org::clod::res::MeshTemplates);
+    org::clod::DeclareCLodSceneImports(builder);
+    org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialRaster });
     if (m_reyesOwnershipBitsetBuffer) {
         bindings.reyesOwnership = builder.ShaderResource(m_reyesOwnershipBitsetBuffer);
     }
@@ -91,7 +93,7 @@ RasterBucketHistogramBindings RasterBucketHistogramPass::Declare(org::PassBuilde
         bindings.hasSideBand = true;
     }
 
-    builder.ConstantBuffer(CLod::Frame);
+    builder.ConstantBuffer(org::clod::res::Frame);
     bindings.visibleCapacity = m_visibleClustersCapacity;
     bindings.readReverse = m_readReverse;
     bindings.hasReyesOwnership = static_cast<bool>(m_reyesOwnershipBitsetBuffer);
@@ -152,12 +154,12 @@ void RasterBucketHistogramPass::Record(const RasterBucketHistogramBindings& bind
 
 void RasterBucketHistogramPass::Update(const org::UpdateExecutionContext& executionContext) {
     m_enabled = !m_runWhenComputeSWRasterEnabledOnly ||
-        CLodSoftwareRasterUsesCompute(clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName));
+        CLodSoftwareRasterUsesCompute(org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName));
     if (!m_enabled) {
         return;
     }
 
-    const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+    const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
     const auto& context = *frame;
 
     SizeBuffers(context.rasterBucketCount);
@@ -168,3 +170,5 @@ void RasterBucketHistogramPass::SizeBuffers(uint32_t numBuckets) {
         m_histogramBuffer->ResizeStructured(numBuckets);
     }
 }
+
+} // namespace org::clod

@@ -12,6 +12,8 @@
 
 #include <stddef.h>
 
+namespace org::clod {
+
 struct clodMesh;
 struct clodValidateCandidate;
 struct clodValidationStats;
@@ -29,23 +31,23 @@ struct clodReplacementCandidate;
 struct clodReplacementBatch;
 struct clodReplacementStats;
 
-// BR (replacement vertices): fits the shading of an update candidate's private vertices and decides which become replacement
+// ORG (replacement vertices): fits the shading of an update candidate's private vertices and decides which become replacement
 // vertices (clodReplacementCandidate). Called from iteration tasks, possibly concurrently: it must be thread-safe and write only
 // the candidate's outputs.
 typedef void (*clodFitReplacements)(void* context, const clodMesh* mesh, clodReplacementCandidate* candidate);
 
-// BR (replacement vertices): appends one group's accepted replacement vertices to every stream the mesh points at (positions,
+// ORG (replacement vertices): appends one group's accepted replacement vertices to every stream the mesh points at (positions,
 // attributes, vertex_lock) and updates the mesh's pointers and vertex_count. Called serially, in group order, while no iteration
 // task runs; the new vertices get ids batch->first_id onwards.
 typedef void (*clodCommitReplacements)(void* context, clodMesh* mesh, const clodReplacementBatch* batch);
 
-// BR (replacement vertices): optional independent measurement of a candidate's own deviation (mesh units, not merged with its
+// ORG (replacement vertices): optional independent measurement of a candidate's own deviation (mesh units, not merged with its
 // clusters' errors). Called from iteration tasks like clodValidateSimplify; uses simplify_update_context.
 typedef float (*clodMeasureSimplify)(void* context, const clodMesh* mesh, const clodValidateCandidate* candidate);
 
 struct clodOptimalRequest;
 
-// BR (stage 4, optimal placement): simplifies an update candidate's private buffers with replacement positions and attributes
+// ORG (stage 4, optimal placement): simplifies an update candidate's private buffers with replacement positions and attributes
 // solved while collapses are ranked and validated, instead of meshopt_simplifyWithUpdate solving them after the collapse loop.
 // Called from iteration tasks, possibly concurrently: it must be thread-safe and write only the request's buffers.
 // Returns the result's index count (the result replaces request->indices).
@@ -101,19 +103,19 @@ struct clodConfig
 	bool simplify_fallback_permissive;
 	bool simplify_fallback_sloppy;
 
-	// BR: sloppy as a last resort, with simplify_fallback_sloppy off: a group every other candidate leaves stuck above
+	// ORG: sloppy as a last resort, with simplify_fallback_sloppy off: a group every other candidate leaves stuck above
 	// simplify_threshold (it would be terminal, parentless with error FLT_MAX) is simplified by the sloppy fallback instead,
 	// with its real (scaled) error. Not used with simplify_validate, whose candidates already decide about sloppy.
 	bool simplify_last_resort_sloppy;
-	// BR: with simplify_last_resort_sloppy, also take groups a candidate got under simplify_threshold but whose every candidate
+	// ORG: with simplify_last_resort_sloppy, also take groups a candidate got under simplify_threshold but whose every candidate
 	// validation rejected (stage 5 topology candidates); without it only groups no candidate got there
 	bool simplify_last_resort_rejected;
-	// BR: with simplify_last_resort_sloppy and simplify_update_fit, a last-resort result's vertices get their normals fitted to the
+	// ORG: with simplify_last_resort_sloppy and simplify_update_fit, a last-resort result's vertices get their normals fitted to the
 	// original as stage 2 refits unmoved vertices (sloppy moves none); replaced ones become replacement vertices
 	bool simplify_last_resort_fit;
-	// BR: the last resort's error factor in place of simplify_error_factor_sloppy; 0 uses that one
+	// ORG: the last resort's error factor in place of simplify_error_factor_sloppy; 0 uses that one
 	float simplify_error_factor_last_resort;
-	// BR: simplify_update_fit is set only for simplify_last_resort_fit; groups run no update candidates
+	// ORG: simplify_update_fit is set only for simplify_last_resort_fit; groups run no update candidates
 	bool simplify_update_fit_last_resort_only;
 
 	// use regularization during simplification to make triangle density more uniform, at some cost to overall triangle count; recommended for deformable objects
@@ -126,7 +128,7 @@ struct clodConfig
 	bool optimize_clusters;
 	int optimize_clusters_level;
 
-	// BR: optional validation of every simplification result (regular, permissive and sloppy) before it is accepted; null disables it
+	// ORG: optional validation of every simplification result (regular, permissive and sloppy) before it is accepted; null disables it
 	// and leaves the build exactly as without it. A rejected candidate is replaced by the next one: the attribute-aware result instead
 	// of sloppy, then the same passes at less aggressive targets. When every candidate is rejected the group stays terminal (keeps
 	// its finer geometry). Sloppy output is only ever accepted when it validates. Validation chooses among results; it never edits one.
@@ -140,7 +142,7 @@ struct clodConfig
 	// optional counters, accumulated serially by clodBuildEx (not reset); null disables them
 	clodValidationStats* simplify_validate_stats;
 
-	// BR: replacement vertices. When simplify_update_fit is set, each group first tries an update candidate: it simplifies a
+	// ORG: replacement vertices. When simplify_update_fit is set, each group first tries an update candidate: it simplifies a
 	// private copy of the group's vertices (meshopt_simplifyWithUpdate when simplify_update_positions, otherwise
 	// meshopt_simplifyWithAttributes without moving anything), the fit callback fits its shading and picks the vertices that
 	// become new ones, and an accepted candidate's new vertices are committed serially with simplify_update_commit, getting ids
@@ -158,19 +160,19 @@ struct clodConfig
 	// optional counters for replacement vertices, accumulated serially (not reset)
 	clodReplacementStats* simplify_update_stats;
 
-	// BR (stage 4): optimal placement. When set (with simplify_update_fit), each target first offers an update candidate simplified
+	// ORG (stage 4): optimal placement. When set (with simplify_update_fit), each target first offers an update candidate simplified
 	// by this callback, then the meshopt_simplifyWithUpdate one and the rest as before; its vertices are fitted and committed like
 	// any update candidate's. Null leaves the build exactly as without it.
 	clodSimplifyOptimal simplify_optimal;
 	void* simplify_optimal_context;
 
-	// BR (stage 5): optional counters, accumulated serially (not reset); null disables them. With topology_diagnostics, every
+	// ORG (stage 5): optional counters, accumulated serially (not reset); null disables them. With topology_diagnostics, every
 	// group that ends terminal is also classified by which restriction stops it (see clodTopologyStats), by re-running the
 	// simplifier with restrictions relaxed. Neither changes anything the build produces.
 	clodTopologyStats* topology_stats;
 	bool topology_diagnostics;
 
-	// BR (stage 5, controlled topology changes): when set (with simplify_update_fit), a group that would otherwise be terminal
+	// ORG (stage 5, controlled topology changes): when set (with simplify_update_fit), a group that would otherwise be terminal
 	// (stuck above simplify_threshold, or every candidate rejected) tries topology candidates before it is: update candidates
 	// whose relaxable seams (below) lose their protect bits, so meshoptimizer may collapse across them, with shading refitted
 	// from the original by simplify_update_fit. Each is validated: with simplify_validate when set, otherwise with this callback
@@ -178,13 +180,13 @@ struct clodConfig
 	clodValidateSimplify simplify_topology;
 	int simplify_topology_retries; // less aggressive targets after the configured one, up to simplify_threshold
 
-	// BR (stage 5): which protected seams topology candidates (and the diagnostics' class 1) may relax. A seam vertex is a UV
+	// ORG (stage 5): which protected seams topology candidates (and the diagnostics' class 1) may relax. A seam vertex is a UV
 	// seam when its update attributes (the UV streams, mesh.update_attribute_*) differ from its position's canonical vertex; when
 	// the mesh carries none, when its protected attributes differ outside simplify_topology_relax_mask (bit K: attribute K).
 	// Every other protected seam (normal hard edges, and the tangent differences they cause) is relaxable.
 	unsigned int simplify_topology_relax_mask;
 	bool simplify_topology_relax_uv; // relax UV seams too
-	// BR (follow-up): with simplify_optimal, a topology candidate the optimal loop leaves rejected or stuck is followed by the plain
+	// ORG (follow-up): with simplify_optimal, a topology candidate the optimal loop leaves rejected or stuck is followed by the plain
 	// update candidate (meshoptimizer's loop, same relaxed seams) at the same target, as validated simplification offers both.
 	// False: optimal-placement topology candidates only.
 	bool simplify_topology_update_fallback;
@@ -217,7 +219,7 @@ struct clodMesh
 	// attribute mask to flag attribute discontinuities for permissive simplification; mask (1<<K) corresponds to attribute K
 	unsigned int attribute_protect_mask;
 
-	// BR (replacement vertices): further attributes stored after attribute_count in the same stream (the stride must hold them)
+	// ORG (replacement vertices): further attributes stored after attribute_count in the same stream (the stride must hold them)
 	// and weighted by update_attribute_weights; only update candidates pass them to meshoptimizer, to have them solved
 	const float* update_attribute_weights;
 	size_t update_attribute_count;
@@ -245,7 +247,7 @@ struct clodCluster
 	// cluster bounds; should only be used for culling, as bounds.error is not monotonic across DAG
 	clodBounds bounds;
 
-	// cluster indices; refer to the original mesh vertex buffer (BR: or, with replacement vertices, to the replacement vertices
+	// cluster indices; refer to the original mesh vertex buffer (ORG: or, with replacement vertices, to the replacement vertices
 	// committed after it: ids from the original vertex count onwards)
 	const unsigned int* indices;
 	size_t index_count;
@@ -271,7 +273,7 @@ struct clodGroup
 	// what validation decided for this group's simplification (clodSimplifyValidation); diagnostics only
 	int simplify_validation;
 
-	// BR: nonzero when the clusters that refine into this group came from an update candidate (replacement vertices); diagnostics only
+	// ORG: nonzero when the clusters that refine into this group came from an update candidate (replacement vertices); diagnostics only
 	int simplify_replaced;
 };
 
@@ -282,7 +284,7 @@ enum clodSimplifyMethod
 	clodSimplifyMethod_Regular = 1,    // meshopt_simplifyWithAttributes with the configured options (permissive if simplify_permissive)
 	clodSimplifyMethod_Permissive = 2, // the permissive fallback after regular simplification got stuck
 	clodSimplifyMethod_Sloppy = 3,     // the sloppy fallback after the attribute-aware passes got stuck
-	// BR (stage 5): topology candidates record Permissive. BasicRenderer runs permissive regular simplification without the
+	// ORG (stage 5): topology candidates record Permissive. BasicRenderer runs permissive regular simplification without the
 	// permissive fallback, so it marks them uniquely there.
 	clodSimplifyMethod_Topology = clodSimplifyMethod_Permissive,
 };
@@ -304,7 +306,7 @@ enum clodValidateReject
 	clodValidateReject_Coverage = 1 << 2, // input surface left without nearby output facing its way
 	clodValidateReject_Spurious = 1 << 3, // output surface far from any original surface
 	clodValidateReject_SourceCoverage = 1 << 4, // original surface under the group left without nearby output facing its way
-	clodValidateReject_Texture = 1 << 5, // BR (stage 5): topology candidates only: texture slides farther than the radius on too much area
+	clodValidateReject_Texture = 1 << 5, // ORG (stage 5): topology candidates only: texture slides farther than the radius on too much area
 };
 
 // a simplification result offered to clodValidateSimplify; all indices refer to the original mesh vertex buffer
@@ -326,20 +328,20 @@ struct clodValidateCandidate
 	int attempt; // 0 for the first candidate of the group
 	int group;   // the group's index within its level, as clodValidateLevel numbers it
 
-	// BR: an update candidate (replacement vertices): output_indices index these private arrays of output_vertex_count vertices,
+	// ORG: an update candidate (replacement vertices): output_indices index these private arrays of output_vertex_count vertices,
 	// 3 floats each (positions, and the unit shading normals the candidate would emit), instead of the mesh vertex buffer.
 	// Null for every other candidate.
 	const float* output_positions;
 	const float* output_normals;
 	size_t output_vertex_count;
 
-	// BR (stage 5): a topology candidate's emitted texcoords, 2 floats per private vertex (clodReplacementCandidate::uvs), or null
+	// ORG (stage 5): a topology candidate's emitted texcoords, 2 floats per private vertex (clodReplacementCandidate::uvs), or null
 	const float* output_uvs;
-	// BR (follow-up): an update candidate's private vertices' ids in the mesh vertex buffer (output_vertex_count), or null
+	// ORG (follow-up): an update candidate's private vertices' ids in the mesh vertex buffer (output_vertex_count), or null
 	const unsigned int* output_vertex_ids;
 };
 
-// BR: an update candidate handed to clodFitReplacements. The private vertices are the group's input vertices, in increasing id.
+// ORG: an update candidate handed to clodFitReplacements. The private vertices are the group's input vertices, in increasing id.
 struct clodReplacementCandidate
 {
 	size_t vertex_count;
@@ -362,7 +364,7 @@ struct clodReplacementCandidate
 	                                  // texcoord it would emit (left as is when the mesh has none)
 };
 
-// BR (stage 4): one optimal-placement simplification of an update candidate's private buffers (clodSimplifyOptimal)
+// ORG (stage 4): one optimal-placement simplification of an update candidate's private buffers (clodSimplifyOptimal)
 struct clodOptimalRequest
 {
 	const unsigned int* vertex_ids;   // each private vertex's id in the mesh vertex buffer
@@ -387,7 +389,7 @@ struct clodOptimalRequest
 	float error;                      // out: the result's error (absolute)
 };
 
-// BR: the replacement vertices of one accepted update candidate, as clodCommitReplacements receives them
+// ORG: the replacement vertices of one accepted update candidate, as clodCommitReplacements receives them
 struct clodReplacementBatch
 {
 	size_t count;
@@ -396,7 +398,7 @@ struct clodReplacementBatch
 	const unsigned char* records;  // simplify_update_record_size bytes each, as the fit wrote them
 };
 
-// BR: clodConfig::simplify_update_stats
+// ORG: clodConfig::simplify_update_stats
 struct clodReplacementStats
 {
 	size_t candidates;        // update candidates built (one per target tried)
@@ -412,7 +414,7 @@ struct clodReplacementStats
 	size_t optimal_accepted;   // of which accepted (included in accepted)
 };
 
-// BR (stage 5): clodConfig::topology_stats. Terminal groups and their triangles (what the coarsest cut draws), and, for groups
+// ORG (stage 5): clodConfig::topology_stats. Terminal groups and their triangles (what the coarsest cut draws), and, for groups
 // stuck above simplify_threshold, the first relaxation (in this order) that lets the ordinary simplifier reach it:
 // 0 group boundary locks dropped; 1 protect bits dropped on relaxable seams (all but UV seams: normal hard edges and the
 // tangent differences they cause; clodConfig::simplify_topology_relax_mask); 2 every protect bit dropped; 3 vertices welded by
@@ -479,13 +481,13 @@ typedef int (*clodOutputEx)(void* output_context, clodGroup group, const clodClu
 // callback is expected to schedule tasks [0, task_count) and call clodBuild_iterationTask for each of them
 typedef void (*clodIteration)(void* iteration_context, void* output_context, int depth, size_t task_count);
 
-// BR (build cost): runs body(body_context, i) for every i in [0, count), in any order and concurrently; returns when all are done
+// ORG (build cost): runs body(body_context, i) for every i in [0, count), in any order and concurrently; returns when all are done
 typedef void (*clodParallelFor)(void* context, size_t count, void (*body)(void* body_context, size_t index), void* body_context);
 
 struct clodBuildParallelConfig
 {
 	clodIteration iteration_callback;
-	clodParallelFor parallel_for; // BR: optional; without it, the work runs serially
+	clodParallelFor parallel_for; // ORG: optional; without it, the work runs serially
 	void* parallel_for_context;
 };
 
@@ -601,6 +603,8 @@ size_t clodBuildEx(clodConfig config, clodMesh mesh, OutputEx output)
 }
 #endif
 
+} // namespace org::clod
+
 #ifdef CLUSTERLOD_IMPLEMENTATION
 // For reference, see the original Nanite paper:
 // Brian Karis. Nanite: A Deep Dive. 2021
@@ -616,8 +620,7 @@ size_t clodBuildEx(clodConfig config, clodMesh mesh, OutputEx output)
 
 #include <tracy/Tracy.hpp>
 
-namespace clod
-{
+namespace org::clod {
 
 struct Cluster
 {
@@ -1067,7 +1070,7 @@ static std::vector<unsigned int> simplify(const clodConfig& config, const clodMe
 	return lod;
 }
 
-// BR: the pieces of simplify() for the validated path, which must try them in a different order. With validation off, simplify()
+// ORG: the pieces of simplify() for the validated path, which must try them in a different order. With validation off, simplify()
 // runs instead and the build is unchanged.
 static std::vector<unsigned int> simplifyAttributeAware(const clodConfig& config, const clodMesh& mesh, const std::vector<unsigned int>& indices, const std::vector<unsigned char>& locks, size_t target_count, float* error, int* method)
 {
@@ -1120,7 +1123,7 @@ static void limitErrorByEdgeLength(const clodConfig& config, const clodMesh& mes
 	*error = std::min(*error, sqrtf(max_edge_sq) * config.simplify_error_edge_limit);
 }
 
-// BR (stage 5): per-task topology diagnostics and counters; summed into clodTopologyStats in task order
+// ORG (stage 5): per-task topology diagnostics and counters; summed into clodTopologyStats in task order
 struct TopologyTaskStats
 {
 	int stuck_class = -1; // clodTopologyStats class of a stuck group, -1 otherwise
@@ -1358,7 +1361,7 @@ struct ValidationTaskStats
 	size_t sloppy_rejected = 0;
 };
 
-// BR: replacement vertices (clodConfig::simplify_update_fit).
+// ORG: replacement vertices (clodConfig::simplify_update_fit).
 
 // In a task's result, before its commit, a replacement vertex is this bit plus its index in the task's replacement list.
 static const unsigned int kReplacementBit = 0x80000000u;
@@ -1407,7 +1410,7 @@ struct OptimalGroupState
 	int reference_ready = 0;
 };
 
-// BR (build cost): which results simplifyUpdate fits. A result its caller cannot use (not a triangle list within simplify_threshold,
+// ORG (build cost): which results simplifyUpdate fits. A result its caller cannot use (not a triangle list within simplify_threshold,
 // over max_size, or of skip_size, the size of a result already rejected) is left unfitted, since the fit is most of a candidate's
 // cost and its output would be discarded; the result is otherwise the same.
 struct UpdateFitGate
@@ -1698,7 +1701,7 @@ static void commitReplacements(const clodConfig& config, clodMesh& mesh, std::ve
 			simplified[i] = unsigned(first + (simplified[i] & ~kReplacementBit));
 }
 
-// BR: simplification with replacement vertices and no validation: the update candidate, unless it gets stuck and sloppy is
+// ORG: simplification with replacement vertices and no validation: the update candidate, unless it gets stuck and sloppy is
 // enabled, which then runs as in simplify().
 // With optimal placement (stage 4) its candidate comes first: it is used when it reaches the target, or when it is stuck within
 // simplify_threshold and sloppy is off; otherwise the rest runs as without it.
@@ -1777,7 +1780,7 @@ static std::vector<unsigned int> simplifyWithReplacements(const clodConfig& conf
 	return result;
 }
 
-// BR: validated simplification. Candidates, in order, for each target from the configured one towards simplify_threshold:
+// ORG: validated simplification. Candidates, in order, for each target from the configured one towards simplify_threshold:
 // 1. the attribute-aware result (regular, or the permissive fallback), when it reaches the target;
 // 2. otherwise (stuck) the sloppy result at that target, if sloppy is enabled;
 // 3. then the stuck attribute-aware result itself, if it is under simplify_threshold.
@@ -1951,7 +1954,7 @@ static bool simplifyValidated(const clodConfig& config, const clodMesh& mesh, co
 	return false;
 }
 
-// BR (stage 5): topology candidates for a group that would otherwise be terminal (clodConfig::simplify_topology). For each target
+// ORG (stage 5): topology candidates for a group that would otherwise be terminal (clodConfig::simplify_topology). For each target
 // from the configured one towards simplify_threshold: an update candidate (optimal placement when configured, then with
 // simplify_topology_update_fallback meshoptimizer's) whose relaxable seams lose their protect bits, so meshoptimizer may collapse
 // across them; its shading is refitted from the original like any update candidate's. Each is validated (simplify_validate, or simplify_topology when validation is off); the first accepted is
@@ -1979,7 +1982,7 @@ static bool simplifyTopology(const clodConfig& config, const clodMesh& mesh, con
 	size_t rejected_size[2] = {0, 0};
 	bool kind_stuck[2] = {false, false};
 	const bool use_optimal = config.simplify_optimal != NULL;
-	const bool use_update = !use_optimal || config.simplify_topology_update_fallback; // BR (follow-up)
+	const bool use_update = !use_optimal || config.simplify_topology_update_fallback; // ORG (follow-up)
 	int attempt = 0;
 
 	for (int retry = 0; retry <= retries; ++retry)
@@ -2080,7 +2083,7 @@ struct IterationContext
 	clodMesh mesh{};
 	const std::vector<std::vector<int> >* groups = NULL;
 	const std::vector<unsigned char>* locks = NULL;
-	const std::vector<unsigned int>* remap = NULL; // BR: the position remap (stage 5)
+	const std::vector<unsigned int>* remap = NULL; // ORG: the position remap (stage 5)
 	std::vector<Cluster>* clusters = NULL;
 	std::vector<IterationTaskResult>* taskResults = NULL;
 	int depth = 0;
@@ -2163,7 +2166,7 @@ static void runIterationTask(IterationContext& context, size_t task_index, unsig
 	bool emptyOrDegenerateSimplified = !merged.empty() && simplified.size() < 3;
 	bool terminal = simplified.size() > merged.size() * context.config.simplify_threshold || invalidSimplifiedTopology || emptyOrDegenerateSimplified;
 
-	// BR (stage 5): a group about to be terminal tries topology candidates
+	// ORG (stage 5): a group about to be terminal tries topology candidates
 	if (terminal && context.config.simplify_topology && context.remap)
 	{
 		std::vector<unsigned int> topology;
@@ -2193,12 +2196,12 @@ static void runIterationTask(IterationContext& context, size_t task_index, unsig
 		}
 	}
 
-	// BR (stage 5, diagnostics): why a group about to be terminal is stuck, classified before the last resort may take it, and
+	// ORG (stage 5, diagnostics): why a group about to be terminal is stuck, classified before the last resort may take it, and
 	// for groups validation rejected too (their class is what kept the ordinary simplifier from the threshold)
 	if (terminal && context.config.topology_stats && context.config.topology_diagnostics && !invalidSimplifiedTopology && context.remap)
 		diagnoseStuckGroup(context.config, context.mesh, merged, *context.locks, *context.remap, target_size, taskResult.topologyStats);
 
-	// BR: last-resort sloppy. A stuck group is simplified by the sloppy fallback rather than left terminal, so every group gets
+	// ORG: last-resort sloppy. A stuck group is simplified by the sloppy fallback rather than left terminal, so every group gets
 	// a parent; its error is the sloppy result's own (scaled as the global fallback scales it), never FLT_MAX.
 	taskResult.lastResort = 0;
 	if (terminal && context.config.simplify_last_resort_sloppy && !context.config.simplify_fallback_sloppy && !context.config.simplify_validate &&
@@ -2265,8 +2268,6 @@ static clodNode mergeNodes(const clodNode* nodes, size_t offset, size_t count)
 	return result;
 }
 
-} // namespace clod
-
 clodConfig clodDefaultConfig(size_t max_triangles)
 {
 	assert(max_triangles >= 4 && max_triangles <= 256);
@@ -2328,7 +2329,6 @@ size_t clodBuildEx(clodConfig config, clodMesh mesh, void* output_context, clodO
 	ZoneScopedN("clusterlod::clodBuildEx");
 	TracyPlot("CLOD.clodBuild.InputVertices", static_cast<int64_t>(mesh.vertex_count));
 	TracyPlot("CLOD.clodBuild.InputIndices", static_cast<int64_t>(mesh.index_count));
-	using namespace clod;
 
 	const bool missingIndices = mesh.index_count > 0 && mesh.indices == NULL;
 	const bool missingPositions = mesh.vertex_count > 0 && mesh.vertex_positions == NULL;
@@ -2434,7 +2434,7 @@ size_t clodBuildEx(clodConfig config, clodMesh mesh, void* output_context, clodO
 		iterationContext.taskResults = &taskResults;
 		iterationContext.depth = depth;
 
-		// BR: the level's whole surface, for validation that needs to know which group owns which surface
+		// ORG: the level's whole surface, for validation that needs to know which group owns which surface
 		if ((config.simplify_validate || config.simplify_topology) && config.simplify_validate_level)
 		{
 			ZoneScopedN("clusterlod::clodBuildEx::ValidateLevel");
@@ -2474,7 +2474,7 @@ size_t clodBuildEx(clodConfig config, clodMesh mesh, void* output_context, clodO
 			}
 		}
 
-		// BR (build cost): every accepted result's replacement vertices are committed first, in group order (a commit only appends,
+		// ORG (build cost): every accepted result's replacement vertices are committed first, in group order (a commit only appends,
 		// and outputs read only the vertices their groups already had), so the results can be split into clusters side by side;
 		// the outputs then run in group order as before.
 		std::vector<std::vector<Cluster> > splits(groups.size());
@@ -2614,7 +2614,7 @@ size_t clodBuildEx(clodConfig config, clodMesh mesh, void* output_context, clodO
 
 				const int refined = outputGroupEx(config, mesh, clusters, group, taskResult.bounds, depth, taskResult.simplifyMethod, taskResult.simplifyValidation, taskResult.replaced, output_context, output_callback, i, taskResult.threadIndex);
 
-				// BR: the group's replacement vertices got their ids above, in group order, before its result was split
+				// ORG: the group's replacement vertices got their ids above, in group order, before its result was split
 				if (taskResult.replaced)
 				{
 					if (clodReplacementStats* stats = config.simplify_update_stats)
@@ -2695,8 +2695,8 @@ size_t clodBuild(clodConfig config, clodMesh mesh, void* output_context, clodOut
 
 void clodBuild_iterationTask(void* iteration_context, size_t task_index, unsigned int thread_index)
 {
-	clod::IterationContext* context = static_cast<clod::IterationContext*>(iteration_context);
-	clod::runIterationTask(*context, task_index, thread_index);
+	org::clod::IterationContext* context = static_cast<org::clod::IterationContext*>(iteration_context);
+	org::clod::runIterationTask(*context, task_index, thread_index);
 }
 
 size_t clodLocalIndices(unsigned int* vertices, unsigned char* triangles, const unsigned int* indices, size_t index_count)
@@ -2716,7 +2716,6 @@ size_t clodBuildHierarchyBound(size_t group_count, size_t node_width, size_t lev
 
 size_t clodBuildHierarchy(clodNode* nodes, const clodGroup* groups, size_t group_count, size_t node_width, size_t level_count)
 {
-	using namespace clod;
 
 	// reserve space for per-level roots
 	size_t offset = level_count;
@@ -2765,6 +2764,8 @@ size_t clodBuildHierarchy(clodNode* nodes, const clodGroup* groups, size_t group
 	assert(offset <= clodBuildHierarchyBound(group_count, node_width, level_count));
 	return offset;
 }
+
+} // namespace org::clod
 #endif
 
 /**

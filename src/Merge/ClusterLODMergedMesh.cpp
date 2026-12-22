@@ -1,4 +1,4 @@
-#include <CLod/ClusterLODMergedMesh.h>
+#include <ORGClusterLOD/ClusterLODMergedMesh.h>
 
 #include <algorithm>
 #include <bit>
@@ -10,8 +10,10 @@
 #include <unordered_map>
 #include <vector>
 
-#include <CLod/CLodCache.h>
-#include <CLod/CLodPageDecoder.h>
+#include <ORGClusterLOD/CLodCache.h>
+#include <ORGClusterLOD/CLodPageDecoder.h>
+
+namespace org::clod {
 
 namespace
 {
@@ -68,7 +70,7 @@ namespace
 	}
 }
 
-ClusterLODMergePartGeometry ExtractClusterLODMergePartGeometry(const clod::CLodMeshAsset& mesh, bool skinned, const ClusterLODPortalPartGeometry& portalPart)
+ClusterLODMergePartGeometry ExtractClusterLODMergePartGeometry(const org::clod::CLodMeshAsset& mesh, bool skinned, const ClusterLODPortalPartGeometry& portalPart)
 {
 	ClusterLODMergePartGeometry result;
 	if (skinned) {
@@ -316,7 +318,7 @@ ClusterLODMergePartGeometry ExtractClusterLODMergePartGeometry(const clod::CLodM
 	return result;
 }
 
-ClusterLODExternalPart DescribeClusterLODExternalPart(const clod::CLodMeshAsset& part)
+ClusterLODExternalPart DescribeClusterLODExternalPart(const org::clod::CLodMeshAsset& part)
 {
 	const ClusterLODCacheSource& source = part.CacheSource();
 	ClusterLODExternalPart out;
@@ -328,7 +330,7 @@ ClusterLODExternalPart DescribeClusterLODExternalPart(const clod::CLodMeshAsset&
 	return out;
 }
 
-std::string ClusterLODExternalPartMismatch(const ClusterLODExternalPart& expected, const clod::CLodMeshAsset& part)
+std::string ClusterLODExternalPartMismatch(const ClusterLODExternalPart& expected, const org::clod::CLodMeshAsset& part)
 {
 	const ClusterLODExternalPart actual = DescribeClusterLODExternalPart(part);
 	if (actual.sourceIdentifier != expected.sourceIdentifier || actual.primPath != expected.primPath || actual.subsetName != expected.subsetName) {
@@ -370,7 +372,7 @@ bool LoadClusterLODMergeEmbeddedMesh(ClusterLODPrebuiltData data, ClusterLODMerg
 }
 
 std::string ValidateClusterLODMergedMeshParts(const ClusterLODPrebuiltData& prebuiltData,
-	std::span<const clod::CLodMeshAsset* const> parts, const std::function<bool(std::size_t part)>& partHasMaterial)
+	std::span<const org::clod::CLodMeshAsset* const> parts, const std::function<bool(std::size_t part)>& partHasMaterial)
 {
 	if (prebuiltData.externalParts.empty() || prebuiltData.paletteParts.empty()) return "the cache names no external parts";
 	if (parts.size() != prebuiltData.externalParts.size()) {
@@ -390,3 +392,5 @@ std::string ValidateClusterLODMergedMeshParts(const ClusterLODPrebuiltData& preb
 	}
 	return {};
 }
+
+} // namespace org::clod

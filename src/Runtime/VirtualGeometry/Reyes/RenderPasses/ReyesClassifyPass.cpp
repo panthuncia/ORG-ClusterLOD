@@ -1,13 +1,15 @@
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesClassifyPass.h"
 #include "Render/PassBuilders.h"
 
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodCommon.h>
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
-#include <CLod/RootConstants/clodReyesRootConstants.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/RootConstants/clodReyesRootConstants.h>
 #include "Resources/Buffers/Buffer.h"
+
+namespace org::clod {
 
 ReyesClassifyPass::ReyesClassifyPass(
     std::shared_ptr<org::Buffer> visibleClustersBuffer,
@@ -44,21 +46,21 @@ ReyesClassifyBindings ReyesClassifyPass::Declare(org::PassBuilder& builder)
 {
     builder.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     builder.ShaderResource(
-        CLod::AssemblyMaterialBases,
-        CLod::MeshTemplates,
-        CLod::MeshMetadata,
-        CLod::AssemblyTransforms,
-        CLod::AssemblyBoneRemaps,
-        CLod::AssemblyBoneRemapIndices,
-        CLodIn::View::Cameras);
-    clod::DeclareCLodSceneImports(builder);
-    clod::DeclareCLodDeformationImports(builder);
-    builder.ConstantBuffer(CLod::Frame);
-    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster });
+        org::clod::res::AssemblyMaterialBases,
+        org::clod::res::MeshTemplates,
+        org::clod::res::MeshMetadata,
+        org::clod::res::AssemblyTransforms,
+        org::clod::res::AssemblyBoneRemaps,
+        org::clod::res::AssemblyBoneRemapIndices,
+        org::clod::in::view::Cameras);
+    org::clod::DeclareCLodSceneImports(builder);
+    org::clod::DeclareCLodDeformationImports(builder);
+    builder.ConstantBuffer(org::clod::res::Frame);
+    org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialRaster });
     ReyesClassifyBindings bindings{
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/reyesClassify.hlsl",
+        org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/reyesClassify.hlsl",
             L"ReyesClassifyCS", "CLod.ReyesClassify.PSO")),
-        clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
+        org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
         builder.ShaderResource(m_visibleClustersBuffer).View(),
         builder.ShaderResource(m_visibleClustersCounterBuffer).View()};
     bindings.fullClusters = builder.UnorderedAccess(m_fullClusterOutputsBuffer).View();
@@ -104,3 +106,5 @@ void ReyesClassifyPass::Record(const ReyesClassifyBindings& bindings, org::PassR
     org::modules::record::DispatchComputeIndirect(recording, bindings.pipeline, constants, bindings.commandSignature,
         bindings.indirectArgs);
 }
+
+} // namespace org::clod

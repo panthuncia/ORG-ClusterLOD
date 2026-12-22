@@ -7,25 +7,27 @@
 #include <BasicTelemetry/Tracy.h>
 
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
-#include <CLod/Runtime/CLodTelemetry.h>
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodTelemetry.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "Render/Runtime/UploadTypes.h"
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
-#include <CLod/RootConstants/clodClearUintBufferRootConstants.h>
-#include <CLod/RootConstants/clodCompactionRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodClearUintBufferRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodCompactionRootConstants.h>
+
+namespace org::clod {
 
 namespace {
 // The frame's raster bucket count; `enabled` is false without buckets or while the pass is gated off (software raster in
 // compute only).
 uint32_t TakeRasterBucketCount(const org::UpdateExecutionContext& execution, bool computeSoftwareRasterOnly, bool& enabled) {
-    const auto context = clod::ReadCLodFrame(execution.hostData);
+    const auto context = org::clod::ReadCLodFrame(execution.hostData);
     const uint32_t numBuckets = context ? context->rasterBucketCount : 0u;
     enabled = numBuckets != 0u && (!computeSoftwareRasterOnly || CLodSoftwareRasterUsesCompute(
-        clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName)));
+        org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName)));
     return numBuckets;
 }
 }
@@ -77,29 +79,29 @@ RasterBucketCompactAndArgsPass::RasterBucketCompactAndArgsPass(
 }
 
 RasterBucketCompactAndArgsBindings RasterBucketCompactAndArgsPass::Declare(org::PassBuilder& builder) {
-    // Sized for the build's bucket count (clod::ReadCLodBuildSeed) as the first Update would size them: the graph then
+    // Sized for the build's bucket count (org::clod::ReadCLodBuildSeed) as the first Update would size them: the graph then
     // places them at that size, so a recording of the new graph made ahead (staged, M6 step 9) still binds them at its first
     // run.
-    if (const auto seed = clod::ReadCLodBuildSeed(); seed && (!m_runWhenComputeSWRasterEnabledOnly ||
-        CLodSoftwareRasterUsesCompute(clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName))))
+    if (const auto seed = org::clod::ReadCLodBuildSeed(); seed && (!m_runWhenComputeSWRasterEnabledOnly ||
+        CLodSoftwareRasterUsesCompute(org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName))))
         SizeBuffers(seed->rasterBucketCount);
     RasterBucketCompactAndArgsBindings bindings{
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
+        org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
             L"ClearUintStructuredBufferCSMain", "CLod_RasterBucketsClearUintPSO")),
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
+        org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
             L"CompactClustersAndBuildIndirectArgsCS", "CLod_RasterBucketsCompactAndArgsPSO")),
-        clod::CLodPipelineService().DeclareCommandSignature(org::modules::ConstantsDispatchCommandSignature(2,
+        org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::ConstantsDispatchCommandSignature(2,
             sizeof(RasterBucketsHistogramIndirectCommand), "CLod_RasterBucketsCompactAndArgs.Signature")),
         builder.ShaderResource(m_visibleClustersBuffer),
         builder.ShaderResource(m_visibleClusterTransformIndicesBuffer),
         builder.ShaderResource(m_visibleClustersCounterBuffer),
         builder.ShaderResource(m_compactedBaseCounterBuffer)};
     builder.ShaderResource(
-        CLod::MeshTemplates,
-        CLod::AssemblyMaterialBases);
-    clod::DeclareCLodSceneImports(builder);
-    clod::DeclareCLodDeformationImports(builder);
-    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster });
+        org::clod::res::MeshTemplates,
+        org::clod::res::AssemblyMaterialBases);
+    org::clod::DeclareCLodSceneImports(builder);
+    org::clod::DeclareCLodDeformationImports(builder);
+    org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialRaster });
     bindings.indirectCommand = builder.IndirectArguments(m_indirectCommand);
     bindings.histogram = builder.ShaderResource(m_histogramBuffer);
     bindings.offsets = builder.ShaderResource(m_offsetsBuffer);
@@ -118,7 +120,7 @@ RasterBucketCompactAndArgsBindings RasterBucketCompactAndArgsPass::Declare(org::
         bindings.telemetry = builder.UnorderedAccess(m_telemetryBuffer);
     }
 
-    builder.ConstantBuffer(CLod::Frame);
+    builder.ConstantBuffer(org::clod::res::Frame);
     bindings.maxVisibleClusters = static_cast<uint32_t>(m_maxVisibleClusters);
     bindings.appendToExisting = m_appendToExisting;
     bindings.readReverse = m_readReverse;
@@ -147,11 +149,11 @@ RasterBucketCompactAndArgsFrame RasterBucketCompactAndArgsPass::Prepare(
     BT_PLOT("CLod.RasterArgs.WriterResourceGeneration", static_cast<int64_t>(indirectArgsHandle.generation));
     BT_PLOT("CLod.RasterArgs.WriterDescriptorIndex", indirectArgsDescriptor);
     if (m_indirectArgsBuffer->GetName().find("HW phase1") != std::string::npos) {
-        clod::CLodSetGauge("CLod.Phase1Args.WriterResourceIndex",
+        org::clod::CLodSetGauge("CLod.Phase1Args.WriterResourceIndex",
             static_cast<int64_t>(indirectArgsHandle.index));
-        clod::CLodSetGauge("CLod.Phase1Args.WriterResourceGeneration",
+        org::clod::CLodSetGauge("CLod.Phase1Args.WriterResourceGeneration",
             static_cast<int64_t>(indirectArgsHandle.generation));
-        clod::CLodSetGauge("CLod.Phase1Args.WriterDescriptorIndex", indirectArgsDescriptor);
+        org::clod::CLodSetGauge("CLod.Phase1Args.WriterDescriptorIndex", indirectArgsDescriptor);
         BT_PLOT("CLod.RasterArgs.PrimaryWriterResourceIndex", static_cast<int64_t>(indirectArgsHandle.index));
         BT_PLOT("CLod.RasterArgs.PrimaryWriterResourceGeneration", static_cast<int64_t>(indirectArgsHandle.generation));
         BT_PLOT("CLod.RasterArgs.PrimaryWriterDescriptorIndex", indirectArgsDescriptor);
@@ -226,13 +228,13 @@ void RasterBucketCompactAndArgsPass::SizeBuffers(uint32_t numBuckets) {
 
 void RasterBucketCompactAndArgsPass::Update(const org::UpdateExecutionContext& executionContext) {
     const bool nextEnabled = !m_runWhenComputeSWRasterEnabledOnly ||
-        CLodSoftwareRasterUsesCompute(clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName));
+        CLodSoftwareRasterUsesCompute(org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName));
     m_enabled = nextEnabled;
     if (!m_enabled) {
         return;
     }
 
-    const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+    const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
     const auto& context = *frame;
     const uint32_t nextBucketCount = context.rasterBucketCount;
     m_numBuckets = nextBucketCount;
@@ -242,5 +244,7 @@ void RasterBucketCompactAndArgsPass::Update(const org::UpdateExecutionContext& e
     BT_PLOT("CLod.RasterArgs.UpdateBackingBytes", static_cast<int64_t>(m_indirectArgsBuffer->GetSize()));
 
 }
+
+} // namespace org::clod
 
 

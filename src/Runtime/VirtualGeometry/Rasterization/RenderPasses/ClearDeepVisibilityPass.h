@@ -10,6 +10,8 @@
 namespace org { class Buffer; }
 namespace org { class PixelBuffer; }
 
+namespace org::clod {
+
 struct ClearDeepVisibilityBindings {
     struct Clear { org::DeclaredViewToken gpu, cpu; };
     std::vector<Clear> headPointers;
@@ -35,3 +37,5 @@ private:
     std::vector<std::shared_ptr<org::PixelBuffer>> m_headPointerTextures;
     bool m_declaredResourcesChanged = true;
 };
+
+} // namespace org::clod

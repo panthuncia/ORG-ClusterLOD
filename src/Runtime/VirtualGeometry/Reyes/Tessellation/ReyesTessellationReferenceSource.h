@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+namespace org::clod {
+
 struct ReyesPackedTessellationTableSource
 {
     uint32_t maxEdgeSegments = 0u;
@@ -14,3 +16,5 @@ struct ReyesPackedTessellationTableSource
 };
 
 const ReyesPackedTessellationTableSource& GetGeneratedReyesPackedTessellationTableSource();
+
+} // namespace org::clod

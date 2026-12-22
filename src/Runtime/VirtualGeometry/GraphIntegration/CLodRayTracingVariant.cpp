@@ -1,16 +1,18 @@
 #include "VirtualGeometry/GraphIntegration/CLodRayTracingVariant.h"
 #include "VirtualGeometry/RayTracing/CLodRayTracingPasses.h"
 #include "Render/RenderGraph/RenderGraph.h"
-#include <CLod/Runtime/CLodAnchors.h>
+#include <ORGClusterLOD/Runtime/CLodAnchors.h>
 
 #include <memory>
 #include <string>
 #include <utility>
 
-#include <CLod/Runtime/CLodBuildContext.h>
+#include <ORGClusterLOD/Runtime/CLodBuildContext.h>
 #include "VirtualGeometry/GraphIntegration/CLodCoreExports.h"
 #include "VirtualGeometry/GraphIntegration/CLodExtensionShared.h"
 #include "Resources/Buffers/Buffer.h"
+
+namespace org::clod {
 
 void AppendCLodRayTracingPasses(
     const CLodVariantTraits& traits, const CLodRayTracingPassInputs& inputs, std::vector<org::ExternalPassDesc>& outPasses)
@@ -50,7 +52,7 @@ void AppendCLodRayTracingPasses(
         auto visibilityDesc = org::ExternalPassDesc::Compute(MakeVariantPassName(traits, "VisibilityPass"), std::make_shared<RayTracedVisibilityPass>(
             inputs.rayTracingSystem, inputs.slabResourceGroup, inputs.rayTracedVisibilityMode, primary.visibleClusters,
             primary.visibleClusterTransformIndices, primary.visibleClusterCapacity));
-        visibilityDesc.At(org::ExternalInsertPoint::Before(std::string(clod::kAnchorVisibilityRead)));
+        visibilityDesc.At(org::ExternalInsertPoint::Before(std::string(org::clod::kAnchorVisibilityRead)));
         outPasses.push_back(std::move(visibilityDesc));
     }
 }
@@ -133,3 +135,5 @@ void CLodRayTracingVariant::AppendCullOnlyTail(const CLodVariantTraits& traits, 
     inputs.buildContext = m_options.buildContext;
     AppendCLodRayTracingPasses(traits, inputs, outPasses);
 }
+
+} // namespace org::clod

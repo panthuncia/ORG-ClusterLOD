@@ -5,7 +5,7 @@
 #include <span>
 #include <vector>
 
-namespace clod_detail {
+namespace org::clod::clod_detail {
 
 // Which groups a voxel pass replaces by voxels (CLOD_GROUP_FLAG_IS_VOXEL). A voxel group may only be refined from voxel
 // parents. Seeds and their ancestors (replaceMask) are closed upwards already. Below them, a group that is built

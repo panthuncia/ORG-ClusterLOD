@@ -1,7 +1,7 @@
-#include <CLod/CachePack.h>
+#include <ORGClusterLOD/CachePack.h>
 
-#include <CLod/CachePaths.h>
-#include <CLod/CLodCache.h>
+#include <ORGClusterLOD/CachePaths.h>
+#include <ORGClusterLOD/CLodCache.h>
 
 #include <algorithm>
 #include <atomic>
@@ -25,7 +25,8 @@
 
 #include <windows.h>
 
-using clod::GetCacheRootPath;
+namespace org::clod {
+
 
 namespace CachePack {
 	namespace {
@@ -114,7 +115,7 @@ namespace CachePack {
 				path = PackPath().wstring();
 				char* value = nullptr;
 				std::size_t length = 0u;
-				const bool off = _dupenv_s(&value, &length, "SARP_CACHE_PACK") == 0 && value && value[0] == '0';
+				const bool off = _dupenv_s(&value, &length, "ORGCLOD_CACHE_PACK") == 0 && value && value[0] == '0';
 				std::free(value);
 				if (off || g_readsDisabled.load(std::memory_order_acquire)) {
 					return;
@@ -982,3 +983,5 @@ namespace CachePack {
 		return finish(summary.str());
 	}
 }
+
+} // namespace org::clod

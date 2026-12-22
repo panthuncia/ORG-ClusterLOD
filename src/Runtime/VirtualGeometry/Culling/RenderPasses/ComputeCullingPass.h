@@ -10,12 +10,14 @@
 #include <memory>
 #include <vector>
 
-#include <CLod/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
 #include "Interfaces/IDynamicDeclaredResources.h"
 #include "Render/PreparedTablePublisher.h"
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
 #include "VirtualGeometry/Culling/RenderPasses/ComputeCullingCommands.h"
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
+
+namespace org::clod {
 
 class ComputeCullingPass
     : public org::TypedRenderGraphPass<ComputeCullingPass, ComputeCullingFrame, ComputeCullingBindings>
@@ -49,15 +51,15 @@ private:
     ComputeCullingPrograms DeclarePrograms(org::PassBuilder& builder) const;
     void ValidatePrograms(const ComputeCullingPrograms& programs, org::BackendInstanceId device) const;
     ComputeCullingShadowViews DeclareVirtualShadow(org::PassBuilder& builder) const;
-    void UpdateTraversalDepth(const clod::CLodFrame& frame);
+    void UpdateTraversalDepth(const org::clod::CLodFrame& frame);
     // Takes this frame's views into the view tables; returns whether what the pass declares changed.
-    bool UpdateViewTables(const clod::CLodFrame& frame);
-    clod::CullingUploader Uploader() const;
+    bool UpdateViewTables(const org::clod::CLodFrame& frame);
+    org::clod::CullingUploader Uploader() const;
 
     CullingPassConfig m_config;
     CullingPassResources m_resources;
-    clod::CullingVoxelQueueTable m_voxelQueueTable;
-    clod::CullingSettingReaders m_settingReaders;
+    org::clod::CullingVoxelQueueTable m_voxelQueueTable;
+    org::clod::CullingSettingReaders m_settingReaders;
     // The phase 2 (first pass) or replay (second pass) expansion factor setting, read each frame.
     std::function<int64_t()> m_getExpansionFactor;
     mutable std::atomic<const org::PipelineStatePayload*> m_validatedPrograms{nullptr};
@@ -79,7 +81,7 @@ private:
 
     ComputeCullingPrograms m_programs;
     struct Taken {
-        clod::CullingSettings settings;
+        org::clod::CullingSettings settings;
         uint32_t cullingFlags = 0u;
         uint32_t expansionFactor = 1u;
         uint32_t rasterBucketCount = 0u;
@@ -90,3 +92,5 @@ private:
     };
     Taken m_taken;
 };
+
+} // namespace org::clod

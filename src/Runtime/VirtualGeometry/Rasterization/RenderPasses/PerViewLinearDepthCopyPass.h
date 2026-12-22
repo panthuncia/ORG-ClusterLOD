@@ -10,7 +10,10 @@
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 
 namespace org { class PixelBuffer; }
-namespace clod { struct CLodFrame; }
+
+namespace org::clod {
+
+struct CLodFrame;
 
 struct PerViewLinearDepthCopyBindingView {
     org::DeclaredViewToken visibility, linearDepth;
@@ -55,7 +58,7 @@ public:
 
 private:
     // Takes this frame's views; returns whether what the pass declares changed.
-    bool UpdateViews(const clod::CLodFrame& frame);
+    bool UpdateViews(const org::clod::CLodFrame& frame);
     struct ViewSnapshot {
         std::shared_ptr<org::PixelBuffer> visibility, linearDepth;
         uint32_t width = 0, height = 0;
@@ -68,3 +71,5 @@ private:
     bool m_writeProjectedDepth = true;
     org::modules::ModulePipeline m_pipeline;
 };
+
+} // namespace org::clod

@@ -3,16 +3,18 @@
 #include <memory>
 #include <vector>
 
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
 #include <ORGModuleServices/Modules/RecordHelpers.h>
-#include <CLod/RootConstants/clodVirtualShadowBuildArgsRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodVirtualShadowBuildArgsRootConstants.h>
 
 namespace org { class Buffer; }
+
+namespace org::clod {
 
 struct VirtualShadowBuildRasterArgsBindings {
     org::modules::ModulePipeline pipeline;
@@ -39,8 +41,8 @@ public:
 
     VirtualShadowBuildRasterArgsBindings Declare(org::PassBuilder& declaration) {
         declaration.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
-        declaration.ConstantBuffer(CLod::Frame);
-        return {clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/virtualShadowBlockExpansion.hlsl",
+        declaration.ConstantBuffer(org::clod::res::Frame);
+        return {org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/virtualShadowBlockExpansion.hlsl",
                     L"CLodVirtualShadowBuildRasterArgsCSMain", "CLod_VirtualShadowBuildRasterArgsPSO")),
             declaration.ShaderResource(m_histogramBuffer),
             declaration.ShaderResource(m_offsetsBuffer),
@@ -50,11 +52,11 @@ public:
     void Update(const org::UpdateExecutionContext& executionContext) override
     {
         if (m_runWhenComputeSWRasterEnabledOnly &&
-            !CLodSoftwareRasterUsesCompute(clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName))) {
+            !CLodSoftwareRasterUsesCompute(org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName))) {
             return;
         }
 
-        const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+        const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
         const uint32_t numBuckets = frame->rasterBucketCount;
         if (m_indirectArgsBuffer->GetSize() < static_cast<size_t>(numBuckets) * sizeof(RasterizeClustersCommand)) {
             m_indirectArgsBuffer->ResizeStructured(numBuckets);
@@ -65,11 +67,11 @@ public:
         const org::PassPrepareContext& preparation) const {
 
         if (m_runWhenComputeSWRasterEnabledOnly &&
-            !CLodSoftwareRasterUsesCompute(clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName))) {
+            !CLodSoftwareRasterUsesCompute(org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName))) {
             return {};
         }
 
-        return {clod::ReadCLodFrame(preparation.preparationData)->rasterBucketCount};
+        return {org::clod::ReadCLodFrame(preparation.preparationData)->rasterBucketCount};
     }
 
     // Zero buckets (or a skipped frame) dispatches nothing.
@@ -89,3 +91,5 @@ private:
     std::shared_ptr<org::Buffer> m_indirectArgsBuffer;
     bool m_runWhenComputeSWRasterEnabledOnly = false;
 };
+
+} // namespace org::clod

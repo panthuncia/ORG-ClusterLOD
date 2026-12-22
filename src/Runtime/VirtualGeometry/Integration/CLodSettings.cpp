@@ -1,4 +1,4 @@
-#include <CLod/Runtime/CLodSettings.h>
+#include <ORGClusterLOD/Runtime/CLodSettings.h>
 
 #include <algorithm>
 #include <cmath>
@@ -13,14 +13,14 @@
 
 #include <ORGModuleServices/Modules/ModuleHost.h>
 
-#include <CLod/Runtime/CLodCommon.h>
-#include <CLod/Runtime/CLodDiagnostics.h>
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodDiagnostics.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 #if CLOD_WITH_VIRTUAL_SHADOWS
-#include <VSM/VsmSettings.h>
+#include <ORGVirtualShadowMaps/VsmSettings.h>
 #endif
 
-namespace clod {
+namespace org::clod {
 
 	namespace {
 
@@ -93,11 +93,11 @@ namespace clod {
 		constexpr const char* kDebug = "CLod/Debug";
 
 #if CLOD_WITH_VIRTUAL_SHADOWS
-		// A setting the VSM declares (VSM/VsmSettings.h), in CLod's table under the same name: its default, range and description
+		// A setting the VSM declares (ORGVirtualShadowMaps/VsmSettings.h), in CLod's table under the same name: its default, range and description
 		// are the VSM's. The environment variable, when given and set, replaces the default of a count.
 		template<class T>
 		CLodSettingDecl VsmDecl(const char* name, const char* environmentVariable = nullptr) {
-			const auto* desc = vsm::FindSettingDesc(name);
+			const auto* desc = org::vsm::FindSettingDesc(name);
 			if (!desc) throw std::logic_error("CLod's settings name '" + std::string(name) + "', which the virtual shadow map does not declare");
 			T value{};
 			if constexpr (std::is_same_v<T, bool>) value = std::get<bool>(desc->defaultValue);
@@ -125,7 +125,7 @@ namespace clod {
 		d.reserve(80);
 
 #if CLOD_WITH_VIRTUAL_SHADOWS
-		d.push_back(VsmDecl<int32_t>(VsmSkinnedShadowDynamicClipmapCountOverrideSettingName));
+		d.push_back(VsmDecl<int32_t>(org::vsm::VsmSkinnedShadowDynamicClipmapCountOverrideSettingName));
 #endif
 
 		d.push_back(Named(Decl<CLodCullingBackend>(CLodCullingBackendSettingName, CLodCullingBackend::PureCompute, kCulling,
@@ -139,8 +139,8 @@ namespace clod {
 			"Transparency technique."), EnumNames(CLodTransparencyModeNames, CLodTransparencyModeCount)));
 		d.push_back(Named(Decl<CLodLodHeightMode>(CLodLodHeightModeSettingName, CLodLodHeightMode::RenderHeight, kLod,
 			"The image height LOD error is measured against."), EnumNames(CLodLodHeightModeNames, CLodLodHeightModeCount)));
-		d.push_back(Decl<bool>(CLodDisableNonVoxelVisibilitySettingName, ReadTruthyEnvironmentFlag("SARP_CLOD_DISABLE_NON_VOXEL_VISIBILITY"),
-			kDebug, "Draws only voxel clusters (SARP_CLOD_DISABLE_NON_VOXEL_VISIBILITY)."));
+		d.push_back(Decl<bool>(CLodDisableNonVoxelVisibilitySettingName, ReadTruthyEnvironmentFlag("ORGCLOD_DISABLE_NON_VOXEL_VISIBILITY"),
+			kDebug, "Draws only voxel clusters (ORGCLOD_DISABLE_NON_VOXEL_VISIBILITY)."));
 		d.push_back(Decl<bool>(CLodReyesGeometricNormalSettingName, true, kReyes, "Reyes patches shade with their geometric normal."));
 		d.push_back(Ranged(Decl<float>(CLodReyesObjectNormalMapBlendSettingName, CLodReyesObjectNormalMapBlendDefault, kReyes,
 			"Blend of the object normal map into Reyes normals."), 0.0, 1.0));
@@ -163,34 +163,34 @@ namespace clod {
 			const float parsed = value ? static_cast<float>(std::atof(value)) : fallback;
 			return std::isfinite(parsed) && parsed >= 0.0f ? parsed : fallback;
 		};
-		d.push_back(Decl<float>(CLodRasterDepthOffsetSettingName, environmentFloat("SARP_CLOD_RASTER_DEPTH_OFFSET", 0.0f), kRaster,
+		d.push_back(Decl<float>(CLodRasterDepthOffsetSettingName, environmentFloat("ORGCLOD_RASTER_DEPTH_OFFSET", 0.0f), kRaster,
 			"View depth offset of depth-offset raster buckets (world units; 0 none)."));
-		d.push_back(Decl<float>(CLodRasterDepthOffsetNearSettingName, environmentFloat("SARP_CLOD_RASTER_DEPTH_OFFSET_NEAR", 1024.0f), kRaster,
+		d.push_back(Decl<float>(CLodRasterDepthOffsetNearSettingName, environmentFloat("ORGCLOD_RASTER_DEPTH_OFFSET_NEAR", 1024.0f), kRaster,
 			"View depth the raster depth offset holds to before fading out (world units)."));
-		// Error-channel LOD selection (CLodCommon.h). SARP_CLOD_LOD_APPEARANCE_WEIGHT and SARP_CLOD_LOD_GEOMETRIC_CHANNEL
+		// Error-channel LOD selection (CLodCommon.h). ORGCLOD_LOD_APPEARANCE_WEIGHT and ORGCLOD_LOD_GEOMETRIC_CHANNEL
 		// (0 quadric, 1 measured, 2 max) set the starting values for headless runs.
 		d.push_back(Decl<float>(CLodLodAppearanceWeightSettingName, [] {
-			const char* value = std::getenv("SARP_CLOD_LOD_APPEARANCE_WEIGHT");
+			const char* value = std::getenv("ORGCLOD_LOD_APPEARANCE_WEIGHT");
 			const float weight = value ? static_cast<float>(std::atof(value)) : 0.0f;
 			return std::isfinite(weight) && weight > 0.0f ? weight : 0.0f;
 		}(), kLod, "Weight of the appearance error channel in LOD selection."));
 		d.push_back(Ranged(Decl<uint32_t>(CLodLodGeometricChannelSettingName, [] {
-			const char* value = std::getenv("SARP_CLOD_LOD_GEOMETRIC_CHANNEL");
+			const char* value = std::getenv("ORGCLOD_LOD_GEOMETRIC_CHANNEL");
 			const int channel = value ? std::atoi(value) : 0;
 			return channel >= 0 && channel <= static_cast<int>(CLodLodGeometricChannelMax) ? static_cast<uint32_t>(channel) : 0u;
 		}(), kLod, "Geometric error channel: 0 quadric, 1 measured, 2 the larger."), 0.0, static_cast<double>(CLodLodGeometricChannelMax)));
 		d.push_back(Decl<float>(CLodNormalSpreadRoughnessScaleSettingName, [] {
-			const char* value = std::getenv("SARP_CLOD_NORMAL_SPREAD_ROUGHNESS");
+			const char* value = std::getenv("ORGCLOD_NORMAL_SPREAD_ROUGHNESS");
 			const float scale = value ? static_cast<float>(std::atof(value)) : 1.0f;
 			return std::isfinite(scale) && scale > 0.0f ? scale : 0.0f;
 		}(), kLod, "Scale of the roughness added for a simplified cluster's normal spread."));
 		d.push_back(Decl<float>(CLodNormalSpreadRoughnessCapSettingName, [] {
-			const char* value = std::getenv("SARP_CLOD_NORMAL_SPREAD_ROUGHNESS_CAP");
+			const char* value = std::getenv("ORGCLOD_NORMAL_SPREAD_ROUGHNESS_CAP");
 			const float cap = value ? static_cast<float>(std::atof(value)) : 1.0f;
 			return std::isfinite(cap) && cap > 0.0f ? cap : 0.0f;
 		}(), kLod, "Cap of the roughness added for normal spread."));
-		for (const auto& [name, variable] : { std::pair{ CLodDebugMaterialRoughnessSettingName, "SARP_CLOD_DEBUG_MATERIAL_ROUGHNESS" },
-				 std::pair{ CLodDebugMaterialMetallicSettingName, "SARP_CLOD_DEBUG_MATERIAL_METALLIC" } }) {
+		for (const auto& [name, variable] : { std::pair{ CLodDebugMaterialRoughnessSettingName, "ORGCLOD_DEBUG_MATERIAL_ROUGHNESS" },
+				 std::pair{ CLodDebugMaterialMetallicSettingName, "ORGCLOD_DEBUG_MATERIAL_METALLIC" } }) {
 			const char* value = std::getenv(variable);
 			const float parsed = value ? static_cast<float>(std::atof(value)) : -1.0f;
 			d.push_back(Ranged(Decl<float>(name, std::isfinite(parsed) && parsed >= 0.0f ? std::min(parsed, 1.0f) : -1.0f, kDebug,
@@ -208,37 +208,37 @@ namespace clod {
 		d.push_back(Decl<bool>(CLodDisableReyesRasterizationSettingName, hostDefaults.reyesRasterizationDisabled, kReyes,
 			"Disables Reyes tessellation and VSM Reyes routing."));
 #if CLOD_WITH_VIRTUAL_SHADOWS
-		d.push_back(VsmDecl<bool>(VsmDisableVirtualShadowPageCachingSettingName));
-		d.push_back(VsmDecl<uint32_t>(VsmDirectionalMaxBackingResolutionSettingName));
-		d.push_back(VsmDecl<uint32_t>(VsmDirectionalMaxPhysicalPagesSettingName, "SARP_CLOD_VSM_MAX_PHYSICAL_PAGES"));
-		d.push_back(VsmDecl<float>(VsmDirectionalLodBiasSettingName));
-		auto autoLodBias = VsmDecl<bool>(VsmDirectionalAutoLodBiasSettingName);
-		if (ReadTruthyEnvironmentFlag("SARP_CLOD_VSM_DISABLE_AUTO_LOD_BIAS")) autoLodBias.defaultValue = false;
+		d.push_back(VsmDecl<bool>(org::vsm::VsmDisableVirtualShadowPageCachingSettingName));
+		d.push_back(VsmDecl<uint32_t>(org::vsm::VsmDirectionalMaxBackingResolutionSettingName));
+		d.push_back(VsmDecl<uint32_t>(org::vsm::VsmDirectionalMaxPhysicalPagesSettingName, "ORGCLOD_VSM_MAX_PHYSICAL_PAGES"));
+		d.push_back(VsmDecl<float>(org::vsm::VsmDirectionalLodBiasSettingName));
+		auto autoLodBias = VsmDecl<bool>(org::vsm::VsmDirectionalAutoLodBiasSettingName);
+		if (ReadTruthyEnvironmentFlag("ORGCLOD_VSM_DISABLE_AUTO_LOD_BIAS")) autoLodBias.defaultValue = false;
 		d.push_back(std::move(autoLodBias));
-		d.push_back(VsmDecl<float>(VsmDirectionalAutoLodBiasScaleSettingName));
-		d.push_back(Decl<bool>(VsmDirectionalPredictiveLodInvalidationSettingName, true, kShadows,
+		d.push_back(VsmDecl<float>(org::vsm::VsmDirectionalAutoLodBiasScaleSettingName));
+		d.push_back(Decl<bool>(org::vsm::VsmDirectionalPredictiveLodInvalidationSettingName, true, kShadows,
 			"Invalidates shadow pages on streaming upgrades."));
-		d.push_back(VsmDecl<uint32_t>(VsmDirectionalPageRenderBudgetSettingName, "SARP_CLOD_VSM_PAGE_BUDGET"));
-		d.push_back(VsmDecl<uint32_t>(VsmDirectionalUpgradePageRenderBudgetSettingName, "SARP_CLOD_VSM_UPGRADE_PAGE_BUDGET"));
-		d.push_back(VsmDecl<uint32_t>(VsmUpgradeCooldownFramesSettingName, "SARP_CLOD_VSM_UPGRADE_COOLDOWN_FRAMES"));
-		d.push_back(Decl<uint32_t>(VsmDebugLightSettingName, ReadUintEnvironmentValue("SARP_CLOD_VSM_DEBUG_LIGHT", 0xFFFFFFFFu), kDebug,
+		d.push_back(VsmDecl<uint32_t>(org::vsm::VsmDirectionalPageRenderBudgetSettingName, "ORGCLOD_VSM_PAGE_BUDGET"));
+		d.push_back(VsmDecl<uint32_t>(org::vsm::VsmDirectionalUpgradePageRenderBudgetSettingName, "ORGCLOD_VSM_UPGRADE_PAGE_BUDGET"));
+		d.push_back(VsmDecl<uint32_t>(org::vsm::VsmUpgradeCooldownFramesSettingName, "ORGCLOD_VSM_UPGRADE_COOLDOWN_FRAMES"));
+		d.push_back(Decl<uint32_t>(org::vsm::VsmDebugLightSettingName, ReadUintEnvironmentValue("ORGCLOD_VSM_DEBUG_LIGHT", 0xFFFFFFFFu), kDebug,
 			"The light the VSM debug outputs show; the maximum value is the sun."));
-		d.push_back(Decl<std::vector<uint32_t>>(VsmDebugLightIndicesSettingName, {}, kDebug, "Lights that have a virtual shadow map."));
-		d.push_back(Decl<std::vector<std::string>>(VsmDebugLightLabelsSettingName, {}, kDebug, "Labels of those lights."));
-		d.push_back(VsmDecl<uint32_t>(VsmDirectionalReceiverSubpageModeSettingName));
+		d.push_back(Decl<std::vector<uint32_t>>(org::vsm::VsmDebugLightIndicesSettingName, {}, kDebug, "Lights that have a virtual shadow map."));
+		d.push_back(Decl<std::vector<std::string>>(org::vsm::VsmDebugLightLabelsSettingName, {}, kDebug, "Labels of those lights."));
+		d.push_back(VsmDecl<uint32_t>(org::vsm::VsmDirectionalReceiverSubpageModeSettingName));
 #endif
 		d.push_back(Decl<bool>(CLodDynamicWindBoundsCacheEnabledSettingName, false, kWind, "Caches wind-deformed cluster bounds."));
 		d.push_back(Decl<uint32_t>(CLodDynamicWindBoundsCacheMiBSettingName, 16u, kWind, "Size of the wind bounds cache, MiB."));
 		d.push_back(Decl<bool>(CLodDynamicWindVertexCacheEnabledSettingName, false, kWind, "Caches wind-deformed vertices."));
 		d.push_back(Decl<uint32_t>(CLodDynamicWindVertexCacheMiBSettingName, 64u, kWind, "Size of the wind vertex cache, MiB."));
 #if CLOD_WITH_VIRTUAL_SHADOWS
-		d.push_back(VsmDecl<bool>(VsmDirectionalDynamicContentFilterSettingName));
-		d.push_back(Decl<float>(VsmDirectionalSourceAngleDegreesSettingName, VsmDefaultDirectionalSourceAngleDegrees, kShadows,
+		d.push_back(VsmDecl<bool>(org::vsm::VsmDirectionalDynamicContentFilterSettingName));
+		d.push_back(Decl<float>(org::vsm::VsmDirectionalSourceAngleDegreesSettingName, org::vsm::VsmDefaultDirectionalSourceAngleDegrees, kShadows,
 			"Directional light source angle, degrees."));
-		d.push_back(Decl<uint32_t>(VsmLocalMaxFacesSettingName, VsmDefaultLocalMaxFaces, kShadows, "Local light VSM faces."));
-		d.push_back(VsmDecl<float>(VsmLocalLodBiasSettingName));
-		d.push_back(VsmDecl<float>(VsmLocalMovingLodBiasSettingName));
-		d.push_back(VsmDecl<bool>(VsmLocalForceInvalidateSettingName));
+		d.push_back(Decl<uint32_t>(org::vsm::VsmLocalMaxFacesSettingName, org::vsm::VsmDefaultLocalMaxFaces, kShadows, "Local light VSM faces."));
+		d.push_back(VsmDecl<float>(org::vsm::VsmLocalLodBiasSettingName));
+		d.push_back(VsmDecl<float>(org::vsm::VsmLocalMovingLodBiasSettingName));
+		d.push_back(VsmDecl<bool>(org::vsm::VsmLocalForceInvalidateSettingName));
 #endif
 		d.push_back(Decl<uint32_t>(CLodReyesResourceBudgetBytesSettingName, 512u * 1024u * 1024u * 1u, kReyes, "Reyes resource budget, bytes."));
 		return d;
@@ -286,7 +286,7 @@ namespace clod {
 	void RegisterCLodWithModuleHost() {
 		static std::mutex mutex;
 		static org::modules::IModuleHost* registeredHost = nullptr;
-		if (auto* host = clod::CLodModuleHost()) {
+		if (auto* host = org::clod::CLodModuleHost()) {
 			std::scoped_lock lock(mutex);
 			if (host != registeredHost) {
 				// Once per host: a later registration of the same ids keeps the values the host holds, but the table's environment
@@ -299,4 +299,4 @@ namespace clod {
 		}
 	}
 
-} // namespace clod
+} // namespace org::clod

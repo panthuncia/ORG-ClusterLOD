@@ -1,21 +1,23 @@
 #include "VirtualGeometry/GraphIntegration/CLodExtensionShared.h"
 #include "Render/MemoryIntrospectionAPI.h"
 
-#include <CLod/Runtime/CLodPhase.h>
+#include <ORGClusterLOD/Runtime/CLodPhase.h>
 
 #include <algorithm>
 #include <array>
 #include <stdexcept>
+
+namespace org::clod {
 
 const CLodVariantTraits& GetVariantTraits(CLodExtensionType type)
 {
     static const std::array<CLodVariantTraits, 4> kTraits = {{
         {
             CLodExtensionType::VisiblityBuffer,
-            clod::CLodDiagnosticVariant::VisibilityBuffer,
+            org::clod::CLodDiagnosticVariant::VisibilityBuffer,
             "CLodOpaque::",
             "CLod[Opaque] ",
-            clod::kCLodOpaquePhase,
+            org::clod::kCLodOpaquePhase,
             CLodRasterOutputKind::VisibilityBuffer,
             CLodVariantTraits::ScheduleMode::TwoPassVisibility,
             true,
@@ -25,10 +27,10 @@ const CLodVariantTraits& GetVariantTraits(CLodExtensionType type)
         },
         {
             CLodExtensionType::AlphaBlend,
-            clod::CLodDiagnosticVariant::AlphaBlend,
+            org::clod::CLodDiagnosticVariant::AlphaBlend,
             "CLodAlpha::",
             "CLod[Alpha] ",
-            clod::kCLodTransparentPhase,
+            org::clod::kCLodTransparentPhase,
             CLodRasterOutputKind::DeepVisibility,
             CLodVariantTraits::ScheduleMode::SinglePassDeepVisibility,
             false,
@@ -38,10 +40,10 @@ const CLodVariantTraits& GetVariantTraits(CLodExtensionType type)
         },
         {
             CLodExtensionType::Shadow,
-            clod::CLodDiagnosticVariant::Shadow,
+            org::clod::CLodDiagnosticVariant::Shadow,
             "CLodShadow::",
             "CLod[Shadow] ",
-            clod::kCLodShadowPhase,
+            org::clod::kCLodShadowPhase,
             CLodRasterOutputKind::VirtualShadow,
             CLodVariantTraits::ScheduleMode::TwoPassVisibility,
             false,
@@ -52,10 +54,10 @@ const CLodVariantTraits& GetVariantTraits(CLodExtensionType type)
         {
             // Selects clusters for the BVH. Nothing is rasterized from this list.
             CLodExtensionType::RayTracing,
-            clod::CLodDiagnosticVariant::RayTracing,
+            org::clod::CLodDiagnosticVariant::RayTracing,
             "CLodRayTracing::",
             "CLod[RayTracing] ",
-            clod::kCLodOpaquePhase,
+            org::clod::kCLodOpaquePhase,
             CLodRasterOutputKind::VisibilityBuffer,
             CLodVariantTraits::ScheduleMode::SinglePassCullOnly,
             false,
@@ -138,4 +140,6 @@ std::shared_ptr<org::PixelBuffer> CreateCLodVisibilityBuffer(uint32_t width, uin
     org::memory::SetResourceUsageHint(*visibilityBuffer, "Canonical surface visibility");
     return visibilityBuffer;
 }
+
+} // namespace org::clod
 

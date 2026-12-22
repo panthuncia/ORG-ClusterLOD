@@ -9,19 +9,22 @@
 #include "VirtualGeometry/GraphIntegration/CLodManifest.h"
 #include "VirtualGeometry/GraphIntegration/CLodRasterPipeline.h"
 #include "VirtualGeometry/GraphIntegration/CLodStreamingShadowEvents.h"
-#include <VSM/VsmExtension.h>
+#include <ORGVirtualShadowMaps/VsmExtension.h>
 
-namespace clod { class ICLodInstanceChanges; }
+namespace org::clod { class ICLodInstanceChanges; }
 namespace org { class RenderGraph; }
 
 namespace org { class Buffer; }
 namespace org { class PixelBuffer; }
 namespace org { class ResourceGroup; }
+
+namespace org::clod {
+
 struct CLodVariantTraits;
 
 // The CLod shadow variant ("CLodShadow"): CLod's culling and raster pipeline into the directional virtual shadow map's pages, the
 // VSM's first writer. The VSM itself (its resources, page management and every writer's passes, this variant's included) is the
-// VSM extension over the same build (vsm::Extension, CLodExtensionOptions::virtualShadowMap): the variant gathers no passes of
+// VSM extension over the same build (org::vsm::Extension, CLodExtensionOptions::virtualShadowMap): the variant gathers no passes of
 // its own, and its passes translate through the VSM extension's bindings, which carry CLod's. The variant consumes the CLod
 // core extension's anchors (CLodCoreAnchors) and talks to CLod streaming through CLodStreamingShadowEvents. The renderer makes a
 // new instance for every graph build.
@@ -33,7 +36,7 @@ public:
     // CLod as a module (CLodManifestRole::Shadow): its CLodIn imports.
     const org::ModuleManifest* GetManifest() const override
     {
-        static const org::ModuleManifest manifest = clod::MakeCLodManifest(clod::CLodManifestRole::Shadow);
+        static const org::ModuleManifest manifest = org::clod::MakeCLodManifest(org::clod::CLodManifestRole::Shadow);
         return &manifest;
     }
     void PrepareForBuild(org::RenderGraph& rg) override;
@@ -59,9 +62,9 @@ private:
     // The variant as a writer of the VSM (registered with the build's writers when made): its preparation pass invalidates the
     // pages under moved casters; its raster is CLod's culling and raster chain, which the VSM extension gathers.
     class VsmWriter;
-    void AppendMovedInstanceInvalidation(vsm::PassBuilder& builder);
-    void GatherRaster(vsm::PassBuilder& builder);
-    std::shared_ptr<const clod::ICLodInstanceChanges> MovedShadowCasters() const;
+    void AppendMovedInstanceInvalidation(org::vsm::PassBuilder& builder);
+    void GatherRaster(org::vsm::PassBuilder& builder);
+    std::shared_ptr<const org::clod::ICLodInstanceChanges> MovedShadowCasters() const;
 
     // The variant's sizes, from the build's settings. Once, when the instance is made.
     void ConfigureSettings();
@@ -76,7 +79,7 @@ private:
 
     CLodRasterPipeline m_pipeline;
     CLodStreamingShadowEvents m_streamingEvents;
-    std::shared_ptr<vsm::Build> m_vsm;
+    std::shared_ptr<org::vsm::Build> m_vsm;
     std::unique_ptr<VsmWriter> m_vsmWriter;
     // The graph being built (PrepareForBuild), which the pipeline gathers into; and the raster chain's ends while it gathers.
     org::RenderGraph* m_graph = nullptr;
@@ -98,3 +101,5 @@ private:
     uint32_t m_shadowComputeClusterCapacity = 0u;
     uint32_t m_shadowExpandedRecordCapacity = 0u;
 };
+
+} // namespace org::clod

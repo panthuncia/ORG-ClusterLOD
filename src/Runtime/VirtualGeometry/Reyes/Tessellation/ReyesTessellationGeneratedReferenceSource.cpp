@@ -4,6 +4,8 @@
 #include "tessellation_table_generated.hpp"
 #undef tessellation_table
 
+namespace org::clod {
+
 const ReyesPackedTessellationTableSource& GetGeneratedReyesPackedTessellationTableSource()
 {
     static const ReyesPackedTessellationTableSource source{
@@ -17,3 +19,5 @@ const ReyesPackedTessellationTableSource& GetGeneratedReyesPackedTessellationTab
 
     return source;
 }
+
+} // namespace org::clod

@@ -18,19 +18,21 @@
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
 
-#include <CLod/Runtime/CLodTelemetry.h>
+#include <ORGClusterLOD/Runtime/CLodTelemetry.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
 #include "Render/Runtime/UploadTypes.h"
 #include "Resources/Buffers/Buffer.h"
 #include "Resources/PixelBuffer.h"
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
-#include <CLod/RootConstants/clodClearUintBufferRootConstants.h>
-#include <CLod/RootConstants/clodCreateCommandRootConstants.h>
-#include <CLod/RootConstants/clodWorkGraphRootConstants.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/RootConstants/clodClearUintBufferRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodCreateCommandRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodWorkGraphRootConstants.h>
+
+namespace org::clod {
 
 namespace {
 
@@ -88,17 +90,17 @@ WorkGraphCullingPass::WorkGraphCullingPass(CullingPassConfig config, CullingPass
     , m_settingReaders(m_config)
 {
     // The graph build that makes the pass waits for its first graph, for the active displacement variant, as for its pipelines.
-    const auto active = clod::CLodActiveDisplacementVariant();
+    const auto active = org::clod::CLodActiveDisplacementVariant();
     m_graphVariant = active->id;
     InstallWorkGraph(BuildOrReuseWorkGraph(WorkGraphDesc(*active)));
-    if (m_resources.reyes.enabled) clod::RegisterCLodDisplacementParticipant(this);
+    if (m_resources.reyes.enabled) org::clod::RegisterCLodDisplacementParticipant(this);
     std::lock_guard lock(g_liveWorkGraphCullingPassesMutex);
     g_liveWorkGraphCullingPasses.push_back(this);
 }
 
 WorkGraphCullingPass::~WorkGraphCullingPass()
 {
-    if (m_resources.reyes.enabled) clod::UnregisterCLodDisplacementParticipant(this);
+    if (m_resources.reyes.enabled) org::clod::UnregisterCLodDisplacementParticipant(this);
     std::lock_guard lock(g_liveWorkGraphCullingPassesMutex);
     std::erase(g_liveWorkGraphCullingPasses, this);
 }
@@ -111,7 +113,7 @@ size_t WorkGraphCullingPass::ReloadAllWorkGraphs()
         g_workGraphCache.clear();
     }
     // Taken before any pass's variant mutex: the variant tick holds the registry's mutex while it asks the passes.
-    const auto active = clod::CLodActiveDisplacementVariant();
+    const auto active = org::clod::CLodActiveDisplacementVariant();
     std::lock_guard lock(g_liveWorkGraphCullingPassesMutex);
     for (WorkGraphCullingPass* pass : g_liveWorkGraphCullingPasses) {
         std::lock_guard variantLock(pass->m_variantMutex);
@@ -122,7 +124,7 @@ size_t WorkGraphCullingPass::ReloadAllWorkGraphs()
     return g_liveWorkGraphCullingPasses.size();
 }
 
-bool WorkGraphCullingPass::DisplacementVariantReady(const clod::CLodDisplacementVariant& variant)
+bool WorkGraphCullingPass::DisplacementVariantReady(const org::clod::CLodDisplacementVariant& variant)
 {
     std::lock_guard lock(m_variantMutex);
     if (m_graphVariant == variant.id && !m_pendingGraph) return true;
@@ -131,12 +133,12 @@ bool WorkGraphCullingPass::DisplacementVariantReady(const clod::CLodDisplacement
     return m_pendingGraph->request.Ready();
 }
 
-void WorkGraphCullingPass::RequestWorkGraphLocked(const clod::CLodDisplacementVariant& variant)
+void WorkGraphCullingPass::RequestWorkGraphLocked(const org::clod::CLodDisplacementVariant& variant)
 {
     PendingWorkGraph pending;
     pending.variant = variant.id;
     pending.desc = WorkGraphDesc(variant);
-    pending.request = clod::CLodPipelineService().RequestWorkGraph(pending.desc);
+    pending.request = org::clod::CLodPipelineService().RequestWorkGraph(pending.desc);
     m_pendingGraph = std::move(pending);
 }
 
@@ -144,7 +146,7 @@ void WorkGraphCullingPass::InstallPendingWorkGraph()
 {
     std::lock_guard lock(m_variantMutex);
     if (!m_pendingGraph || !m_pendingGraph->request.Ready()) return;
-    if (m_pendingGraph->variant != clod::CLodActiveDisplacementVariantId()) return;
+    if (m_pendingGraph->variant != org::clod::CLodActiveDisplacementVariantId()) return;
     auto built = m_pendingGraph->request.Result();
     const uint64_t variant = m_pendingGraph->variant;
     const std::string key = WorkGraphCacheKey(m_pendingGraph->desc);
@@ -182,14 +184,14 @@ void WorkGraphCullingPass::InstallWorkGraph(org::modules::ModuleWorkGraph compil
     m_workGraphInitialization->initialized.store(false, std::memory_order_release);
 }
 
-org::modules::WorkGraphPipelineDesc WorkGraphCullingPass::WorkGraphDesc(const clod::CLodDisplacementVariant& variant) const
+org::modules::WorkGraphPipelineDesc WorkGraphCullingPass::WorkGraphDesc(const org::clod::CLodDisplacementVariant& variant) const
 {
     const bool swClassification = m_config.UsesSWClassification();
     const bool swRasterNode = m_config.softwareRaster == CLodSoftwareRasterMode::WorkGraph;
     const bool virtualShadow = m_config.UsesVirtualShadowOutput();
     const bool reyes = m_resources.reyes.enabled;
     const bool voxels = m_voxelQueueTable.Enabled();
-    const bool rigidOnly = clod::CLodBoolSetting(CLodWorkGraphRigidOnlySettingName);
+    const bool rigidOnly = org::clod::CLodBoolSetting(CLodWorkGraphRigidOnlySettingName);
     org::modules::WorkGraphPipelineDesc desc;
     desc.library = { L"CLodShaders/workGraphCulling.hlsl", L"", L"lib_6_8" };
     desc.defines = {
@@ -205,7 +207,7 @@ org::modules::WorkGraphPipelineDesc WorkGraphCullingPass::WorkGraphDesc(const cl
         { L"CLOD_FORCE_VIEW_BRANCH", GetClusterLODForcedViewBranch() == 1u ? L"1" : GetClusterLODForcedViewBranch() == 2u ? L"2" : L"0" },
     };
     // The patch raster node displaces through the host's variant; without Reyes nothing displaces, and no variant applies.
-    if (reyes) desc.defines = clod::CLodWithDisplacementVariant(std::move(desc.defines), variant);
+    if (reyes) desc.defines = org::clod::CLodWithDisplacementVariant(std::move(desc.defines), variant);
     desc.exports = { "WG_ObjectCull", "WG_TraverseNodes", "WG_LeafNodes", "WG_ClusterCull1", "WG_ClusterCull2", "WG_ClusterCull4",
         "WG_ClusterCull8", "WG_ClusterCull16", "WG_ClusterCull32", "WG_ClusterCull64" };
     if (swRasterNode) desc.exports.push_back("WG_SWRaster");
@@ -238,7 +240,7 @@ org::modules::ModuleWorkGraph WorkGraphCullingPass::BuildOrReuseWorkGraph(const 
         std::lock_guard lock(g_workGraphCacheMutex);
         if (const auto found = g_workGraphCache.find(key); found != g_workGraphCache.end()) return found->second;
     }
-    auto compiled = clod::CLodPipelineService().BuildWorkGraph(desc);
+    auto compiled = org::clod::CLodPipelineService().BuildWorkGraph(desc);
     if (!compiled) return compiled;
     m_voxelQueueTable.ValidateInterface(compiled.slots->pipelineResources, m_voxelQueueTable.Enabled(), "workGraphCulling");
     std::lock_guard lock(g_workGraphCacheMutex);
@@ -246,7 +248,7 @@ org::modules::ModuleWorkGraph WorkGraphCullingPass::BuildOrReuseWorkGraph(const 
     return compiled;
 }
 
-clod::CullingUploader WorkGraphCullingPass::Uploader() const
+org::clod::CullingUploader WorkGraphCullingPass::Uploader() const
 {
     return [this](const void* data, size_t size, const std::shared_ptr<org::Buffer>& target) {
         UploadBufferData(data, size, org::runtime::UploadTarget::FromShared(target), 0);
@@ -259,40 +261,40 @@ org::ResourceBindingToken WorkGraphCullingPass::DeclareSceneInputs(org::PassBuil
     // make the next build's new scratch (a recompiled graph sizes its own) fail the replacement's descriptor check.
     const auto scratch = builder.UnorderedAccess(m_scratchBuffer, std::span<const org::UavView>{}).Resource();
     builder.UnorderedAccess(
-        CLod::StreamingLoadRequestKeys,
-        CLod::StreamingLoadRequests,
-        CLod::StreamingLoadCounter,
-        CLod::StreamingRuntimeState,
-        CLod::StreamingTouchedGroupsCounter,
-        CLod::StreamingTouchedGroups,
-        CLod::StreamingTouchedGroupsBits);
+        org::clod::res::StreamingLoadRequestKeys,
+        org::clod::res::StreamingLoadRequests,
+        org::clod::res::StreamingLoadCounter,
+        org::clod::res::StreamingRuntimeState,
+        org::clod::res::StreamingTouchedGroupsCounter,
+        org::clod::res::StreamingTouchedGroups,
+        org::clod::res::StreamingTouchedGroupsBits);
     builder.ShaderResource(
-        CLod::MeshTemplates,
-        CLod::GroupChunks,
-        CLod::Groups,
-        CLod::Segments,
-        CLod::Nodes,
-        CLod::NodeSkinningInfos,
-        CLod::NodeBoneIndices,
-        CLod::AssemblyInstances,
-        CLod::AssemblyTransforms,
-        CLod::AssemblyBoneRemaps,
-        CLod::AssemblyBoneRemapIndices,
-        CLod::StreamingNonResidentBits,
-        CLod::MeshMetadata,
-        CLod::LevelInfos,
-        CLod::GroupPageMap,
-        CLodIn::View::Cameras,
-        CLod::AssemblyMaterialBases);
-    clod::DeclareCLodSceneImports(builder);
-    clod::DeclareCLodDeformationImports(builder);
+        org::clod::res::MeshTemplates,
+        org::clod::res::GroupChunks,
+        org::clod::res::Groups,
+        org::clod::res::Segments,
+        org::clod::res::Nodes,
+        org::clod::res::NodeSkinningInfos,
+        org::clod::res::NodeBoneIndices,
+        org::clod::res::AssemblyInstances,
+        org::clod::res::AssemblyTransforms,
+        org::clod::res::AssemblyBoneRemaps,
+        org::clod::res::AssemblyBoneRemapIndices,
+        org::clod::res::StreamingNonResidentBits,
+        org::clod::res::MeshMetadata,
+        org::clod::res::LevelInfos,
+        org::clod::res::GroupPageMap,
+        org::clod::in::view::Cameras,
+        org::clod::res::AssemblyMaterialBases);
+    org::clod::DeclareCLodSceneImports(builder);
+    org::clod::DeclareCLodDeformationImports(builder);
     // The host's material data: the alpha tests', and with Reyes the displacement's.
     if (m_resources.reyes.enabled) {
-        clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster, clod::kShaderInterfaceMaterialDisplacement });
+        org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialRaster, org::clod::kShaderInterfaceMaterialDisplacement });
     } else {
-        clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster });
+        org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialRaster });
     }
-    clod::DeclareCullingWorkloadInputs(builder, m_config);
+    org::clod::DeclareCullingWorkloadInputs(builder, m_config);
 
     if (m_voxelQueueTable.Enabled()) {
         builder.ShaderResource(m_voxelQueueTable.Id().c_str());
@@ -306,17 +308,17 @@ org::ResourceBindingToken WorkGraphCullingPass::DeclareSceneInputs(org::PassBuil
 #if CLOD_WITH_VIRTUAL_SHADOWS
     if (m_config.UsesVirtualShadowOutput()) {
         builder.ShaderResource(
-            Vsm::ClipmapInfo,
-            Vsm::PhysicalPageInfo,
-            Vsm::SliceCameras,
-            Vsm::ViewSlices);
-        builder.UnorderedAccess(Vsm::PageTable);
+            org::vsm::res::ClipmapInfo,
+            org::vsm::res::PhysicalPageInfo,
+            org::vsm::res::SliceCameras,
+            org::vsm::res::ViewSlices);
+        builder.UnorderedAccess(org::vsm::res::PageTable);
         if (m_config.softwareRaster == CLodSoftwareRasterMode::WorkGraph)
-            builder.ShaderResource(Vsm::PageTable,
+            builder.ShaderResource(org::vsm::res::PageTable,
                 org::SrvView{static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)});
     }
 #endif
-    builder.UnorderedAccess(CLodIn::Outputs::DebugVisualization);
+    builder.UnorderedAccess(org::clod::in::outputs::DebugVisualization);
     // Page pool slabs are a group, so new slabs invalidate the declaration.
     if (m_resources.pagePoolSlabs) {
         builder.ShaderResource(org::modules::ResourceGroupResolver(m_resources.pagePoolSlabs));
@@ -369,7 +371,7 @@ std::optional<WorkGraphReyesBindings> WorkGraphCullingPass::DeclareReyes(org::Pa
 WorkGraphCullingBindings WorkGraphCullingPass::Declare(org::PassBuilder& builder)
 {
     // A new graph's first declaration: from the views its build started with, as the first Update will see them.
-    if (const auto seed = clod::ReadCLodBuildSeed()) {
+    if (const auto seed = org::clod::ReadCLodBuildSeed()) {
         const auto& views = seed->views;
         if (m_config.UsesSWClassification())
             (void)m_viewRasterInfoLayout.Update(views, seed->viewCameraBufferSize, m_config.rasterOutputKind);
@@ -381,9 +383,9 @@ WorkGraphCullingBindings WorkGraphCullingPass::Declare(org::PassBuilder& builder
     const auto& outputs = m_resources.outputs;
     const auto& replay = m_resources.occlusionReplay;
     WorkGraphCullingBindings bindings{};
-    bindings.clearPipeline = clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
+    bindings.clearPipeline = org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
         L"ClearUintStructuredBufferCSMain", "HierarchicalCullingClearUintPSO"));
-    bindings.createCommandPipeline = clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
+    bindings.createCommandPipeline = org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
         L"CreateRasterBucketsHistogramCommandCSMain", "HierarchicalLODCommandCreation"));
     bindings.scratch = scratch;
     bindings.maxVisibleClusters = m_config.maxVisibleClusters;
@@ -428,7 +430,7 @@ WorkGraphCullingBindings WorkGraphCullingPass::Declare(org::PassBuilder& builder
     };
     builder.InternalTransition(outputs.visibleClustersCounter, computeReadState)
         .InternalTransition(replay.state, computeReadState);
-    builder.ConstantBuffer(CLod::Frame);
+    builder.ConstantBuffer(org::clod::res::Frame);
     return bindings;
 }
 
@@ -493,7 +495,7 @@ void FillGraphConstants(org::modules::record::MiscConstants& root, const WorkGra
 WorkGraphCullingFrame WorkGraphCullingPass::Prepare(
     const WorkGraphCullingBindings& bindings, const org::PassPrepareContext& preparation) const
 {
-    const auto hostFrame = clod::ReadCLodFrame(preparation.preparationData);
+    const auto hostFrame = org::clod::ReadCLodFrame(preparation.preparationData);
     if (!hostFrame || !m_workGraph || !m_scratchBuffer) return {};
 
     if (bindings.voxelQueues) {
@@ -514,9 +516,9 @@ WorkGraphCullingFrame WorkGraphCullingPass::Prepare(
     frame.workGraphSlots = m_workGraphSlots;
     // The work graph never implemented the frustum-culling toggle or the
     // receiver subpage mask, so both stay at their defaults.
-    frame.settings = clod::ReadCullingSettings(m_settingReaders, CLodReceiverSubpageModeOff);
+    frame.settings = org::clod::ReadCullingSettings(m_settingReaders, CLodReceiverSubpageModeOff);
     frame.settings.frustumCulling = true;
-    frame.cullingFlags = clod::BuildCullingFlags(m_config, frame.settings);
+    frame.cullingFlags = org::clod::BuildCullingFlags(m_config, frame.settings);
     if (m_config.UsesSWClassification())
         frame.viewRasterInfoTable =
             m_viewRasterInfoLayout.Publish(preparation, m_viewRasterInfoTable, bindings.viewRasterInfoLayout);
@@ -531,12 +533,12 @@ WorkGraphCullingFrame WorkGraphCullingPass::Prepare(
         });
     if (m_config.isFirstPass) {
         // With SW classification, only the views these bindings' declaration routes: a newer one may still be building.
-        std::vector<clod::CLodViewInput> admitted;
+        std::vector<org::clod::CLodViewInput> admitted;
         for (const auto& view : hostFrame->views)
             if (!m_config.UsesSWClassification()
                 || m_viewRasterInfoLayout.Admits(bindings.viewRasterInfoLayout, view.cameraBufferIndex))
                 admitted.push_back(view);
-        const auto workloads = clod::PrepareCLodCullingWorkloads(
+        const auto workloads = org::clod::PrepareCLodCullingWorkloads(
             admitted, hostFrame->scene.get(), m_config.renderPhase,
             m_config.clodOnlyWorkloads, m_config.useShadowCascadeViews, m_config.rasterOutputKind, 64u,
             "WorkGraphCullingPass");
@@ -546,7 +548,7 @@ WorkGraphCullingFrame WorkGraphCullingPass::Prepare(
             workload.viewDataIndex, workload.activeDrawSetIndicesSRVIndex,
             workload.activeDrawCount, workload.drawRecordVisibilityGenerationSRVIndex,
             workload.drawRecordVisibilityGenerationCount, workload.dispatchGridX, workload.dispatchGridY, workload.dispatchGridZ});
-        clod::CLodSetGauge("CLod.Culling.GraphWorkloadRecords.WorkGraph",
+        org::clod::CLodSetGauge("CLod.Culling.GraphWorkloadRecords.WorkGraph",
             static_cast<std::int64_t>(records.size()));
         frame.cpuRecordStride = static_cast<uint32_t>(sizeof(ObjectCullRecord));
         frame.cpuRecords.resize(records.size() * sizeof(ObjectCullRecord));
@@ -669,13 +671,13 @@ void WorkGraphCullingPass::Update(const org::UpdateExecutionContext& executionCo
 {
     ZoneScopedN("WorkGraphCullingPass::Update");
 
-    const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+    const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
     if (!frame) {
         return;
     }
     // A built graph replaces the installed one here (a new displacement variant, a reload); the scratch buffer it may need is
     // declared again before the frame records (DeclaredResourcesChanged).
-    if (m_resources.reyes.enabled) clod::TickCLodDisplacementVariants(frame->scalars.frameNumber);
+    if (m_resources.reyes.enabled) org::clod::TickCLodDisplacementVariants(frame->scalars.frameNumber);
     InstallPendingWorkGraph();
     const auto upload = Uploader();
 
@@ -687,18 +689,18 @@ void WorkGraphCullingPass::Update(const org::UpdateExecutionContext& executionCo
     if (m_config.UsesPerViewDepthOcclusion())
         m_declaredResourcesChanged |= m_viewDepthLayout.Update(views, m_config.isFirstPass);
 
-    clod::ResetCullingCounter(m_resources.outputs.visibleClustersCounter, upload);
+    org::clod::ResetCullingCounter(m_resources.outputs.visibleClustersCounter, upload);
     if (m_config.UsesSWClassification()) {
-        clod::ResetCullingCounter(m_resources.outputs.swVisibleClustersCounter, upload);
+        org::clod::ResetCullingCounter(m_resources.outputs.swVisibleClustersCounter, upload);
     }
 
     // Phase 2 continues from phase 1's replay state and telemetry.
     if (!m_config.isFirstPass) {
         return;
     }
-    clod::ResetOcclusionReplayState(m_resources.occlusionReplay.state, upload);
+    org::clod::ResetOcclusionReplayState(m_resources.occlusionReplay.state, upload);
     if (IsCLodWorkGraphTelemetryEnabled()) {
-        clod::ResetCullingTelemetry(m_resources.telemetry, m_zeroTelemetryScratch, upload);
+        org::clod::ResetCullingTelemetry(m_resources.telemetry, m_zeroTelemetryScratch, upload);
     }
     if (m_resources.reyes.enabled && m_resources.reyes.telemetry) {
         CLodReyesTelemetry telemetry{};
@@ -719,3 +721,5 @@ std::vector<org::ResourceIdentifier> WorkGraphCullingPass::GetSupportedKeys()
     if (!m_voxelQueueTable.Enabled()) return {};
     return {org::ResourceIdentifier{m_voxelQueueTable.Id()}};
 }
+
+} // namespace org::clod

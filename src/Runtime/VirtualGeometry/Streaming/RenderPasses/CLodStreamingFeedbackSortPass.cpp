@@ -4,13 +4,15 @@
 
 #include <tracy/Tracy.hpp>
 
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "Render/PassBuilders.h"
 #include "Resources/Buffers/Buffer.h"
 #include <ORGModuleServices/Modules/PassRevision.h>
-#include <CLod/RootConstants/clodStreamingFeedbackSortRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodStreamingFeedbackSortRootConstants.h>
+
+namespace org::clod {
 
 CLodStreamingFeedbackSortPass::CLodStreamingFeedbackSortPass(
     std::shared_ptr<org::Buffer> requestKeys,
@@ -40,7 +42,7 @@ StreamingFeedbackSortBindings CLodStreamingFeedbackSortPass::Declare(org::PassBu
     StreamingFeedbackSortBindings bindings;
     constexpr const wchar_t* shaderPath = L"Shaders/FidelityFX/ParallelSort/clodStreamingFeedbackSort.hlsl";
     const auto pipeline = [&](const wchar_t* entry, const char* name) {
-        return clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(shaderPath, entry, name));
+        return org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(shaderPath, entry, name));
     };
     bindings.pipelines = {
         pipeline(L"CLodStreamingFeedbackSortSetupCS", "CLod.StreamingFeedbackSort.Setup.PSO"),
@@ -49,7 +51,7 @@ StreamingFeedbackSortBindings CLodStreamingFeedbackSortPass::Declare(org::PassBu
         pipeline(L"CLodStreamingFeedbackSortScanCS", "CLod.StreamingFeedbackSort.Scan.PSO"),
         pipeline(L"CLodStreamingFeedbackSortScanAddCS", "CLod.StreamingFeedbackSort.ScanAdd.PSO"),
         pipeline(L"CLodStreamingFeedbackSortScatterCS", "CLod.StreamingFeedbackSort.Scatter.PSO")};
-    bindings.signature = clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature());
+    bindings.signature = org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature());
     bindings.requestCounter = declaration.ShaderResource(m_requestCounter);
     const std::shared_ptr<org::Buffer> uavs[] = {m_requestKeys, m_requests, m_keyScratch, m_payloadScratch,
         m_sumTable, m_reduceTable, m_constants};
@@ -117,3 +119,5 @@ void CLodStreamingFeedbackSortPass::Record(const StreamingFeedbackSortBindings& 
         dispatch(5, c, 0);
     }
 }
+
+} // namespace org::clod

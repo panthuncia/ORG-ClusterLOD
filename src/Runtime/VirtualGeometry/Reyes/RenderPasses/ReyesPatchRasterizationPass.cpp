@@ -5,14 +5,16 @@
 #include <bit>
 
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
-#include <CLod/Runtime/CLodCommon.h>
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
-#include <CLod/RootConstants/clodReyesPatchRasterRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodReyesPatchRasterRootConstants.h>
 #include "Resources/Buffers/Buffer.h"
+
+namespace org::clod {
 
 ReyesPatchRasterizationPass::ReyesPatchRasterizationPass(
     std::shared_ptr<org::Buffer> visibleClustersBuffer,
@@ -50,27 +52,27 @@ ReyesPatchRasterizationPass::ReyesPatchRasterizationPass(
 ReyesPatchRasterBindings ReyesPatchRasterizationPass::Declare(org::PassBuilder& builder)
 {
     // A new graph's first declaration: from the views its build started with, as the first Update will see them.
-    if (const auto seed = clod::ReadCLodBuildSeed()) (void)UpdateViews(*seed);
+    if (const auto seed = org::clod::ReadCLodBuildSeed()) (void)UpdateViews(*seed);
     builder.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     builder.ShaderResource(
-        CLod::AssemblyMaterialBases,
-        CLod::MeshTemplates,
-        CLodIn::View::Cameras,
-        CLod::MeshMetadata,
-        CLod::AssemblyTransforms,
-        CLod::AssemblyBoneRemaps,
-        CLod::AssemblyBoneRemapIndices);
-    clod::DeclareCLodSceneImports(builder);
-    clod::DeclareCLodDeformationImports(builder);
+        org::clod::res::AssemblyMaterialBases,
+        org::clod::res::MeshTemplates,
+        org::clod::in::view::Cameras,
+        org::clod::res::MeshMetadata,
+        org::clod::res::AssemblyTransforms,
+        org::clod::res::AssemblyBoneRemaps,
+        org::clod::res::AssemblyBoneRemapIndices);
+    org::clod::DeclareCLodSceneImports(builder);
+    org::clod::DeclareCLodDeformationImports(builder);
     // The displacement material and what the host's displacement reads.
-    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialDisplacement });
-    builder.ConstantBuffer(CLod::Frame);
+    org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialDisplacement });
+    builder.ConstantBuffer(org::clod::res::Frame);
     ReyesPatchRasterBindings bindings{
-        clod::CLodDisplacingPipeline::Declare(org::modules::ComputePipeline(L"CLodShaders/reyesPatchRaster.hlsl",
+        org::clod::CLodDisplacingPipeline::Declare(org::modules::ComputePipeline(L"CLodShaders/reyesPatchRaster.hlsl",
             L"ReyesPatchRasterCS", "CLod.ReyesPatchRaster.PSO",
             // The telemetry blocks sit behind defines that default to 0, so they cost nothing in a normal run.
-            clod::CLodHostPipelineDebugDefines("CLod.ReyesPatchRaster.PSO"))),
-        clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
+            org::clod::CLodHostPipelineDebugDefines("CLod.ReyesPatchRaster.PSO"))),
+        org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
         builder.ShaderResource(m_visibleClustersBuffer).View(), builder.ShaderResource(m_visibleClusterTransformIndicesBuffer).View(),
         builder.ShaderResource(m_diceQueueBuffer).View(), builder.ShaderResource(m_diceQueueCounterBuffer).View(),
         builder.ShaderResource(m_rasterWorkBuffer).View(), builder.ShaderResource(m_rasterWorkCounterBuffer).View(),
@@ -91,20 +93,20 @@ ReyesPatchRasterBindings ReyesPatchRasterizationPass::Declare(org::PassBuilder& 
     }
     bindings.phase = m_phaseIndex;
     bindings.patchIndexBase = m_patchVisibilityIndexBase;
-    bindings.enabled = !clod::CLodBoolSetting(CLodDisableNonVoxelVisibilitySettingName);
+    bindings.enabled = !org::clod::CLodBoolSetting(CLodDisableNonVoxelVisibilitySettingName);
     m_pipeline = bindings.pipeline;
     return bindings;
 }
 
 void ReyesPatchRasterizationPass::Update(const org::UpdateExecutionContext& executionContext)
 {
-    const auto& frame = *clod::ReadCLodFrame(executionContext.hostData);
+    const auto& frame = *org::clod::ReadCLodFrame(executionContext.hostData);
     // Before Prepare reads the active displacement variant (a new one becomes active in every displacing pass at once).
-    clod::TickCLodDisplacementVariants(frame.scalars.frameNumber);
+    org::clod::TickCLodDisplacementVariants(frame.scalars.frameNumber);
     m_declaredResourcesChanged = UpdateViews(frame);
 }
 
-bool ReyesPatchRasterizationPass::UpdateViews(const clod::CLodFrame& frame)
+bool ReyesPatchRasterizationPass::UpdateViews(const org::clod::CLodFrame& frame)
 {
     std::vector<ViewInput> viewInputs;
     std::vector<CLodViewRasterInfo> rows(frame.viewCameraBufferSize);
@@ -189,3 +191,5 @@ void ReyesPatchRasterizationPass::Record(const ReyesPatchRasterBindings& binding
     org::modules::record::DispatchComputeIndirect(recording, frame.pipeline, constants, bindings.commandSignature,
         bindings.indirectArgs);
 }
+
+} // namespace org::clod

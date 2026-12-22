@@ -3,6 +3,8 @@
 #include <memory>
 #include "Resources/Buffers/Buffer.h"
 
+namespace org::clod {
+
 // Inputs identifying the GPU source buffers for the streaming readback copy.
 struct CLodStreamingReadbackSources {
     std::shared_ptr<org::Buffer> counterSource;       // GPU load counter (1 × uint32)
@@ -15,4 +17,6 @@ struct CLodStreamingReadbackSources {
     std::shared_ptr<org::Buffer> virtualShadowDependenciesSource;
 
 };
+
+} // namespace org::clod
 

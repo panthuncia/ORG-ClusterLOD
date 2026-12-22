@@ -9,6 +9,8 @@
 
 namespace org { class Buffer; }
 
+namespace org::clod {
+
 struct RasterBucketCreateCommandBindings {
     org::modules::ModulePipeline pipeline;
     org::DeclaredViewToken visibleCount, indirectCommand, replayState, nodeInputs;
@@ -57,3 +59,5 @@ private:
     bool m_runWhenComputeSWRasterEnabledOnly = false;
     bool m_patchReplayNodeInputs = false;
 };
+
+} // namespace org::clod

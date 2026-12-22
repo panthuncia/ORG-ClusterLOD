@@ -5,7 +5,7 @@
 
 #include <DirectXMath.h>
 
-namespace clodeval {
+namespace org::clod::eval {
 namespace {
 	constexpr double kPi = 3.14159265358979323846;
 	// Histogram layouts, shared so meshes' histograms add up. Eight bins an octave resolve a quantile to about 4%.

@@ -13,16 +13,18 @@
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include <ORGModuleServices/Modules/PassRevision.h>
 
-#include <CLod/Runtime/CLodTelemetry.h>
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodTelemetry.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
 #include "Render/MemoryIntrospectionAPI.h"
 #include "Render/Runtime/UploadTypes.h"
 #include "Resources/Buffers/Buffer.h"
 #include "Resources/PixelBuffer.h"
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+
+namespace org::clod {
 
 namespace {
 
@@ -47,7 +49,7 @@ ComputeCullingPass::ComputeCullingPass(CullingPassConfig config, CullingPassReso
     , m_voxelQueueTable(m_config.stablePassIdentifier, "CLod Pure Compute Voxel Raster Queue Descriptors",
         m_resources.voxelQueues.Enabled())
     , m_settingReaders(m_config)
-    , m_getExpansionFactor(clod::CLodIntSettingGetter(m_config.isFirstPass
+    , m_getExpansionFactor(org::clod::CLodIntSettingGetter(m_config.isFirstPass
         ? CLodPureComputePhase2ExpansionFactorSettingName
         : CLodPureComputeReplayExpansionFactorSettingName))
 {
@@ -60,12 +62,12 @@ ComputeCullingPass::~ComputeCullingPass() = default;
 void ComputeCullingPass::CreateWindCache()
 {
     if (!m_config.isFirstPass || !m_config.UsesVirtualShadowOutput()
-        || !clod::CLodBoolSetting(CLodDynamicWindBoundsCacheEnabledSettingName)) {
+        || !org::clod::CLodBoolSetting(CLodDynamicWindBoundsCacheEnabledSettingName)) {
         return;
     }
     constexpr uint64_t entryStride = 48u;
     const uint64_t budgetMiB = std::min<uint32_t>(
-        static_cast<uint32_t>(clod::CLodIntSetting(CLodDynamicWindBoundsCacheMiBSettingName)), 256u);
+        static_cast<uint32_t>(org::clod::CLodIntSetting(CLodDynamicWindBoundsCacheMiBSettingName)), 256u);
     m_windCache.entryCount = static_cast<uint32_t>(budgetMiB * 1024u * 1024u / entryStride);
     if (m_windCache.entryCount == 0u) return;
     m_windCache.bounds = CreateAliasedUnmaterializedRawBuffer(
@@ -129,7 +131,7 @@ ComputeCullingPrograms ComputeCullingPass::DeclarePrograms(org::PassBuilder& bui
     auto leafDefines = defines;
     leafDefines.push_back({ L"CLOD_PC_LEAF_ONLY", L"1" });
 
-    auto& service = clod::CLodPipelineService();
+    auto& service = org::clod::CLodPipelineService();
     const auto culling = [&](const wchar_t* entry, const std::vector<org::modules::PipelineShaderDefine>& programDefines, const char* name) {
         return service.DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/computeCulling.hlsl", entry, name, programDefines));
     };
@@ -170,7 +172,7 @@ void ComputeCullingPass::ValidatePrograms(const ComputeCullingPrograms& p, org::
     m_validatedPrograms.store(identity, std::memory_order_release);
 }
 
-clod::CullingUploader ComputeCullingPass::Uploader() const
+org::clod::CullingUploader ComputeCullingPass::Uploader() const
 {
     return [this](const void* data, size_t size, const std::shared_ptr<org::Buffer>& target) {
         UploadBufferData(data, size, org::runtime::UploadTarget::FromShared(target), 0);
@@ -182,10 +184,10 @@ ComputeCullingShadowViews ComputeCullingPass::DeclareVirtualShadow(org::PassBuil
     const auto& shadow = m_resources.virtualShadow;
 #if CLOD_WITH_VIRTUAL_SHADOWS
     builder.ShaderResource(
-        Vsm::ClipmapInfo,
-        Vsm::PhysicalPageInfo,
-        Vsm::SliceCameras,
-        Vsm::ViewSlices);
+        org::vsm::res::ClipmapInfo,
+        org::vsm::res::PhysicalPageInfo,
+        org::vsm::res::SliceCameras,
+        org::vsm::res::ViewSlices);
 #endif
     ComputeCullingShadowViews views;
     const auto srv = [&](const auto& resource, org::DeclaredViewToken& token) {
@@ -211,7 +213,7 @@ ComputeCullingShadowViews ComputeCullingPass::DeclareVirtualShadow(org::PassBuil
 ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
 {
     // A new graph's first declaration: from the views its build started with, as the first Update will see them.
-    if (const auto seed = clod::ReadCLodBuildSeed()) (void)UpdateViewTables(*seed);
+    if (const auto seed = org::clod::ReadCLodBuildSeed()) (void)UpdateViewTables(*seed);
     const org::ResourceState computeReadState{
         rhi::ResourceAccessType::ShaderResource,
         rhi::ResourceLayout::ShaderResource,
@@ -229,7 +231,7 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
     ComputeCullingBindings bindings{};
     bindings.programs = DeclarePrograms(builder);
     bindings.programs.dispatchSignature =
-        clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature());
+        org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature());
     m_programs = bindings.programs;
     bindings.maxVisibleClusters = m_config.maxVisibleClusters;
     bindings.isFirstPass = m_config.isFirstPass;
@@ -265,34 +267,34 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
     fv.leafDispatchArgs = uav(f.leafDispatchArgs);
     fv.clusterDispatchArgs = uav(f.clusterDispatchArgs);
     builder.UnorderedAccess(
-        CLod::StreamingLoadRequestKeys,
-        CLod::StreamingLoadRequests,
-        CLod::StreamingLoadCounter,
-        CLod::StreamingTouchedGroupsCounter,
-        CLod::StreamingTouchedGroups,
-        CLod::StreamingTouchedGroupsBits);
+        org::clod::res::StreamingLoadRequestKeys,
+        org::clod::res::StreamingLoadRequests,
+        org::clod::res::StreamingLoadCounter,
+        org::clod::res::StreamingTouchedGroupsCounter,
+        org::clod::res::StreamingTouchedGroups,
+        org::clod::res::StreamingTouchedGroupsBits);
     builder.ShaderResource(
-        CLod::MeshTemplates,
-        CLod::Groups,
-        CLod::Segments,
-        CLod::Nodes,
-        CLod::NodeSkinningInfos,
-        CLod::NodeBoneIndices,
-        CLod::AssemblyInstances,
-        CLod::AssemblyTransforms,
-        CLod::AssemblyBoneRemaps,
-        CLod::AssemblyBoneRemapIndices,
-        CLod::StreamingNonResidentBits,
-        CLod::MeshMetadata,
-        CLod::LevelInfos,
-        CLod::GroupPageMap,
-        CLod::StreamingRuntimeState,
-        CLodIn::View::Cameras,
-        CLod::AssemblyMaterialBases);
-    clod::DeclareCLodSceneImports(builder);
-    clod::DeclareCLodDeformationImports(builder);
-    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster });
-    clod::DeclareCullingWorkloadInputs(builder, m_config);
+        org::clod::res::MeshTemplates,
+        org::clod::res::Groups,
+        org::clod::res::Segments,
+        org::clod::res::Nodes,
+        org::clod::res::NodeSkinningInfos,
+        org::clod::res::NodeBoneIndices,
+        org::clod::res::AssemblyInstances,
+        org::clod::res::AssemblyTransforms,
+        org::clod::res::AssemblyBoneRemaps,
+        org::clod::res::AssemblyBoneRemapIndices,
+        org::clod::res::StreamingNonResidentBits,
+        org::clod::res::MeshMetadata,
+        org::clod::res::LevelInfos,
+        org::clod::res::GroupPageMap,
+        org::clod::res::StreamingRuntimeState,
+        org::clod::in::view::Cameras,
+        org::clod::res::AssemblyMaterialBases);
+    org::clod::DeclareCLodSceneImports(builder);
+    org::clod::DeclareCLodDeformationImports(builder);
+    org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialRaster });
+    org::clod::DeclareCullingWorkloadInputs(builder, m_config);
     builder.InternalTransition(outputs.visibleClustersCounter, computeReadState);
     builder.InternalTransition(replay.state, computeReadState);
     builder.InternalTransition(f.currentNodes, computeReadState);
@@ -328,7 +330,7 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
         builder.ShaderResource(org::modules::ResourceGroupResolver(m_resources.pagePoolSlabs));
     }
     // The bounds cache needs the host's wind membership (CLodIn::Deformation::WindSkeletonMembership, which a host binds while a wind cache is on).
-    const std::string_view windMembership = CLodIn::Deformation::WindSkeletonMembership;
+    const std::string_view windMembership = org::clod::in::deformation::WindSkeletonMembership;
     if (m_windCache.bounds && !windMembership.empty()) {
         bindings.windBounds = uav(m_windCache.bounds);
         // This read both enforces SimulateInstancesPhase2 -> shadow traversal
@@ -353,14 +355,14 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
                 builder.ShaderResource(m_resources.phase1Counters.swVisibleClustersCounter).View();
     }
 
-    builder.ConstantBuffer(CLod::Frame);
+    builder.ConstantBuffer(org::clod::res::Frame);
     return bindings;
 }
 
 ComputeCullingFrame ComputeCullingPass::Prepare(
     const ComputeCullingBindings& declared, const org::PassPrepareContext& preparation) const
 {
-    const auto hostFrame = clod::ReadCLodFrame(preparation.preparationData);
+    const auto hostFrame = org::clod::ReadCLodFrame(preparation.preparationData);
     if (!hostFrame || !preparation.bindings) return {};
     ValidatePrograms(declared.programs, preparation.backendInstance);
 
@@ -399,14 +401,14 @@ ComputeCullingFrame ComputeCullingPass::Prepare(
     frame.publication = hostFrame->hostPublication;
     if (m_config.isFirstPass) {
         // Only the views these bindings' declaration can serve: a newer one may still be building on a worker.
-        std::vector<clod::CLodViewInput> admitted;
+        std::vector<org::clod::CLodViewInput> admitted;
         for (const auto& view : hostFrame->views)
             if (m_viewRasterInfoLayout.Admits(declared.viewRasterInfoLayout, view.cameraBufferIndex)) admitted.push_back(view);
-        frame.workloads = clod::PrepareCLodCullingWorkloads(admitted, hostFrame->scene.get(),
+        frame.workloads = org::clod::PrepareCLodCullingWorkloads(admitted, hostFrame->scene.get(),
             m_config.renderPhase, m_config.clodOnlyWorkloads, m_config.useShadowCascadeViews,
             m_config.rasterOutputKind, kComputeCullingObjectThreadsPerGroup, "ComputeCullingPass",
             m_config.rayTracingOnlyPhase.Empty() ? nullptr : &m_config.rayTracingOnlyPhase);
-        clod::CLodSetGauge("CLod.Culling.GraphWorkloadRecords.Dispatch",
+        org::clod::CLodSetGauge("CLod.Culling.GraphWorkloadRecords.Dispatch",
             static_cast<std::int64_t>(frame.workloads.size()));
     }
     return frame;
@@ -417,18 +419,18 @@ void ComputeCullingPass::TakeFrameValues(const org::UpdateExecutionContext& exec
     m_taken = {};
     // The published traversal depth is a value of the frame, not of the pass's declarations: taken here rather than in Update,
     // so a recording made ahead (staged, M6 step 9) names the depth its frame publishes.
-    const auto frame = clod::ReadCLodFrame(execution.hostData);
+    const auto frame = org::clod::ReadCLodFrame(execution.hostData);
     if (!frame) return;
     UpdateTraversalDepth(*frame);
     // A staged recording's frame (CLodFrame::stagedRun), whose Update does not run: the view tables as its Update would
     // take them (which views have depth history differs between a new graph's first run and the later ones). Then the
     // preparation declares again only if they changed, as in a frame.
-    if (frame->stagedRun != clod::kCLodNotStaged) m_declaredResourcesChanged = UpdateViewTables(*frame);
+    if (frame->stagedRun != org::clod::kCLodNotStaged) m_declaredResourcesChanged = UpdateViewTables(*frame);
     m_taken.hasContext = true;
     const auto& shadow = m_resources.virtualShadow;
-    m_taken.settings = clod::ReadCullingSettings(m_settingReaders,
+    m_taken.settings = org::clod::ReadCullingSettings(m_settingReaders,
         shadow.receiverSubpageMask ? shadow.receiverSubpageMode : CLodReceiverSubpageModeOff);
-    m_taken.cullingFlags = clod::BuildCullingFlags(m_config, m_taken.settings);
+    m_taken.cullingFlags = org::clod::BuildCullingFlags(m_config, m_taken.settings);
     m_taken.expansionFactor = CLodNormalizePureComputePhase2ExpansionFactor(static_cast<uint32_t>(m_getExpansionFactor()));
     m_taken.rasterBucketCount = frame->rasterBucketCount;
     if (!m_config.isFirstPass) return;
@@ -467,17 +469,17 @@ void ComputeCullingPass::Revision(std::vector<uint64_t>& out) const
     if (m_config.UsesPerViewDepthOcclusion()) m_viewDepthLayout.AppendRevision(out);
 }
 
-void ComputeCullingPass::UpdateTraversalDepth(const clod::CLodFrame& frame)
+void ComputeCullingPass::UpdateTraversalDepth(const org::clod::CLodFrame& frame)
 {
     ZoneScopedN("ComputeCullingPass::UpdateTraversalDepth");
-    if (!frame.publishedTraversalDepth) clod::CLodAddCounter("CLod.GeometryResidency.MissingAcceptedPublication");
+    if (!frame.publishedTraversalDepth) org::clod::CLodAddCounter("CLod.GeometryResidency.MissingAcceptedPublication");
     const uint32_t depth = frame.publishedTraversalDepth.value_or(0u);
-    clod::CLodSetGauge("CLod.GeometryResidency.PublishedDepth", static_cast<std::int64_t>(depth));
-    clod::CLodSetGauge("CLod.GeometryResidency.SelectedDepth", static_cast<std::int64_t>(depth));
+    org::clod::CLodSetGauge("CLod.GeometryResidency.PublishedDepth", static_cast<std::int64_t>(depth));
+    org::clod::CLodSetGauge("CLod.GeometryResidency.SelectedDepth", static_cast<std::int64_t>(depth));
     m_traversalDepth = depth;
 }
 
-bool ComputeCullingPass::UpdateViewTables(const clod::CLodFrame& frame)
+bool ComputeCullingPass::UpdateViewTables(const org::clod::CLodFrame& frame)
 {
     const auto& views = frame.views;
     bool changed = m_viewRasterInfoLayout.Update(
@@ -491,7 +493,7 @@ void ComputeCullingPass::Update(const org::UpdateExecutionContext& executionCont
 {
     ZoneScopedN("ComputeCullingPass::Update");
 
-    const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+    const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
     if (!frame) {
         return;
     }
@@ -508,12 +510,12 @@ void ComputeCullingPass::Update(const org::UpdateExecutionContext& executionCont
 
     m_declaredResourcesChanged = UpdateViewTables(*frame);
 
-    clod::ResetCullingCounter(m_resources.outputs.visibleClustersCounter, upload);
+    org::clod::ResetCullingCounter(m_resources.outputs.visibleClustersCounter, upload);
     if (m_config.rtVisibleClustersCounter) {
-        clod::ResetCullingCounter(m_config.rtVisibleClustersCounter, upload);
+        org::clod::ResetCullingCounter(m_config.rtVisibleClustersCounter, upload);
     }
     if (m_resources.outputs.swVisibleClustersCounter) {
-        clod::ResetCullingCounter(m_resources.outputs.swVisibleClustersCounter, upload);
+        org::clod::ResetCullingCounter(m_resources.outputs.swVisibleClustersCounter, upload);
     }
 
     auto& f = m_frontiers;
@@ -529,15 +531,15 @@ void ComputeCullingPass::Update(const org::UpdateExecutionContext& executionCont
     }
     for (const auto& counter : {f.currentNodeCounter, f.nextNodeCounter, f.currentLeafCounter, f.nextLeafCounter,
              f.clusterCounter})
-        clod::ResetCullingCounter(counter, upload);
+        org::clod::ResetCullingCounter(counter, upload);
 
     // Phase 2 continues from phase 1's replay state and telemetry.
     if (!m_config.isFirstPass) {
         return;
     }
-    clod::ResetOcclusionReplayState(m_resources.occlusionReplay.state, upload);
+    org::clod::ResetOcclusionReplayState(m_resources.occlusionReplay.state, upload);
     if (IsCLodWorkGraphTelemetryEnabled()) {
-        clod::ResetCullingTelemetry(m_resources.telemetry, m_zeroTelemetryScratch, upload);
+        org::clod::ResetCullingTelemetry(m_resources.telemetry, m_zeroTelemetryScratch, upload);
     }
 }
 
@@ -552,3 +554,5 @@ std::vector<org::ResourceIdentifier> ComputeCullingPass::GetSupportedKeys()
     if (!m_voxelQueueTable.Enabled()) return {};
     return {org::ResourceIdentifier{m_voxelQueueTable.Id()}};
 }
+
+} // namespace org::clod

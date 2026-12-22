@@ -4,12 +4,14 @@
 #include <memory>
 #include <string>
 
-#include <CLod/Runtime/CLodOptions.h>
-#include <CLod/Runtime/CLodPhase.h>
+#include <ORGClusterLOD/Runtime/CLodOptions.h>
+#include <ORGClusterLOD/Runtime/CLodPhase.h>
 
 namespace org { class Buffer; }
 namespace org { class PixelBuffer; }
 namespace org { class ResourceGroup; }
+
+namespace org::clod {
 
 // What a hierarchical culling pass culls for. Both backends, the work graph
 // (WorkGraphCullingPass) and pure compute (ComputeCullingPass), take the same
@@ -23,11 +25,11 @@ struct CullingPassConfig {
     uint32_t maxVisibleClusters = 0u;
     CLodSoftwareRasterMode softwareRaster = CLodSoftwareRasterMode::WorkGraph;
     CLodRasterOutputKind rasterOutputKind = CLodRasterOutputKind::VisibilityBuffer;
-    clod::CLodPhase renderPhase;
+    org::clod::CLodPhase renderPhase;
     // A phase whose draw lists the first pass also culls, for the ray tracing selection only (CLodCullingWorkload::rayTracingOnly):
     // the transparent phase's, on the ray tracing view and the unified main view, so blended content is in the BVH. Empty: none.
     // Pure compute only.
-    clod::CLodPhase rayTracingOnlyPhase;
+    org::clod::CLodPhase rayTracingOnlyPhase;
     bool clodOnlyWorkloads = false;
     bool useShadowCascadeViews = false;
     // The BVH's view: no frustum or occlusion culling, and only draws the BVH can represent.
@@ -132,3 +134,5 @@ struct CullingPassResources {
     CullingVirtualShadowResources virtualShadow;
     CullingWorkGraphReyesResources reyes;
 };
+
+} // namespace org::clod

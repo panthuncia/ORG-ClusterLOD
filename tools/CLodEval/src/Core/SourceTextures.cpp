@@ -6,7 +6,7 @@
 #include <fstream>
 #include <limits>
 
-#include <CLod/ClusterLODTextureDecode.h>
+#include <ORGClusterLOD/ClusterLODTextureDecode.h>
 #include <nlohmann/json.hpp>
 
 #define STB_IMAGE_STATIC
@@ -15,7 +15,7 @@
 #define STBI_ONLY_JPEG
 #include <stb/stb_image.h>  // third_party/stb
 
-namespace clodeval {
+namespace org::clod::eval {
 namespace {
 	// "/glTF/Mesh/<m>/Primitive/<p>" with an optional suffix.
 	bool ParsePrimitive(std::string_view name, size_t& mesh, size_t& primitive)

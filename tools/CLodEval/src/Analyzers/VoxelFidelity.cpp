@@ -11,12 +11,12 @@
 
 #include <DirectXMath.h>
 
-#include <CLod/VoxelSurfaceTrace.h>
+#include <ORGClusterLOD/VoxelSurfaceTrace.h>
 
 #include "Analyzers/Analyzers.h"
 #include "Core/Analyzer.h"
 
-namespace clodeval {
+namespace org::clod::eval {
 namespace {
 	struct V3 {
 		double x = 0.0, y = 0.0, z = 0.0;

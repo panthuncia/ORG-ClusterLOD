@@ -1,12 +1,14 @@
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesReplayMergePass.h"
 #include "Render/PassBuilders.h"
 
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "Resources/Buffers/Buffer.h"
-#include <CLod/RootConstants/clodReyesReplayMergeRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodReyesReplayMergeRootConstants.h>
+
+namespace org::clod {
 
 ReyesReplayMergePass::ReyesReplayMergePass(
     ReyesReplayMergeKind kind,
@@ -33,12 +35,12 @@ ReyesReplayMergePass::ReyesReplayMergePass(
 ReyesReplayMergeBindings ReyesReplayMergePass::Declare(org::PassBuilder& builder)
 {
     builder.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
-    builder.ConstantBuffer(CLod::Frame);
+    builder.ConstantBuffer(org::clod::res::Frame);
     ReyesReplayMergeBindings bindings{
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
+        org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
             m_kind == ReyesReplayMergeKind::Split ? L"MergeReyesReplaySplitQueueCSMain" : L"MergeReyesReplayDiceQueueCSMain",
             m_kind == ReyesReplayMergeKind::Split ? "CLod.ReyesReplayMergeSplit.PSO" : "CLod.ReyesReplayMergeDice.PSO")),
-        clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
+        org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
         builder.ShaderResource(m_sourceQueueBuffer), builder.ShaderResource(m_sourceQueueCounterBuffer),
         builder.UnorderedAccess(m_destQueueBuffer), builder.UnorderedAccess(m_destQueueCounterBuffer),
         builder.UnorderedAccess(m_destQueueOverflowBuffer), builder.IndirectArguments(m_indirectArgsBuffer),
@@ -67,3 +69,5 @@ void ReyesReplayMergePass::Record(const ReyesReplayMergeBindings& bindings, org:
     org::modules::record::DispatchComputeIndirect(recording, bindings.pipeline, constants, bindings.commandSignature,
         bindings.indirectArgs);
 }
+
+} // namespace org::clod

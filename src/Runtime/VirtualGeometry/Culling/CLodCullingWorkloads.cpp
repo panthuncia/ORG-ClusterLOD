@@ -1,13 +1,13 @@
-#include <CLod/Runtime/CLodSceneInput.h>
+#include <ORGClusterLOD/Runtime/CLodSceneInput.h>
 
 #include <cstdint>
 #include <vector>
 
 #include <spdlog/spdlog.h>
 
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 
-namespace clod {
+namespace org::clod {
 
 	std::vector<CLodCullingWorkload> PrepareCLodCullingWorkloads(
 		std::span<const CLodViewInput> views,
@@ -70,13 +70,13 @@ namespace clod {
 		// duplicate placements and are reported separately by their own passes, so exclude them from this loaded-vs-culled
 		// invariant.
 		if (!useShadowCascadeViews && clodOnlyWorkloads) {
-			clod::CLodSetGauge("CLod.Culling.PrimaryCLod.SubmittedPlacements", static_cast<std::int64_t>(submittedPlacements));
-			clod::CLodSetGauge("CLod.Culling.PrimaryCLod.SubmittedWorkloads", static_cast<std::int64_t>(submittedWorkloads));
-			clod::CLodSetGauge("CLod.Culling.PrimaryCLod.ManifestEpoch", static_cast<std::int64_t>(frame.epoch));
-			clod::CLodSetGauge("CLod.Culling.PrimaryCLod.IndirectRevision", static_cast<std::int64_t>(frame.indirectRevision));
-			clod::CLodSetGauge("CLod.Culling.PrimaryCLod.DrawRecordRevision", static_cast<std::int64_t>(frame.drawRecordRevision));
+			org::clod::CLodSetGauge("CLod.Culling.PrimaryCLod.SubmittedPlacements", static_cast<std::int64_t>(submittedPlacements));
+			org::clod::CLodSetGauge("CLod.Culling.PrimaryCLod.SubmittedWorkloads", static_cast<std::int64_t>(submittedWorkloads));
+			org::clod::CLodSetGauge("CLod.Culling.PrimaryCLod.ManifestEpoch", static_cast<std::int64_t>(frame.epoch));
+			org::clod::CLodSetGauge("CLod.Culling.PrimaryCLod.IndirectRevision", static_cast<std::int64_t>(frame.indirectRevision));
+			org::clod::CLodSetGauge("CLod.Culling.PrimaryCLod.DrawRecordRevision", static_cast<std::int64_t>(frame.drawRecordRevision));
 		}
 		return result;
 	}
 
-} // namespace clod
+} // namespace org::clod

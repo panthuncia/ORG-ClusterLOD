@@ -3,15 +3,17 @@
 #include <memory>
 #include <stdexcept>
 
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodAnchors.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodAnchors.h>
 #include "VirtualGeometry/GraphIntegration/CLodRasterPipeline.h"
 #include "VirtualGeometry/GraphIntegration/CLodExtensionShared.h"
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesBuildRasterWorkPass.h"
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesCreateDispatchArgsPass.h"
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesPatchRasterizationPass.h"
 #include "Resources/ResourceGroup.h"
+
+namespace org::clod {
 
 void CLodVisibilityVariant::AppendPhase1ReyesRasterPasses(
     const CLodRasterPipeline& pipeline,
@@ -166,8 +168,10 @@ std::string CLodVisibilityVariant::AppendFineRasterPassForPhase(
                 resources.m_visibleClusterCapacity,
                 phaseIndex,
                 CLodReyesPatchVisibilityIndexBase(resources.m_visibleClusterCapacity)));
-    rasterPassDesc.At(org::ExternalInsertPoint::Before(std::string(clod::kAnchorVisibilityRead)));
+    rasterPassDesc.At(org::ExternalInsertPoint::Before(std::string(org::clod::kAnchorVisibilityRead)));
     outPasses.push_back(std::move(rasterPassDesc));
 
     return passName;
 }
+
+} // namespace org::clod

@@ -1,6 +1,6 @@
-// Host displacement variants (CLod/Runtime/CLodDisplacementVariants.h): the active variant, the displacing pipelines and
+// Host displacement variants (ORGClusterLOD/Runtime/CLodDisplacementVariants.h): the active variant, the displacing pipelines and
 // participants registered for it, and the once-a-frame tick that builds the host's target in the background and switches to it.
-#include <CLod/Runtime/CLodDisplacementVariants.h>
+#include <ORGClusterLOD/Runtime/CLodDisplacementVariants.h>
 
 #include <algorithm>
 #include <atomic>
@@ -11,9 +11,9 @@
 
 #include <spdlog/spdlog.h>
 
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 
-namespace clod {
+namespace org::clod {
 
 	struct CLodDisplacingPipelineEntry {
 		org::modules::ComputePipelineDesc desc; // without the variant's defines
@@ -198,4 +198,4 @@ namespace clod {
 
 	uint64_t CLodActiveDisplacementVariantId() { return State().activeId.load(std::memory_order_acquire); }
 
-} // namespace clod
+} // namespace org::clod

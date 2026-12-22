@@ -10,16 +10,16 @@
 #include <string_view>
 #include <vector>
 
-#include <CLod/ClusterLODTextureColor.h>
+#include <ORGClusterLOD/ClusterLODTextureColor.h>
 
 // Base colour of a source asset's materials, for measuring texture appearance against the leaves (quality.texture). glTF, binary
 // (.glb) or JSON (.gltf), with images embedded, in buffers or in files beside it: the material of each primitive, its base colour
 // factor, texture and texture transform (KHR_texture_transform), and the alpha mode. Images are decoded on first use and kept as
 // 8-bit sRGB mip chains: PNG and JPEG with stb_image (mips box filtered in linear light), KTX2 with the generator's decoder
 // (clod_texture::DecodeKtx2, the file's own mips). Nothing here needs the renderer or a GPU. See docs/clod-appearance-stage6.md.
-namespace clodeval {
+namespace org::clod::eval {
 
-// Decoded base colour images and the colour math live with the generator's (CLod/ClusterLODTextureColor.h), so
+// Decoded base colour images and the colour math live with the generator's (ORGClusterLOD/ClusterLODTextureColor.h), so
 // quality.texture and the builder's colour-weighted texture term measure colour the same way.
 using SourceTexture = clod_texture::Texture;
 

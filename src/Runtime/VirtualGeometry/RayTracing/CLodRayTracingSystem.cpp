@@ -11,25 +11,25 @@
 #include <spdlog/spdlog.h>
 #include <BasicTelemetry/Tracy.h>
 
-#include "CLod/CLodOpacityMicromapCache.h"
-#include <CLod/Runtime/CLodPagePool.h>
+#include "ORGClusterLOD/CLodOpacityMicromapCache.h"
+#include <ORGClusterLOD/Runtime/CLodPagePool.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "Render/MemoryIntrospectionAPI.h"
 #include "Render/PassBuilders.h"
 #include "Render/RenderGraph/RenderGraph.h"
 #include "Resources/Buffers/Buffer.h"
 #include "Resources/ResourceGroup.h"
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
-#include <CLod/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include <Render/Runtime/IDescriptorService.h>
-#include <CLod/Runtime/CLodGeometryStore.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/clodPageFormat.h>
-#include <CLod/RootConstants/clodRayTracingSetupRootConstants.h>
+#include <ORGClusterLOD/Runtime/CLodGeometryStore.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/clodPageFormat.h>
+#include <ORGClusterLOD/RootConstants/clodRayTracingSetupRootConstants.h>
 #include <rhi_helpers.h>
 
-namespace clod {
+namespace org::clod {
 
 namespace {
 
@@ -135,25 +135,25 @@ CLodRayTracingSystem::CLodRayTracingSystem() {
         std::free(value);
         return result;
     };
-    if (const auto clusters = read("SARP_RT_MAX_LIST_CLUSTERS"))
+    if (const auto clusters = read("ORGCLOD_RT_MAX_LIST_CLUSTERS"))
         m_limits.maxClustersInBvh = static_cast<uint32_t>(std::min<unsigned long long>(clusters, 1ull << 24));
-    if (const auto references = read("SARP_RT_MAX_CLUSTER_REFERENCES"))
+    if (const auto references = read("ORGCLOD_RT_MAX_CLUSTER_REFERENCES"))
         m_limits.maxClusterReferences = static_cast<uint32_t>(std::clamp<unsigned long long>(references, 1ull << 16, 1ull << 24));
-    if (const auto instances = read("SARP_RT_MAX_INSTANCES"))
+    if (const auto instances = read("ORGCLOD_RT_MAX_INSTANCES"))
         m_limits.maxInstances = static_cast<uint32_t>(std::min<unsigned long long>(instances, 1ull << 24));
-    if (const auto mib = read("SARP_RT_CLAS_POOL_MB")) m_limits.clasPoolBytes = std::min<unsigned long long>(mib, 1ull << 16) << 20u;
-    if (const auto mib = read("SARP_RT_OMM_POOL_MB")) {
+    if (const auto mib = read("ORGCLOD_RT_CLAS_POOL_MB")) m_limits.clasPoolBytes = std::min<unsigned long long>(mib, 1ull << 16) << 20u;
+    if (const auto mib = read("ORGCLOD_RT_OMM_POOL_MB")) {
         const uint64_t defaultBytes = m_limits.ommArrayPoolBytes;
         m_limits.ommArrayPoolBytes = std::clamp<unsigned long long>(mib, 1ull, 4096ull) << 20u;
         m_limits.ommIndexUnits = static_cast<uint32_t>(std::max<uint64_t>(1024u, uint64_t(m_limits.ommIndexUnits) * m_limits.ommArrayPoolBytes / defaultBytes));
     }
-    if (const auto budget = read("SARP_RT_BUILD_BUDGET"))
+    if (const auto budget = read("ORGCLOD_RT_BUILD_BUDGET"))
         m_limits.clusterBuildBudget = static_cast<uint32_t>(std::clamp<unsigned long long>(budget, CLOD_RT_CACHE_MAX_GROUP_CLUSTERS, 1ull << 15));
-    if (const auto budget = read("SARP_RT_TRANSIENT_BUDGET"))
+    if (const auto budget = read("ORGCLOD_RT_TRANSIENT_BUDGET"))
         m_limits.transientBuildBudget = static_cast<uint32_t>(std::clamp<unsigned long long>(budget, CLOD_RT_CACHE_MAX_GROUP_CLUSTERS, 1ull << 15));
     char* csvPath = nullptr;
     size_t csvLength = 0;
-    if (_dupenv_s(&csvPath, &csvLength, "SARP_RT_FRAME_CSV") == 0 && csvPath && csvPath[0] != '\0') {
+    if (_dupenv_s(&csvPath, &csvLength, "ORGCLOD_RT_FRAME_CSV") == 0 && csvPath && csvPath[0] != '\0') {
         std::FILE* file = nullptr;
         if (fopen_s(&file, csvPath, "w") == 0 && file) {
             m_frameCsv.reset(file);
@@ -164,18 +164,18 @@ CLodRayTracingSystem::CLodRayTracingSystem() {
             m_frameCsvStartTicks = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
         }
         else {
-            spdlog::warn("CLod RT: could not open SARP_RT_FRAME_CSV '{}'", csvPath);
+            spdlog::warn("CLod RT: could not open ORGCLOD_RT_FRAME_CSV '{}'", csvPath);
         }
     }
     std::free(csvPath);
 
-    if (const char* watch = std::getenv("BR_RT_PIXEL_WATCH"); watch && watch[0] != '\0') {
+    if (const char* watch = std::getenv("ORGCLOD_RT_PIXEL_WATCH"); watch && watch[0] != '\0') {
         m_watchBright = std::strtof(watch, nullptr);
         if (!(m_watchBright > 0.0f)) m_watchBright = 0.0f;
     }
     char* watchCsvPath = nullptr;
     size_t watchCsvLength = 0;
-    if (m_watchBright > 0.0f && _dupenv_s(&watchCsvPath, &watchCsvLength, "BR_RT_PIXEL_WATCH_CSV") == 0 && watchCsvPath && watchCsvPath[0] != '\0') {
+    if (m_watchBright > 0.0f && _dupenv_s(&watchCsvPath, &watchCsvLength, "ORGCLOD_RT_PIXEL_WATCH_CSV") == 0 && watchCsvPath && watchCsvPath[0] != '\0') {
         std::FILE* file = nullptr;
         if (fopen_s(&file, watchCsvPath, "w") == 0 && file) {
             m_watchCsv.reset(file);
@@ -306,7 +306,7 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
     if (m_stats.initialized) return true;
     if (!device || !features.clusterAccelerationStructure || !features.rayQuery) return false;
     m_device = device;
-    m_framesInFlight = clod::CLodFramesInFlight();
+    m_framesInFlight = org::clod::CLodFramesInFlight();
     m_sliceHasReadback.assign(m_framesInFlight, 0u);
     m_sliceHasStats.assign(m_framesInFlight, 0u);
     m_sliceHasWatch.assign(m_framesInFlight, 0u);
@@ -322,7 +322,7 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
         // Opt-in: on Zorah with a moving camera the classic TLAS builds in 0.16 ms against 0.30 ms and traces faster (the
         // stochastic sample pass 2.08 ms against 2.65 ms): partitions are grid cells of instance origins, and the meshes
         // reach far past their cells, so the partitions overlap (4 m cells: 11.6 ms).
-        const bool wantPartitioned = _dupenv_s(&value, &length, "SARP_RT_PARTITIONED_TLAS") == 0 && value && value[0] == '1';
+        const bool wantPartitioned = _dupenv_s(&value, &length, "ORGCLOD_RT_PARTITIONED_TLAS") == 0 && value && value[0] == '1';
         std::free(value);
         m_partitionedTlas = features.partitionedAccelerationStructure && features.gpuRtasOperations && wantPartitioned;
         const auto readEnv = [](const char* key) -> std::string {
@@ -333,11 +333,11 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
             std::free(text);
             return result;
         };
-        if (const std::string v = readEnv("SARP_RT_PTLAS_PARTITIONS"); !v.empty())
+        if (const std::string v = readEnv("ORGCLOD_RT_PTLAS_PARTITIONS"); !v.empty())
             m_ptlasPartitions = std::bit_ceil(std::clamp<uint32_t>(static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10)), 16u, 1u << 20));
-        if (const std::string v = readEnv("SARP_RT_PTLAS_PARTITION_INSTANCES"); !v.empty())
+        if (const std::string v = readEnv("ORGCLOD_RT_PTLAS_PARTITION_INSTANCES"); !v.empty())
             m_ptlasPartitionCapacity = std::clamp<uint32_t>(static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10)), 1u, 65535u);
-        if (const std::string v = readEnv("SARP_RT_PTLAS_CELL"); !v.empty()) {
+        if (const std::string v = readEnv("ORGCLOD_RT_PTLAS_CELL"); !v.empty()) {
             const float cell = std::strtof(v.c_str(), nullptr);
             if (cell > 0.0f) m_ptlasCellSize = cell;
         }
@@ -481,10 +481,10 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
     {
         char* text = nullptr;
         size_t size = 0;
-        if (_dupenv_s(&text, &size, "SARP_RT_BLAS_CACHE_MB") == 0 && text && text[0] != '\0') m_bcPoolBytes = std::strtoull(text, nullptr, 10) << 20u;
+        if (_dupenv_s(&text, &size, "ORGCLOD_RT_BLAS_CACHE_MB") == 0 && text && text[0] != '\0') m_bcPoolBytes = std::strtoull(text, nullptr, 10) << 20u;
         std::free(text);
         text = nullptr;
-        if (_dupenv_s(&text, &size, "SARP_RT_BLAS_CACHE_KEEP") == 0 && text && text[0] != '\0') m_bcKeepFrames = std::max(2u, static_cast<uint32_t>(std::strtoul(text, nullptr, 10)));
+        if (_dupenv_s(&text, &size, "ORGCLOD_RT_BLAS_CACHE_KEEP") == 0 && text && text[0] != '\0') m_bcKeepFrames = std::max(2u, static_cast<uint32_t>(std::strtoul(text, nullptr, 10)));
         std::free(text);
     }
     uint64_t explicitScratchBytes = 0u;
@@ -594,7 +594,7 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
             + 4u + uint64_t(m_limits.ommRebuildsPerFrame) * 4u, kOmmUploadAlignment);
         ok = ok && CreateBuffer(m_ommUpload, m_ommUploadSliceBytes * m_framesInFlight, rhi::HeapType::Upload, {}, "CLod RT baked micromaps");
         m_ommScratch = makeScratch(AlignUp(m_limits.ommScratchBytes, kOmmScratchAlignment), "CLod RT micromap scratch");
-        m_ommScope = clod::CLodTaskRunner().CreateScope("CLodRayTracingMicromaps");
+        m_ommScope = org::clod::CLodTaskRunner().CreateScope("CLodRayTracingMicromaps");
     }
 
     // The scene build's slice: counters, the cache's control words, timers, micromap requests and releases.
@@ -659,7 +659,7 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
         tlasBytes = tlasPrebuild.resultDataMaxSizeInBytes;
     }
 
-    const rhi::DescriptorSlot tlasSlot = clod::CLodDescriptorService().AllocateDescriptorSlot(rhi::DescriptorHeapType::CbvSrvUav, true);
+    const rhi::DescriptorSlot tlasSlot = org::clod::CLodDescriptorService().AllocateDescriptorSlot(rhi::DescriptorHeapType::CbvSrvUav, true);
     m_tlasSrv = tlasSlot.index;
     rhi::SrvDesc tlasSrv{};
     tlasSrv.dimension = rhi::SrvDim::AccelerationStruct;
@@ -713,26 +713,26 @@ std::shared_ptr<org::Buffer> CLodRayTracingSystem::GetCoarseCut() const {
 }
 
 void CLodRayTracingSystem::RegisterGraphResources(org::RenderGraph& graph) {
-    graph.RegisterResource(CLodRt::Tlas, m_tlasStorage.buffer);
-    graph.RegisterResource(CLodRt::BlasData, m_blasResult);
-    graph.RegisterResource(CLodRt::BlasCache, m_bcPool.buffer);
-    graph.RegisterResource(CLodRt::ClasPool, m_clasPool.buffer);
-    graph.RegisterResource(CLodRt::ClasInfo, m_clasInfo.buffer);
-    graph.RegisterResource(CLodRt::InstanceRows, m_partitionedTlas ? m_ptlasSlotRows.buffer : m_instanceRows.buffer);
-    graph.RegisterResolver(CLodRt::MicromapArrays, std::make_shared<org::modules::ResourceGroupResolver>(m_ommArrays));
+    graph.RegisterResource(org::clod::rt::Tlas, m_tlasStorage.buffer);
+    graph.RegisterResource(org::clod::rt::BlasData, m_blasResult);
+    graph.RegisterResource(org::clod::rt::BlasCache, m_bcPool.buffer);
+    graph.RegisterResource(org::clod::rt::ClasPool, m_clasPool.buffer);
+    graph.RegisterResource(org::clod::rt::ClasInfo, m_clasInfo.buffer);
+    graph.RegisterResource(org::clod::rt::InstanceRows, m_partitionedTlas ? m_ptlasSlotRows.buffer : m_instanceRows.buffer);
+    graph.RegisterResolver(org::clod::rt::MicromapArrays, std::make_shared<org::modules::ResourceGroupResolver>(m_ommArrays));
 }
 
 std::shared_ptr<ICLodRayTracingSystem> CreateCLodRayTracingSystem() { return std::make_shared<CLodRayTracingSystem>(); }
 
 void DeclareCLodRayTracing(org::RenderPassBuilder& builder) {
     // Rays reach the BLAS batch through the TLAS, the CLAS in the pool through the BLASes, and micromaps through those.
-    builder.AccelerationStructureRead(CLodRt::Tlas);
-    builder.AccelerationStructureRead(CLodRt::BlasData);
-    builder.AccelerationStructureRead(CLodRt::BlasCache); // A placeholder when the cache is off.
-    builder.AccelerationStructureRead(CLodRt::ClasPool);
-    builder.AccelerationStructureRead(CLodRt::MicromapArrays);
-    builder.ShaderResource(CLodRt::ClasInfo);
-    builder.ShaderResource(CLodRt::InstanceRows);
+    builder.AccelerationStructureRead(org::clod::rt::Tlas);
+    builder.AccelerationStructureRead(org::clod::rt::BlasData);
+    builder.AccelerationStructureRead(org::clod::rt::BlasCache); // A placeholder when the cache is off.
+    builder.AccelerationStructureRead(org::clod::rt::ClasPool);
+    builder.AccelerationStructureRead(org::clod::rt::MicromapArrays);
+    builder.ShaderResource(org::clod::rt::ClasInfo);
+    builder.ShaderResource(org::clod::rt::InstanceRows);
     // What the host's hit test reads beyond clod.material.ray (CLodHostServices::declareRayHits).
     if (CLodHostServicesInstalled()) {
         if (const auto& declare = InstalledCLodHostServices().declareRayHits) declare(builder);
@@ -886,7 +886,7 @@ CLodRayTracingSystem::VisibilityDescriptors CLodRayTracingSystem::GetVisibilityD
     return { m_tlasSrv, m_clasInfo.srv, m_instanceRows.srv, m_visibilityHash.uav, m_limits.visibilityHashEntries, m_visibilityStats.uav };
 }
 
-void CLodRayTracingSystem::BeginFrame(clod::CLodGeometryStore& store) {
+void CLodRayTracingSystem::BeginFrame(org::clod::CLodGeometryStore& store) {
     if (!m_stats.initialized) return;
     BT_ZONE_SCOPE("CLodRT::BeginFrame");
 
@@ -1108,7 +1108,7 @@ bool CLodRayTracingSystem::OmmArraySize(const std::array<uint32_t, 13>& levelCou
     return true;
 }
 
-void CLodRayTracingSystem::RequestOmmLoads(clod::CLodGeometryStore& store, const uint32_t* wanted, uint32_t count) {
+void CLodRayTracingSystem::RequestOmmLoads(org::clod::CLodGeometryStore& store, const uint32_t* wanted, uint32_t count) {
     for (uint32_t i = 0u; i < count; ++i) {
         const uint32_t group = wanted[i * 2u];
         const uint32_t identity = wanted[i * 2u + 1u];
@@ -1135,9 +1135,9 @@ void CLodRayTracingSystem::SubmitOmmOpen(uint32_t group, uint32_t identity, uint
         ++m_ommOpening;
     }
     // Opening goes through the virtual file system and can take milliseconds: never on the frame.
-    const bool submitted = clod::CLodTaskRunner().SubmitBlockingIo(
-        m_ommScope, clod::CLodTaskKind::GeometryStreaming, "CLodRT::OmmOpen",
-        [this, group, identity, clusters, localIndex, containerPath](const clod::CLodTaskContext& context) {
+    const bool submitted = org::clod::CLodTaskRunner().SubmitBlockingIo(
+        m_ommScope, org::clod::CLodTaskKind::GeometryStreaming, "CLodRT::OmmOpen",
+        [this, group, identity, clusters, localIndex, containerPath](const org::clod::CLodTaskContext& context) {
             OmmLoad load{};
             load.group = group;
             load.identity = identity;
@@ -1161,7 +1161,7 @@ void CLodRayTracingSystem::SubmitOmmOpen(uint32_t group, uint32_t identity, uint
                     if (!file && reason != "no file") {
                         spdlog::warn("CLod RT: ignoring '{}': {}", std::filesystem::path(path).filename().string(), reason);
                     }
-                    else if (!file && std::getenv("SARP_RT_OMM_LOG_MISSING") != nullptr) {
+                    else if (!file && std::getenv("ORGCLOD_RT_OMM_LOG_MISSING") != nullptr) {
                         spdlog::info("CLod RT: no micromaps baked: '{}'", std::filesystem::path(path).string());
                     }
                     std::scoped_lock lock(m_ommMutex);
@@ -1186,7 +1186,7 @@ void CLodRayTracingSystem::SubmitOmmOpen(uint32_t group, uint32_t identity, uint
             m_ommLoaded.push_back(std::move(load));
             --m_ommOpening;
         },
-        clod::CLodTaskLane::Background, [](const clod::CLodTaskContext&) {});
+        org::clod::CLodTaskLane::Background, [](const org::clod::CLodTaskContext&) {});
     if (!submitted) {
         std::scoped_lock lock(m_ommMutex);
         --m_ommOpening;
@@ -2147,7 +2147,7 @@ void CLodRayTracingSystem::ReadPixelWatch(const uint32_t* words) {
         m_frame, words[CLOD_RT_WATCH_BRIGHT_PIXEL], asFloat(words[CLOD_RT_WATCH_MAX_LUMINANCE]), words[CLOD_RT_WATCH_BAD_MATERIAL],
         words[CLOD_RT_WATCH_RESOLVE_FAILED], words[CLOD_RT_WATCH_PRIMARY_ENDED], words[CLOD_RT_WATCH_PICKED_HIT], words[CLOD_RT_WATCH_NON_FINITE],
         m_watchTotals[1], m_watchTotals[2], m_watchTotals[3], m_watchTotals[4], m_watchTotals[5], m_watchTotals[CLOD_RT_WATCH_NON_FINITE]);
-    // Picked hits (BR_RT_PIXEL_WATCH_PICK): each record of the first few logged frames.
+    // Picked hits (a host's pixel pick): each record of the first few logged frames.
     if (words[CLOD_RT_WATCH_PICKED_HIT] != 0u && m_watchLogged[CLOD_RT_WATCH_PICKED_HIT] < 3u) {
         ++m_watchLogged[CLOD_RT_WATCH_PICKED_HIT];
         const uint32_t records = std::min(words[CLOD_RT_WATCH_PICKED_HIT], CLOD_RT_WATCH_RECORDS);
@@ -2186,4 +2186,4 @@ void CLodRayTracingSystem::AdvanceFrame() noexcept {
     ++m_frame;
 }
 
-} // namespace clod
+} // namespace org::clod

@@ -15,6 +15,14 @@ if(NOT CLOD_EVAL_RUNTIME_DIR)
     set(CLOD_EVAL_RUNTIME_DIR "${CMAKE_BINARY_DIR}")
 endif()
 
+# The environment variables through which the host's tools (CLodCacheTool, CLodCapture) take their cache root and asset settings.
+if(NOT CLOD_EVAL_CACHE_ROOT_VARIABLE)
+    set(CLOD_EVAL_CACHE_ROOT_VARIABLE "ORGCLOD_CACHE_ROOT")
+endif()
+if(NOT CLOD_EVAL_ASSET_SETTINGS_VARIABLE)
+    set(CLOD_EVAL_ASSET_SETTINGS_VARIABLE "ORGCLOD_ASSET_SETTINGS")
+endif()
+
 add_library(CLodEvalCore STATIC
     "src/Analyzers/Analyzers.cpp"
     "src/Analyzers/Analyzers.h"
@@ -37,6 +45,8 @@ add_library(CLodEvalCore STATIC
     "src/Core/CachedMesh.h"
     "src/Core/ErrorChannels.cpp"
     "src/Core/ErrorChannels.h"
+    "src/Core/HostPaths.cpp"
+    "src/Core/HostPaths.h"
     "src/Core/Image.cpp"
     "src/Core/Image.h"
     "src/Core/MergeHierarchy.cpp"
@@ -68,6 +78,8 @@ target_link_libraries(CLodEvalCore
 )
 target_compile_definitions(CLodEvalCore PRIVATE
     CLOD_EVAL_SOURCE_DIR="${CLOD_EVAL_PROVENANCE_DIR}"
+    CLOD_EVAL_CACHE_ROOT_VARIABLE="${CLOD_EVAL_CACHE_ROOT_VARIABLE}"
+    CLOD_EVAL_ASSET_SETTINGS_VARIABLE="${CLOD_EVAL_ASSET_SETTINGS_VARIABLE}"
 )
 
 add_executable(CLodEval "src/main.cpp")

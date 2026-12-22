@@ -12,6 +12,8 @@
 
 namespace org { class Buffer; }
 
+namespace org::clod {
+
 struct StreamingFeedbackSortBindings {
     // Setup, count, reduce, scan, scan-add, scatter.
     std::array<org::modules::ModulePipeline, 6> pipelines;
@@ -55,3 +57,5 @@ private:
     std::shared_ptr<org::Buffer> m_reduceScanArgs;
     std::array<org::modules::ModulePipeline, 6> m_pipelines;
 };
+
+} // namespace org::clod

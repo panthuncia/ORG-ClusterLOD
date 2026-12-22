@@ -1,4 +1,4 @@
-#include <CLod/ClusterLODUtilities.h>
+#include <ORGClusterLOD/ClusterLODUtilities.h>
 
 #include <limits>
 #include <vector>
@@ -31,16 +31,18 @@
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
 
-#include <CLod/CLodBuildHost.h>
+#include <ORGClusterLOD/CLodBuildHost.h>
 #include <condition_variable>
 #include <exception>
 #include <memory>
-#include <CLod/CLodVertexFormat.h>
-#include <CLod/SGGX.h>
-#include <CLod/VoxelGroupBuilder.h>
+#include <ORGClusterLOD/CLodVertexFormat.h>
+#include <ORGClusterLOD/SGGX.h>
+#include <ORGClusterLOD/VoxelGroupBuilder.h>
 #include <meshoptimizer.h>
 
-#include <CLod/clodPageFormat.h>
+#include <ORGClusterLOD/clodPageFormat.h>
+
+namespace org::clod {
 
 bool ValidateClusterLODPageRepresentations(
 	const ClusterLODPrebuiltData& prebuiltData,
@@ -305,4 +307,6 @@ bool ValidateClusterLODPageRepresentations(
 	}
 	return true;
 }
+
+} // namespace org::clod
 

@@ -4,7 +4,7 @@
 #include <unordered_set>
 #include <utility>
 
-namespace clod {
+namespace org::clod {
 
 	namespace {
 
@@ -158,4 +158,4 @@ namespace clod {
 		CLodDiagnosticsRegistry::Instance().Reset();
 	}
 
-} // namespace clod
+} // namespace org::clod

@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace tessellation_table {
+namespace org::clod::tessellation_table {
 inline constexpr std::uint32_t max_edge_segments = 11;
 inline constexpr std::uint32_t max_vertices = 7322;
 inline constexpr std::uint32_t vertices[] = {
@@ -2214,4 +2214,4 @@ inline constexpr std::uint16_t configs[] = {
   // config: 285 - 11 11 11
   8827, 7244, 121, 78
 };
-}  // namespace tessellation_table
+}  // namespace org::clod::tessellation_table

@@ -8,9 +8,9 @@
 #include <numeric>
 #include <unordered_map>
 
-#include <CLod/CLodCache.h>
+#include <ORGClusterLOD/CLodCache.h>
 
-namespace clodeval {
+namespace org::clod::eval {
 
 namespace {
 	constexpr float kInfinity = std::numeric_limits<float>::infinity();

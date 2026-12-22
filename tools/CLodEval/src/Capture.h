@@ -10,7 +10,7 @@
 
 // Renders a suite's built caches with CLodCapture and scores the images. CLodCapture knows nothing about
 // cameras or metrics: the rig and the probes are generated here, so changing them never touches it.
-namespace clodeval {
+namespace org::clod::eval {
 
 struct RigView {
 	std::string name;

@@ -12,6 +12,8 @@
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
 
+namespace org::clod {
+
 void CLodStreamingSystem::CommitPendingResidencyPromotions(ICLodGeometryStorage* meshManager) {
     ZoneScopedN("CLodStreamingSystem::CommitPendingResidencyPromotions");
 
@@ -414,7 +416,7 @@ bool CLodStreamingSystem::IsGroupSelectedParentResident(uint32_t groupIndex, ICL
 
     // Structural groups have no payload and are always usable by the shader
     // regardless of the streamed-residency bit.
-    const clod::CLodGroupStreamingInfo info =
+    const org::clod::CLodGroupStreamingInfo info =
         meshManager->GetCLodGroupStreamingInfo(parent);
     return info.valid && info.pageCount == 0u;
 }
@@ -493,4 +495,6 @@ void CLodStreamingSystem::TouchGroupPages(uint32_t groupIndex) {
         current = parent;
     }
 }
+
+} // namespace org::clod
 

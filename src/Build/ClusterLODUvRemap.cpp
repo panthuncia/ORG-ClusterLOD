@@ -1,4 +1,4 @@
-#include <CLod/ClusterLODUvRemap.h>
+#include <ORGClusterLOD/ClusterLODUvRemap.h>
 
 #include <algorithm>
 #include <cmath>
@@ -6,7 +6,7 @@
 #include <format>
 #include <limits>
 
-namespace clod_uv_remap {
+namespace org::clod::clod_uv_remap {
 
 	namespace {
 

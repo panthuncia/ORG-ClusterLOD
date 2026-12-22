@@ -6,7 +6,7 @@
 #include <rhi.h>
 
 #include "Interfaces/IDynamicDeclaredResources.h"
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
 #include "Render/PreparedTablePublisher.h"
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
@@ -17,6 +17,8 @@
 
 namespace org { class Buffer; }
 namespace org { class ResourceGroup; }
+
+namespace org::clod {
 
 struct ClusterSoftwareRasterBindings {
     org::modules::ModuleCommandSignature rasterSignature, cacheDispatchSignature;
@@ -123,3 +125,5 @@ private:
     };
     Taken m_taken;
 };
+
+} // namespace org::clod

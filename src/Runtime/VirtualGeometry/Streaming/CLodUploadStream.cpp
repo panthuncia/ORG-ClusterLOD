@@ -7,12 +7,14 @@
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
 #include <BasicTelemetry/Telemetry.h>
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 
-#include <CLod/Runtime/CLodRuntime.h>
+#include <ORGClusterLOD/Runtime/CLodRuntime.h>
 #include "Render/MemoryIntrospectionAPI.h"
 #include "Resources/Buffers/Buffer.h"
 #include "Resources/Buffers/DynamicBufferBase.h"
+
+namespace org::clod {
 
 namespace {
 size_t AlignUp(size_t value, size_t alignment) {
@@ -23,7 +25,7 @@ bool UploadRangeFits(const std::shared_ptr<org::Resource>& resource,
     size_t offset, size_t size, const char* phase) {
 	auto destination = std::dynamic_pointer_cast<org::BufferBase>(resource);
     if (!destination) {
-		clod::CLodAddCounter("CLodStreaming.InvalidUploadDestinations");
+		org::clod::CLodAddCounter("CLodStreaming.InvalidUploadDestinations");
 		spdlog::error("CLOD upload destination rejected: phase={} resource={} name='{}' is not a buffer wrapper",
 			phase, resource ? resource->GetGlobalResourceID() : 0u,
 			resource ? resource->GetName() : std::string{});
@@ -31,10 +33,10 @@ bool UploadRangeFits(const std::shared_ptr<org::Resource>& resource,
 	}
     const auto capacity = destination->GetBufferSize();
     if (offset <= capacity && size <= capacity - offset) return true;
-    clod::CLodAddCounter("CLodStreaming.InvalidUploadRanges");
-    clod::CLodSetGauge("CLodStreaming.InvalidUploadDestinationBytes",
+    org::clod::CLodAddCounter("CLodStreaming.InvalidUploadRanges");
+    org::clod::CLodSetGauge("CLodStreaming.InvalidUploadDestinationBytes",
         static_cast<std::int64_t>(capacity));
-    clod::CLodSetGauge("CLodStreaming.InvalidUploadEndBytes",
+    org::clod::CLodSetGauge("CLodStreaming.InvalidUploadEndBytes",
         static_cast<std::int64_t>(offset + size));
     spdlog::error(
         "CLOD upload range rejected: phase={} resource={} name='{}' capacity={} offset={} size={} end={}",
@@ -120,7 +122,7 @@ void CLodUploadStream::EndBulkUpload() {
 
     {
         ZoneScopedN("CLodUploadStream::EndBulkUpload::ParallelCopyPayloads");
-		clod::CLodTaskRunner().ParallelFor(
+		org::clod::CLodTaskRunner().ParallelFor(
 			"CLodUploadStream::CopyPayloads", stagedUploads.size(),
 			[&stagedUploads](size_t index) {
                 const auto& staged = stagedUploads[index];
@@ -214,7 +216,7 @@ void CLodUploadStream::UploadPageData(
         };
         std::memcpy(upload.data.data(), data, size);
         m_deferredUploads.push_back(std::move(upload));
-        clod::CLodAddCounter("CLodStreaming.BulkJournalBytes",
+        org::clod::CLodAddCounter("CLodStreaming.BulkJournalBytes",
             static_cast<std::int64_t>(size));
         return;
     }
@@ -319,3 +321,5 @@ void CLodUploadStream::Cleanup() {
     m_activePage.reset();
     m_freePages.clear();
 }
+
+} // namespace org::clod

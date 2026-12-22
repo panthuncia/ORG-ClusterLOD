@@ -38,7 +38,7 @@ struct ClodBoundingSphere
 };
 
 // A mesh template: what every instance drawing one mesh shares (CLod::MeshTemplates, by ClodDrawRecord::meshTemplateIndex).
-// CLod owns the table; the host gives the row when it registers the template (C++: clod::CLodMeshTemplate).
+// CLod owns the table; the host gives the row when it registers the template (C++: org::clod::CLodMeshTemplate).
 struct ClodMeshTemplate
 {
     uint materialSlotBase;      // the first material slot: the mesh's own, or its palette's first row
@@ -49,7 +49,7 @@ struct ClodMeshTemplate
     float deformedBoundsScale;  // how far deformation can grow the mesh past boundingSphere (at least 1 when it deforms)
 };
 
-// CLod's per-frame constants (CLod::Frame), which CLod writes each frame from its frame source (clod::CLodFrame).
+// CLod's per-frame constants (CLod::Frame), which CLod writes each frame from its frame source (org::clod::CLodFrame).
 struct ClodFrameConstants
 {
     uint mainCameraIndex;      // the primary view's row in the host's camera buffer

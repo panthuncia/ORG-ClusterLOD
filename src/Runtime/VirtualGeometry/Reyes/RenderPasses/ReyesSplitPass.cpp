@@ -2,14 +2,16 @@
 #include "Render/PassBuilders.h"
 
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
-#include <CLod/Runtime/CLodCommon.h>
-#include <CLod/RootConstants/clodReyesSplitRootConstants.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/RootConstants/clodReyesSplitRootConstants.h>
 #include "Resources/Buffers/Buffer.h"
 #include "Resources/PixelBuffer.h"
+
+namespace org::clod {
 
 ReyesSplitPass::ReyesSplitPass(
     std::shared_ptr<org::Buffer> visibleClustersBuffer,
@@ -65,24 +67,24 @@ ReyesSplitPass::ReyesSplitPass(
 ReyesSplitBindings ReyesSplitPass::Declare(org::PassBuilder& declaration)
 {
     // A new graph's first declaration: from the views its build started with, as the first Update will see them.
-    if (const auto seed = clod::ReadCLodBuildSeed(); seed && m_enableViewDepthOcclusion)
+    if (const auto seed = org::clod::ReadCLodBuildSeed(); seed && m_enableViewDepthOcclusion)
         (void)m_viewDepthTable.Update(seed->views.Span(), m_phaseIndex == 1u);
     declaration.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     auto* builder = &declaration;
     builder->ShaderResource(
-        CLod::MeshTemplates,
-        CLod::MeshMetadata,
-        CLod::AssemblyMaterialBases,
-        CLodIn::View::Cameras);
-    clod::DeclareCLodSceneImports(*builder);
+        org::clod::res::MeshTemplates,
+        org::clod::res::MeshMetadata,
+        org::clod::res::AssemblyMaterialBases,
+        org::clod::in::view::Cameras);
+    org::clod::DeclareCLodSceneImports(*builder);
     // The displacement material, and the host's material reads.
-    clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceMaterialDisplacement, clod::kShaderInterfaceMaterialResolve });
+    org::clod::DeclareCLodShaderInterfaces(*builder, { org::clod::kShaderInterfaceMaterialDisplacement, org::clod::kShaderInterfaceMaterialResolve });
     ReyesSplitBindings bindings;
-    bindings.clearCountersPipeline = clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
+    bindings.clearCountersPipeline = org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
         L"ClearReyesSplitOutputCountersCSMain", "CLod.ReyesSplit.ClearCounters.PSO"));
-    bindings.pipeline = clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/reyesSplit.hlsl",
+    bindings.pipeline = org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/reyesSplit.hlsl",
         L"ReyesSplitCS", "CLod.ReyesSplit.PSO"));
-    bindings.commandSignature = clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature());
+    bindings.commandSignature = org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature());
     bindings.visible = builder->ShaderResource(m_visibleClustersBuffer).View();
     bindings.inputQueue = builder->ShaderResource(m_inputSplitQueueBuffer).View();
     bindings.inputCounter = builder->ShaderResource(m_inputSplitQueueCounterBuffer).View();
@@ -113,7 +115,7 @@ ReyesSplitBindings ReyesSplitPass::Declare(org::PassBuilder& declaration)
     }
     if (m_shadowSlices) {
 #if CLOD_WITH_VIRTUAL_SHADOWS
-        builder->ShaderResource(Vsm::ClipmapInfo, Vsm::SliceCameras, Vsm::ViewSlices);
+        builder->ShaderResource(org::vsm::res::ClipmapInfo, org::vsm::res::SliceCameras, org::vsm::res::ViewSlices);
 #endif
         bindings.hasShadowSlices = true;
     }
@@ -121,11 +123,11 @@ ReyesSplitBindings ReyesSplitPass::Declare(org::PassBuilder& declaration)
         bindings.shadowDirty = builder->ShaderResource(m_shadowDirtyHierarchyTexture, org::SrvView{static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)}).View(); bindings.hasShadowDirty = true;
     }
 
-    builder->ConstantBuffer(CLod::Frame);
+    builder->ConstantBuffer(org::clod::res::Frame);
     bindings.capacity = m_maxSplitQueueEntries;
     bindings.maxPassCount = m_maxSplitPassCount;
     bindings.phase = m_phaseIndex;
-    bindings.useAabbOcclusion = clod::CLodBoolSetting(CLodReyesUseAabbOcclusionSettingName);
+    bindings.useAabbOcclusion = org::clod::CLodBoolSetting(CLodReyesUseAabbOcclusionSettingName);
     m_pipelines.Clear();
     m_pipelines.Add(bindings.clearCountersPipeline);
     m_pipelines.Add(bindings.pipeline);
@@ -135,13 +137,13 @@ ReyesSplitBindings ReyesSplitPass::Declare(org::PassBuilder& declaration)
 
 
 void ReyesSplitPass::TakeFrameValues(const org::UpdateExecutionContext& executionContext) {
-    const auto frame = clod::ReadCLodFrame(executionContext.hostData);
-    if (!frame || frame->stagedRun == clod::kCLodNotStaged) return;
+    const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
+    if (!frame || frame->stagedRun == org::clod::kCLodNotStaged) return;
     m_declaredResourcesChanged = m_enableViewDepthOcclusion && m_viewDepthTable.Update(frame->views.Span(), m_phaseIndex == 1u);
 }
 
 void ReyesSplitPass::Update(const org::UpdateExecutionContext& executionContext) {
-    const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+    const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
     m_declaredResourcesChanged = m_enableViewDepthOcclusion && frame
         && m_viewDepthTable.Update(frame->views.Span(), m_phaseIndex == 1u);
 }
@@ -193,3 +195,5 @@ void ReyesSplitPass::Record(const ReyesSplitBindings& bindings, const ReyesSplit
     org::modules::record::DispatchComputeIndirect(recording, bindings.pipeline, c, bindings.commandSignature,
         bindings.indirectArgs);
 }
+
+} // namespace org::clod

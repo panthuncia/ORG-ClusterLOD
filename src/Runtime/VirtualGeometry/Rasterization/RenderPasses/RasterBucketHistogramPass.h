@@ -10,6 +10,8 @@
 
 namespace org { class Buffer; }
 
+namespace org::clod {
+
 struct RasterBucketHistogramBindings {
     org::modules::ModulePipeline clearPipeline, histogramPipeline;
     org::modules::ModuleCommandSignature commandSignature;
@@ -76,3 +78,5 @@ private:
     bool m_enabled = false;
     void SizeBuffers(uint32_t numBuckets);
 };
+
+} // namespace org::clod

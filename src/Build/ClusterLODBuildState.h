@@ -1,11 +1,11 @@
 #pragma once
 
-#include <CLod/ClusterLODUtilities.h>
+#include <ORGClusterLOD/ClusterLODUtilities.h>
 #include <meshoptimizer.h>
 #include <vector>
-#include <CLod/clodPageFormat.h>
+#include <ORGClusterLOD/clodPageFormat.h>
 
-namespace clod_detail {
+namespace org::clod::clod_detail {
 	constexpr uint32_t CLOD_STREAMING_PAGE_SIZE_BYTES = 256u * 1024u;
 	constexpr uint32_t CLOD_VOXEL_ATTRIBUTE_SAMPLES_COMPACT = 0u;
 	constexpr uint32_t CLOD_NATIVE_POSITION_FORMAT = CLOD_POSITION_FORMAT_FLOAT3;
@@ -201,7 +201,7 @@ namespace clod_detail {
 		VoxelGroupPayload payload;
 		uint32_t cubes = 0;
 	};
-	// Voxelizes triangles (clod::VertexLayout: position, normal, then UV set 0) at voxelWidth. False when nothing is
+	// Voxelizes triangles (org::clod::VertexLayout: position, normal, then UV set 0) at voxelWidth. False when nothing is
 	// covered or the grid would be too large.
 	bool VoxelizeMergeTriangles(
 		const std::vector<std::byte>& vertices,

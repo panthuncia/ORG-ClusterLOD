@@ -1,4 +1,4 @@
-#include <CLod/Runtime/CLodPagePool.h>
+#include <ORGClusterLOD/Runtime/CLodPagePool.h>
 
 #include <cassert>
 #include <algorithm>
@@ -7,6 +7,8 @@
 
 #include "Render/MemoryIntrospectionAPI.h"
 #include "Resources/Buffers/Buffer.h"
+
+namespace org::clod {
 
 namespace {
 	std::shared_ptr<org::Buffer> CreatePagePoolSlabBuffer(uint64_t byteSize, const std::string& name)
@@ -409,3 +411,5 @@ void PagePool::FreePinnedPages(const std::vector<uint32_t>& pageIDs) {
 		m_freePinnedPageIDs[SelectPageSizeClassIndex(pageSize)].push_back(pageID);
 	}
 }
+
+} // namespace org::clod

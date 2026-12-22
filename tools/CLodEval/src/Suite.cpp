@@ -21,15 +21,16 @@
 #include "Analyzers/Analyzers.h"
 #include "Core/Analyzer.h"
 #include "Core/CachedMesh.h"
+#include "Core/HostPaths.h"
 #include "Core/Process.h"
 
 
-namespace clodeval {
+namespace org::clod::eval {
 
 namespace {
 	namespace fs = std::filesystem;
 
-	constexpr std::string_view kSettingPrefix = "BASICRENDERER_CLOD_";
+	constexpr std::string_view kSettingPrefix = "ORGCLOD_";
 
 	bool IsValidName(std::string_view name)
 	{
@@ -455,8 +456,7 @@ BuildOutcome BuildVariant(const Suite& suite, const SuiteVariant& variant, const
 	}
 	request.clearEnvironmentPrefixes = { std::string(kSettingPrefix) };
 	request.environment = variant.settings;
-	request.environment["SARP_ASSET_SETTINGS_CONFIG"] = assetSettings.string();
-	request.environment["SARP_CACHE_ROOT"] = paths.cacheRoot.string();
+	SetHostPaths(request, paths.cacheRoot, assetSettings);
 	request.pathPrepend = { options.cacheTool.parent_path() };
 
 	const auto start = std::chrono::steady_clock::now();

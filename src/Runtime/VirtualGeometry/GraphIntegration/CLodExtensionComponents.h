@@ -2,7 +2,9 @@
 
 #include <cstdint>
 
-#include <CLod/Runtime/CLodModule.h> // CLodExtensionType
+#include <ORGClusterLOD/Runtime/CLodModule.h> // CLodExtensionType
+
+namespace org::clod {
 
 struct CLodExtensionVisibilityBufferTag {};
 struct CLodExtensionAlphaBlendTag {};
@@ -60,3 +62,5 @@ struct CLodVirtualShadowDirtyHierarchyTag {};
 struct CLodVirtualShadowClipmapInfoTag {};
 struct CLodVirtualShadowFrameTag {};
 struct CLodVirtualShadowStatsTag {};
+
+} // namespace org::clod

@@ -10,6 +10,8 @@
 
 namespace org { class Buffer; }
 
+namespace org::clod {
+
 struct RasterBucketCompactAndArgsBindings {
     org::modules::ModulePipeline clearPipeline, compactPipeline;
     org::modules::ModuleCommandSignature commandSignature;
@@ -99,3 +101,5 @@ private:
     uint32_t m_numBuckets = 0;
     bool m_enabled = false;
 };
+
+} // namespace org::clod

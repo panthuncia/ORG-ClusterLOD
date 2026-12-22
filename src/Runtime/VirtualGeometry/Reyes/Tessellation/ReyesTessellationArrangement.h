@@ -6,6 +6,8 @@
 
 #include "VirtualGeometry/Reyes/Tessellation/ReyesTessellationPatternUtils.h"
 
+namespace org::clod {
+
 enum class ReyesArrangementLineFamily : uint32_t
 {
     ConstantW = 0u,
@@ -68,3 +70,5 @@ struct ReyesPatternBoundaryArrangement
 };
 
 ReyesPatternBoundaryArrangement BuildCanonicalReyesBoundaryArrangement(const ReyesCanonicalPatternKey& key);
+
+} // namespace org::clod

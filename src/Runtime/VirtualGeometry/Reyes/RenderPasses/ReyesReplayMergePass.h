@@ -11,6 +11,8 @@
 
 namespace org { class Buffer; }
 
+namespace org::clod {
+
 enum class ReyesReplayMergeKind
 {
     Split,
@@ -62,3 +64,5 @@ private:
     std::shared_ptr<org::Buffer> m_telemetryBuffer;
     uint32_t m_destQueueCapacity = 0u;
 };
+
+} // namespace org::clod

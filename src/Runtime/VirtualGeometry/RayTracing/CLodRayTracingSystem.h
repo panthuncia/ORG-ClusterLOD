@@ -13,20 +13,25 @@
 #include <tuple>
 #include <vector>
 
-#include <CLod/Runtime/CLodRayTracing.h>
-#include <CLod/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodRayTracing.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
 #include "Render/ResourceUseDeclaration.h"
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodRuntime.h>
+#include <ORGClusterLOD/Runtime/CLodRuntime.h>
 #include <rhi.h>
 
-namespace clod { class CLodGeometryStore; }
+namespace org::clod {
+
+class CLodGeometryStore;
 class PagePool;
 namespace CLodCache { class OpacityMicromapFile; }
+
+} // namespace org::clod
+
 namespace org { class Buffer; class RecordingContext; class RenderGraph; class RenderPassBuilder; class ResourceGroup; }
 
-namespace clod {
+namespace org::clod {
 
 // The ray tracing scene for CLod geometry.
 //
@@ -127,7 +132,7 @@ public:
 
     // Once per frame, before recording and after AdvanceFrame: reads back statistics, and records new page slabs in the
     // slab address table. Constant time apart from new slabs.
-    void BeginFrame(clod::CLodGeometryStore& store) override;
+    void BeginFrame(org::clod::CLodGeometryStore& store) override;
     // Waits for micromap file opens. Before the mesh manager goes away.
     void Shutdown() override;
     ~CLodRayTracingSystem() override;
@@ -162,11 +167,11 @@ public:
     void RecordSceneTlas(org::RecordingContext& recording, const ScenePipelines& pipelines, const SceneInputs& inputs);
     void RecordVisibilityBegin(org::RecordingContext& recording, const org::modules::ModulePipeline& clearPipeline, bool clearStats);
     void RecordVisibilityEnd(org::RecordingContext& recording, bool readStats);
-    // Pixel watch (BR_RT_PIXEL_WATCH=<luminance>): the path trace pass clears it before tracing and reads it back after.
+    // Pixel watch (ORGCLOD_RT_PIXEL_WATCH=<luminance>): the path trace pass clears it before tracing and reads it back after.
     // GetPixelWatchUav is CLOD_RT_PT_NO_DESCRIPTOR when it's off.
     uint32_t GetPixelWatchUav() const noexcept override;
     float GetPixelWatchBright() const noexcept override { return m_watchBright; }
-    // Whether the pixel watch exists (BR_RT_PIXEL_WATCH): its readback takes a slice per frame, so the path tracer that copies it
+    // Whether the pixel watch exists (ORGCLOD_RT_PIXEL_WATCH): its readback takes a slice per frame, so the path tracer that copies it
     // is recorded at execution.
     bool HasPixelWatch() const noexcept override { return static_cast<bool>(m_pixelWatch); }
     std::vector<CLodRtPickedHit> GetPickedHits() const override {
@@ -264,7 +269,7 @@ private:
     };
     struct OmmIndexCopy { uint64_t uploadOffset = 0; uint32_t firstUnit = 0; uint32_t units = 0; };
     // Requests the GPU made, opened through blocking IO.
-    void RequestOmmLoads(clod::CLodGeometryStore& store, const uint32_t* wanted, uint32_t count);
+    void RequestOmmLoads(org::clod::CLodGeometryStore& store, const uint32_t* wanted, uint32_t count);
     void SubmitOmmOpen(uint32_t group, uint32_t identity, uint32_t clusters, uint32_t localIndex, const std::wstring& containerPath);
     // What the GPU retired, from a readback slice.
     void ReleaseOmmEntries(const uint32_t* released, uint32_t count);
@@ -337,19 +342,19 @@ private:
     uint32_t m_tlasBuildCount = 0;
     // Where the device has them, the TLAS is a partitioned one (DXR 2): its build reads one WRITE_INSTANCE operation, with the
     // live row count, from GPU memory (m_tlasOps), so its cost follows the frame's rows with no read back bound. The classic
-    // TLAS and m_tlasBuildCount are the default; SARP_RT_PARTITIONED_TLAS=1 opts in to the partitioned one.
+    // TLAS and m_tlasBuildCount are the default; ORGCLOD_RT_PARTITIONED_TLAS=1 opts in to the partitioned one.
     bool m_partitionedTlas = false;
     GraphBuffer m_tlasOps; // The build's operations and count, then the control words (CLOD_RT_PTLAS_*).
     rhi::RayTracingPartitionedTlasInputsDesc m_ptlasInputs{};
     // Persistent partitioned TLAS state (clodRayTracingSetupRootConstants.h, "TLAS stage").
     GraphBuffer m_ptlasKeySlots, m_ptlasSlots, m_ptlasSlotRows, m_ptlasRing, m_ptlasCells, m_ptlasFill;
-    uint32_t m_ptlasPartitions = 4096u; // A power of two, at least 16. SARP_RT_PTLAS_PARTITIONS.
+    uint32_t m_ptlasPartitions = 4096u; // A power of two, at least 16. ORGCLOD_RT_PTLAS_PARTITIONS.
     uint32_t m_ptlasPartitionCapacity = 4096u; // Instances per partition; a full cell chains to a new one. Fewer, larger partitions
-    // rebuild less under motion (Zorah, moving camera: 0.28 ms at 4096, 0.67 ms with 4 m cells). SARP_RT_PTLAS_PARTITION_INSTANCES.
-    float m_ptlasCellSize = 16.0f; // World units. SARP_RT_PTLAS_CELL.
+    // rebuild less under motion (Zorah, moving camera: 0.28 ms at 4096, 0.67 ms with 4 m cells). ORGCLOD_RT_PTLAS_PARTITION_INSTANCES.
+    float m_ptlasCellSize = 16.0f; // World units. ORGCLOD_RT_PTLAS_CELL.
     bool m_ptlasBuilt = false;
-    // The BLAS cache (rayTracingSceneBuild.hlsl, "The BLAS cache"). SARP_RT_BLAS_CACHE_MB sizes its pool (0 turns it off),
-    // SARP_RT_BLAS_CACHE_KEEP how many frames an unused BLAS is kept.
+    // The BLAS cache (rayTracingSceneBuild.hlsl, "The BLAS cache"). ORGCLOD_RT_BLAS_CACHE_MB sizes its pool (0 turns it off),
+    // ORGCLOD_RT_BLAS_CACHE_KEEP how many frames an unused BLAS is kept.
     bool m_bcEnabled = false;
     bool m_bcInitialized = false;
     uint64_t m_bcPoolBytes = 256ull << 20u; // Zorah keeps ~45 MiB in use; the even split leaves the mid classes room.
@@ -398,7 +403,7 @@ private:
     bool m_ommStaged = false; // This frame has staging to record (BeginFrame ran for it).
     uint64_t m_sceneOmmSerial = 0; // RecordSceneOmm's recordings with uploads.
     // Shared with the IO threads.
-    std::shared_ptr<clod::ICLodTaskScope> m_ommScope;
+    std::shared_ptr<org::clod::ICLodTaskScope> m_ommScope;
     std::mutex m_ommMutex;
     // Opened files: null for none. A file with no loaded group is closed once more than ommIdleFiles are idle.
     struct OmmFile {
@@ -424,7 +429,7 @@ private:
     std::chrono::steady_clock::time_point m_watchLastLog{};
     std::unique_ptr<std::FILE, int (*)(std::FILE*)> m_watchCsv{ nullptr, &std::fclose };
     void ReadPixelWatch(const uint32_t* words);
-    // SARP_RT_FRAME_CSV: one row of cache statistics per frame read back, for analysis. Off unless set.
+    // ORGCLOD_RT_FRAME_CSV: one row of cache statistics per frame read back, for analysis. Off unless set.
     std::unique_ptr<std::FILE, int (*)(std::FILE*)> m_frameCsv{ nullptr, &std::fclose };
     uint64_t m_frameCsvStartTicks = 0;
 };
@@ -434,4 +439,4 @@ inline std::shared_ptr<CLodRayTracingSystem> AsCLodRayTracingSystem(const std::s
     return std::static_pointer_cast<CLodRayTracingSystem>(system);
 }
 
-} // namespace clod
+} // namespace org::clod

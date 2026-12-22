@@ -7,7 +7,7 @@
 
 // Capture layers as plain arrays, and the comparisons run on them. No renderer and no GPU: CLodCapture
 // writes the files, and everything here works on them later.
-namespace clodeval::image {
+namespace org::clod::eval::image {
 
 // Interleaved floats. Layers of every format decode to this.
 struct Plane {

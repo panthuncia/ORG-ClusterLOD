@@ -6,23 +6,25 @@
 #include <mutex>
 #include <vector>
 
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
 #include "Render/PassBuilders.h"
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
 #include "Resources/Buffers/Buffer.h"
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
 #include "VirtualGeometry/RayTracing/CLodRayTracingSystem.h"
-#include <CLod/RootConstants/clodRayTracingSetupRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodRayTracingSetupRootConstants.h>
+
+namespace org::clod {
 
 // A compute pipeline with ray queries against clusters, which need shader model 6.10, declared through CLod's pipeline service,
 // with the host's ray hit defines (CLodHostRayHitDefines).
 inline org::modules::ComputePipelineDesc CLodRtModuleComputePipeline(std::wstring path, std::wstring entry, std::string name) {
-    org::modules::ComputePipelineDesc desc = org::modules::ComputePipeline(std::move(path), std::move(entry), std::move(name), clod::CLodHostRayHitDefines());
+    org::modules::ComputePipelineDesc desc = org::modules::ComputePipeline(std::move(path), std::move(entry), std::move(name), org::clod::CLodHostRayHitDefines());
     desc.shader.target = L"cs_6_10";
     return desc;
 }
@@ -33,12 +35,12 @@ inline org::modules::ComputePipelineDesc CLodRtModuleComputePipeline(std::wstrin
 enum class CLodRayTracingSceneStage : uint8_t { Clas, Blas, Tlas };
 
 struct CLodRayTracingSceneFrame {
-    std::shared_ptr<clod::CLodRayTracingSystem> system;
+    std::shared_ptr<org::clod::CLodRayTracingSystem> system;
     std::vector<uint64_t> state; // Kept: what the system's recording depends on (CLodRayTracingSystem::AppendSceneRevision).
     bool operator==(const CLodRayTracingSceneFrame&) const = default;
 };
 
-// How the scene build is recorded (BASICRENDERER_RT_SCENE_AT_EXECUTION):
+// How the scene build is recorded (ORGCLOD_RT_SCENE_AT_EXECUTION):
 // - Kept (the default since M6 step 9c): the three stages are recorded ahead with a revision and replayed. Their per-frame
 //   values come from the per-frame buffer on the GPU (arena slice, BLAS cache frame); the micromap uploads and the readback
 //   into this frame's slice are two small passes recorded at execution (CLodRayTracingSceneOmmPass, CLodRayTracingSceneEndPass).
@@ -47,7 +49,7 @@ struct CLodRayTracingSceneFrame {
 enum class CLodRayTracingSceneRecording : uint8_t { Ahead, AtExecution, Kept };
 inline CLodRayTracingSceneRecording CLodRayTracingSceneRecordingMode() {
     static const CLodRayTracingSceneRecording mode = [] {
-        const char* value = std::getenv("BASICRENDERER_RT_SCENE_AT_EXECUTION");
+        const char* value = std::getenv("ORGCLOD_RT_SCENE_AT_EXECUTION");
         if (value && value[0] == '0') return CLodRayTracingSceneRecording::Ahead;
         if (value && value[0] == '1') return CLodRayTracingSceneRecording::AtExecution;
         return CLodRayTracingSceneRecording::Kept;
@@ -56,7 +58,7 @@ inline CLodRayTracingSceneRecording CLodRayTracingSceneRecordingMode() {
 }
 
 // Every pipeline of the scene build's set, for a kept stage's revision.
-inline void AppendScenePipelinesRevision(std::vector<uint64_t>& out, const clod::CLodRayTracingSystem::ScenePipelines& p) {
+inline void AppendScenePipelinesRevision(std::vector<uint64_t>& out, const org::clod::CLodRayTracingSystem::ScenePipelines& p) {
     for (const org::modules::ModulePipeline* pipeline : { &p.clear, &p.resetDraws, &p.count, &p.allocate, &p.addCoarseConsumers, &p.allocateFinish,
              &p.place, &p.writeInstances, &p.cacheInit, &p.cacheCollect, &p.cacheOmmRetire, &p.cacheEvict, &p.cacheAdmit, &p.cacheAssign,
              &p.cacheArgs, &p.cachePack, &p.cacheEnd, &p.ptlasInit, &p.ptlasClaimCells, &p.ptlasAssignCells, &p.ptlasRetire, &p.ptlasFinish,
@@ -66,15 +68,15 @@ inline void AppendScenePipelinesRevision(std::vector<uint64_t>& out, const clod:
 }
 
 struct CLodRayTracingSceneBindings {
-    clod::CLodRayTracingSystem::ScenePipelines pipelines;
+    org::clod::CLodRayTracingSystem::ScenePipelines pipelines;
     org::DeclaredViewToken clusters, sideBand, counter, tlasInstances;
     // The stage's transients as bound here: Record reaches them only through these (CLodRayTracingSystem::SceneTransients).
-    clod::CLodRayTracingSystem::SceneTransients transients;
+    org::clod::CLodRayTracingSystem::SceneTransients transients;
     uint32_t clusterCapacity = 0u;
     CLodRayTracingSceneStage stage = CLodRayTracingSceneStage::Clas;
 };
 
-// AtExecution (M6 step 9; the default since step 9b, BASICRENDERER_RT_SCENE_AT_EXECUTION=0 turns it off): the pass is recorded at
+// AtExecution (M6 step 9; the default since step 9b, ORGCLOD_RT_SCENE_AT_EXECUTION=0 turns it off): the pass is recorded at
 // execution, in a batch of its own, with an empty revision. Its Record reads and advances the system's per-frame state (the arena
 // slice, the TLAS instance count its readbacks returned, OMM uploads, the readback copies), so a kept recording records it again
 // at each submission and reuses the rest of Visibility, and Visibility can be staged. Off, the pass has no revision, so its batch
@@ -88,7 +90,7 @@ class CLodRayTracingScenePassT
     static constexpr bool AtExecution = Mode == CLodRayTracingSceneRecording::AtExecution;
     static constexpr bool Kept = Mode == CLodRayTracingSceneRecording::Kept;
 public:
-    CLodRayTracingScenePassT(std::shared_ptr<clod::CLodRayTracingSystem> system, CLodRayTracingSceneStage stage, std::shared_ptr<org::Buffer> clusters,
+    CLodRayTracingScenePassT(std::shared_ptr<org::clod::CLodRayTracingSystem> system, CLodRayTracingSceneStage stage, std::shared_ptr<org::Buffer> clusters,
         std::shared_ptr<org::Buffer> sideBand, std::shared_ptr<org::Buffer> counter, std::shared_ptr<org::ResourceGroup> slabs, uint32_t clusterCapacity)
         : m_system(std::move(system)), m_stage(stage), m_clusters(std::move(clusters)), m_sideBand(std::move(sideBand)), m_counter(std::move(counter)),
           m_slabs(std::move(slabs)), m_clusterCapacity(clusterCapacity) {
@@ -99,7 +101,7 @@ public:
         CLodRayTracingSceneBindings bindings{};
         bindings.stage = m_stage;
         const auto make = [&](const wchar_t* entry, const char* name) {
-            return clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/rayTracingSceneBuild.hlsl", entry, name));
+            return org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/rayTracingSceneBuild.hlsl", entry, name));
         };
         auto& pipelines = bindings.pipelines;
         if (m_stage != Stage::Blas) pipelines.clear = make(L"CLodRtClearCS", "CLod.RayTracing.Clear.PSO");
@@ -147,33 +149,33 @@ public:
         }
         // What each stage reads and writes, and nothing else: the graph orders the stages, and makes the barriers between
         // them, from it. The system's own buffers it declares itself.
-        builder.ConstantBuffer(CLod::Frame); // The texture image table's index (materialTextureBinding.hlsli).
+        builder.ConstantBuffer(org::clod::res::Frame); // The texture image table's index (materialTextureBinding.hlsli).
         switch (m_stage) {
         case Stage::Clas:
             m_system->DeclareSceneClas(builder, bindings.transients);
             // Read by the cache's shaders, and by the CLAS build, which builds from the pages' vertices and indices.
             if (m_slabs) builder.AccelerationStructureBuildInput(org::modules::ResourceGroupResolver(m_slabs));
-            builder.ShaderResource(CLod::MeshTemplates, CLod::AssemblyMaterialBases, CLod::MeshMetadata, CLod::Groups,
-                CLod::Segments, CLod::GroupPageMap, // The cache finds a group's pages, to build it.
-                CLod::StreamingRuntimeState, CLod::StreamingNonResidentBits); // And builds again only resident groups.
-            clod::DeclareCLodSceneImports(builder);
-            clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterial }); // The slots' host material rows.
+            builder.ShaderResource(org::clod::res::MeshTemplates, org::clod::res::AssemblyMaterialBases, org::clod::res::MeshMetadata, org::clod::res::Groups,
+                org::clod::res::Segments, org::clod::res::GroupPageMap, // The cache finds a group's pages, to build it.
+                org::clod::res::StreamingRuntimeState, org::clod::res::StreamingNonResidentBits); // And builds again only resident groups.
+            org::clod::DeclareCLodSceneImports(builder);
+            org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterial }); // The slots' host material rows.
             break;
         case Stage::Blas:
             m_system->DeclareSceneBlas(builder, bindings.transients);
-            builder.ShaderResource(CLod::Groups, CLod::Segments, CLod::GroupPageMap); // Place finds each cluster's CLAS.
+            builder.ShaderResource(org::clod::res::Groups, org::clod::res::Segments, org::clod::res::GroupPageMap); // Place finds each cluster's CLAS.
             break;
         case Stage::Tlas:
             bindings.tlasInstances = m_system->DeclareSceneTlas(builder, Kept, bindings.transients);
             builder.ShaderResource(
-                CLod::MeshTemplates,
-                CLod::AssemblyMaterialBases,
-                CLod::MeshMetadata,
-                CLod::Groups,
-                CLod::AssemblyTransforms);
-            clod::DeclareCLodSceneImports(builder);
+                org::clod::res::MeshTemplates,
+                org::clod::res::AssemblyMaterialBases,
+                org::clod::res::MeshMetadata,
+                org::clod::res::Groups,
+                org::clod::res::AssemblyTransforms);
+            org::clod::DeclareCLodSceneImports(builder);
             // The instance check reads alpha textures' residency, and keeps them resident at their test mip.
-            clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRay });
+            org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialRay });
             break;
         }
         if constexpr (AtExecution) builder.RecordAtExecution();
@@ -195,7 +197,7 @@ public:
 
     static void Record(const CLodRayTracingSceneBindings& bindings, const CLodRayTracingSceneFrame& frame, org::PassRecordContext& recording) {
         std::scoped_lock lock(frame.system->FrameOperationMutex());
-        clod::CLodRayTracingSystem::SceneInputs inputs{};
+        org::clod::CLodRayTracingSystem::SceneInputs inputs{};
         inputs.clusterCapacity = bindings.clusterCapacity;
         inputs.kept = Kept;
         inputs.transients = bindings.transients;
@@ -221,21 +223,21 @@ private:
         return frame;
     }
 
-    std::shared_ptr<clod::CLodRayTracingSystem> m_system;
+    std::shared_ptr<org::clod::CLodRayTracingSystem> m_system;
     CLodRayTracingSceneStage m_stage = CLodRayTracingSceneStage::Clas;
     std::shared_ptr<org::Buffer> m_clusters, m_sideBand, m_counter;
     std::shared_ptr<org::ResourceGroup> m_slabs;
     uint32_t m_clusterCapacity = 0u;
-    clod::CLodRayTracingSystem::ScenePipelines m_pipelines;
+    org::clod::CLodRayTracingSystem::ScenePipelines m_pipelines;
 };
 
 struct CLodRayTracingSceneSystemFrame {
-    std::shared_ptr<clod::CLodRayTracingSystem> system;
+    std::shared_ptr<org::clod::CLodRayTracingSystem> system;
     bool operator==(const CLodRayTracingSceneSystemFrame&) const = default;
 };
 
 struct CLodRayTracingSceneOmmBindings {
-    clod::CLodRayTracingSystem::SceneTransients transients; // The micromap scratch, as bound here.
+    org::clod::CLodRayTracingSystem::SceneTransients transients; // The micromap scratch, as bound here.
 };
 
 // A kept scene build's micromap uploads, before the CLAS pass, recorded at execution. A run without uploads skips it, and its late
@@ -244,7 +246,7 @@ class CLodRayTracingSceneOmmPass
     : public org::TypedRenderGraphPass<CLodRayTracingSceneOmmPass, CLodRayTracingSceneSystemFrame, CLodRayTracingSceneOmmBindings> {
 public:
     static constexpr bool kRecordKeyedBySkip = true;
-    explicit CLodRayTracingSceneOmmPass(std::shared_ptr<clod::CLodRayTracingSystem> system) : m_system(std::move(system)) {}
+    explicit CLodRayTracingSceneOmmPass(std::shared_ptr<org::clod::CLodRayTracingSystem> system) : m_system(std::move(system)) {}
 
     CLodRayTracingSceneOmmBindings Declare(org::PassBuilder& builder) {
         CLodRayTracingSceneOmmBindings bindings{};
@@ -268,11 +270,11 @@ public:
     }
 
 private:
-    std::shared_ptr<clod::CLodRayTracingSystem> m_system;
+    std::shared_ptr<org::clod::CLodRayTracingSystem> m_system;
 };
 
 struct CLodRayTracingSceneEndBindings {
-    clod::CLodRayTracingSystem::ScenePipelines pipelines; // clear and cacheEnd only.
+    org::clod::CLodRayTracingSystem::ScenePipelines pipelines; // clear and cacheEnd only.
 };
 
 // A kept scene build's end of frame, after the TLAS pass, recorded at execution: the readback into this frame's slice (its
@@ -280,16 +282,16 @@ struct CLodRayTracingSceneEndBindings {
 class CLodRayTracingSceneEndPass
     : public org::TypedRenderGraphPass<CLodRayTracingSceneEndPass, CLodRayTracingSceneSystemFrame, CLodRayTracingSceneEndBindings> {
 public:
-    explicit CLodRayTracingSceneEndPass(std::shared_ptr<clod::CLodRayTracingSystem> system) : m_system(std::move(system)) {}
+    explicit CLodRayTracingSceneEndPass(std::shared_ptr<org::clod::CLodRayTracingSystem> system) : m_system(std::move(system)) {}
 
     CLodRayTracingSceneEndBindings Declare(org::PassBuilder& builder) {
         CLodRayTracingSceneEndBindings bindings{};
         const auto make = [&](const wchar_t* entry, const char* name) {
-            return clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/rayTracingSceneBuild.hlsl", entry, name));
+            return org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/rayTracingSceneBuild.hlsl", entry, name));
         };
         bindings.pipelines.clear = make(L"CLodRtClearCS", "CLod.RayTracing.Clear.PSO");
         bindings.pipelines.cacheEnd = make(L"CLodRtCacheEndCS", "CLod.RayTracing.CacheEnd.PSO");
-        builder.ConstantBuffer(CLod::Frame);
+        builder.ConstantBuffer(org::clod::res::Frame);
         m_system->DeclareSceneEnd(builder);
         builder.RecordAtExecution();
         return bindings;
@@ -302,12 +304,12 @@ public:
     }
 
 private:
-    std::shared_ptr<clod::CLodRayTracingSystem> m_system;
+    std::shared_ptr<org::clod::CLodRayTracingSystem> m_system;
 };
 
 // Primary visibility by ray, or (compare) counting how raster's result agrees with the rays.
 struct RayTracedVisibilityFrame {
-    std::shared_ptr<clod::CLodRayTracingSystem> system;
+    std::shared_ptr<org::clod::CLodRayTracingSystem> system;
     uint32_t mainCameraIndex = 0u;
     uint32_t width = 0u;
     uint32_t height = 0u;
@@ -326,7 +328,7 @@ class RayTracedVisibilityPass
 public:
     // `visibleClusters`, `transformIndices` and `capacity`: the primary (opaque) CLod variant's list of the same graph, where
     // the pass writes its visible cluster records.
-    RayTracedVisibilityPass(std::shared_ptr<clod::CLodRayTracingSystem> system, std::shared_ptr<org::ResourceGroup> slabs, uint32_t mode,
+    RayTracedVisibilityPass(std::shared_ptr<org::clod::CLodRayTracingSystem> system, std::shared_ptr<org::ResourceGroup> slabs, uint32_t mode,
         std::shared_ptr<org::Buffer> visibleClusters, std::shared_ptr<org::Buffer> transformIndices, uint32_t capacity)
         : m_system(std::move(system)), m_slabs(std::move(slabs)), m_mode(mode), m_visibleClusters(std::move(visibleClusters)),
           m_transformIndices(std::move(transformIndices)), m_capacity(capacity) {
@@ -334,40 +336,40 @@ public:
 
     RayTracedVisibilityBindings Declare(org::PassBuilder& builder) {
         RayTracedVisibilityBindings bindings{};
-        bindings.pipeline = clod::CLodPipelineService().DeclarePipeline(CLodRtModuleComputePipeline(L"CLodShaders/rayTracedVisibility.hlsl", L"CLodRtVisibilityCS",
+        bindings.pipeline = org::clod::CLodPipelineService().DeclarePipeline(CLodRtModuleComputePipeline(L"CLodShaders/rayTracedVisibility.hlsl", L"CLodRtVisibilityCS",
             "CLod.RayTracing.Visibility.PSO"));
-        bindings.clearPipeline = clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/rayTracingSceneBuild.hlsl", L"CLodRtClearCS",
+        bindings.clearPipeline = org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/rayTracingSceneBuild.hlsl", L"CLodRtClearCS",
             "CLod.RayTracing.ClearVisibility.PSO"));
         bindings.mode = m_mode;
-        bindings.visibility = builder.UnorderedAccess(CLodIn::View::PrimaryVisibility).View();
+        bindings.visibility = builder.UnorderedAccess(org::clod::in::view::PrimaryVisibility).View();
         bindings.visibleClusters = builder.UnorderedAccess(m_visibleClusters).View();
         bindings.transformIndices = builder.UnorderedAccess(m_transformIndices).View();
         bindings.capacity = m_capacity;
-        clod::CLodRayTracingSystem::DeclareTracing(builder);
+        org::clod::CLodRayTracingSystem::DeclareTracing(builder);
         m_system->DeclareVisibility(builder, m_mode == CLOD_RT_VIS_MODE_COMPARE);
         // Far from where raster's lists grow: hardware from the bottom, Reyes from the top.
         bindings.recordBase = bindings.capacity / 2u;
         if (m_slabs) builder.ShaderResource(org::modules::ResourceGroupResolver(m_slabs));
         builder.ShaderResource(
-            CLodIn::View::Cameras,
-            CLod::AssemblyMaterialBases,
-            CLod::MeshTemplates,
-            CLod::MeshMetadata,
-            CLod::Groups,
-            CLod::AssemblyTransforms,
-            CLod::AssemblyBoneRemaps,
-            CLod::AssemblyBoneRemapIndices);
-        clod::DeclareCLodSceneImports(builder);
-        clod::DeclareCLodDeformationImports(builder);
+            org::clod::in::view::Cameras,
+            org::clod::res::AssemblyMaterialBases,
+            org::clod::res::MeshTemplates,
+            org::clod::res::MeshMetadata,
+            org::clod::res::Groups,
+            org::clod::res::AssemblyTransforms,
+            org::clod::res::AssemblyBoneRemaps,
+            org::clod::res::AssemblyBoneRemapIndices);
+        org::clod::DeclareCLodSceneImports(builder);
+        org::clod::DeclareCLodDeformationImports(builder);
         // The alpha coverage test's material reads. Reads only: this pass has never declared the texture streaming feedback.
-        clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster }, clod::CLodShaderInterfaceUse::ReadsOnly);
-        builder.ConstantBuffer(CLod::Frame);
+        org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialRaster }, org::clod::CLodShaderInterfaceUse::ReadsOnly);
+        builder.ConstantBuffer(org::clod::res::Frame);
         return bindings;
     }
 
     RayTracedVisibilityFrame Prepare(const RayTracedVisibilityBindings&, const org::PassPrepareContext& preparation) const {
         RayTracedVisibilityFrame frame{ m_system };
-        if (const auto hostFrame = clod::ReadCLodFrame(preparation.preparationData)) {
+        if (const auto hostFrame = org::clod::ReadCLodFrame(preparation.preparationData)) {
             frame.width = hostFrame->scalars.renderSize.width;
             frame.height = hostFrame->scalars.renderSize.height;
         }
@@ -403,10 +405,12 @@ public:
     }
 
 private:
-    std::shared_ptr<clod::CLodRayTracingSystem> m_system;
+    std::shared_ptr<org::clod::CLodRayTracingSystem> m_system;
     std::shared_ptr<org::ResourceGroup> m_slabs;
     uint32_t m_mode = CLOD_RT_VIS_MODE_WRITE;
     std::shared_ptr<org::Buffer> m_visibleClusters;
     std::shared_ptr<org::Buffer> m_transformIndices;
     uint32_t m_capacity = 0u;
 };
+
+} // namespace org::clod

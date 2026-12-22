@@ -1,4 +1,4 @@
-#include <CLod/Runtime/CLodModule.h>
+#include <ORGClusterLOD/Runtime/CLodModule.h>
 
 #include <stdexcept>
 
@@ -13,10 +13,10 @@
 #include "VirtualGeometry/Streaming/CLodStreamingSystem.h"
 #if CLOD_WITH_VIRTUAL_SHADOWS
 #include "VirtualShadows/GraphIntegration/CLodShadowVariant.h"
-#include <VSM/VsmExtension.h>
+#include <ORGVirtualShadowMaps/VsmExtension.h>
 #endif
 
-namespace clod {
+namespace org::clod {
 
     std::unique_ptr<org::IRenderGraphExtension> MakeCLodExtension(CLodExtensionType type, uint32_t maxVisibleClusters, const CLodExtensionOptions& options) {
         switch (type) {
@@ -44,38 +44,38 @@ namespace clod {
     }
 
     std::unique_ptr<org::IRenderGraphExtension> MakeCLodStreamingTailExtension(std::shared_ptr<CLodStreamingSystem> streaming,
-        std::shared_ptr<clod::CLodBuildContext> buildContext) {
+        std::shared_ptr<org::clod::CLodBuildContext> buildContext) {
         return std::make_unique<CLodStreamingTailExtension>(std::move(streaming), std::move(buildContext));
     }
 
 #if CLOD_WITH_VIRTUAL_SHADOWS
-    vsm::Anchors CLodVirtualShadowAnchors() { return vsm::Build::Anchors(); }
-    std::shared_ptr<vsm::Build> MakeVirtualShadowMapBuild(VirtualShadowMapBuildOptions options)
+    org::vsm::Anchors CLodVirtualShadowAnchors() { return org::vsm::Build::Anchors(); }
+    std::shared_ptr<org::vsm::Build> MakeVirtualShadowMapBuild(VirtualShadowMapBuildOptions options)
     {
-        return std::make_shared<vsm::Build>(std::move(options));
+        return std::make_shared<org::vsm::Build>(std::move(options));
     }
-    vsm::PublishResource CLodVsmDiagnosticsPublisher(std::shared_ptr<clod::CLodBuildContext> buildContext)
+    org::vsm::PublishResource CLodVsmDiagnosticsPublisher(std::shared_ptr<org::clod::CLodBuildContext> buildContext)
     {
-        return [buildContext = std::move(buildContext)](const std::shared_ptr<org::Resource>& resource, vsm::DiagnosticBuffer buffer) {
+        return [buildContext = std::move(buildContext)](const std::shared_ptr<org::Resource>& resource, org::vsm::DiagnosticBuffer buffer) {
             const auto& traits = GetVariantTraits(CLodExtensionType::Shadow);
             switch (buffer) {
-            case vsm::DiagnosticBuffer::Stats: PublishCLodResource<CLodVirtualShadowStatsTag>(buildContext.get(), traits, resource); break;
-            case vsm::DiagnosticBuffer::Frame: PublishCLodResource<CLodVirtualShadowFrameTag>(buildContext.get(), traits, resource); break;
+            case org::vsm::DiagnosticBuffer::Stats: PublishCLodResource<CLodVirtualShadowStatsTag>(buildContext.get(), traits, resource); break;
+            case org::vsm::DiagnosticBuffer::Frame: PublishCLodResource<CLodVirtualShadowFrameTag>(buildContext.get(), traits, resource); break;
             default: PublishCLodResource(buildContext.get(), traits, resource); break;
             }
         };
     }
-    std::unique_ptr<org::IRenderGraphExtension> MakeVirtualShadowMapExtension(std::shared_ptr<vsm::Build> build)
+    std::unique_ptr<org::IRenderGraphExtension> MakeVirtualShadowMapExtension(std::shared_ptr<org::vsm::Build> build)
     {
-        return std::make_unique<vsm::Extension>(std::move(build));
+        return std::make_unique<org::vsm::Extension>(std::move(build));
     }
-    vsm::UpgradeQueue CLodVirtualShadowUpgrades(const std::shared_ptr<CLodStreamingSystem>& streamingSystem)
+    org::vsm::UpgradeQueue CLodVirtualShadowUpgrades(const std::shared_ptr<CLodStreamingSystem>& streamingSystem)
     {
-        return streamingSystem ? streamingSystem->GetVirtualShadowUpgradeQueue() : vsm::UpgradeQueue{};
+        return streamingSystem ? streamingSystem->GetVirtualShadowUpgradeQueue() : org::vsm::UpgradeQueue{};
     }
 #endif
 
-    void PublishCLodVariantResource(clod::CLodBuildContext* context, CLodExtensionType type, const std::shared_ptr<org::Resource>& resource) {
+    void PublishCLodVariantResource(org::clod::CLodBuildContext* context, CLodExtensionType type, const std::shared_ptr<org::Resource>& resource) {
         PublishCLodResource(context, GetVariantTraits(type), resource);
     }
 
@@ -97,4 +97,4 @@ namespace clod {
 
     bool CLodStreamingBindingsShareBuffers(const CLodStreamingGraphBinding& a, const CLodStreamingGraphBinding& b) { return a.SharesBuffersWith(b); }
 
-} // namespace clod
+} // namespace org::clod

@@ -4,6 +4,8 @@
 #include "VirtualGeometry/Streaming/CLodStreamingGraphBinding.h"
 #include "VirtualGeometry/Streaming/CLodStreamingSystem.h"
 
+namespace org::clod {
+
 void CLodStreamingShadowEvents::PublishShadowResources(const CLodVirtualShadowStreamingResources& resources) const
 {
     if (!m_streamingSystem) {
@@ -22,3 +24,5 @@ VirtualShadowUpgradeQueue CLodStreamingShadowEvents::ResidencyUpgrades() const
 {
     return m_streamingSystem ? m_streamingSystem->GetVirtualShadowUpgradeQueue() : VirtualShadowUpgradeQueue{};
 }
+
+} // namespace org::clod

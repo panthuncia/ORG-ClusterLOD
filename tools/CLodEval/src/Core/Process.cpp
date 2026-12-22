@@ -9,7 +9,7 @@
 #endif
 #include <Windows.h>
 
-namespace clodeval {
+namespace org::clod::eval {
 
 namespace {
 	std::wstring Widen(const std::string& text)

@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <vector>
 
+namespace org::clod {
+
 // Page-level doubly-linked list LRU for cluster-LOD streaming.
 //
 // - Each page in the pool occupies exactly one node in the list.
@@ -70,3 +72,5 @@ private:
     // one heap allocation per page in this hot bookkeeping structure.
     std::vector<Node> m_nodes;
 };
+
+} // namespace org::clod

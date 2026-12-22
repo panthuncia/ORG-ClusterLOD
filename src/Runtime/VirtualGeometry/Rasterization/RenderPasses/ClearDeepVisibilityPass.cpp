@@ -3,13 +3,15 @@
 
 #include <vector>
 
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "Render/Runtime/UploadTypes.h"
 #include "Resources/Buffers/Buffer.h"
 #include "Resources/PixelBuffer.h"
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+
+namespace org::clod {
 
 ClearDeepVisibilityPass::ClearDeepVisibilityPass(
     std::shared_ptr<org::Buffer> deepVisibilityCounterBuffer,
@@ -40,7 +42,7 @@ ClearDeepVisibilityBindings ClearDeepVisibilityPass::Declare(org::PassBuilder& d
 
 void ClearDeepVisibilityPass::Update(const org::UpdateExecutionContext& executionContext)
 {
-    const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+    const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
     const auto& context = *frame;
 
     const uint32_t zero = 0u;
@@ -74,3 +76,5 @@ void ClearDeepVisibilityPass::Record(const ClearDeepVisibilityBindings& bindings
         org::modules::record::ClearUavUint(context, clear.gpu, clear.cpu, 0xFFFFFFFFu);
     }
 }
+
+} // namespace org::clod

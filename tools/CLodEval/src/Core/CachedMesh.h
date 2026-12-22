@@ -9,10 +9,10 @@
 #include <string>
 #include <vector>
 
-#include <CLod/CLodPageDecoder.h>
-#include <CLod/CLodCache.h>
+#include <ORGClusterLOD/CLodPageDecoder.h>
+#include <ORGClusterLOD/CLodCache.h>
 
-namespace clodeval {
+namespace org::clod::eval {
 
 // One mesh's cache: metadata in memory and pages available on demand. Everything an analyzer learns
 // about a hierarchy comes through here, so a production cache can be read the same way as an

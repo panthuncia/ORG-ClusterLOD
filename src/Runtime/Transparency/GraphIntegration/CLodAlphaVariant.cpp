@@ -6,15 +6,17 @@
 
 #include <DirectXMath.h>
 
-#include <OIT/OitAnchors.h>
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGTransparency/OitAnchors.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 #include "VirtualGeometry/GraphIntegration/CLodExtensionShared.h"
 #include "VirtualGeometry/Rasterization/RenderPasses/ClearDeepVisibilityPass.h"
 #include "VirtualGeometry/Rasterization/RenderPasses/ClusterRasterizationPass.h"
 #include "VirtualGeometry/Rasterization/RenderPasses/DeepVisibilityResolvePass.h"
 #include "Render/MemoryIntrospectionAPI.h"
-#include <CLod/Runtime/CLodPhase.h>
+#include <ORGClusterLOD/Runtime/CLodPhase.h>
 #include "Resources/PixelBuffer.h"
+
+namespace org::clod {
 
 namespace {
 
@@ -95,7 +97,7 @@ void CLodAlphaVariant::TagResourceUsages()
 void CLodAlphaVariant::AppendSinglePassPasses(
     const CLodVariantTraits& traits,
     const std::shared_ptr<org::ResourceGroup>& slabGroup,
-    const clod::CLodPhase& renderPhase,
+    const org::clod::CLodPhase& renderPhase,
     bool useAVBOIT,
     bool /*useReyesForThisVariant: transparency rasterizes clusters only (CLodRasterPipeline.cpp)*/,
     bool disableReyesTessellation,
@@ -134,18 +136,18 @@ void CLodAlphaVariant::AppendSinglePassPasses(
 
     if (useAVBOIT) {
         auto occupancyPassDesc = rasterPass(kTransparentExtinctionOccupancyPassName, CLodRasterOutputKind::AVBOITOccupancy);
-        occupancyPassDesc.At(org::ExternalInsertPoint::Between(std::string(oit::kOccupancyBegin), std::string(oit::kOccupancyEnd)));
+        occupancyPassDesc.At(org::ExternalInsertPoint::Between(std::string(org::oit::kOccupancyBegin), std::string(org::oit::kOccupancyEnd)));
         outPasses.push_back(std::move(occupancyPassDesc));
 
         auto capturePassDesc = rasterPass(kTransparentExtinctionCapturePassName, CLodRasterOutputKind::AVBOIT);
-        capturePassDesc.At(org::ExternalInsertPoint::Between(std::string(oit::kCaptureBegin), std::string(oit::kCaptureEnd)));
+        capturePassDesc.At(org::ExternalInsertPoint::Between(std::string(org::oit::kCaptureBegin), std::string(org::oit::kCaptureEnd)));
         outPasses.push_back(std::move(capturePassDesc));
 
         // The host's tail as well: the resolve runs after the screen-space reflections, the shading before them.
         auto shadePassDesc = rasterPass(kTransparentVBOITShadePassName, CLodRasterOutputKind::AVBOITShading);
         auto shadeInsertPoint = m_pipeline.Options().transparentTailInsertPoint;
-        shadeInsertPoint.after.push_back(std::string(oit::kShadeBegin));
-        shadeInsertPoint.before.push_back(std::string(oit::kShadeEnd));
+        shadeInsertPoint.after.push_back(std::string(org::oit::kShadeBegin));
+        shadeInsertPoint.before.push_back(std::string(org::oit::kShadeEnd));
         shadePassDesc.At(std::move(shadeInsertPoint));
         outPasses.push_back(std::move(shadePassDesc));
         return;
@@ -200,3 +202,5 @@ void CLodAlphaVariant::AppendSinglePassPasses(
     resolveDeepVisibilityPassDesc.At(m_pipeline.Options().transparentCompositeInsertPoint);
     outPasses.push_back(std::move(resolveDeepVisibilityPassDesc));
 }
+
+} // namespace org::clod

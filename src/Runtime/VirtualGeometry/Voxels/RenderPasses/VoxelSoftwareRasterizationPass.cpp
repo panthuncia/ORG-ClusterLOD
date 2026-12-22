@@ -3,16 +3,18 @@
 
 #include <algorithm>
 
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
-#include <CLod/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include "Render/Runtime/UploadTypes.h"
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
 #include "Resources/Buffers/Buffer.h"
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodTelemetry.h>
-#include <CLod/RootConstants/clodRasterizationRootConstants.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodTelemetry.h>
+#include <ORGClusterLOD/RootConstants/clodRasterizationRootConstants.h>
+
+namespace org::clod {
 
 void VoxelSoftwareRasterizationPass::Record(const VoxelRasterBindings& bindings, const VoxelRasterFrame& frame,
     org::PassRecordContext& context) {
@@ -82,7 +84,7 @@ VoxelSoftwareRasterizationPass::~VoxelSoftwareRasterizationPass() = default;
 VoxelRasterBindings VoxelSoftwareRasterizationPass::Declare(org::PassBuilder& declaration)
 {
     // A new graph's first declaration: from the views its build started with, as the first Update will see them.
-    if (const auto seed = clod::ReadCLodBuildSeed())
+    if (const auto seed = org::clod::ReadCLodBuildSeed())
         (void)m_viewRasterInfoTable.Update(seed->views, seed->viewCameraBufferSize, m_outputKind);
     auto* builder = &declaration;
     builder->PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
@@ -93,27 +95,27 @@ VoxelRasterBindings VoxelSoftwareRasterizationPass::Declare(org::PassBuilder& de
     };
 
     builder->ShaderResource(
-        CLod::MeshTemplates,
-        CLodIn::View::Cameras,
-        CLod::AssemblyMaterialBases,
-        CLod::MeshMetadata,
-        CLod::Groups,
-        CLod::GroupPageMap,
-        CLod::AssemblyTransforms,
-        CLod::AssemblyBoneRemaps,
-        CLod::AssemblyBoneRemapIndices);
-    clod::DeclareCLodSceneImports(*builder);
-    clod::DeclareCLodDeformationImports(*builder);
-    builder->ShaderResource(CLod::AssemblyTransforms);
-    builder->UnorderedAccess(CLodIn::Outputs::DebugVisualization);
+        org::clod::res::MeshTemplates,
+        org::clod::in::view::Cameras,
+        org::clod::res::AssemblyMaterialBases,
+        org::clod::res::MeshMetadata,
+        org::clod::res::Groups,
+        org::clod::res::GroupPageMap,
+        org::clod::res::AssemblyTransforms,
+        org::clod::res::AssemblyBoneRemaps,
+        org::clod::res::AssemblyBoneRemapIndices);
+    org::clod::DeclareCLodSceneImports(*builder);
+    org::clod::DeclareCLodDeformationImports(*builder);
+    builder->ShaderResource(org::clod::res::AssemblyTransforms);
+    builder->UnorderedAccess(org::clod::in::outputs::DebugVisualization);
     builder->InternalTransition(m_voxelIndirectArgsBuffers[0], indirectState)
         .InternalTransition(m_voxelIndirectArgsBuffers[1], indirectState);
-    builder->ConstantBuffer(CLod::Frame);
+    builder->ConstantBuffer(org::clod::res::Frame);
 
     m_viewRasterInfoTable.Declare(*builder);
 #if CLOD_WITH_VIRTUAL_SHADOWS
     if (m_outputKind == CLodRasterOutputKind::VirtualShadow) {
-        builder->ShaderResource(Vsm::ClipmapInfo, Vsm::PhysicalPageInfo, Vsm::ViewSlices);
+        builder->ShaderResource(org::vsm::res::ClipmapInfo, org::vsm::res::PhysicalPageInfo, org::vsm::res::ViewSlices);
     }
 #endif
 
@@ -138,18 +140,18 @@ VoxelRasterBindings VoxelSoftwareRasterizationPass::Declare(org::PassBuilder& de
     auto skinnedTelemetryDefines = skinnedDefines;
     skinnedTelemetryDefines.push_back({ L"CLOD_VOXEL_RASTER_TELEMETRY", L"1" });
     const auto rasterPipeline = [&](std::string_view base, std::vector<org::modules::PipelineShaderDefine> rasterDefines) {
-        return clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/voxelSoftwareRaster.hlsl",
+        return org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/voxelSoftwareRaster.hlsl",
             L"VoxelRasterCS", pipelineId(base), std::move(rasterDefines)));
     };
 
     VoxelRasterBindings bindings{
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/voxelSoftwareRaster.hlsl",
+        org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/voxelSoftwareRaster.hlsl",
             L"VoxelRasterBuildDispatchArgsCS", pipelineId("CLod.VoxelRaster.BuildDispatchArgs"), defines)),
         {rasterPipeline("CLod.VoxelRaster.Rasterize.Rigid", defines),
             rasterPipeline("CLod.VoxelRaster.Rasterize.Skinned", skinnedDefines)},
         {rasterPipeline("CLod.VoxelRaster.Rasterize.Rigid.Telemetry", telemetryDefines),
             rasterPipeline("CLod.VoxelRaster.Rasterize.Skinned.Telemetry", skinnedTelemetryDefines)},
-        clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
+        org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
         builder->ShaderResource(m_visibleClustersBuffer).View(),
         builder->ShaderResource(m_visibleClusterTransformIndicesBuffer).View(),
         {}};
@@ -178,7 +180,7 @@ VoxelRasterBindings VoxelSoftwareRasterizationPass::Declare(org::PassBuilder& de
 
 void VoxelSoftwareRasterizationPass::Update(const org::UpdateExecutionContext& executionContext)
 {
-    const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+    const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
     const auto& context = *frame;
     m_declaredResourcesChanged = m_viewRasterInfoTable.Update(context.views, context.viewCameraBufferSize, m_outputKind);
 }
@@ -216,3 +218,5 @@ void VoxelSoftwareRasterizationPass::Revision(std::vector<uint64_t>& out) const
     out.push_back(m_taken.pageTableResolution | (uint64_t{m_taken.virtualResolution} << 32) | (uint64_t{m_taken.telemetry} << 63));
     m_viewRasterInfoTable.AppendRevision(out);
 }
+
+} // namespace org::clod

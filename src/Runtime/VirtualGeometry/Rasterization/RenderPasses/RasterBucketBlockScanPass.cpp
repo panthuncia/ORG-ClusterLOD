@@ -2,20 +2,22 @@
 #include "Render/PassBuilders.h"
 
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
-#include <CLod/Runtime/CLodCommon.h>
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/RootConstants/clodPrefixScanRootConstants.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/RootConstants/clodPrefixScanRootConstants.h>
+
+namespace org::clod {
 
 namespace {
 // The frame's raster bucket count; `enabled` is false without buckets or while the pass is gated off (software raster in
 // compute only).
 uint32_t TakeRasterBucketCount(const org::UpdateExecutionContext& execution, bool computeSoftwareRasterOnly, bool& enabled) {
-    const auto context = clod::ReadCLodFrame(execution.hostData);
+    const auto context = org::clod::ReadCLodFrame(execution.hostData);
     const uint32_t numBuckets = context ? context->rasterBucketCount : 0u;
     enabled = numBuckets != 0u && (!computeSoftwareRasterOnly || CLodSoftwareRasterUsesCompute(
-        clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName)));
+        org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName)));
     return numBuckets;
 }
 }
@@ -32,14 +34,14 @@ RasterBucketBlockScanPass::RasterBucketBlockScanPass(
 }
 
 RasterBucketBlockScanBindings RasterBucketBlockScanPass::Declare(org::PassBuilder& builder) {
-    // Sized for the build's bucket count (clod::ReadCLodBuildSeed) as the first Update would size them: the graph then
+    // Sized for the build's bucket count (org::clod::ReadCLodBuildSeed) as the first Update would size them: the graph then
     // places them at that size, so a recording of the new graph made ahead (staged, M6 step 9) still binds them at its first
     // run.
-    if (const auto seed = clod::ReadCLodBuildSeed(); seed && (!m_runWhenComputeSWRasterEnabledOnly ||
-        CLodSoftwareRasterUsesCompute(clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName))))
+    if (const auto seed = org::clod::ReadCLodBuildSeed(); seed && (!m_runWhenComputeSWRasterEnabledOnly ||
+        CLodSoftwareRasterUsesCompute(org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName))))
         SizeBuffers(seed->rasterBucketCount);
-    builder.ConstantBuffer(CLod::Frame);
-    RasterBucketBlockScanBindings bindings{clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
+    builder.ConstantBuffer(org::clod::res::Frame);
+    RasterBucketBlockScanBindings bindings{org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
                 L"RasterBucketsBlockScanCS", "CLod_RasterBucketsBlockScanPSO")),
         builder.ShaderResource(m_histogramBuffer), builder.UnorderedAccess(m_offsetsBuffer),
         builder.UnorderedAccess(m_blockSumsBuffer)};
@@ -78,12 +80,12 @@ void RasterBucketBlockScanPass::Record(const RasterBucketBlockScanBindings& bind
 
 void RasterBucketBlockScanPass::Update(const org::UpdateExecutionContext& executionContext) {
     m_enabled = !m_runWhenComputeSWRasterEnabledOnly ||
-        CLodSoftwareRasterUsesCompute(clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName));
+        CLodSoftwareRasterUsesCompute(org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName));
     if (!m_enabled) {
         return;
     }
 
-    const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+    const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
     const auto& context = *frame;
     SizeBuffers(context.rasterBucketCount);
 }
@@ -97,4 +99,6 @@ void RasterBucketBlockScanPass::SizeBuffers(uint32_t numBuckets) {
         m_blockSumsBuffer->ResizeStructured(numBlocks);
     }
 }
+
+} // namespace org::clod
 

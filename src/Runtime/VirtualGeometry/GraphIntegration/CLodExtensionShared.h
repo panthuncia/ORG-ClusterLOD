@@ -9,13 +9,15 @@
 #include <utility>
 
 #include "VirtualGeometry/GraphIntegration/CLodExtensionComponents.h"
-#include <CLod/Runtime/CLodBuildContext.h>
-#include <CLod/Runtime/CLodCommon.h>
-#include <CLod/Runtime/CLodDiagnostics.h>
+#include <ORGClusterLOD/Runtime/CLodBuildContext.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodDiagnostics.h>
 #include "VirtualGeometry/GraphIntegration/CLodDiagnosticsRegistry.h"
-#include <CLod/Runtime/CLodPhase.h>
+#include <ORGClusterLOD/Runtime/CLodPhase.h>
 #include "Resources/PixelBuffer.h"
 #include "Resources/Resource.h"
+
+namespace org::clod {
 
 struct CLodVariantTraits {
     enum class ScheduleMode : uint8_t {
@@ -26,7 +28,7 @@ struct CLodVariantTraits {
 
     CLodExtensionType type;
     // The variant CLod's diagnostics directory lists the variant's published resources under.
-    clod::CLodDiagnosticVariant diagnosticVariant;
+    org::clod::CLodDiagnosticVariant diagnosticVariant;
     std::string_view passPrefix;
     std::string_view resourcePrefix;
     std::string_view renderPhaseName;
@@ -40,13 +42,13 @@ struct CLodVariantTraits {
 
 const CLodVariantTraits& GetVariantTraits(CLodExtensionType type);
 
-// The diagnostics buffer names (clod::CLodDiagnosticBufferBit) a directory tag stands for: 0 for the tags no diagnostics lookup
+// The diagnostics buffer names (org::clod::CLodDiagnosticBufferBit) a directory tag stands for: 0 for the tags no diagnostics lookup
 // names (CLodDiagnostics.cpp made its ECS queries from the ones below).
 template<typename Tag>
 constexpr uint32_t CLodDiagnosticBufferBitsOf()
 {
-    using clod::CLodDiagnosticBuffer;
-    using clod::CLodDiagnosticBufferBit;
+    using org::clod::CLodDiagnosticBuffer;
+    using org::clod::CLodDiagnosticBufferBit;
     if constexpr (std::is_same_v<Tag, CLodWorkGraphTelemetryBufferTag>) return CLodDiagnosticBufferBit(CLodDiagnosticBuffer::WorkGraphTelemetry);
     else if constexpr (std::is_same_v<Tag, VisibleClustersBufferTag>) return CLodDiagnosticBufferBit(CLodDiagnosticBuffer::VisibleClusters);
     else if constexpr (std::is_same_v<Tag, VisibleClustersCounterTag>) return CLodDiagnosticBufferBit(CLodDiagnosticBuffer::VisibleClustersCounter);
@@ -71,32 +73,32 @@ constexpr uint32_t CLodDiagnosticBufferBitsOf()
 // (`context` in its build) this is recorded and made when the host publishes the build; a resource published earlier under the
 // same name leaves the directory then. Without a context or outside its build, it is made now.
 template<typename... Tags>
-void PublishCLodResource(clod::CLodBuildContext* context, const CLodVariantTraits& traits, const std::shared_ptr<org::Resource>& resource,
+void PublishCLodResource(org::clod::CLodBuildContext* context, const CLodVariantTraits& traits, const std::shared_ptr<org::Resource>& resource,
     std::optional<uint32_t> visibleClusterCapacity = std::nullopt)
 {
     if (!resource) {
         return;
     }
-    clod::CLodDiagnosticRecord record;
-    record.kind = clod::CLodDiagnosticRecord::Kind::Publish;
+    org::clod::CLodDiagnosticRecord record;
+    record.kind = org::clod::CLodDiagnosticRecord::Kind::Publish;
     record.resource = resource;
     record.variant = traits.diagnosticVariant;
     record.buffers = (0u | ... | CLodDiagnosticBufferBitsOf<Tags>());
     record.visibleClusterCapacity = visibleClusterCapacity;
     record.key = resource->GetName();
-    clod::RecordCLodDiagnostic(context, std::move(record));
+    org::clod::RecordCLodDiagnostic(context, std::move(record));
 }
 
 // Takes a CLod resource out of the diagnostics directory's lookups (recorded like PublishCLodResource).
-inline void UnpublishCLodResource(clod::CLodBuildContext* context, const std::shared_ptr<org::Resource>& resource)
+inline void UnpublishCLodResource(org::clod::CLodBuildContext* context, const std::shared_ptr<org::Resource>& resource)
 {
     if (!resource) {
         return;
     }
-    clod::CLodDiagnosticRecord record;
-    record.kind = clod::CLodDiagnosticRecord::Kind::Unpublish;
+    org::clod::CLodDiagnosticRecord record;
+    record.kind = org::clod::CLodDiagnosticRecord::Kind::Unpublish;
     record.resource = resource;
-    clod::RecordCLodDiagnostic(context, std::move(record));
+    org::clod::RecordCLodDiagnostic(context, std::move(record));
 }
 
 std::string MakeVariantPassName(const CLodVariantTraits& traits, std::string_view suffix);
@@ -108,4 +110,7 @@ std::string GetVariantTechniquePath(const CLodVariantTraits& traits, std::string
 // channels. It is a transient of the graphs that use it (allowAlias): one object for all of them, placed by each graph's
 // alias plan. The renderer keeps it in its frame interface and makes it again for another size.
 org::TextureDescription CreateCLodVisibilityBufferDescription(uint32_t width, uint32_t height);
+
+} // namespace org::clod
+
 // CreateCLodVisibilityBuffer: CLodModule.h.

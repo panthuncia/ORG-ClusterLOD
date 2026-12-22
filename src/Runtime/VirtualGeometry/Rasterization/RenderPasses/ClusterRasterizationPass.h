@@ -9,14 +9,14 @@
 #include <rhi.h>
 
 #include "Interfaces/IDynamicDeclaredResources.h"
-#include <CLod/Runtime/CLodPhase.h>
+#include <ORGClusterLOD/Runtime/CLodPhase.h>
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
 #include <ORGModuleServices/Modules/PassRevision.h>
 namespace org { class RenderGraph; }
-#include <CLod/Runtime/CLodCommon.h>
-#include <CLod/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
 #include "Render/PreparedTablePublisher.h"
 #include "Render/DeclaredTableLayout.h"
@@ -25,10 +25,12 @@ namespace org { class RenderGraph; }
 namespace org { class Buffer; }
 namespace org { class ResourceGroup; }
 
+namespace org::clod {
+
 struct ClusterRasterizationPassInputs {
     bool wireframe;
     bool clearGbuffer;
-    clod::CLodPhase renderPhase;
+    org::clod::CLodPhase renderPhase;
     CLodRasterOutputKind outputKind = CLodRasterOutputKind::VisibilityBuffer;
     // AVBOIT shading only: the build has a virtual shadow map to shade with (CLodExtensionOptions::shadeWithVirtualShadowMap).
     bool readsVirtualShadowMap = false;
@@ -122,7 +124,7 @@ private:
     std::vector<CLodViewRasterInfo> m_viewRasterInfos; // Rows without descriptors (change detection).
     std::vector<uint32_t> ViewInputCameras() const;
     // Takes this frame's views; returns whether what the pass declares changed.
-    bool UpdateViews(const clod::CLodFrame& frame);
+    bool UpdateViews(const org::clod::CLodFrame& frame);
     // Built by Update from the view snapshot; its descriptors are resolved and
     // the table published when the frame is prepared.
     struct ViewInput {
@@ -159,7 +161,7 @@ private:
     bool m_declaredShadowsEnabled = false;
     bool m_readsVirtualShadowMap = false;
 
-    clod::CLodPhase m_renderPhase;
+    org::clod::CLodPhase m_renderPhase;
 
     // What TakeFrameValues took for this run.
     struct Taken {
@@ -170,7 +172,7 @@ private:
         uint32_t argumentCapacity = 0;
         uint32_t virtualShadowPageTableResolution = 0, virtualShadowVirtualResolution = 0;
         uint32_t globalPSOFlags = 0;
-        clod::CLodShadowingMode shadowingMode = clod::CLodShadowingMode::None;
+        org::clod::CLodShadowingMode shadowingMode = org::clod::CLodShadowingMode::None;
         bool punctualLights = false;
         bool telemetryEnabled = false;
         bool disabled = false;
@@ -178,3 +180,5 @@ private:
     Taken m_taken;
     bool m_declaredSingleViewVisibility = false;
 };
+
+} // namespace org::clod

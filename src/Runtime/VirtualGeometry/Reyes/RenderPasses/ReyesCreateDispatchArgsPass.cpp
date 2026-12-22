@@ -1,11 +1,13 @@
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesCreateDispatchArgsPass.h"
 #include "Render/PassBuilders.h"
 
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include "Resources/Buffers/Buffer.h"
-#include <CLod/RootConstants/clodReyesCreateDispatchArgsRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodReyesCreateDispatchArgsRootConstants.h>
+
+namespace org::clod {
 
 ReyesCreateDispatchArgsPass::ReyesCreateDispatchArgsPass(
     std::shared_ptr<org::Buffer> sourceCounterBuffer,
@@ -25,7 +27,7 @@ ReyesCreateDispatchArgsBindings ReyesCreateDispatchArgsPass::Declare(org::PassBu
 {
     builder.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     ReyesCreateDispatchArgsBindings bindings{
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
+        org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
             L"BuildReyesDispatchArgsCSMain", "CLod.ReyesCreateDispatchArgs.PSO")),
         builder.ShaderResource(m_sourceCounterBuffer),
         builder.UnorderedAccess(m_indirectArgsBuffer)};
@@ -34,7 +36,7 @@ ReyesCreateDispatchArgsBindings ReyesCreateDispatchArgsPass::Declare(org::PassBu
         bindings.hasSourceBaseCounter = true;
     }
 
-    builder.ConstantBuffer(CLod::Frame);
+    builder.ConstantBuffer(org::clod::res::Frame);
     bindings.threadsPerGroup = m_threadsPerGroup;
     bindings.maxWorkItemCount = m_maxWorkItemCount;
     m_pipelines.Clear();
@@ -68,3 +70,5 @@ void ReyesCreateDispatchArgsPass::Record(const ReyesCreateDispatchArgsBindings& 
     constants[CLOD_REYES_CREATE_DISPATCH_ARGS_MAX_WORK_ITEM_COUNT] = bindings.maxWorkItemCount;
     org::modules::record::DispatchCompute(recording, bindings.pipeline, constants, 1);
 }
+
+} // namespace org::clod

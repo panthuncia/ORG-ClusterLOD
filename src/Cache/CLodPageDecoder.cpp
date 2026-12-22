@@ -1,6 +1,6 @@
-#include <CLod/CLodPageDecoder.h>
-#include <CLod/ClusterLODUvRemap.h>
-#include <CLod/ClusterLODNormalSpread.h>
+#include <ORGClusterLOD/CLodPageDecoder.h>
+#include <ORGClusterLOD/ClusterLODUvRemap.h>
+#include <ORGClusterLOD/ClusterLODNormalSpread.h>
 
 #include <algorithm>
 #include <bit>
@@ -8,7 +8,7 @@
 #include <cstring>
 #include <format>
 
-namespace CLodCache {
+namespace org::clod::CLodCache {
 
 namespace {
 	// Page bytes come from a std::vector<std::byte> or a mapped file, so nothing here assumes alignment.

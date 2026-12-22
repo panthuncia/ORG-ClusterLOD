@@ -11,7 +11,10 @@
 
 namespace org { class Buffer; }
 namespace org { class UploadInstance; }
-namespace clod { struct CLodFrame; }
+
+namespace org::clod {
+
+struct CLodFrame;
 
 struct CLodStreamingBeginFrameBindings {
     org::modules::ModulePipeline clearUint;
@@ -32,7 +35,7 @@ public:
         std::shared_ptr<org::Buffer> runtimeState,
         std::shared_ptr<org::Buffer> frameConstants,
         std::function<bool(std::vector<uint32_t>&, uint32_t&, org::UploadInstance*)> queueNonResidentBitsUpload,
-        std::function<uint32_t(const clod::CLodFrame&)> getActiveGroupScanCount,
+        std::function<uint32_t(const org::clod::CLodFrame&)> getActiveGroupScanCount,
         std::function<void()> scheduleStreamingReadbacks,
         std::function<void()> processStreamingRequests);
 
@@ -51,10 +54,12 @@ private:
     std::shared_ptr<org::Buffer> m_runtimeState;
     std::shared_ptr<org::Buffer> m_frameConstants;
     std::function<bool(std::vector<uint32_t>&, uint32_t&, org::UploadInstance*)> m_queueNonResidentBitsUpload;
-    std::function<uint32_t(const clod::CLodFrame&)> m_getActiveGroupScanCount;
+    std::function<uint32_t(const org::clod::CLodFrame&)> m_getActiveGroupScanCount;
     std::function<void()> m_scheduleStreamingReadbacks;
     std::function<void()> m_processStreamingRequests;
     std::function<org::UploadInstance*()> m_getUploadInstance;
     std::vector<uint32_t> m_nonResidentBitsUploadScratch;
     org::modules::ModulePipeline m_clearUint;
 };
+
+} // namespace org::clod

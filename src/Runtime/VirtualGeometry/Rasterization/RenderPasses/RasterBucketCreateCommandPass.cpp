@@ -2,11 +2,13 @@
 #include "Render/PassBuilders.h"
 
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
-#include <CLod/Runtime/CLodCommon.h>
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/RootConstants/clodCreateCommandRootConstants.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/RootConstants/clodCreateCommandRootConstants.h>
+
+namespace org::clod {
 
 RasterBucketCreateCommandPass::RasterBucketCreateCommandPass(
     std::shared_ptr<org::Buffer> visibleClustersCounterBuffer,
@@ -27,7 +29,7 @@ RasterBucketCreateCommandPass::RasterBucketCreateCommandPass(
 
 RasterBucketCreateCommandBindings RasterBucketCreateCommandPass::Declare(org::PassBuilder& builder) {
     RasterBucketCreateCommandBindings bindings{
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
+        org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
             L"CreateRasterBucketsHistogramCommandCSMain", "CLod_RasterBucketsCreateCommandPSO")),
         builder.ShaderResource(m_visibleClustersCounterBuffer),
         builder.UnorderedAccess(m_histogramIndirectCommand)};
@@ -35,7 +37,7 @@ RasterBucketCreateCommandBindings RasterBucketCreateCommandPass::Declare(org::Pa
         bindings.replayState = builder.ShaderResource(m_occlusionReplayStateBuffer);
         bindings.nodeInputs = builder.UnorderedAccess(m_occlusionNodeGpuInputsBuffer);
     }
-    builder.ConstantBuffer(CLod::Frame);
+    builder.ConstantBuffer(org::clod::res::Frame);
     bindings.visibleCapacity = m_visibleClustersCapacity;
     bindings.patchReplay = m_patchReplayNodeInputs;
     m_pipelines.Clear();
@@ -49,9 +51,9 @@ RasterBucketCreateCommandFrame RasterBucketCreateCommandPass::Prepare(
 }
 
 void RasterBucketCreateCommandPass::TakeFrameValues(const org::UpdateExecutionContext& execution) {
-    const auto context = clod::ReadCLodFrame(execution.hostData);
+    const auto context = org::clod::ReadCLodFrame(execution.hostData);
     const bool enabled = !m_runWhenComputeSWRasterEnabledOnly ||
-        CLodSoftwareRasterUsesCompute(clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName));
+        CLodSoftwareRasterUsesCompute(org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName));
     m_taken = {context ? context->rasterBucketCount : 0u, enabled ? 1u : 0u};
 }
 
@@ -68,3 +70,5 @@ void RasterBucketCreateCommandPass::Record(const RasterBucketCreateCommandBindin
     constants[CLOD_CREATE_VISIBLE_CLUSTERS_CAPACITY] = bindings.visibleCapacity;
     org::modules::record::DispatchCompute(context, bindings.pipeline, constants, frame.groups);
 }
+
+} // namespace org::clod

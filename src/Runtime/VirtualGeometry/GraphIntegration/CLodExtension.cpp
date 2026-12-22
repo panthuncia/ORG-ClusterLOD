@@ -5,16 +5,18 @@
 #include <string>
 #include <string_view>
 
-#include <CLod/Runtime/CLodBuildContext.h>
-#include <CLod/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodBuildContext.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include "VirtualGeometry/GraphIntegration/CLodCoreExports.h"
 #include "VirtualGeometry/GraphIntegration/CLodManifest.h"
 #include "VirtualGeometry/GraphIntegration/CLodExtensionShared.h"
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
 #include "VirtualGeometry/GraphIntegration/CLodVisibilityVariant.h"
-#include <CLod/Runtime/CLodSettings.h>
+#include <ORGClusterLOD/Runtime/CLodSettings.h>
 #include "VirtualGeometry/Streaming/CLodStreamingSystem.h"
 #include "Resources/Buffers/Buffer.h"
+
+namespace org::clod {
 
 void CLodCoreExports::Export(std::string_view name, std::shared_ptr<org::Resource> resource)
 {
@@ -36,10 +38,10 @@ std::shared_ptr<org::Buffer> CLodCoreExports::FindBuffer(std::string_view name) 
 
 CLodExtension::CLodExtension(uint32_t maxVisibleClusters, CLodExtensionOptions options)
     : m_pipeline(CLodExtensionType::VisiblityBuffer, maxVisibleClusters, std::move(options))
-    , m_manifest(clod::MakeCLodManifest(clod::CLodManifestRole::Core))
+    , m_manifest(org::clod::MakeCLodManifest(org::clod::CLodManifestRole::Core))
 {
     // Module init: CLod's settings through the host's settings service (once per host) and its debug panels.
-    clod::RegisterCLodWithModuleHost();
+    org::clod::RegisterCLodWithModuleHost();
     m_pipeline.TagResourceUsages();
     // Clusters write their visible-cluster index, Reyes patches the patch base (CLodReyesPatchVisibilityIndexBase, the cluster
     // capacity) plus their dice queue index. ConfigureInternal logs when those reach the external producers' ids.
@@ -101,12 +103,12 @@ void CLodExtension::PrepareForBuild(org::RenderGraph& rg)
     PublishExports();
     // This build's primary buffers under fixed names (CLodResourceNames.h), for readers that must resolve them in each build.
     const auto& resources = m_pipeline.Resources();
-    if (resources.m_visibleClustersBuffer) rg.RegisterResource(org::ResourceIdentifier{ std::string(CLod::PrimaryVisibleClusters) }, resources.m_visibleClustersBuffer);
+    if (resources.m_visibleClustersBuffer) rg.RegisterResource(org::ResourceIdentifier{ std::string(org::clod::res::PrimaryVisibleClusters) }, resources.m_visibleClustersBuffer);
     if (resources.m_visibleClusterTransformIndicesBuffer) {
-        rg.RegisterResource(org::ResourceIdentifier{ std::string(CLod::PrimaryVisibleClusterSideBand) }, resources.m_visibleClusterTransformIndicesBuffer);
+        rg.RegisterResource(org::ResourceIdentifier{ std::string(org::clod::res::PrimaryVisibleClusterSideBand) }, resources.m_visibleClusterTransformIndicesBuffer);
     }
     if (resources.m_reyesResourcesPublished && resources.m_reyesDiceQueueBuffer) {
-        rg.RegisterResource(org::ResourceIdentifier{ std::string(CLod::PrimaryReyesDiceQueue) }, resources.m_reyesDiceQueueBuffer);
+        rg.RegisterResource(org::ResourceIdentifier{ std::string(org::clod::res::PrimaryReyesDiceQueue) }, resources.m_reyesDiceQueueBuffer);
     }
 }
 
@@ -169,7 +171,7 @@ void CLodExtension::AppendAfterPhase1Compaction(const CLodVariantTraits& traits,
 }
 
 CLodStreamingTailExtension::CLodStreamingTailExtension(
-    std::shared_ptr<CLodStreamingSystem> streamingSystem, std::shared_ptr<clod::CLodBuildContext> buildContext)
+    std::shared_ptr<CLodStreamingSystem> streamingSystem, std::shared_ptr<org::clod::CLodBuildContext> buildContext)
     : m_streamingSystem(std::move(streamingSystem))
     , m_buildContext(std::move(buildContext))
 {
@@ -225,4 +227,6 @@ void CLodStreamingTailExtension::AfterExecute(org::RenderGraph& rg)
         m_streamingSystem->SubmitExternalWork(rg.GetExternalClient(), m_binding.get(), m_work, m_uploadQueueSlot);
     }
 }
+
+} // namespace org::clod
 

@@ -1,12 +1,12 @@
-// clod::MeshIngest's builds. The zone names keep the MeshIngestBuilder names they had before the type moved into CLod.
+// org::clod::MeshIngest's builds. The zone names keep the MeshIngestBuilder names they had before the type moved into CLod.
 
-#include <CLod/CLodMeshIngest.h>
-#include <CLod/ClusterLODUtilities.h>
-#include <CLod/VoxelGroupBuilder.h>
+#include <ORGClusterLOD/CLodMeshIngest.h>
+#include <ORGClusterLOD/ClusterLODUtilities.h>
+#include <ORGClusterLOD/VoxelGroupBuilder.h>
 
 #include <tracy/Tracy.hpp>
 
-namespace clod {
+namespace org::clod {
 
 ClusterLODPrebuildArtifacts MeshIngest::BuildClusterLODArtifacts(
 	const VoxelCoverageMaterialSampler* coverageMaterialSampler) const {
@@ -92,7 +92,7 @@ ClusterLODPrebuildArtifacts MeshIngest::BuildVoxelOnlyClusterLODArtifactsFromPay
 	const ClusterLODBuilderSettings& settings,
 	uint32_t maxCubesPerCluster) {
 	ZoneScopedN("MeshIngestBuilder::BuildVoxelOnlyClusterLODArtifactsFromPayload");
-	return ::BuildVoxelOnlyClusterLODArtifactsFromPayload(payload, settings, maxCubesPerCluster);
+	return ::org::clod::BuildVoxelOnlyClusterLODArtifactsFromPayload(payload, settings, maxCubesPerCluster);
 }
 
-} // namespace clod
+} // namespace org::clod

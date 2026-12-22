@@ -29,7 +29,7 @@
 
 #include <DirectXMath.h>
 
-#include <CLod/ClusterLODUvRemap.h>
+#include <ORGClusterLOD/ClusterLODUvRemap.h>
 
 #include "Analyzers/Analyzers.h"
 #include "Core/Analyzer.h"
@@ -37,7 +37,7 @@
 #include "Core/SourceTextures.h"
 #include "Core/TriangleGrid.h"
 
-namespace clodeval {
+namespace org::clod::eval {
 namespace {
 	using DirectX::XMFLOAT2;
 	using DirectX::XMFLOAT3;

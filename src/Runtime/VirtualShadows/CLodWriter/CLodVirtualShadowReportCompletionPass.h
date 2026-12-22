@@ -10,6 +10,8 @@
 
 namespace org { class Buffer; }
 
+namespace org::clod {
+
 struct CLodVirtualShadowReportCompletionBindings {
     org::modules::ModulePipeline pipeline;
     org::DeclaredViewToken replayState, writersIncomplete;
@@ -37,3 +39,5 @@ private:
     std::array<std::shared_ptr<org::Buffer>, 3> m_reyesOverflowBuffers;
     std::shared_ptr<org::Buffer> m_writersIncompleteBuffer;
 };
+
+} // namespace org::clod

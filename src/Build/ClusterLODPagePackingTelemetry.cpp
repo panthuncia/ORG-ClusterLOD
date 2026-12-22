@@ -1,4 +1,4 @@
-#include <CLod/ClusterLODUtilities.h>
+#include <ORGClusterLOD/ClusterLODUtilities.h>
 
 #include <limits>
 #include <vector>
@@ -31,18 +31,20 @@
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
 
-#include <CLod/CLodBuildHost.h>
+#include <ORGClusterLOD/CLodBuildHost.h>
 #include <condition_variable>
 #include <exception>
 #include <memory>
-#include <CLod/CLodVertexFormat.h>
-#include <CLod/SGGX.h>
-#include <CLod/VoxelGroupBuilder.h>
+#include <ORGClusterLOD/CLodVertexFormat.h>
+#include <ORGClusterLOD/SGGX.h>
+#include <ORGClusterLOD/VoxelGroupBuilder.h>
 #include <meshoptimizer.h>
 
-#include <CLod/clodPageFormat.h>
+#include <ORGClusterLOD/clodPageFormat.h>
 
 #include "Build/ClusterLODPagePackingTelemetry.h"
+
+namespace org::clod {
 
 namespace
 {
@@ -125,7 +127,7 @@ namespace
 		const std::vector<std::vector<std::byte>>& pageBlobs)
 	{
 		const std::string telemetryPathText =
-			GetClusterLODEnvironmentVariable("BASICRENDERER_CLOD_PAGE_PACKING_TELEMETRY");
+			GetClusterLODEnvironmentVariable("ORGCLOD_PAGE_PACKING_TELEMETRY");
 		if (telemetryPathText.empty() || pageBlobs.empty())
 		{
 			return;
@@ -369,4 +371,6 @@ void ClearClusterLODPagePackingTelemetryContext()
 	}
 	g_clusterLODPageTelemetryContext = {};
 }
+
+} // namespace org::clod
 

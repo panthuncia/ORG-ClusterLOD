@@ -7,7 +7,7 @@
 #include <numeric>
 #include <utility>
 
-namespace clodeval {
+namespace org::clod::eval {
 
 std::string_view ToString(Unit unit)
 {

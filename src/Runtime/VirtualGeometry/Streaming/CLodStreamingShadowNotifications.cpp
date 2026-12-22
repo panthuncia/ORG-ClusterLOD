@@ -11,21 +11,23 @@
 #include <BasicTelemetry/Telemetry.h>
 #include <tracy/Tracy.hpp>
 
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+
+namespace org::clod {
 
 void CLodStreamingSystem::QueueVirtualShadowReadyDependency(
     const VirtualShadowDependency& dependency) {
     const uint32_t physicalPageIndex = dependency.page.physicalPageIndex;
-    if (physicalPageIndex >= VsmMaxPhysicalPageCount) {
+    if (physicalPageIndex >= org::vsm::VsmMaxPhysicalPageCount) {
         ++m_virtualShadowUpgradeStats.staleEvents;
         return;
     }
     if (m_virtualShadowReadyByPhysicalPage.size() <
-        VsmMaxPhysicalPageCount) {
+        org::vsm::VsmMaxPhysicalPageCount) {
         m_virtualShadowReadyByPhysicalPage.resize(
-            VsmMaxPhysicalPageCount);
+            org::vsm::VsmMaxPhysicalPageCount);
         m_virtualShadowReadyFlagsByPhysicalPage.resize(
-            VsmMaxPhysicalPageCount,
+            org::vsm::VsmMaxPhysicalPageCount,
             0u);
     }
     if (m_virtualShadowReadyFlagsByPhysicalPage[physicalPageIndex] == 0u) {
@@ -46,7 +48,7 @@ void CLodStreamingSystem::RehashVirtualShadowDependencyBucket(
     bucket.dependencies.assign(capacity, VirtualShadowDependency{});
     m_virtualShadowActiveDependencySlotCount += capacity;
     m_virtualShadowActiveDependencySlotCount -= previousCapacity;
-    clod::CLodAddCounter(
+    org::clod::CLodAddCounter(
         "CLod.VSM.DependencyBucketRehashes");
     bucket.dependencyCount = 0u;
     const size_t mask = capacity - 1u;
@@ -174,13 +176,13 @@ CLodStreamingSystem::RemoveVirtualShadowDependencyBucket(uint32_t groupIndex) {
 }
 
 void CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies(
-    std::span<const VsmPredictedPage> requests) {
+    std::span<const org::vsm::VsmPredictedPage> requests) {
     if (requests.empty()) {
         return;
     }
     // Read by name at each batch.
-    if (!clod::CLodBoolSetting(
-             VsmDirectionalPredictiveLodInvalidationSettingName)) {
+    if (!org::clod::CLodBoolSetting(
+             org::vsm::VsmDirectionalPredictiveLodInvalidationSettingName)) {
         return;
     }
     ZoneScopedN("CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies");
@@ -211,7 +213,7 @@ void CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies(
             // Readback trails promotion. Queue the exact latest token directly
             // when the source group is already resident.
             QueueVirtualShadowReadyDependency(VirtualShadowDependency{
-                VsmPageToken{
+                org::vsm::VsmPageToken{
                     request.PhysicalPageIndex(),
                     request.allocationGeneration,
                     request.contentGeneration,
@@ -285,7 +287,7 @@ void CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies(
         const uint32_t chainCount =
             m_virtualShadowBatchSourceChainCountByGroup[sourceGroup];
         VirtualShadowDependency dependency{
-            VsmPageToken{
+            org::vsm::VsmPageToken{
                 request.PhysicalPageIndex(),
                 request.allocationGeneration,
                 request.contentGeneration,
@@ -347,16 +349,16 @@ void CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies(
         "CLodStreaming.VSMUpgrade.ActiveDependencySlots",
         static_cast<int64_t>(
             m_virtualShadowActiveDependencySlotCount));
-    clod::CLodAddCounter(
+    org::clod::CLodAddCounter(
         "CLod.VSM.InputRecords",
         requests.size());
-    clod::CLodAddCounter(
+    org::clod::CLodAddCounter(
         "CLod.VSM.ExpandedDependencyPairs",
         expandedPairCount);
-    clod::CLodMaxGauge(
+    org::clod::CLodMaxGauge(
         "CLod.VSM.PeakActiveDependencyPairs",
         m_virtualShadowActiveDependencyPairCount);
-    clod::CLodMaxGauge(
+    org::clod::CLodMaxGauge(
         "CLod.VSM.PeakActiveDependencySlots",
         m_virtualShadowActiveDependencySlotCount);
 }
@@ -441,7 +443,7 @@ void CLodStreamingSystem::PublishVirtualShadowUpgradeUpload() {
     }
 
     auto* outputs =
-        static_cast<VsmUpgradeInvalidationInput*>(slot.mapped);
+        static_cast<org::vsm::VsmUpgradeInvalidationInput*>(slot.mapped);
     uint32_t outputCount = 0u;
     const size_t readyPageCount =
         m_virtualShadowReadyTouchedPhysicalPages.size();
@@ -449,7 +451,7 @@ void CLodStreamingSystem::PublishVirtualShadowUpgradeUpload() {
          m_virtualShadowReadyTouchedPhysicalPages) {
         const auto& dependency =
             m_virtualShadowReadyByPhysicalPage[physicalPageIndex];
-        VsmUpgradeInvalidationInput input{};
+        org::vsm::VsmUpgradeInvalidationInput input{};
         input.page = dependency.page;
         input.dependencyKey = 0u;
         input.residencyGeneration = dependency.residencyGeneration;
@@ -483,7 +485,7 @@ void CLodStreamingSystem::PublishVirtualShadowUpgradeUpload() {
         "CLodStreaming.VSMUpgrade.PublishBytes",
         static_cast<int64_t>(
             outputCount *
-            sizeof(VsmUpgradeInvalidationInput)));
+            sizeof(org::vsm::VsmUpgradeInvalidationInput)));
 }
 
 void CLodStreamingSystem::SetVirtualShadowUpgradeUploadBuffers(
@@ -565,3 +567,5 @@ void CLodStreamingSystem::ClearVirtualShadowUpgradeState() {
     InvalidateVirtualShadowUpgradeUploadMappings();
     m_virtualShadowResidencyGenerationByGroup.clear();
 }
+
+} // namespace org::clod

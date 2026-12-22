@@ -18,8 +18,8 @@
 // An item may embed a merged mesh (the header's "Nesting"): its proxy then leads to a non-portal instance whose target is
 // a copy of that mesh, appended after the root's own hierarchy is built (EmbedMergedMesh).
 
-#include <CLod/ClusterLODMergeHierarchy.h>
-#include <CLod/ClusterLODUtilities.h>
+#include <ORGClusterLOD/ClusterLODMergeHierarchy.h>
+#include <ORGClusterLOD/ClusterLODUtilities.h>
 
 #include <algorithm>
 #include <bit>
@@ -36,19 +36,21 @@
 #include <meshoptimizer.h>
 #include <spdlog/spdlog.h>
 
-#include <CLod/CLodVertexFormat.h>
-#include <CLod/clodPageFormat.h>
+#include <ORGClusterLOD/CLodVertexFormat.h>
+#include <ORGClusterLOD/clodPageFormat.h>
 
 #include "Build/ClusterLODBuildState.h"
 #include "Build/ClusterLODHierarchy.h"
 #include "Build/ClusterLODSkinningSidecar.h"
+
+namespace org::clod {
 
 namespace
 {
 	using namespace DirectX;
 	using clod_detail::ClusterLODBuildState;
 
-	constexpr uint32_t kVertexFlags = clod::kVertexNormals | clod::kVertexTexcoords | clod::kVertexColors;
+	constexpr uint32_t kVertexFlags = org::clod::kVertexNormals | org::clod::kVertexTexcoords | org::clod::kVertexColors;
 
 	struct Vertex
 	{
@@ -326,15 +328,15 @@ namespace
 
 	std::vector<std::byte> VoxelSourceBytes(const Representation& source, const std::vector<uint32_t>& indices)
 	{
-		constexpr uint32_t stride = clod::VertexLayout::VertexSize(kVertexFlags);
+		constexpr uint32_t stride = org::clod::VertexLayout::VertexSize(kVertexFlags);
 		std::vector<std::byte> bytes(source.vertices.size() * stride);
 		for (size_t i = 0; i < source.vertices.size(); ++i) {
 			std::byte* dst = bytes.data() + i * stride;
 			const Vertex& v = source.vertices[i];
-			std::memcpy(dst + clod::VertexLayout::PositionOffset, &v.position, sizeof(XMFLOAT3));
-			std::memcpy(dst + clod::VertexLayout::NormalOffset, &v.normal, sizeof(XMFLOAT3));
-			std::memcpy(dst + clod::VertexLayout::TexcoordOffset(kVertexFlags), &v.uv, sizeof(XMFLOAT2));
-			std::memcpy(dst + clod::VertexLayout::ColorOffset(kVertexFlags), &v.color, sizeof(XMFLOAT3));
+			std::memcpy(dst + org::clod::VertexLayout::PositionOffset, &v.position, sizeof(XMFLOAT3));
+			std::memcpy(dst + org::clod::VertexLayout::NormalOffset, &v.normal, sizeof(XMFLOAT3));
+			std::memcpy(dst + org::clod::VertexLayout::TexcoordOffset(kVertexFlags), &v.uv, sizeof(XMFLOAT2));
+			std::memcpy(dst + org::clod::VertexLayout::ColorOffset(kVertexFlags), &v.color, sizeof(XMFLOAT3));
 		}
 		(void)indices;
 		return bytes;
@@ -363,7 +365,7 @@ namespace
 			list.insert(list.end(), { node.voxelSource.indices[t], node.voxelSource.indices[t + 1u], node.voxelSource.indices[t + 2u] });
 		}
 		const std::vector<std::byte> bytes = VoxelSourceBytes(node.voxelSource, node.voxelSource.indices);
-		const uint32_t stride = clod::VertexLayout::VertexSize(kVertexFlags);
+		const uint32_t stride = org::clod::VertexLayout::VertexSize(kVertexFlags);
 		const float floorError = childError * 1.0001f + 1e-7f;
 		float width = (std::max)({ floorError, childError * settings.errorGrowth, node.voxelSource.sphere.w * 1e-4f });
 		const float cap = settings.maxNodeError;
@@ -895,7 +897,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 		return index;
 	};
 	std::vector<std::byte> vertexBytes;
-	const uint32_t stride = clod::VertexLayout::VertexSize(kVertexFlags);
+	const uint32_t stride = org::clod::VertexLayout::VertexSize(kVertexFlags);
 	uint32_t& cumulativeMeshlets = tables.cumulativeMeshlets;
 	uint32_t& cumulativeGroupVertices = tables.cumulativeGroupVertices;
 
@@ -985,10 +987,10 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 				for (size_t i = 0; i < e.rep.vertices.size(); ++i) {
 					std::byte* dst = vertexBytes.data() + (static_cast<size_t>(vertexBase) + i) * stride;
 					const Vertex& v = e.rep.vertices[i];
-					std::memcpy(dst + clod::VertexLayout::PositionOffset, &v.position, sizeof(XMFLOAT3));
-					std::memcpy(dst + clod::VertexLayout::NormalOffset, &v.normal, sizeof(XMFLOAT3));
-					std::memcpy(dst + clod::VertexLayout::TexcoordOffset(kVertexFlags), &v.uv, sizeof(XMFLOAT2));
-					std::memcpy(dst + clod::VertexLayout::ColorOffset(kVertexFlags), &v.color, sizeof(XMFLOAT3));
+					std::memcpy(dst + org::clod::VertexLayout::PositionOffset, &v.position, sizeof(XMFLOAT3));
+					std::memcpy(dst + org::clod::VertexLayout::NormalOffset, &v.normal, sizeof(XMFLOAT3));
+					std::memcpy(dst + org::clod::VertexLayout::TexcoordOffset(kVertexFlags), &v.uv, sizeof(XMFLOAT2));
+					std::memcpy(dst + org::clod::VertexLayout::ColorOffset(kVertexFlags), &v.color, sizeof(XMFLOAT3));
 				}
 
 				clod_detail::MergeCapturedGroup captured{};
@@ -1179,3 +1181,5 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 	if (stats) *stats = localStats;
 	return out;
 }
+
+} // namespace org::clod

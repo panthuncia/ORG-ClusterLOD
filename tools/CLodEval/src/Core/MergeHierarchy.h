@@ -23,7 +23,7 @@
 //   - Every child of N (a node's G_M, or a portal proxy) names G_N as its parentGroupId and carries P_N's bounds.
 //   - A proxy is a CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY group whose firstMeshlet is its assembly instance, and the
 //     instance's stackDepth is the part ordinal.
-namespace clodeval {
+namespace org::clod::eval {
 
 // What one cut costs: a cut T draws the node groups with E(N) <= T < E(parent), and opens the portals of every node
 // with E(N) > T. An opened part is drawn at T over the portal's scale.

@@ -2,7 +2,7 @@
 
 #include "Build/ClusterLODBuildState.h"
 
-namespace clod_detail {
+namespace org::clod::clod_detail {
 
 inline constexpr float kClusterLODStructuralTraversalError = 1.0e20f;
 

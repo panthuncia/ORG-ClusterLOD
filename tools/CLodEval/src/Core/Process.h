@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace clodeval {
+namespace org::clod::eval {
 
 struct ProcessRequest {
 	std::filesystem::path executable;

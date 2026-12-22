@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "Resources/ResourceIdentifier.h"
 #include "VirtualGeometry/Culling/RenderPasses/CullingPassResources.h"
 
@@ -18,7 +18,7 @@ namespace org { class RenderPassBuilder; }
 namespace org { class Resource; }
 namespace org { struct PipelineResources; }
 
-namespace clod {
+namespace org::clod {
 
 // Uploads go through the owning pass's upload service.
 using CullingUploader = std::function<void(const void* data, size_t size, const std::shared_ptr<org::Buffer>& target)>;

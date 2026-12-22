@@ -11,6 +11,8 @@
 
 namespace org { class Buffer; }
 
+namespace org::clod {
+
 struct ReyesQueueResetBindings {
     org::modules::ModulePipeline clearCountersPipeline;
     org::modules::ModulePipeline clearOwnershipBitsetPipeline;
@@ -74,3 +76,5 @@ private:
     bool m_clearDiceQueueCounter = true;
     uint32_t m_ownershipBitsetWordCount = 0u;
 };
+
+} // namespace org::clod

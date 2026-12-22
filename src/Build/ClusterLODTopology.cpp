@@ -8,7 +8,7 @@
 
 #include <tracy/Tracy.hpp>
 
-namespace clod_detail {
+namespace org::clod::clod_detail {
 
 	namespace {
 

@@ -11,6 +11,8 @@
 
 namespace org { class Buffer; }
 
+namespace org::clod {
+
 enum class ReyesClassifyMode : uint32_t
 {
     Default = 0u,
@@ -68,3 +70,5 @@ private:
     uint32_t m_phaseIndex = 0u;
     ReyesClassifyMode m_classifyMode = ReyesClassifyMode::Default;
 };
+
+} // namespace org::clod

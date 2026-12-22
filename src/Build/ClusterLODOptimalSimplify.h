@@ -12,6 +12,8 @@
 
 #include "Build/ClusterLODSimplifyValidation.h"
 
+namespace org::clod {
+
 struct clodMesh;
 struct clodOptimalRequest;
 
@@ -94,3 +96,5 @@ namespace clod_detail {
 	};
 
 }
+
+} // namespace org::clod

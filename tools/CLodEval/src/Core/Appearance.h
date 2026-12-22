@@ -11,7 +11,7 @@
 // Pointwise comparison of one triangle surface with another: shading-normal residual before any averaging, distance,
 // coverage and how sure the correspondence is. quality.appearance measures simplified geometry against the leaves with
 // it, and the tests measure hand-made surfaces whose answers are known. See docs/clod-evaluation.md, "Appearance".
-namespace clodeval {
+namespace org::clod::eval {
 
 struct ShadedTriangle {
 	std::array<Vec, 3> position;

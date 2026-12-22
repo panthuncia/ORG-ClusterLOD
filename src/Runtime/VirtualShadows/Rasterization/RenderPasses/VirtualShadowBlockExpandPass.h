@@ -7,21 +7,23 @@
 
 #include <rhi.h>
 
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
-#include <CLod/Runtime/CLodCommon.h>
-#include <CLod/Runtime/CLodRasterBucketTraits.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodRasterBucketTraits.h>
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
 #include <ORGModuleServices/Modules/RecordHelpers.h>
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
-#include <CLod/RootConstants/clodClearUintBufferRootConstants.h>
-#include <CLod/RootConstants/clodVirtualShadowBlockExpandRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodClearUintBufferRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodVirtualShadowBlockExpandRootConstants.h>
 
 namespace org { class Buffer; }
 namespace org { class ResourceGroup; }
+
+namespace org::clod {
 
 enum class VirtualShadowBlockExpandMode : uint8_t
 {
@@ -90,17 +92,17 @@ public:
         declaration.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
         auto* builder = &declaration;
         builder->ShaderResource(
-            CLod::MeshTemplates,
-            CLod::MeshMetadata,
-            CLod::AssemblyTransforms,
-            CLod::AssemblyBoneRemaps,
-            CLod::AssemblyBoneRemapIndices,
-            CLodIn::View::Cameras,
-            Vsm::ClipmapInfo,
-            Vsm::ViewSlices);
-        clod::DeclareCLodSceneImports(*builder);
-        clod::DeclareCLodDeformationImports(*builder);
-        builder->ConstantBuffer(CLod::Frame);
+            org::clod::res::MeshTemplates,
+            org::clod::res::MeshMetadata,
+            org::clod::res::AssemblyTransforms,
+            org::clod::res::AssemblyBoneRemaps,
+            org::clod::res::AssemblyBoneRemapIndices,
+            org::clod::in::view::Cameras,
+            org::vsm::res::ClipmapInfo,
+            org::vsm::res::ViewSlices);
+        org::clod::DeclareCLodSceneImports(*builder);
+        org::clod::DeclareCLodDeformationImports(*builder);
+        builder->ConstantBuffer(org::clod::res::Frame);
 
         if (m_slabResourceGroup) {
             builder->ShaderResource(org::modules::ResourceGroupResolver(m_slabResourceGroup));
@@ -115,13 +117,13 @@ public:
             ? "CLod_VirtualShadowBlockHistogramSkinnedPSO"
             : "CLod_VirtualShadowBlockEmitSkinnedPSO";
         VirtualShadowBlockBindings bindings{
-            clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/virtualShadowBlockExpansion.hlsl",
+            org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/virtualShadowBlockExpansion.hlsl",
                 entryPoint, rigidName)),
-            clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/virtualShadowBlockExpansion.hlsl",
+            org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/virtualShadowBlockExpansion.hlsl",
                 entryPoint, skinnedName, {{L"PSO_SKINNED", L"1"}})),
-            clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
+            org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
                 L"ClearUintStructuredBufferCSMain", "CLod_VirtualShadowBlockExpandClearUintPSO")),
-            clod::CLodPipelineService().DeclareCommandSignature(org::modules::ConstantsDispatchCommandSignature(
+            org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::ConstantsDispatchCommandSignature(
                 3, sizeof(RasterizeClustersCommand), "CLod.VirtualShadowBlockExpand.Signature")),
             m_mode, m_expandedRecordCapacity,
             builder->ShaderResource(m_sourceVisibleClustersBuffer),
@@ -148,11 +150,11 @@ public:
     void Update(const org::UpdateExecutionContext& executionContext) override
     {
         if (m_runWhenComputeSWRasterEnabledOnly &&
-            !CLodSoftwareRasterUsesCompute(clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName))) {
+            !CLodSoftwareRasterUsesCompute(org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName))) {
             return;
         }
 
-        const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+        const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
         const uint32_t numBuckets = frame->rasterBucketCount;
 
         if (m_mode == VirtualShadowBlockExpandMode::Histogram) {
@@ -172,8 +174,8 @@ public:
         const org::PassPrepareContext& preparation) const {
         VirtualShadowBlockFrameData data{};
         if (m_runWhenComputeSWRasterEnabledOnly &&
-            !CLodSoftwareRasterUsesCompute(clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName))) return data;
-        const auto frame = clod::ReadCLodFrame(preparation.preparationData);
+            !CLodSoftwareRasterUsesCompute(org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName))) return data;
+        const auto frame = org::clod::ReadCLodFrame(preparation.preparationData);
         const auto numBuckets = frame->rasterBucketCount;
         data.bucketSkinned.reserve(numBuckets);
         for (uint32_t bucketIndex = 0; bucketIndex < numBuckets; ++bucketIndex) {
@@ -245,3 +247,5 @@ private:
     std::shared_ptr<org::ResourceGroup> m_slabResourceGroup;
     bool m_runWhenComputeSWRasterEnabledOnly = false;
 };
+
+} // namespace org::clod

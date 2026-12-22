@@ -1,4 +1,4 @@
-#include <CLod/CLodMeshAsset.h>
+#include <ORGClusterLOD/CLodMeshAsset.h>
 
 #include <algorithm>
 #include <functional>
@@ -7,7 +7,7 @@
 
 #include <spdlog/spdlog.h>
 
-namespace clod {
+namespace org::clod {
 
 namespace
 {
@@ -549,4 +549,4 @@ ClusterLODCacheBuildOwnedData CLodMeshAsset::GetCacheBuildOwnedData() const
 	return owned;
 }
 
-} // namespace clod
+} // namespace org::clod

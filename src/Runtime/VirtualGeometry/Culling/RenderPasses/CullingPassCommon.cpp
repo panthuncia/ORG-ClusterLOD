@@ -6,14 +6,14 @@
 
 #include <tracy/Tracy.hpp>
 
-#include <CLod/Runtime/CLodTelemetry.h>
-#include <CLod/Runtime/CLodPublishedState.h>
+#include <ORGClusterLOD/Runtime/CLodTelemetry.h>
+#include <ORGClusterLOD/Runtime/CLodPublishedState.h>
 #include "Render/MemoryIntrospectionAPI.h"
 #include "Resources/Buffers/Buffer.h"
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/RootConstants/clodWorkGraphRootConstants.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/RootConstants/clodWorkGraphRootConstants.h>
 
-namespace clod {
+namespace org::clod {
 
 namespace {
 
@@ -24,15 +24,15 @@ constexpr bool kDisableVirtualShadowDirtyPageCulling = false;
 
 CullingSettingReaders::CullingSettingReaders(const CullingPassConfig& config)
 #if CLOD_WITH_VIRTUAL_SHADOWS
-    : predictiveInvalidation(clod::CLodBoolSettingGetter(VsmDirectionalPredictiveLodInvalidationSettingName))
+    : predictiveInvalidation(org::clod::CLodBoolSettingGetter(org::vsm::VsmDirectionalPredictiveLodInvalidationSettingName))
 #else
     : predictiveInvalidation([] { return false; })
 #endif
-    , frustumCulling(clod::CLodBoolSettingGetter(CLodFrustumCullingSettingName))
-    , softwareRasterThreshold(clod::CLodIntSettingGetter(config.UsesVirtualShadowOutput()
+    , frustumCulling(org::clod::CLodBoolSettingGetter(CLodFrustumCullingSettingName))
+    , softwareRasterThreshold(org::clod::CLodIntSettingGetter(config.UsesVirtualShadowOutput()
         ? CLodVirtualShadowSoftwareRasterDiameterThresholdSettingName
         : CLodSoftwareRasterDiameterThresholdSettingName))
-    , forcedTraversalDepth(clod::CLodIntSettingGetter(CLodForceTraversalDepthRootSettingName))
+    , forcedTraversalDepth(org::clod::CLodIntSettingGetter(CLodForceTraversalDepthRootSettingName))
 {
 }
 
@@ -74,9 +74,9 @@ uint32_t BuildCullingFlags(const CullingPassConfig& config, const CullingSetting
 
 void DeclareCullingWorkloadInputs(org::RenderPassBuilder& builder, const CullingPassConfig& config)
 {
-    clod::CLodPublishedState().DeclareCullingInputs(builder, config.renderPhase, config.clodOnlyWorkloads);
+    org::clod::CLodPublishedState().DeclareCullingInputs(builder, config.renderPhase, config.clodOnlyWorkloads);
     if (!config.rayTracingOnlyPhase.Empty())
-        clod::CLodPublishedState().DeclareCullingInputs(builder, config.rayTracingOnlyPhase, config.clodOnlyWorkloads);
+        org::clod::CLodPublishedState().DeclareCullingInputs(builder, config.rayTracingOnlyPhase, config.clodOnlyWorkloads);
 }
 
 void ResetCullingCounter(const std::shared_ptr<org::Buffer>& counter, const CullingUploader& upload)

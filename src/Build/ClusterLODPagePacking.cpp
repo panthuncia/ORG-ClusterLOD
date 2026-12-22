@@ -1,4 +1,4 @@
-#include <CLod/ClusterLODUtilities.h>
+#include <ORGClusterLOD/ClusterLODUtilities.h>
 #include "Build/ClusterLODVoxelPacking.h"
 #include "Build/ClusterLODPagePackingTelemetry.h"
 
@@ -33,22 +33,22 @@
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
 
-#include <CLod/CLodBuildHost.h>
+#include <ORGClusterLOD/CLodBuildHost.h>
 #include <condition_variable>
 #include <exception>
 #include <memory>
-#include <CLod/CLodVertexFormat.h>
-#include <CLod/SGGX.h>
-#include <CLod/VoxelGroupBuilder.h>
+#include <ORGClusterLOD/CLodVertexFormat.h>
+#include <ORGClusterLOD/SGGX.h>
+#include <ORGClusterLOD/VoxelGroupBuilder.h>
 #include <meshoptimizer.h>
 
-#include <CLod/clodPageFormat.h>
+#include <ORGClusterLOD/clodPageFormat.h>
 
 #include "Build/ClusterLODBuildState.h"
-#include <CLod/ClusterLODUvRemap.h>
-#include <CLod/ClusterLODNormalSpread.h>
+#include <ORGClusterLOD/ClusterLODUvRemap.h>
+#include <ORGClusterLOD/ClusterLODNormalSpread.h>
 
-namespace clod_detail
+namespace org::clod::clod_detail
 {
 	struct PagePackingSegmentRef
 	{

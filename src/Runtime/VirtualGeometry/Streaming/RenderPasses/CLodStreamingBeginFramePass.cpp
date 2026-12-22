@@ -4,24 +4,26 @@
 #include <cmath>
 #include <tracy/Tracy.hpp>
 
-#include <CLod/Runtime/CLodCommon.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
-#include <CLod/Runtime/CLodSceneInput.h>
-#include <CLod/Runtime/CLodSceneLayouts.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodSceneInput.h>
+#include <ORGClusterLOD/Runtime/CLodSceneLayouts.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include "Render/PassBuilders.h"
 #include "Render/Runtime/UploadTypes.h"
 #include "Managers/UploadInstance.h"
-#include <CLod/RootConstants/clodClearUintBufferRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodClearUintBufferRootConstants.h>
+
+namespace org::clod {
 
 namespace {
     // CLod::Frame's contents: the frame's scalars, the primary view's camera row and CLod's frame-wide LOD settings.
-    clod::CLodFrameConstants BuildFrameConstants(const clod::CLodFrame& frame) {
-        clod::CLodFrameConstants constants{};
-        const clod::CLodViewInput* mainView = frame.views.size() ? frame.views.begin() : nullptr;
+    org::clod::CLodFrameConstants BuildFrameConstants(const org::clod::CLodFrame& frame) {
+        org::clod::CLodFrameConstants constants{};
+        const org::clod::CLodViewInput* mainView = frame.views.size() ? frame.views.begin() : nullptr;
         if (frame.scalars.hasPrimaryView) {
-            for (const clod::CLodViewInput& view : frame.views) {
+            for (const org::clod::CLodViewInput& view : frame.views) {
                 if (view.id == frame.scalars.primaryViewId) {
                     mainView = &view;
                     break;
@@ -33,14 +35,14 @@ namespace {
         constants.screenResX = frame.scalars.renderSize.width;
         constants.screenResY = frame.scalars.renderSize.height;
         constants.debugMode = frame.debugMode;
-        constants.lodErrorPixels = static_cast<float>(clod::CLodFloatSetting(CLodLodErrorPixelsSettingName));
+        constants.lodErrorPixels = static_cast<float>(org::clod::CLodFloatSetting(CLodLodErrorPixelsSettingName));
         constants.lodAppearanceWeight =
-            (std::max)(0.0f, static_cast<float>(clod::CLodFloatSetting(CLodLodAppearanceWeightSettingName)));
+            (std::max)(0.0f, static_cast<float>(org::clod::CLodFloatSetting(CLodLodAppearanceWeightSettingName)));
         constants.lodGeometricChannel = static_cast<uint32_t>((std::min<int64_t>)(
-            (std::max<int64_t>)(clod::CLodIntSetting(CLodLodGeometricChannelSettingName), 0), CLodLodGeometricChannelMax));
+            (std::max<int64_t>)(org::clod::CLodIntSetting(CLodLodGeometricChannelSettingName), 0), CLodLodGeometricChannelMax));
         constants.reyesDiceRatePixels = CLodReyesDiceRatePixels();
-        const double depthOffset = clod::CLodFloatSetting(CLodRasterDepthOffsetSettingName);
-        const double depthOffsetNear = clod::CLodFloatSetting(CLodRasterDepthOffsetNearSettingName);
+        const double depthOffset = org::clod::CLodFloatSetting(CLodRasterDepthOffsetSettingName);
+        const double depthOffsetNear = org::clod::CLodFloatSetting(CLodRasterDepthOffsetNearSettingName);
         constants.depthOffset = std::isfinite(depthOffset) && depthOffset > 0.0 ? static_cast<float>(depthOffset) : 0.0f;
         constants.depthOffsetNear = std::isfinite(depthOffsetNear) && depthOffsetNear > 0.0 ? static_cast<float>(depthOffsetNear) : 0.0f;
         return constants;
@@ -57,7 +59,7 @@ CLodStreamingBeginFramePass::CLodStreamingBeginFramePass(
     std::shared_ptr<org::Buffer> runtimeState,
     std::shared_ptr<org::Buffer> frameConstants,
     std::function<bool(std::vector<uint32_t>&, uint32_t&, org::UploadInstance*)> queueNonResidentBitsUpload,
-    std::function<uint32_t(const clod::CLodFrame&)> getActiveGroupScanCount,
+    std::function<uint32_t(const org::clod::CLodFrame&)> getActiveGroupScanCount,
     std::function<void()> scheduleStreamingReadbacks,
     std::function<void()> processStreamingRequests)
     : m_loadCounter(std::move(loadCounter))
@@ -78,7 +80,7 @@ CLodStreamingBeginFramePass::CLodStreamingBeginFramePass(
 CLodStreamingBeginFrameBindings CLodStreamingBeginFramePass::Declare(org::PassBuilder& builder) {
     builder.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     CLodStreamingBeginFrameBindings bindings{
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
+        org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
             L"ClearUintStructuredBufferCSMain", "CLodStreamingBeginFrameClearUint")),
         builder.UnorderedAccess(m_loadCounter),
         builder.UnorderedAccess(m_loadRequestKeys), builder.UnorderedAccess(m_usedGroupsCounter),
@@ -96,7 +98,7 @@ CLodStreamingBeginFrameBindings CLodStreamingBeginFramePass::Declare(org::PassBu
 void CLodStreamingBeginFramePass::Update(const org::UpdateExecutionContext& executionContext) {
     ZoneScopedN("CLodStreamingBeginFramePass::Update");
 
-    const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+    const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
     if (!frame) {
         return;
     }
@@ -136,8 +138,8 @@ void CLodStreamingBeginFramePass::Update(const org::UpdateExecutionContext& exec
 
     {
         ZoneScopedN("CLodStreamingBeginFramePass::UploadFrameConstants");
-        const clod::CLodFrameConstants constants = BuildFrameConstants(*frame);
-        UploadBufferData(&constants, sizeof(clod::CLodFrameConstants),
+        const org::clod::CLodFrameConstants constants = BuildFrameConstants(*frame);
+        UploadBufferData(&constants, sizeof(org::clod::CLodFrameConstants),
             org::runtime::UploadTarget::FromShared(m_frameConstants), 0);
     }
 
@@ -180,3 +182,5 @@ void CLodStreamingBeginFramePass::Record(const CLodStreamingBeginFrameBindings& 
     if (bindings.hasSourceMismatchCounter) clear(bindings.sourceMismatchCounter, 0u, 1u);
     clear(bindings.loadRequestKeys, 0xffffffffu, CLodStreamingRequestCapacity);
 }
+
+} // namespace org::clod

@@ -9,6 +9,8 @@
 #include "Interfaces/IResourceResolver.h"
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
 
+namespace org::clod {
+
 struct CLodDirectStorageLaunchInputs {
     std::unique_ptr<org::IResourceResolver> targetSlabResolver;
     std::function<std::shared_ptr<const org::PreparedLifecycleEffect>()> reserveLaunch;
@@ -36,3 +38,5 @@ public:
 private:
     CLodDirectStorageLaunchInputs m_inputs;
 };
+
+} // namespace org::clod

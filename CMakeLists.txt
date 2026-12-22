@@ -4,19 +4,21 @@
 # What lives here so far is the part that needs no GPU, split so a tool can link only what it uses:
 #
 #   CLodCacheFormat  reads and writes .clodmeta/.clodbin and decodes their pages, and owns the cache root
-#                    (CLod/CachePaths.h). No USD, no D3D12, no generator. CLodEval links this alone.
-#   CLodBuildCore    the hierarchy generator and voxelizer, the mesh-ingest input (clod::MeshIngest), plus the cache store.
+#                    (ORGClusterLOD/CachePaths.h). No USD, no D3D12, no generator. CLodEval links this alone.
+#   CLodBuildCore    the hierarchy generator and voxelizer, the mesh-ingest input (org::clod::MeshIngest), plus the cache store.
 #   CLodEval         (tools/CLodEval) CPU-only measurement of CLod hierarchies.
 #
-# Public headers are include/CLod/. What the libraries ask of their host is CLod/CLodBuildHost.h (task runner, skeleton
-# reference check); nothing here includes a host's headers (CLodModuleBoundaryAudit, below).
+# Public headers are include/ORGClusterLOD/. What the libraries ask of their host is ORGClusterLOD/CLodBuildHost.h (task runner, skeleton
+# reference check), CachePaths.h (cache root) and DefaultCLodSettings.h (per-asset settings file); nothing here includes a host's headers (CLodModuleBoundaryAudit, below).
 #
 # A host may set, before adding this directory:
 #   CLOD_WITH_VIRTUAL_SHADOWS, CLOD_WITH_TRANSPARENCY  the runtime's optional parts (default ON; see below)
-#   CLOD_CACHE_ROOT_ENVIRONMENT_VARIABLE  the variable that names the cache root (default CLOD_CACHE_ROOT)
 #   CLOD_SPDLOG_TARGET                    the spdlog target to link (default spdlog::spdlog_header_only)
 #   CLOD_TBB_LINK_LIBRARY                 an extra oneTBB import library to link with TBB::tbb's headers (optional)
 #   CLOD_EVAL_PROVENANCE_DIR              the git checkout CLodEval reports as the build's provenance (default: this directory)
+#   CLOD_EVAL_CACHE_ROOT_VARIABLE, CLOD_EVAL_ASSET_SETTINGS_VARIABLE  the environment variables through which the host's cache builder
+#                                         and viewer take their cache root and per-asset settings file, which CLodEval sets for them
+#                                         (default ORGCLOD_CACHE_ROOT and ORGCLOD_ASSET_SETTINGS)
 cmake_minimum_required(VERSION 3.21)
 
 # CLod's optional parts. Off, the runtime builds without the library the part needs, and a host cannot make the variant.
@@ -63,9 +65,6 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     endif()
 endif()
 
-if(NOT DEFINED CLOD_CACHE_ROOT_ENVIRONMENT_VARIABLE)
-    set(CLOD_CACHE_ROOT_ENVIRONMENT_VARIABLE "CLOD_CACHE_ROOT")
-endif()
 if(NOT CLOD_SPDLOG_TARGET)
     set(CLOD_SPDLOG_TARGET "spdlog::spdlog_header_only")
 endif()
@@ -107,24 +106,24 @@ function(clod_core_configure target)
 endfunction()
 
 add_library(CLodCacheFormat STATIC
-    include/CLod/CachePack.h
-    include/CLod/CachePaths.h
-    include/CLod/CLodCache.h
-    include/CLod/CLodCacheIdentity.h
-    include/CLod/CLodMeshAsset.h
-    include/CLod/CLodOpacityMicromapCache.h
-    include/CLod/CLodPageDecoder.h
-    include/CLod/CLodSourceTypes.h
-    include/CLod/CLodVertexFormat.h
-    include/CLod/ClusterLODBuildTypes.h
-    include/CLod/ClusterLODNormalSpread.h
-    include/CLod/ClusterLODShaderTypes.h
-    include/CLod/ClusterLODTextureColor.h
-    include/CLod/ClusterLODTextureDecode.h
-    include/CLod/ClusterLODUvRemap.h
-    include/CLod/DefaultCLodSettings.h
-    include/CLod/VoxelSurfaceTrace.h
-    include/CLod/clodPageFormat.h
+    include/ORGClusterLOD/CachePack.h
+    include/ORGClusterLOD/CachePaths.h
+    include/ORGClusterLOD/CLodCache.h
+    include/ORGClusterLOD/CLodCacheIdentity.h
+    include/ORGClusterLOD/CLodMeshAsset.h
+    include/ORGClusterLOD/CLodOpacityMicromapCache.h
+    include/ORGClusterLOD/CLodPageDecoder.h
+    include/ORGClusterLOD/CLodSourceTypes.h
+    include/ORGClusterLOD/CLodVertexFormat.h
+    include/ORGClusterLOD/ClusterLODBuildTypes.h
+    include/ORGClusterLOD/ClusterLODNormalSpread.h
+    include/ORGClusterLOD/ClusterLODShaderTypes.h
+    include/ORGClusterLOD/ClusterLODTextureColor.h
+    include/ORGClusterLOD/ClusterLODTextureDecode.h
+    include/ORGClusterLOD/ClusterLODUvRemap.h
+    include/ORGClusterLOD/DefaultCLodSettings.h
+    include/ORGClusterLOD/VoxelSurfaceTrace.h
+    include/ORGClusterLOD/clodPageFormat.h
     include/ThirdParty/meshoptimizer/clusterlod.h
     src/Asset/CLodMeshAsset.cpp
     src/Cache/CachePack.cpp
@@ -146,8 +145,6 @@ target_include_directories(CLodCacheFormat
     PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
-set_source_files_properties(src/Cache/CachePaths.cpp PROPERTIES
-    COMPILE_DEFINITIONS "CLOD_CACHE_ROOT_ENV=\"${CLOD_CACHE_ROOT_ENVIRONMENT_VARIABLE}\"")
 target_link_libraries(CLodCacheFormat
     PUBLIC
         BasicTelemetry::Core
@@ -164,14 +161,14 @@ target_link_libraries(CLodCacheFormat
 )
 
 add_library(CLodBuildCore STATIC
-    include/CLod/CLodBuildHost.h
-    include/CLod/CLodCacheStore.h
-    include/CLod/CLodMeshIngest.h
-    include/CLod/ClusterLODMergeHierarchy.h
-    include/CLod/ClusterLODMergedMesh.h
-    include/CLod/ClusterLODUtilities.h
-    include/CLod/SGGX.h
-    include/CLod/VoxelGroupBuilder.h
+    include/ORGClusterLOD/CLodBuildHost.h
+    include/ORGClusterLOD/CLodCacheStore.h
+    include/ORGClusterLOD/CLodMeshIngest.h
+    include/ORGClusterLOD/ClusterLODMergeHierarchy.h
+    include/ORGClusterLOD/ClusterLODMergedMesh.h
+    include/ORGClusterLOD/ClusterLODUtilities.h
+    include/ORGClusterLOD/SGGX.h
+    include/ORGClusterLOD/VoxelGroupBuilder.h
     src/Build/ClusterLODBuildState.h
     src/Build/ClusterLODErrorChannels.h
     src/Build/ClusterLODHierarchy.h
@@ -234,8 +231,8 @@ add_subdirectory(tools/CLodEval)
 #                               writer of the virtual shadow map, deep visibility and AVBOIT, streaming feedback helpers
 #   <dir>/include/              the shaders' headers (shaders/include): geometry fetch, page access, skinning, Reyes patches,
 #                               packing, cluster rasterization, ray-tracing hits, resolve
-#   <dir>/CLod/RootConstants/   the pass constant headers the shaders share with the passes (include/CLod/RootConstants)
-#   <dir>/CLod/clodPageFormat.h the cache's meshlet and page sizes (include/CLod/clodPageFormat.h), read by C++ and HLSL alike
+#   <dir>/CLod/RootConstants/   the pass constant headers the shaders share with the passes (include/ORGClusterLOD/RootConstants)
+#   <dir>/CLod/clodPageFormat.h the cache's meshlet and page sizes (include/ORGClusterLOD/clodPageFormat.h), read by C++ and HLSL alike
 # Beyond their own tree, the shaders include only the host's implementations of CLod's interfaces (CLodHost/clod_*.hlsli), the
 # transparency module's host interface (OitHost/oit_*.hlsli) and the ORGModuleServices, VsmShaders and OitShaders prefixes.
 set(CLOD_SHADER_FILES
@@ -318,35 +315,35 @@ set(CLOD_SHADER_INCLUDE_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/vertexLayout.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/visibilityPacking.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/visibleClusterPacking.hlsli")
-set(CLOD_SHADER_PAGE_FORMAT_HEADER "${CMAKE_CURRENT_LIST_DIR}/include/CLod/clodPageFormat.h")
+set(CLOD_SHADER_PAGE_FORMAT_HEADER "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/clodPageFormat.h")
 set(CLOD_SHADER_ROOT_CONSTANT_HEADERS
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodClearUintBufferRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodCompactionRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodCreateCommandRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodDeepVisibilityResolveRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodFetchRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodHistogramRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodMaterialResolveRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodPrefixOffsetsRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodPrefixScanRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodPureComputeCullingRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodRasterizationRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodRayTracingSetupRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesBuildRasterWorkRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesCreateDispatchArgsRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesDiceRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesPatchRasterRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesReplayMergeRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesResetRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesSeedRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodReyesSplitRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodStreamingFeedbackSortRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodVirtualShadowBlockExpandRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodVirtualShadowBuildArgsRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodVirtualShadowReportCompletionRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/CLod/RootConstants/clodWorkGraphRootConstants.h")
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodClearUintBufferRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodCompactionRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodCreateCommandRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodDeepVisibilityResolveRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodFetchRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodHistogramRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodMaterialResolveRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodPrefixOffsetsRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodPrefixScanRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodPureComputeCullingRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodRasterizationRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodRayTracingSetupRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodReyesBuildRasterWorkRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodReyesCreateDispatchArgsRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodReyesDiceRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodReyesPatchRasterRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodReyesReplayMergeRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodReyesResetRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodReyesRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodReyesSeedRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodReyesSplitRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodStreamingFeedbackSortRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodVirtualShadowBlockExpandRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodVirtualShadowBuildArgsRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodVirtualShadowReportCompletionRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodWorkGraphRootConstants.h")
 target_sources(CLodCacheFormat PRIVATE ${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES})
 set_source_files_properties(${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES} PROPERTIES HEADER_FILE_ONLY ON)
 # The runtime's C++ (src/Runtime/: the host services, geometry storage and streaming, culling, rasterization, Reyes, ray tracing,
@@ -432,7 +429,7 @@ set(CLOD_RUNTIME_TRANSPARENCY_SOURCES
 # (ORGVirtualShadows::Core, with CLOD_WITH_VIRTUAL_SHADOWS) and the transparency contract (ORGTransparency::Contract, with
 # CLOD_WITH_TRANSPARENCY), which a host provides as targets; a host
 # turns it on with CLOD_BUILD_RUNTIME and links it. Everything it asks of the host goes through CLodHostServices, installed at
-# run time (CLod/Runtime/CLodHost.h); it needs no host symbols at link time.
+# run time (ORGClusterLOD/Runtime/CLodHost.h); it needs no host symbols at link time.
 option(CLOD_BUILD_RUNTIME "Build the CLod runtime library (needs the host's OpenRenderGraph, BasicRHI, ORGModuleServices and, for the optional parts, VSM and transparency targets)" OFF)
 # Also builds CLodRuntimeCoreCheck: the runtime with both optional parts off, linked against neither module, so that a part's
 # code that leaks into the core fails to compile. Not linked by anything.
@@ -453,7 +450,7 @@ function(clod_add_runtime target withVirtualShadows withTransparency)
     add_library(${target} STATIC ${_sources})
     clod_core_configure(${target})
     target_include_directories(${target} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/Runtime")
-    # CLod/Runtime/CLodFeatures.h: what was built, for the runtime and everything that includes its headers.
+    # ORGClusterLOD/Runtime/CLodFeatures.h: what was built, for the runtime and everything that includes its headers.
     target_compile_definitions(${target} PUBLIC
         CLOD_WITH_VIRTUAL_SHADOWS=$<BOOL:${withVirtualShadows}>
         CLOD_WITH_TRANSPARENCY=$<BOOL:${withTransparency}>)
@@ -485,7 +482,7 @@ if(CLOD_BUILD_RUNTIME)
         clod_add_runtime(CLodRuntimeCoreCheck OFF OFF)
         set_target_properties(CLodRuntimeCoreCheck PROPERTIES EXCLUDE_FROM_ALL ON)
     endif()
-    # Validation builds: the hardware raster's source group validation (BASICRENDERER_CLOD_SOURCE_GROUP_VALIDATION) also checks
+    # Validation builds: the hardware raster's source group validation (ORGCLOD_SOURCE_GROUP_VALIDATION) also checks
     # each draw's mesh identity (the host's ClodHostDrawMeshIdentity) against the CLod mesh it reads. Off: the check is not
     # compiled into the shaders, and hosts need not implement ClodHostDrawMeshIdentity.
     option(CLOD_MESH_IDENTITY_VALIDATION "Compile the per-draw mesh identity check into CLod's source group validation shaders" OFF)

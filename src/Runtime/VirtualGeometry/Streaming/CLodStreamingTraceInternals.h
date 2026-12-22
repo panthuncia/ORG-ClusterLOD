@@ -7,6 +7,8 @@
 
 #include <BasicTelemetry/Telemetry.h>
 
+namespace org::clod {
+
 namespace CLodStreamingInternal
 {
 inline const std::string& CLodRequestTraceOutputPath()
@@ -17,7 +19,7 @@ inline const std::string& CLodRequestTraceOutputPath()
 		if (_dupenv_s(
 				&value,
 				&length,
-				"SARP_CLOD_REQUEST_TRACE_OUTPUT") != 0 ||
+				"ORGCLOD_REQUEST_TRACE_OUTPUT") != 0 ||
 			value == nullptr) {
 			return std::string{};
 		}
@@ -42,7 +44,7 @@ inline uint32_t CLodStagedPayloadGroupLimit()
 		if (_dupenv_s(
 				&value,
 				&length,
-				"SARP_CLOD_STAGED_PAYLOAD_GROUP_LIMIT") == 0 &&
+				"ORGCLOD_STAGED_PAYLOAD_GROUP_LIMIT") == 0 &&
 			value != nullptr) {
 			char* end = nullptr;
 			const unsigned long parsed = std::strtoul(value, &end, 10);
@@ -66,7 +68,7 @@ inline uint32_t CLodPageCreditRetryBudget()
 		if (_dupenv_s(
 				&value,
 				&length,
-				"SARP_CLOD_PAGE_CREDIT_RETRY_BUDGET") == 0 &&
+				"ORGCLOD_PAGE_CREDIT_RETRY_BUDGET") == 0 &&
 			value != nullptr) {
 			char* end = nullptr;
 			const unsigned long parsed = std::strtoul(value, &end, 10);
@@ -92,3 +94,5 @@ using CLodStreamingInternal::CLodRequestTraceEnabled;
 using CLodStreamingInternal::CLodRequestTraceNowNs;
 using CLodStreamingInternal::CLodRequestTraceOutputPath;
 using CLodStreamingInternal::CLodStagedPayloadGroupLimit;
+
+} // namespace org::clod

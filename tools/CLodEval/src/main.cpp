@@ -26,14 +26,17 @@
 #include "Analyzers/Analyzers.h"
 #include "Capture.h"
 #include "Core/Analyzer.h"
+#include "Core/HostPaths.h"
 #include "Core/MergeHierarchy.h"
 #include "Core/Process.h"
 #include "Core/Results.h"
 #include "Suite.h"
 
+namespace org::clod::eval {
+
 namespace {
 namespace fs = std::filesystem;
-using namespace clodeval;
+using namespace org::clod::eval;
 
 constexpr int kExitOk = 0;
 constexpr int kExitDiffers = 1;
@@ -1065,15 +1068,18 @@ int Run(int argc, char** argv)
 }
 }
 
+} // namespace org::clod::eval
+
 int main(int argc, char** argv)
 {
 	// stdout is this tool's output, and the cache libraries log routine progress at info.
 	spdlog::set_level(spdlog::level::warn);
 	try {
-		return Run(argc, argv);
+		org::clod::eval::InstallHostPaths();
+		return org::clod::eval::Run(argc, argv);
 	}
 	catch (const std::exception& error) {
 		std::cerr << "error: " << error.what() << '\n';
-		return kExitError;
+		return org::clod::eval::kExitError;
 	}
 }

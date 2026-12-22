@@ -10,7 +10,7 @@
 
 #include <DirectXMath.h>
 
-namespace clodeval {
+namespace org::clod::eval {
 
 struct Vec {
 	double x = 0.0, y = 0.0, z = 0.0;

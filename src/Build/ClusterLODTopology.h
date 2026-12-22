@@ -11,7 +11,7 @@
 
 #include "Build/ClusterLODSimplifyValidation.h"
 
-namespace clod_detail {
+namespace org::clod::clod_detail {
 
 	// The original's texcoords, beside the surface the validator indexed (the same vertices and triangles, in the same order).
 	struct TextureCheckSource

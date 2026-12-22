@@ -1,6 +1,6 @@
-#include "CLod/CLodOpacityMicromapCache.h"
+#include "ORGClusterLOD/CLodOpacityMicromapCache.h"
 
-#include "CLod/CachePack.h"
+#include "ORGClusterLOD/CachePack.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -17,7 +17,7 @@
 #include <fstream>
 #include <system_error>
 
-namespace CLodCache {
+namespace org::clod::CLodCache {
 
 namespace {
 

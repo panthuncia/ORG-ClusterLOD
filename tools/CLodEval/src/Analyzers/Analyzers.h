@@ -4,7 +4,7 @@
 
 #include "Core/Analyzer.h"
 
-namespace clodeval {
+namespace org::clod::eval {
 
 std::unique_ptr<IAnalyzer> MakeHierarchyStructureAnalyzer();
 std::unique_ptr<IAnalyzer> MakeHierarchyValidityAnalyzer();

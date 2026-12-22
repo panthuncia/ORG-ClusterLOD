@@ -20,7 +20,7 @@
 #include <tracy/Tracy.hpp>
 #include <nlohmann/json.hpp>
 
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 #include "VirtualGeometry/Streaming/RenderPasses/CLodStreamingBeginFramePass.h"
 #include "VirtualGeometry/Streaming/RenderPasses/CLodStreamingFeedbackSortPass.h"
 #include "VirtualGeometry/Streaming/CLodStreamingReadbackSources.h"
@@ -34,6 +34,8 @@
 #include "RenderPasses/StreamingUploadPass.h"
 #include "Resources/BackedResource.h"
 #include <BasicTelemetry/Telemetry.h>
+
+namespace org::clod {
 
 namespace {
     uint64_t MakeCLodMeshPageKey(uint32_t groupsBase, uint32_t meshPageIndex) {
@@ -92,7 +94,7 @@ namespace {
         std::span<const std::byte> blob,
         uint32_t expectedLocalGroup,
         uint32_t meshPageIndex,
-        const clod::CLodGroupStreamingInfo& info,
+        const org::clod::CLodGroupStreamingInfo& info,
         uint32_t groupIndex,
         uint32_t completionSegmentIndex,
         uint32_t physicalPage,
@@ -223,7 +225,7 @@ namespace {
     bool ValidateCLodTrianglePageAllReferencedSegmentSourceGroups(
         std::span<const std::byte> blob,
         uint32_t meshPageIndex,
-        const clod::CLodGroupStreamingInfo& info,
+        const org::clod::CLodGroupStreamingInfo& info,
         uint32_t requestingGroupIndex,
         uint32_t completionSegmentIndex,
         uint32_t physicalPage,
@@ -249,7 +251,7 @@ namespace {
         bool foundReferencedSegmentForPage = false;
         bool allExpected = true;
         uint32_t loggedMismatches = 0u;
-        for (const clod::CLodGroupStreamingInfo::ReferencedPageSegment& referencedSegment
+        for (const org::clod::CLodGroupStreamingInfo::ReferencedPageSegment& referencedSegment
             : info.referencedPageSegments) {
             const ClusterLODGroupSegment& segment = referencedSegment.segment;
             if (referencedSegment.meshPageIndex != meshPageIndex || segment.meshletCount == 0u) {
@@ -1245,7 +1247,7 @@ void CLodStreamingSystem::RequestSlabRebalance(uint32_t targetClassIndex, ICLodG
         if (best == slabs.size() || hotPerSlab[s] < hotPerSlab[best]) best = s;
     }
     if (best == slabs.size()) {
-        clod::CLodAddCounter("CLod.Streaming.PagePool.RebalanceUnavailable");
+        org::clod::CLodAddCounter("CLod.Streaming.PagePool.RebalanceUnavailable");
         return;
     }
     const auto& donor = slabs[best];
@@ -1301,12 +1303,12 @@ void CLodStreamingSystem::AdvanceSlabRebalance(ICLodGeometryStorage* meshManager
         if (page < m_pageLastUseTick.size()) m_pageLastUseTick[page] = 0u;
         lru.Insert(page);
     }
-    clod::CLodAddCounter("CLod.Streaming.PagePool.Rebalanced");
+    org::clod::CLodAddCounter("CLod.Streaming.PagePool.Rebalanced");
     WakeReadyPageCreditWaiters(static_cast<uint32_t>(newPages.size()));
 }
 
 CLodStreamingSystem::PreAllocatedPages CLodStreamingSystem::PreAllocatePagesForGroup(
-    uint32_t groupIndex, const clod::CLodGroupStreamingInfo& info, ICLodGeometryStorage* meshManager) {
+    uint32_t groupIndex, const org::clod::CLodGroupStreamingInfo& info, ICLodGeometryStorage* meshManager) {
     return PreAllocatePagesForGroup(
         groupIndex,
         info.groupsBase,
@@ -1726,7 +1728,7 @@ void CLodStreamingSystem::ReleasePreAllocatedPages(const PreAllocatedPages& page
 bool CLodStreamingSystem::ValidateRenderableCompletion(
     uint32_t groupIndex,
     const PreAllocatedPages& pages,
-    const clod::CLodDiskStreamingCompletion& completion,
+    const org::clod::CLodDiskStreamingCompletion& completion,
     uint32_t expectedPageCount,
     ICLodGeometryStorage* meshManager) const {
     if (expectedPageCount == 0u) {
@@ -1799,7 +1801,7 @@ bool CLodStreamingSystem::ValidateRenderableCompletion(
         // only mesh-local group IDs available for diagnosis.
         const auto info = meshManager
             ? meshManager->GetCLodGroupStreamingInfo(groupIndex)
-            : clod::CLodGroupStreamingInfo{};
+            : org::clod::CLodGroupStreamingInfo{};
         const bool needsFetch = completion.segmentNeedsFetch.empty() ||
             seg >= static_cast<uint32_t>(completion.segmentNeedsFetch.size()) ||
             completion.segmentNeedsFetch[seg];
@@ -1849,4 +1851,6 @@ bool CLodStreamingSystem::ValidateRenderableCompletion(
 
     return true;
 }
+
+} // namespace org::clod
 

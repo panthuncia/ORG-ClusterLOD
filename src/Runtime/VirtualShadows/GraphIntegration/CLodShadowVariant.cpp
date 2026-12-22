@@ -7,13 +7,15 @@
 
 #include "Render/RenderGraph/RenderGraph.h"
 #include "VirtualGeometry/GraphIntegration/CLodExtensionShared.h"
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 #include "VirtualShadows/CLodWriter/CLodVirtualShadowInvalidateMovedInstancesPass.h"
 #include "VirtualShadows/CLodWriter/CLodVirtualShadowReportCompletionPass.h"
 #include "VirtualShadows/Rasterization/RenderPasses/ReyesVirtualShadowRasterizationPass.h"
 #include "Render/MemoryIntrospectionAPI.h"
 #include "Resources/Buffers/Buffer.h"
 #include "Resources/PixelBuffer.h"
+
+namespace org::clod {
 
 namespace {
 
@@ -22,7 +24,7 @@ enum class ShadowRasterPhase : uint32_t {
     Phase2 = 2u,
 };
 
-std::shared_ptr<vsm::Build> RequireVirtualShadowMap(const CLodExtensionOptions& options)
+std::shared_ptr<org::vsm::Build> RequireVirtualShadowMap(const CLodExtensionOptions& options)
 {
     if (!options.virtualShadowMap) {
         throw std::invalid_argument("CLodShadowVariant needs the build's virtual shadow map (CLodExtensionOptions::virtualShadowMap)");
@@ -32,13 +34,13 @@ std::shared_ptr<vsm::Build> RequireVirtualShadowMap(const CLodExtensionOptions& 
 
 } // namespace
 
-class CLodShadowVariant::VsmWriter final : public vsm::IWriter {
+class CLodShadowVariant::VsmWriter final : public org::vsm::IWriter {
 public:
     explicit VsmWriter(CLodShadowVariant& variant) : m_variant(variant) {}
     std::string_view Id() const noexcept override { return "CLodShadow"; }
-    void GatherPreparation(const vsm::WriterContext&, vsm::PassBuilder& builder) override { m_variant.AppendMovedInstanceInvalidation(builder); }
+    void GatherPreparation(const org::vsm::WriterContext&, org::vsm::PassBuilder& builder) override { m_variant.AppendMovedInstanceInvalidation(builder); }
     // CLod's culling and raster chain (CLodRasterPipeline), ahead of the other writers' by registration.
-    void GatherRaster(const vsm::WriterContext&, vsm::PassBuilder& builder) override { m_variant.GatherRaster(builder); }
+    void GatherRaster(const org::vsm::WriterContext&, org::vsm::PassBuilder& builder) override { m_variant.GatherRaster(builder); }
 
 private:
     CLodShadowVariant& m_variant;
@@ -62,7 +64,7 @@ CLodShadowVariant::CLodShadowVariant(uint32_t maxVisibleClusters, CLodExtensionO
     }
 }
 
-std::shared_ptr<const clod::ICLodInstanceChanges> CLodShadowVariant::MovedShadowCasters() const
+std::shared_ptr<const org::clod::ICLodInstanceChanges> CLodShadowVariant::MovedShadowCasters() const
 {
     // The build's (made once on the host's render thread). Without one in the build's context, the host's default, which builds
     // its query here and so needs the render thread.
@@ -71,12 +73,12 @@ std::shared_ptr<const clod::ICLodInstanceChanges> CLodShadowVariant::MovedShadow
             return moved;
         }
     }
-    return clod::CLodDefaultMovedShadowCasters();
+    return org::clod::CLodDefaultMovedShadowCasters();
 }
 
-void CLodShadowVariant::AppendMovedInstanceInvalidation(vsm::PassBuilder& builder)
+void CLodShadowVariant::AppendMovedInstanceInvalidation(org::vsm::PassBuilder& builder)
 {
-    const vsm::FrameResources& vsm = m_vsm->Resources();
+    const org::vsm::FrameResources& vsm = m_vsm->Resources();
     builder.Add(org::ExternalPassDesc::Compute(
         MakeVariantPassName(GetVariantTraits(CLodExtensionType::Shadow), "VirtualShadowInvalidateMovedInstancesPass"),
         std::make_shared<CLodVirtualShadowInvalidateMovedInstancesPass>(
@@ -97,7 +99,7 @@ void CLodShadowVariant::PrepareForBuild(org::RenderGraph& rg)
 {
     m_graph = &rg;
     // Before any gather: the streaming readback (the streaming tail's gather) copies the fallback dependency list.
-    const vsm::FrameResources& vsm = m_vsm->Resources();
+    const org::vsm::FrameResources& vsm = m_vsm->Resources();
     m_streamingEvents.PublishShadowResources(CLodVirtualShadowStreamingResources{
         .upgradeUploadBuffers = vsm.upgradeUploadBuffers,
         .fallbackDependencies = vsm.predictedPages,
@@ -111,7 +113,7 @@ void CLodShadowVariant::GatherStructuralPasses(org::RenderGraph&, std::vector<or
     // and raster chain as its raster (GatherRaster).
 }
 
-void CLodShadowVariant::GatherRaster(vsm::PassBuilder& builder)
+void CLodShadowVariant::GatherRaster(org::vsm::PassBuilder& builder)
 {
     if (!m_graph) {
         throw std::logic_error("CLodShadowVariant gathered its raster passes before the graph prepared it");
@@ -126,7 +128,7 @@ void CLodShadowVariant::GatherRaster(vsm::PassBuilder& builder)
 
 CLodVirtualShadowTargets CLodShadowVariant::MakeVirtualShadowTargets() const
 {
-    const vsm::FrameResources& vsm = m_vsm->Resources();
+    const org::vsm::FrameResources& vsm = m_vsm->Resources();
     CLodVirtualShadowTargets targets;
     targets.pageTable = vsm.pageTable;
     targets.physicalPages = vsm.physicalPages;
@@ -158,7 +160,7 @@ std::string CLodShadowVariant::AppendFineRasterPassForPhase(
         return {};
     }
 
-    const vsm::FrameResources& vsm = m_vsm->Resources();
+    const org::vsm::FrameResources& vsm = m_vsm->Resources();
     const ShadowRasterPhase phase = static_cast<ShadowRasterPhase>(phaseIndex);
     const bool isPhase2 = phase == ShadowRasterPhase::Phase2;
     const auto phaseSuffix = isPhase2 ? "2" : "1";
@@ -255,10 +257,10 @@ void CLodShadowVariant::InitializeResources()
 {
     const auto& traits = GetVariantTraits(m_pipeline.Type());
     const uint32_t vsmExpandedRecordCapacity = m_shadowExpandedRecordCapacity;
-    clod::CLodBuildContext* const diagnostics = m_pipeline.Options().buildContext.get();
+    org::clod::CLodBuildContext* const diagnostics = m_pipeline.Options().buildContext.get();
 
     m_invalidationInputsBuffer = CreateAliasedUnmaterializedStructuredBuffer(
-        VsmMaxInvalidationInputs, sizeof(CLodMovedInstanceInvalidationInput), false, false, false);
+        org::vsm::VsmMaxInvalidationInputs, sizeof(CLodMovedInstanceInvalidationInput), false, false, false);
     m_invalidationInputsBuffer->SetName(MakeVariantResourceName(traits, "Virtual Shadow Invalidation Inputs Buffer"));
     PublishCLodResource<CLodVirtualShadowInvalidationInputsTag>(diagnostics, traits, m_invalidationInputsBuffer);
 
@@ -307,3 +309,5 @@ void CLodShadowVariant::TagResourceUsages()
         }
     }
 }
+
+} // namespace org::clod

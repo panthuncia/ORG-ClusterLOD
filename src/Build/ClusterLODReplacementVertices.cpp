@@ -14,14 +14,14 @@
 #include <ThirdParty/meshoptimizer/clusterlod.h>
 #include <tracy/Tracy.hpp>
 
-#include <CLod/CLodBuildHost.h>
+#include <ORGClusterLOD/CLodBuildHost.h>
 #include <atomic>
 #include <condition_variable>
 #include <exception>
 #include <memory>
 #include <mutex>
 
-namespace clod_detail {
+namespace org::clod::clod_detail {
 
 	namespace {
 
@@ -89,7 +89,7 @@ namespace clod_detail {
 		assert(streams == 0u || m_layout.uvAttribute + streams * 2u <= m_layout.attributeStride);
 		(void)streams;
 		m_fanKeys.assign(m_layout.vertexStride > 0u ? m_store.vertices.size() / m_layout.vertexStride : 0u, FanKey{});
-		const char* memo = std::getenv("BASICRENDERER_CLOD_FIT_FAN_MEMO");
+		const char* memo = std::getenv("ORGCLOD_FIT_FAN_MEMO");
 		m_fanMemo = memo == nullptr || memo[0] == 0 ? 2u : static_cast<uint32_t>(std::atoi(memo));
 	}
 
@@ -595,7 +595,7 @@ namespace clod_detail {
 			// Isolated: this thread, waiting for the ranges, must not take another group's task, which would reuse its per-thread
 			// state (the validation baseline a group's candidates share).
 			oneapi::tbb::this_task_arena::isolate([&] {
-				clod::ParallelFor("ClusterLODReplacementVertices::Fit", chunks, [&](size_t chunk) {
+				org::clod::ParallelFor("ClusterLODReplacementVertices::Fit", chunks, [&](size_t chunk) {
 					const uint32_t first = static_cast<uint32_t>(chunk) * kFitChunkVertices;
 					fitRange(first, std::min(first + kFitChunkVertices, static_cast<uint32_t>(vertexCount)));
 				});

@@ -3,18 +3,20 @@
 
 #include <bit>
 
-#include <CLod/Runtime/CLodCommon.h>
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
 #include "Resources/Buffers/Buffer.h"
 #include "Resources/PixelBuffer.h"
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
-#include <CLod/Runtime/CLodRasterPipelines.h>
-#include <CLod/RootConstants/clodDeepVisibilityResolveRootConstants.h>
-#include <CLod/RootConstants/clodFetchRootConstants.h>
-#include <CLod/RootConstants/clodMaterialResolveRootConstants.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodRasterPipelines.h>
+#include <ORGClusterLOD/RootConstants/clodDeepVisibilityResolveRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodFetchRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodMaterialResolveRootConstants.h>
+
+namespace org::clod {
 
 DeepVisibilityResolvePass::DeepVisibilityResolvePass(
     std::shared_ptr<org::Buffer> visibleClustersBuffer,
@@ -48,25 +50,25 @@ DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilde
     auto* builder = &declaration;
     const bool shadowsEnabled = m_readsVirtualShadowMap;
     builder->ShaderResource(
-        CLod::AssemblyMaterialBases,
-        CLod::MeshTemplates,
-        CLodIn::View::Cameras,
-        CLod::GroupChunks,
-        CLod::Groups,
-        CLod::MeshMetadata,
-        CLod::AssemblyTransforms,
-        CLod::AssemblyBoneRemaps,
-        CLod::AssemblyBoneRemapIndices);
-    clod::DeclareCLodSceneImports(*builder);
-    clod::DeclareCLodDeformationImports(*builder);
+        org::clod::res::AssemblyMaterialBases,
+        org::clod::res::MeshTemplates,
+        org::clod::in::view::Cameras,
+        org::clod::res::GroupChunks,
+        org::clod::res::Groups,
+        org::clod::res::MeshMetadata,
+        org::clod::res::AssemblyTransforms,
+        org::clod::res::AssemblyBoneRemaps,
+        org::clod::res::AssemblyBoneRemapIndices);
+    org::clod::DeclareCLodSceneImports(*builder);
+    org::clod::DeclareCLodDeformationImports(*builder);
     // What the host's shading of a surface reads (clod.material.shade, ClodHostShadeSurface), then the resolve's material reads.
-    clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceMaterialShade, clod::kShaderInterfaceMaterialResolve });
-    builder->UnorderedAccess(CLodIn::Outputs::HDRColor);
-    builder->UnorderedAccess(CLodIn::Outputs::DebugVisualization);
+    org::clod::DeclareCLodShaderInterfaces(*builder, { org::clod::kShaderInterfaceMaterialShade, org::clod::kShaderInterfaceMaterialResolve });
+    builder->UnorderedAccess(org::clod::in::outputs::HDRColor);
+    builder->UnorderedAccess(org::clod::in::outputs::DebugVisualization);
 
     DeepVisibilityResolveBindings bindings;
     // With the host's shading defines for the host flags this declaration sees, as the pass always took them.
-    bindings.pipeline = clod::CLodPipelineService().DeclarePipeline(clod::CLodDeepVisibilityResolvePipelineDesc(m_globalPsoFlags));
+    bindings.pipeline = org::clod::CLodPipelineService().DeclarePipeline(org::clod::CLodDeepVisibilityResolvePipelineDesc(m_globalPsoFlags));
     bindings.visibleClusters = builder->ShaderResource(m_visibleClustersBuffer);
     bindings.nodes = builder->ShaderResource(m_deepVisibilityNodesBuffer);
     bindings.counter = builder->ShaderResource(m_deepVisibilityCounterBuffer);
@@ -75,13 +77,13 @@ DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilde
 
 #if CLOD_WITH_VIRTUAL_SHADOWS
     if (shadowsEnabled) {
-        builder->ConstantBuffer(Vsm::Frame);
+        builder->ConstantBuffer(org::vsm::res::Frame);
         builder->ShaderResource(
-            Vsm::ClipmapInfo,
-            Vsm::PhysicalPageInfo,
-            Vsm::PhysicalPages,
-            Vsm::SliceCameras);
-        builder->ShaderResource(Vsm::PageTable,
+            org::vsm::res::ClipmapInfo,
+            org::vsm::res::PhysicalPageInfo,
+            org::vsm::res::PhysicalPages,
+            org::vsm::res::SliceCameras);
+        builder->ShaderResource(org::vsm::res::PageTable,
             org::SrvView{static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)});
     }
 #endif
@@ -102,7 +104,7 @@ DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilde
         bindings.headPointers = builder->ShaderResource(m_primaryHeadPointerTexture);
     }
 
-    builder->ConstantBuffer(CLod::Frame);
+    builder->ConstantBuffer(org::clod::res::Frame);
     bindings.patchIndexBase = m_patchVisibilityIndexBase;
     bindings.width = m_renderWidth;
     bindings.height = m_renderHeight;
@@ -115,12 +117,12 @@ DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilde
 
 void DeepVisibilityResolvePass::Initialize()
 {
-    m_pHDRTarget = m_resourceRegistryView->RequestPtr<org::PixelBuffer>(CLodIn::Outputs::HDRColor);
+    m_pHDRTarget = m_resourceRegistryView->RequestPtr<org::PixelBuffer>(org::clod::in::outputs::HDRColor);
 }
 
 void DeepVisibilityResolvePass::Update(const org::UpdateExecutionContext& executionContext)
 {
-    const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+    const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
     const auto& context = *frame;
     m_renderWidth = context.scalars.renderSize.width;
     m_renderHeight = context.scalars.renderSize.height;
@@ -171,3 +173,5 @@ void DeepVisibilityResolvePass::Record(const DeepVisibilityResolveBindings& bind
     org::modules::record::DispatchCompute(context, bindings.pipeline, constants,
         (bindings.width + 7u) / 8u, (bindings.height + 7u) / 8u);
 }
+
+} // namespace org::clod

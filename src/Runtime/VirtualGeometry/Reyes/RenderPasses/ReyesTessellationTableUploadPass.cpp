@@ -1,9 +1,11 @@
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesTessellationTableUploadPass.h"
 
-#include <CLod/Runtime/ReyesTessellationTable.h>
+#include <ORGClusterLOD/Runtime/ReyesTessellationTable.h>
 #include "Render/Runtime/UploadTypes.h"
 #include "Resources/Buffers/Buffer.h"
 #include "OpenRenderGraph/OpenRenderGraph.h"
+
+namespace org::clod {
 
 ReyesTessellationTableUploadPass::ReyesTessellationTableUploadPass(
     std::shared_ptr<org::Buffer> tessTableConfigsBuffer,
@@ -44,3 +46,5 @@ void ReyesTessellationTableUploadPass::Update(const org::UpdateExecutionContext&
     uploadOnce(1, tableData.vertices, m_tessTableVerticesBuffer);
     uploadOnce(2, tableData.triangles, m_tessTableTrianglesBuffer);
 }
+
+} // namespace org::clod

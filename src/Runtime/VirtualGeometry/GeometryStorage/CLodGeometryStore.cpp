@@ -1,12 +1,12 @@
-#include <CLod/Runtime/CLodGeometryStore.h>
+#include <ORGClusterLOD/Runtime/CLodGeometryStore.h>
 
 #include "Resources/ResourceGroup.h"
 #include <ORGModuleServices/Buffers/BufferView.h>
 #include <ORGModuleServices/Buffers/DynamicBuffer.h>
-#include <CLod/Runtime/CLodRuntime.h>
-#include <CLod/Runtime/CLodCommon.h>
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodRuntime.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGModuleServices/Modules/FileReadService.h>
 #include <ORGModuleServices/Modules/ModuleHost.h>
 #include "Render/MemoryIntrospectionAPI.h"
@@ -25,7 +25,7 @@
 #include <span>
 #include <unordered_set>
 
-namespace clod {
+namespace org::clod {
 
 std::shared_ptr<org::Buffer> AcquireCLodFrameConstantsBuffer() {
 	static std::mutex mutex;
@@ -57,7 +57,7 @@ size_t ReserveBytesWithImportHeadroom(size_t requestedBytes, size_t minimumHeadr
 // CLod disk streaming's file reads: the CLod module host's service, or none (disk streaming then reads through the cache
 // format's CPU code).
 org::modules::IFileReadService* ResolveCLodFileReadService() {
-	org::modules::IModuleHost* host = clod::CLodModuleHost();
+	org::modules::IModuleHost* host = org::clod::CLodModuleHost();
 	return host ? host->GetService<org::modules::IFileReadService>() : nullptr;
 }
 
@@ -97,9 +97,9 @@ size_t CLodMeshTableBytes::Total() const {
 }
 
 CLodGeometryStore::CLodGeometryStore() {
-	m_clodDiskStreaming = std::make_unique<clod::CLodDiskStreamingPipeline>(
-		static_cast<clod::ICLodDiskStreamingStorage&>(*this),
-		clod::CLodDevice(),
+	m_clodDiskStreaming = std::make_unique<org::clod::CLodDiskStreamingPipeline>(
+		static_cast<org::clod::ICLodDiskStreamingStorage&>(*this),
+		org::clod::CLodDevice(),
 		ResolveCLodFileReadService());
 
 	m_meshTemplates = org::DynamicBuffer::CreateShared(sizeof(CLodMeshTemplate), 1, "perMeshInstanceBuffers");
@@ -139,23 +139,23 @@ CLodGeometryStore::CLodGeometryStore() {
 	org::memory::SetResourceUsageHint(*m_clusterLODAssemblyBoneRemapIndices, "Cluster LOD data");
 	org::memory::SetResourceUsageHint(*m_clodGroupPageMap, "Cluster LOD streaming");
 
-	m_resources[CLod::MeshTemplates] = m_meshTemplates;
+	m_resources[org::clod::res::MeshTemplates] = m_meshTemplates;
 	m_frameConstants = AcquireCLodFrameConstantsBuffer();
-	m_resources[CLod::Frame] = m_frameConstants;
-	m_resources[CLod::GroupChunks] = m_clodSharedGroupChunks;
-	m_resources[CLod::MeshMetadata] = m_clodMeshMetadata;
-	m_resources[CLod::LevelInfos] = m_clodHierarchyLevelInfos;
-	m_resources[CLod::Groups] = m_clusterLODGroups;
-	m_resources[CLod::Segments] = m_clusterLODSegments;
-	m_resources[CLod::Nodes] = m_clusterLODNodes;
-	m_resources[CLod::NodeSkinningInfos] = m_clusterLODNodeSkinningInfos;
-	m_resources[CLod::NodeBoneIndices] = m_clusterLODNodeBoneIndices;
-	m_resources[CLod::AssemblyTransforms] = m_clusterLODAssemblyTransforms;
-	m_resources[CLod::AssemblyInstances] = m_clusterLODAssemblyInstances;
-	m_resources[CLod::AssemblyBoneRemaps] = m_clusterLODAssemblyBoneRemaps;
-	m_resources[CLod::AssemblyBoneRemapIndices] = m_clusterLODAssemblyBoneRemapIndices;
-	m_resources[CLod::GroupPageMap] = m_clodGroupPageMap;
-	m_resources[CLod::AssemblyMaterialBases] = m_clodAssemblyMaterialBases;
+	m_resources[org::clod::res::Frame] = m_frameConstants;
+	m_resources[org::clod::res::GroupChunks] = m_clodSharedGroupChunks;
+	m_resources[org::clod::res::MeshMetadata] = m_clodMeshMetadata;
+	m_resources[org::clod::res::LevelInfos] = m_clodHierarchyLevelInfos;
+	m_resources[org::clod::res::Groups] = m_clusterLODGroups;
+	m_resources[org::clod::res::Segments] = m_clusterLODSegments;
+	m_resources[org::clod::res::Nodes] = m_clusterLODNodes;
+	m_resources[org::clod::res::NodeSkinningInfos] = m_clusterLODNodeSkinningInfos;
+	m_resources[org::clod::res::NodeBoneIndices] = m_clusterLODNodeBoneIndices;
+	m_resources[org::clod::res::AssemblyTransforms] = m_clusterLODAssemblyTransforms;
+	m_resources[org::clod::res::AssemblyInstances] = m_clusterLODAssemblyInstances;
+	m_resources[org::clod::res::AssemblyBoneRemaps] = m_clusterLODAssemblyBoneRemaps;
+	m_resources[org::clod::res::AssemblyBoneRemapIndices] = m_clusterLODAssemblyBoneRemapIndices;
+	m_resources[org::clod::res::GroupPageMap] = m_clodGroupPageMap;
+	m_resources[org::clod::res::AssemblyMaterialBases] = m_clodAssemblyMaterialBases;
 
 	// Page pool
 	{
@@ -169,14 +169,14 @@ CLodGeometryStore::CLodGeometryStore() {
 		ppConfig.initialStreamingSlabs = { 0u, 0u, 1u, 1u, 1u, 1u, 1u };
 		// Forced-leaf evaluation renders of one large asset can need more than the cap, and over it they evict their
 		// own pages and fall back to coarser groups without saying so. See docs/clod-evaluation.md.
-		if (const char* slabs = std::getenv("BASICRENDERER_CLOD_PAGE_POOL_SLABS")) {
+		if (const char* slabs = std::getenv("ORGCLOD_PAGE_POOL_SLABS")) {
 			ppConfig.numStreamingSlabs = std::max(ppConfig.numStreamingSlabs, static_cast<uint32_t>(std::strtoul(slabs, nullptr, 10)));
 		}
 		ppConfig.debugName    = "CLodPagePool";
 		m_clodPagePool = std::make_shared<PagePool>(ppConfig);
 	}
 	org::memory::SetResourceUsageHint(*m_clodPagePool->GetPageTableBuffer(), "Cluster LOD streaming");
-	m_resources[CLod::PageTable] = m_clodPagePool->GetPageTableBuffer();
+	m_resources[org::clod::res::PageTable] = m_clodPagePool->GetPageTableBuffer();
 	// Slab buffers are registered dynamically as they're allocated.
 	// The PagePoolSlabBase descriptor is resolved per-pass from the first slab.
 }
@@ -190,23 +190,23 @@ std::vector<CLodStoreTable> CLodGeometryStore::PublishedTables() const {
 	// them makes the upload stream write one resource while render passes resolve
 	// another, and can leave captured copy offsets beyond the stale backing size.
 	return {
-		{ org::ResourceIdentifier{ CLod::MeshTemplates }, m_meshTemplates, 2ull, uint32_t(sizeof(CLodMeshTemplate)) },
-		{ org::ResourceIdentifier{ CLod::MeshMetadata }, m_clodMeshMetadata, 5ull, uint32_t(sizeof(CLodMeshMetadata)) },
-		{ org::ResourceIdentifier{ CLod::LevelInfos }, m_clodHierarchyLevelInfos, 6ull, uint32_t(sizeof(CLodHierarchyLevelInfo)) },
-		{ org::ResourceIdentifier{ CLod::Groups }, m_clusterLODGroups, 7ull, uint32_t(sizeof(ClusterLODGroup)) },
-		{ org::ResourceIdentifier{ CLod::Segments }, m_clusterLODSegments, 8ull, uint32_t(sizeof(ClusterLODGroupSegment)) },
-		{ org::ResourceIdentifier{ CLod::Nodes }, m_clusterLODNodes, 9ull, uint32_t(sizeof(ClusterLODNode)) },
-		{ org::ResourceIdentifier{ CLod::NodeSkinningInfos }, m_clusterLODNodeSkinningInfos, 10ull, uint32_t(sizeof(ClusterLODNodeSkinningInfo)) },
-		{ org::ResourceIdentifier{ CLod::NodeBoneIndices }, m_clusterLODNodeBoneIndices, 11ull, uint32_t(sizeof(uint32_t)) },
-		{ org::ResourceIdentifier{ CLod::AssemblyTransforms }, m_clusterLODAssemblyTransforms, 12ull, uint32_t(sizeof(ClusterLODAssemblyTransform)) },
-		{ org::ResourceIdentifier{ CLod::AssemblyInstances }, m_clusterLODAssemblyInstances, 13ull, uint32_t(sizeof(ClusterLODAssemblyInstance)) },
-		{ org::ResourceIdentifier{ CLod::AssemblyBoneRemaps }, m_clusterLODAssemblyBoneRemaps, 14ull, uint32_t(sizeof(ClusterLODAssemblyBoneRemap)) },
-		{ org::ResourceIdentifier{ CLod::AssemblyBoneRemapIndices }, m_clusterLODAssemblyBoneRemapIndices, 15ull, uint32_t(sizeof(uint32_t)) },
-		{ org::ResourceIdentifier{ CLod::AssemblyMaterialBases }, m_clodAssemblyMaterialBases, 17ull, uint32_t(sizeof(uint32_t)) },
+		{ org::ResourceIdentifier{ org::clod::res::MeshTemplates }, m_meshTemplates, 2ull, uint32_t(sizeof(CLodMeshTemplate)) },
+		{ org::ResourceIdentifier{ org::clod::res::MeshMetadata }, m_clodMeshMetadata, 5ull, uint32_t(sizeof(CLodMeshMetadata)) },
+		{ org::ResourceIdentifier{ org::clod::res::LevelInfos }, m_clodHierarchyLevelInfos, 6ull, uint32_t(sizeof(CLodHierarchyLevelInfo)) },
+		{ org::ResourceIdentifier{ org::clod::res::Groups }, m_clusterLODGroups, 7ull, uint32_t(sizeof(ClusterLODGroup)) },
+		{ org::ResourceIdentifier{ org::clod::res::Segments }, m_clusterLODSegments, 8ull, uint32_t(sizeof(ClusterLODGroupSegment)) },
+		{ org::ResourceIdentifier{ org::clod::res::Nodes }, m_clusterLODNodes, 9ull, uint32_t(sizeof(ClusterLODNode)) },
+		{ org::ResourceIdentifier{ org::clod::res::NodeSkinningInfos }, m_clusterLODNodeSkinningInfos, 10ull, uint32_t(sizeof(ClusterLODNodeSkinningInfo)) },
+		{ org::ResourceIdentifier{ org::clod::res::NodeBoneIndices }, m_clusterLODNodeBoneIndices, 11ull, uint32_t(sizeof(uint32_t)) },
+		{ org::ResourceIdentifier{ org::clod::res::AssemblyTransforms }, m_clusterLODAssemblyTransforms, 12ull, uint32_t(sizeof(ClusterLODAssemblyTransform)) },
+		{ org::ResourceIdentifier{ org::clod::res::AssemblyInstances }, m_clusterLODAssemblyInstances, 13ull, uint32_t(sizeof(ClusterLODAssemblyInstance)) },
+		{ org::ResourceIdentifier{ org::clod::res::AssemblyBoneRemaps }, m_clusterLODAssemblyBoneRemaps, 14ull, uint32_t(sizeof(ClusterLODAssemblyBoneRemap)) },
+		{ org::ResourceIdentifier{ org::clod::res::AssemblyBoneRemapIndices }, m_clusterLODAssemblyBoneRemapIndices, 15ull, uint32_t(sizeof(uint32_t)) },
+		{ org::ResourceIdentifier{ org::clod::res::AssemblyMaterialBases }, m_clodAssemblyMaterialBases, 17ull, uint32_t(sizeof(uint32_t)) },
 	};
 }
 
-void CLodGeometryStore::SetDomainEventObserver(std::function<void(const clod::CLodStreamingDomainEvent&)> observer) {
+void CLodGeometryStore::SetDomainEventObserver(std::function<void(const org::clod::CLodStreamingDomainEvent&)> observer) {
 	m_domainEventObserver = std::move(observer);
 }
 
@@ -476,7 +476,7 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 					state.sharedMeshState = sharedState;
 					m_clodStreamingStateByInstanceIndex[state.meshInstanceIndex] = std::move(state);
 					if (wasInactive) {
-						PublishCLodStreamingDomainEventForSharedState(clod::CLodStreamingDomainEventKind::ActiveRangeAdded, sharedState);
+						PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeAdded, sharedState);
 					}
 				}
 			}
@@ -485,7 +485,7 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 				const auto partState = part ? FindSharedState(part) : nullptr;
 				if (!partState) continue;
 				if (partState->activeInstanceCount++ == 0u && partState->groupCount > 0u) {
-					PublishCLodStreamingDomainEventForSharedState(clod::CLodStreamingDomainEventKind::ActiveRangeAdded, partState);
+					PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeAdded, partState);
 				}
 			}
 		}
@@ -533,7 +533,7 @@ bool CLodGeometryStore::TrackInstance(uint32_t meshTemplateIndex, const CLodMesh
 
 	m_clodStreamingStateByInstanceIndex[state.meshInstanceIndex] = std::move(state);
 	if (wasInactive) {
-		PublishCLodStreamingDomainEventForSharedState(clod::CLodStreamingDomainEventKind::ActiveRangeAdded, sharedState);
+		PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeAdded, sharedState);
 	}
 	return true;
 }
@@ -555,7 +555,7 @@ void CLodGeometryStore::UntrackInstance(uint32_t meshTemplateIndex) {
 			// state until a later allocation reuses the same indices.
 			// TODO: add an explicit streaming-system retire callback if
 			// the asset cache starts evicting shared mesh assets.
-			PublishCLodStreamingDomainEventForSharedState(clod::CLodStreamingDomainEventKind::ActiveRangeRemoved, sharedMeshState);
+			PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeRemoved, sharedMeshState);
 			if (removedTraversalDepth >= m_clodActiveMaxTraversalDepth.load(std::memory_order_acquire)) {
 				RecomputeCLodActiveMaxTraversalDepth();
 			}
@@ -1148,7 +1148,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 			if (sharedState->groupCount != 0u) {
 				m_clodGroupRangeIndex.Insert({ sharedState->groupsBase, sharedState->groupsBase + sharedState->groupCount, sharedState });
 			}
-			PublishCLodStreamingDomainEventForSharedState(clod::CLodStreamingDomainEventKind::SharedMeshAdded, sharedState);
+			PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::SharedMeshAdded, sharedState);
 		}
 	}
 
@@ -1290,8 +1290,8 @@ std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::
 	return it->state;
 }
 
-void CLodGeometryStore::PublishCLodStreamingDomainEvent(clod::CLodStreamingDomainEvent event) {
-	if (event.groupCount == 0u && event.kind != clod::CLodStreamingDomainEventKind::FullReset) {
+void CLodGeometryStore::PublishCLodStreamingDomainEvent(org::clod::CLodStreamingDomainEvent event) {
+	if (event.groupCount == 0u && event.kind != org::clod::CLodStreamingDomainEventKind::FullReset) {
 		return;
 	}
 
@@ -1307,13 +1307,13 @@ void CLodGeometryStore::PublishCLodStreamingDomainEvent(clod::CLodStreamingDomai
 }
 
 void CLodGeometryStore::PublishCLodStreamingDomainEventForSharedState(
-	clod::CLodStreamingDomainEventKind kind,
+	org::clod::CLodStreamingDomainEventKind kind,
 	const std::shared_ptr<CLodSharedStreamingState>& sharedState) {
 	if (sharedState == nullptr || sharedState->groupCount == 0u) {
 		return;
 	}
 
-	clod::CLodStreamingDomainEvent event{};
+	org::clod::CLodStreamingDomainEvent event{};
 	event.kind = kind;
 	event.groupsBase = sharedState->groupsBase;
 	event.groupCount = sharedState->groupCount;
@@ -1329,7 +1329,7 @@ void CLodGeometryStore::PublishCLodStreamingDomainEventForSharedState(
 		if (clampedCount == 0u) {
 			continue;
 		}
-		clod::CLodActiveGroupRange range{};
+		org::clod::CLodActiveGroupRange range{};
 		range.groupsBase = sharedState->groupsBase + localRange.firstGroup;
 		range.groupCount = clampedCount;
 		range.branches = localRange.branches;
@@ -1338,7 +1338,7 @@ void CLodGeometryStore::PublishCLodStreamingDomainEventForSharedState(
 	PublishCLodStreamingDomainEvent(std::move(event));
 }
 
-void CLodGeometryStore::DrainCLodStreamingDomainEvents(std::vector<clod::CLodStreamingDomainEvent>& outEvents, uint64_t& outGeneration) {
+void CLodGeometryStore::DrainCLodStreamingDomainEvents(std::vector<org::clod::CLodStreamingDomainEvent>& outEvents, uint64_t& outGeneration) {
 	outEvents.clear();
 	{
 		std::lock_guard lock(m_clodStreamingDomainEventsMutex);
@@ -1447,7 +1447,7 @@ std::vector<uint32_t> CLodGeometryStore::GetCLodGroupPageMapOffsets(const CLodSh
 	return pageMapOffsets;
 }
 
-bool CLodGeometryStore::ResolveCLodDiskReadGroup(uint32_t groupGlobalIndex, clod::CLodDiskReadGroup& out) {
+bool CLodGeometryStore::ResolveCLodDiskReadGroup(uint32_t groupGlobalIndex, org::clod::CLodDiskReadGroup& out) {
 	uint32_t localIndex = 0u;
 	auto sharedState = FindCLodSharedStreamingStateByGlobalGroup(groupGlobalIndex, localIndex);
 	if (sharedState == nullptr) {
@@ -1487,7 +1487,7 @@ bool CLodGeometryStore::ResolveCLodDiskReadGroup(uint32_t groupGlobalIndex, clod
 	return true;
 }
 
-bool CLodGeometryStore::GetCLodCompletionTarget(uint32_t groupGlobalIndex, clod::CLodDiskCompletionTarget& out) {
+bool CLodGeometryStore::GetCLodCompletionTarget(uint32_t groupGlobalIndex, org::clod::CLodDiskCompletionTarget& out) {
 	uint32_t localIndex = 0u;
 	auto sharedState = FindCLodSharedStreamingStateByGlobalGroup(groupGlobalIndex, localIndex);
 	if (sharedState == nullptr) {
@@ -1505,7 +1505,7 @@ bool CLodGeometryStore::GetCLodCompletionTarget(uint32_t groupGlobalIndex, clod:
 	return true;
 }
 
-void CLodGeometryStore::DrainCompletedCLodDiskStreamingGroups(std::vector<clod::CLodDiskStreamingCompletion>& outCompletions) {
+void CLodGeometryStore::DrainCompletedCLodDiskStreamingGroups(std::vector<org::clod::CLodDiskStreamingCompletion>& outCompletions) {
 	m_clodDiskStreaming->DrainCompletions(outCompletions);
 }
 
@@ -1704,7 +1704,7 @@ bool CLodGeometryStore::QueueCLodGroupDiskIO(uint32_t groupGlobalIndex, const st
 	return m_clodDiskStreaming->Queue(groupGlobalIndex, segmentNeedsFetch, preAllocatedPages, priority, prefetchedLayout);
 }
 
-uint32_t CLodGeometryStore::QueueCLodGroupDiskIOBatch(const std::vector<clod::CLodGroupDiskIOBatchRequest>& requests, std::vector<bool>* outQueuedByRequest) {
+uint32_t CLodGeometryStore::QueueCLodGroupDiskIOBatch(const std::vector<org::clod::CLodGroupDiskIOBatchRequest>& requests, std::vector<bool>* outQueuedByRequest) {
 	return m_clodDiskStreaming->QueueBatch(requests, outQueuedByRequest);
 }
 
@@ -1780,8 +1780,8 @@ bool CLodGeometryStore::TryGetCLodGroupPayloadLayout(uint32_t groupGlobalIndex, 
 	return true;
 }
 
-clod::CLodGroupStreamingInfo CLodGeometryStore::GetCLodGroupStreamingInfo(uint32_t groupGlobalIndex) const {
-	clod::CLodGroupStreamingInfo info{};
+org::clod::CLodGroupStreamingInfo CLodGeometryStore::GetCLodGroupStreamingInfo(uint32_t groupGlobalIndex) const {
+	org::clod::CLodGroupStreamingInfo info{};
 
 	uint32_t localIndex = 0u;
 	auto sharedState = const_cast<CLodGeometryStore*>(this)->FindCLodSharedStreamingStateByGlobalGroup(groupGlobalIndex, localIndex);
@@ -1828,7 +1828,7 @@ clod::CLodGroupStreamingInfo CLodGeometryStore::GetCLodGroupStreamingInfo(uint32
 					continue;
 				}
 
-				clod::CLodGroupStreamingInfo::ReferencedPageSegment referenced{};
+				org::clod::CLodGroupStreamingInfo::ReferencedPageSegment referenced{};
 				referenced.meshPageIndex = info.meshPageIndices[localPageIndex];
 				referenced.sourceGroupLocalIndex = localIndex;
 				referenced.sourceGroupGlobalIndex = sharedState->groupsBase + localIndex;
@@ -2081,7 +2081,7 @@ bool CLodGeometryStore::ApplyCLodGroupEviction(CLodSharedStreamingState& state, 
 	return true;
 }
 
-void CLodGeometryStore::GetCLodActiveUniqueAssetGroupRanges(std::vector<clod::CLodActiveGroupRange>& outRanges, uint32_t& outMaxGroupIndex) const {
+void CLodGeometryStore::GetCLodActiveUniqueAssetGroupRanges(std::vector<org::clod::CLodActiveGroupRange>& outRanges, uint32_t& outMaxGroupIndex) const {
 	std::lock_guard publicationLock(m_authoringMutex);
 	outRanges.clear();
 	outMaxGroupIndex = 0u;
@@ -2099,7 +2099,7 @@ void CLodGeometryStore::GetCLodActiveUniqueAssetGroupRanges(std::vector<clod::CL
 			continue;
 		}
 
-		clod::CLodActiveGroupRange range{};
+		org::clod::CLodActiveGroupRange range{};
 		range.groupsBase = state.groupsBase;
 		range.groupCount = state.groupCount;
 		outRanges.push_back(range);
@@ -2109,7 +2109,7 @@ void CLodGeometryStore::GetCLodActiveUniqueAssetGroupRanges(std::vector<clod::CL
 	}
 }
 
-void CLodGeometryStore::GetCLodCoarsestUniqueAssetGroupRanges(std::vector<clod::CLodActiveGroupRange>& outRanges) const {
+void CLodGeometryStore::GetCLodCoarsestUniqueAssetGroupRanges(std::vector<org::clod::CLodActiveGroupRange>& outRanges) const {
 	std::lock_guard publicationLock(m_authoringMutex);
 	outRanges.clear();
 
@@ -2143,7 +2143,7 @@ void CLodGeometryStore::GetCLodCoarsestUniqueAssetGroupRanges(std::vector<clod::
 				continue;
 			}
 
-			clod::CLodActiveGroupRange range{};
+			org::clod::CLodActiveGroupRange range{};
 			range.groupsBase = state.groupsBase + localRange.firstGroup;
 			range.groupCount = clampedCount;
 			range.branches = localRange.branches;
@@ -2152,7 +2152,7 @@ void CLodGeometryStore::GetCLodCoarsestUniqueAssetGroupRanges(std::vector<clod::
 	}
 }
 
-void CLodGeometryStore::GetCLodStreamingDomainSnapshot(clod::CLodStreamingDomainSnapshot& outSnapshot) const {
+void CLodGeometryStore::GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingDomainSnapshot& outSnapshot) const {
 	std::lock_guard publicationLock(m_authoringMutex);
 	outSnapshot.activeRanges.clear();
 	outSnapshot.coarsestRanges.clear();
@@ -2172,7 +2172,7 @@ void CLodGeometryStore::GetCLodStreamingDomainSnapshot(clod::CLodStreamingDomain
 		}
 
 		// Active range (same as GetCLodActiveUniqueAssetGroupRanges)
-		clod::CLodActiveGroupRange activeRange{};
+		org::clod::CLodActiveGroupRange activeRange{};
 		activeRange.groupsBase = state.groupsBase;
 		activeRange.groupCount = state.groupCount;
 		outSnapshot.activeRanges.push_back(activeRange);
@@ -2195,7 +2195,7 @@ void CLodGeometryStore::GetCLodStreamingDomainSnapshot(clod::CLodStreamingDomain
 			if (clampedCount == 0u) {
 				continue;
 			}
-			clod::CLodActiveGroupRange coarsest{};
+			org::clod::CLodActiveGroupRange coarsest{};
 			coarsest.groupsBase = state.groupsBase + localRange.firstGroup;
 			coarsest.groupCount = clampedCount;
 			coarsest.branches = localRange.branches;
@@ -2216,8 +2216,8 @@ void CLodGeometryStore::PatchCLodGroupError(uint32_t groupGlobalIndex, float err
 	}
 }
 
-clod::CLodStreamingDebugStats CLodGeometryStore::GetCLodStreamingDebugStats() const {
-	clod::CLodStreamingDebugStats stats{};
+org::clod::CLodStreamingDebugStats CLodGeometryStore::GetCLodStreamingDebugStats() const {
+	org::clod::CLodStreamingDebugStats stats{};
 	stats.residentGroups = m_debugResidentGroups.load(std::memory_order_relaxed);
 	stats.residentAllocations = m_debugResidentAllocations.load(std::memory_order_relaxed);
 	stats.residentAllocationBytes =
@@ -2228,7 +2228,7 @@ clod::CLodStreamingDebugStats CLodGeometryStore::GetCLodStreamingDebugStats() co
 	return stats;
 }
 
-bool CLodGeometryStore::GetCLodRayTracingGroup(uint32_t groupGlobalIndex, clod::CLodRayTracingGroupLookup& out) const {
+bool CLodGeometryStore::GetCLodRayTracingGroup(uint32_t groupGlobalIndex, org::clod::CLodRayTracingGroupLookup& out) const {
 	uint32_t localGroupIndex = 0u;
 	const auto state = FindCLodSharedStreamingStateByGlobalGroup(groupGlobalIndex, localGroupIndex);
 	if (state == nullptr) {
@@ -2259,4 +2259,4 @@ bool CLodGeometryStore::GetCLodRayTracingGroup(uint32_t groupGlobalIndex, clod::
 	return true;
 }
 
-} // namespace clod
+} // namespace org::clod

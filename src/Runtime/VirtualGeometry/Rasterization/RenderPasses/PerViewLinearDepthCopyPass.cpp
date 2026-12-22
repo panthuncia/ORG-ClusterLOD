@@ -2,16 +2,18 @@
 #include "Render/PassBuilders.h"
 
 #include <ORGModuleServices/Modules/RecordHelpers.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
-#include <CLod/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include "Resources/PixelBuffer.h"
 #include <bit>
-#include <CLod/RootConstants/clodRootConstantSlots.h>
+#include <ORGClusterLOD/RootConstants/clodRootConstantSlots.h>
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
 
 #include <algorithm>
 #include <tuple>
+
+namespace org::clod {
 
 PerViewLinearDepthCopyPass::PerViewLinearDepthCopyPass(bool writeProjectedDepth)
     : m_writeProjectedDepth(writeProjectedDepth) {
@@ -19,9 +21,9 @@ PerViewLinearDepthCopyPass::PerViewLinearDepthCopyPass(bool writeProjectedDepth)
 
 PerViewLinearDepthCopyBindings PerViewLinearDepthCopyPass::Declare(org::PassBuilder& builder) {
     // A new graph's first declaration: from the views its build started with, as the first Update will see them.
-    if (const auto seed = clod::ReadCLodBuildSeed()) (void)UpdateViews(*seed);
+    if (const auto seed = org::clod::ReadCLodBuildSeed()) (void)UpdateViews(*seed);
     PerViewLinearDepthCopyBindings bindings{};
-    bindings.pipeline = clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(
+    bindings.pipeline = org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(
         L"shaders/primaryDepthCopy.hlsl", L"PerViewPrimaryDepthCopyCS", "PerViewPrimaryDepthCopyPSO"));
     bindings.views.reserve(m_views.size());
     for (const auto& view : m_views) {
@@ -30,12 +32,12 @@ PerViewLinearDepthCopyBindings PerViewLinearDepthCopyPass::Declare(org::PassBuil
     }
     if (m_writeProjectedDepth) {
         bindings.projectedDepth = builder.UnorderedAccess(
-            CLodIn::Outputs::ProjectedDepth);
+            org::clod::in::outputs::ProjectedDepth);
         bindings.hasProjectedDepth = true;
-        bindings.canonicalDeviceDepth = builder.UnorderedAccess(CLodIn::Outputs::DeviceDepth);
+        bindings.canonicalDeviceDepth = builder.UnorderedAccess(org::clod::in::outputs::DeviceDepth);
         bindings.hasCanonicalDeviceDepth = true;
     }
-    builder.ConstantBuffer(CLod::Frame);
+    builder.ConstantBuffer(org::clod::res::Frame);
     m_pipeline = bindings.pipeline;
     return bindings;
 }
@@ -44,10 +46,10 @@ void PerViewLinearDepthCopyPass::Initialize() {
 }
 
 void PerViewLinearDepthCopyPass::Update(const org::UpdateExecutionContext& executionContext) {
-    m_declaredResourcesChanged = UpdateViews(*clod::ReadCLodFrame(executionContext.hostData));
+    m_declaredResourcesChanged = UpdateViews(*org::clod::ReadCLodFrame(executionContext.hostData));
 }
 
-bool PerViewLinearDepthCopyPass::UpdateViews(const clod::CLodFrame& frame) {
+bool PerViewLinearDepthCopyPass::UpdateViews(const org::clod::CLodFrame& frame) {
     std::vector<ViewSnapshot> views;
     for (const auto& view : frame.views) {
         if (!view.visibility || !view.linearDepth) continue;
@@ -119,3 +121,5 @@ void PerViewLinearDepthCopyPass::Record(const PerViewLinearDepthCopyBindings& bi
         context.Commands().Dispatch((now.width + 7u) / 8u, (now.height + 7u) / 8u, 1);
     }
 }
+
+} // namespace org::clod

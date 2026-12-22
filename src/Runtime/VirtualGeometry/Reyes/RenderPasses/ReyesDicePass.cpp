@@ -1,11 +1,13 @@
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesDicePass.h"
 #include "Render/PassBuilders.h"
 
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodCommon.h>
-#include <CLod/RootConstants/clodReyesDiceRootConstants.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/RootConstants/clodReyesDiceRootConstants.h>
 #include "Resources/Buffers/Buffer.h"
+
+namespace org::clod {
 
 ReyesDicePass::ReyesDicePass(
     std::shared_ptr<org::Buffer> diceQueueBuffer,
@@ -30,9 +32,9 @@ ReyesDiceBindings ReyesDicePass::Declare(org::PassBuilder& builder)
 {
     builder.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     ReyesDiceBindings bindings{
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/reyesDice.hlsl",
+        org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/reyesDice.hlsl",
             L"ReyesDiceCS", "CLod.ReyesDice.PSO")),
-        clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
+        org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
         builder.ShaderResource(m_diceQueueBuffer),
         builder.ShaderResource(m_diceQueueCounterBuffer)};
     if (m_diceQueueReadOffsetBuffer) {
@@ -62,3 +64,5 @@ void ReyesDicePass::Record(const ReyesDiceBindings& bindings, org::PassRecordCon
     org::modules::record::DispatchComputeIndirect(recording, bindings.pipeline, constants, bindings.commandSignature,
         bindings.indirectArgs);
 }
+
+} // namespace org::clod

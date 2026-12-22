@@ -14,24 +14,27 @@
 #include <unordered_set>
 #include <vector>
 
-#include <CLod/Runtime/CLodGeometryStorage.h>
-#include <CLod/Runtime/CLodRuntime.h>
+#include <ORGClusterLOD/Runtime/CLodGeometryStorage.h>
+#include <ORGClusterLOD/Runtime/CLodRuntime.h>
 #include "Render/RenderGraph/RenderGraphExtension.h"
 namespace org { class RenderGraph; class ExternalClient; }
-#include <CLod/Runtime/CLodTelemetry.h>
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodTelemetry.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "VirtualGeometry/Streaming/CLodPageLRU.h"
 #include "VirtualGeometry/Streaming/CLodStreamingGraphBinding.h"
 #include "VirtualGeometry/Streaming/CLodUploadStream.h"
 #include "Resources/Buffers/Buffer.h"
-#include <CLod/Runtime/CLodPublishedState.h>
-#include <CLod/Util/BoundedSpscQueue.h>
+#include <ORGClusterLOD/Runtime/CLodPublishedState.h>
+#include <ORGClusterLOD/Util/BoundedSpscQueue.h>
 #if CLOD_WITH_VIRTUAL_SHADOWS
 #include "VirtualShadows/StreamingIntegration/VirtualShadowUpgradeService.h"
 #endif
 
 namespace org { class UploadInstance; }
-namespace clod { struct CLodFrame; }
+
+namespace org::clod {
+
+struct CLodFrame;
 
 struct CLodActiveGroupsSnapshot {
     uint32_t activeGroupScanCount = 0;
@@ -198,29 +201,29 @@ private:
         uint32_t groupIndex,
         uint32_t page,
         uint64_t key,
-        clod::CLodDiskStreamingCompletion&& completion);
+        org::clod::CLodDiskStreamingCompletion&& completion);
     void ParkReadyCompletionForPageCredit(
         uint32_t groupIndex,
-        clod::CLodDiskStreamingCompletion&& completion);
+        org::clod::CLodDiskStreamingCompletion&& completion);
     void ParkReadyCompletionForParent(
         uint32_t groupIndex,
         uint32_t parentGroupIndex,
-        clod::CLodDiskStreamingCompletion&& completion);
+        org::clod::CLodDiskStreamingCompletion&& completion);
     void StoreReadyStreamingCompletion(
         uint32_t groupIndex,
-        clod::CLodDiskStreamingCompletion&& completion);
+        org::clod::CLodDiskStreamingCompletion&& completion);
     void WakeReadyPageCreditWaiters(uint32_t availablePageCredits);
     void PruneStaleReadyStreamingCompletions(uint32_t maxCompletions);
     void LogStuckReadyStreamingCompletions();
     void WakeReadyCompletionsForPage(uint32_t page, uint64_t key);
     void WakeReadyCompletionsForParent(
         uint32_t parentGroupIndex,
-        std::vector<clod::CLodDiskStreamingCompletion>*
+        std::vector<org::clod::CLodDiskStreamingCompletion>*
             immediateCompletions = nullptr);
     void CommitPendingResidencyPromotions(ICLodGeometryStorage* meshManager);
 #if CLOD_WITH_VIRTUAL_SHADOWS
     void RecordVirtualShadowUpgradeDependencies(
-        std::span<const VsmPredictedPage> dependencies);
+        std::span<const org::vsm::VsmPredictedPage> dependencies);
     void QueueVirtualShadowReadyDependency(const VirtualShadowDependency& dependency);
     bool InsertVirtualShadowDependency(
         VirtualShadowDependencyBucket& bucket,
@@ -249,7 +252,7 @@ private:
     void RecordStreamingRequestQueued(uint32_t groupIndex);
     void RecordStreamingDuplicateRequest(uint32_t groupIndex);
     void RecordStreamingDiskQueued(uint32_t groupIndex);
-    void RecordStreamingCompletion(uint32_t groupIndex, const clod::CLodDiskStreamingCompletion& completion);
+    void RecordStreamingCompletion(uint32_t groupIndex, const org::clod::CLodDiskStreamingCompletion& completion);
     void RecordStreamingUploadQueued(uint32_t groupIndex, uint64_t bytes);
     void RecordStreamingCommitQueued(uint32_t groupIndex);
     void RecordStreamingUploadSubmitted(uint32_t groupIndex);
@@ -261,7 +264,7 @@ private:
     void QueuePendingNonResidentBitsUpload();
     void CreateResidencyStorage(uint32_t capacity);
     void PublishFilledResidencyStorages(uint64_t completedBatchId);
-    uint32_t BoundResidencyCapacity(const clod::CLodFrame& frame) const;
+    uint32_t BoundResidencyCapacity(const org::clod::CLodFrame& frame) const;
     bool IsPhysicalPageResidentForKey(uint32_t page, uint64_t key) const;
     bool IsPhysicalPagePendingForKey(uint32_t page, uint64_t key) const;
     uint32_t GetPendingMeshPageRefCount(uint32_t page, uint64_t key) const;
@@ -284,11 +287,11 @@ private:
     void PrefetchChildGroupLayouts(uint32_t parentGroupIndex, ICLodGeometryStorage* meshManager);
     void InstallPrefetchedChildGroupLayouts(
         uint32_t parentGroupIndex,
-        std::vector<clod::CLodPrefetchedChildLayout>&& prefetchedLayouts);
+        std::vector<org::clod::CLodPrefetchedChildLayout>&& prefetchedLayouts);
     void EvictPrefetchedChildLayoutsForOwner(uint32_t ownerGroupIndex);
     void ClearPrefetchedChildLayouts();
     void PollCompletedReadbackSlots();
-    void StreamingDrainTask(const clod::CLodTaskContext& context);
+    void StreamingDrainTask(const org::clod::CLodTaskContext& context);
     void ScheduleStreamingDrain();
     void ProcessStreamingRequestsBudgeted();
     void RequestStreamingFrameWork();
@@ -389,7 +392,7 @@ private:
         uint64_t commitTick = 0u;
     };
 
-    PreAllocatedPages PreAllocatePagesForGroup(uint32_t groupIndex, const clod::CLodGroupStreamingInfo& info, ICLodGeometryStorage* meshManager);
+    PreAllocatedPages PreAllocatePagesForGroup(uint32_t groupIndex, const org::clod::CLodGroupStreamingInfo& info, ICLodGeometryStorage* meshManager);
     PreAllocatedPages PreAllocatePagesForGroup(
         uint32_t groupIndex,
         uint32_t groupsBase,
@@ -402,7 +405,7 @@ private:
     bool ValidateRenderableCompletion(
         uint32_t groupIndex,
         const PreAllocatedPages& pages,
-        const clod::CLodDiskStreamingCompletion& completion,
+        const org::clod::CLodDiskStreamingCompletion& completion,
         uint32_t expectedPageCount,
         ICLodGeometryStorage* meshManager) const;
 
@@ -423,7 +426,7 @@ private:
     std::vector<ResidencyStorage> m_residencyStorages; // streaming worker
     // Frames bind the bitset of their published geometry cut; before the first
     // cut this falls back to the initial allocation.
-    std::shared_ptr<clod::ICLodNonResidentBitsBinding> m_nonResidentBits;
+    std::shared_ptr<org::clod::ICLodNonResidentBitsBinding> m_nonResidentBits;
     std::shared_ptr<org::Buffer> m_initialResidencyStorage; // resolver fallback
     // The attached graph's binding (AttachGraph). Changed only while the service is stopped.
     std::shared_ptr<CLodStreamingGraphBinding> m_binding;
@@ -485,7 +488,7 @@ private:
     std::unordered_map<uint64_t, uint32_t> m_pendingMeshPageToPhysicalPage;
     std::unordered_map<uint64_t, uint32_t> m_pendingMeshPageRefCounts;
     std::unordered_map<uint32_t, PreAllocatedPages> m_preAllocatedPagesByGroup;
-    std::unordered_map<uint32_t, clod::CLodDiskStreamingCompletion> m_readyStreamingCompletionsByGroup;
+    std::unordered_map<uint32_t, org::clod::CLodDiskStreamingCompletion> m_readyStreamingCompletionsByGroup;
     std::vector<uint32_t> m_readyStreamingCompletionRetryGroups;
     std::vector<uint8_t> m_readyStreamingCompletionRetryQueuedByGroup;
     std::vector<uint32_t> m_readyStreamingCompletionPageCreditWaitGroups;
@@ -615,7 +618,7 @@ private:
     uint64_t m_streamingNonResidentBitsUploadFenceEpoch = 0u;
     uint64_t m_streamingNonResidentBitsUploadFenceValue = 0u;
     ICLodGeometryStorage* m_geometryStorage = nullptr;
-    // The uint32_t setting, widened (clod::CLodIntSettingGetter).
+    // The uint32_t setting, widened (org::clod::CLodIntSettingGetter).
     std::function<int64_t()> m_getStreamingCpuUploadBudgetRequests;
 
     std::vector<PendingStreamingRequest> m_pendingStreamingRequests;
@@ -635,7 +638,7 @@ private:
         bool operator==(const VirtualShadowPageKey&) const = default;
     };
     struct VirtualShadowDependency {
-        VsmPageToken page{};
+        org::vsm::VsmPageToken page{};
         uint32_t residencyGeneration = 0u;
     };
     struct VirtualShadowDependencyBucket {
@@ -670,7 +673,7 @@ private:
     std::vector<VirtualShadowDependency> m_virtualShadowReadyByPhysicalPage;
     std::vector<uint8_t> m_virtualShadowReadyFlagsByPhysicalPage;
     std::vector<uint32_t> m_virtualShadowReadyTouchedPhysicalPages;
-    std::vector<VsmPredictedPage> m_virtualShadowReadbackBatchScratch;
+    std::vector<org::vsm::VsmPredictedPage> m_virtualShadowReadbackBatchScratch;
     std::vector<VirtualShadowMissingGroup> m_virtualShadowMissingGroupsScratch;
     std::vector<uint32_t> m_virtualShadowBatchSourceGenerationByGroup;
     std::vector<uint32_t> m_virtualShadowBatchSourceChainOffsetByGroup;
@@ -684,7 +687,7 @@ private:
     CLodVirtualShadowUpgradeQueueStats m_virtualShadowUpgradeStats;
 #endif
 
-    std::vector<clod::CLodStreamingDomainEvent> m_streamingDomainEventScratch;
+    std::vector<org::clod::CLodStreamingDomainEvent> m_streamingDomainEventScratch;
     std::vector<uint32_t> m_childGroupsScratch;
     uint64_t m_lastStreamingDomainEventGeneration = 0;
     // A newly-created streaming owner has not consumed the already-live mesh
@@ -788,7 +791,7 @@ private:
 
     // Serial scheduler-owned streaming coordinator. GPU completion is polled
     // by frame/service kicks; this task never waits on a fence.
-    std::shared_ptr<clod::ICLodTaskScope> m_streamingTaskScope;
+    std::shared_ptr<org::clod::ICLodTaskScope> m_streamingTaskScope;
     std::atomic<bool> m_streamingDrainScheduled{false};
     std::atomic<bool> m_streamingServiceStop{false};
     uint64_t m_streamingLastProcessedFence = 0;
@@ -825,3 +828,5 @@ private:
     // Staging for async CLod streaming uploads. Their queue is the attached graph's (CLodStreamingGraphBinding).
     std::unique_ptr<CLodUploadStream> m_uploadStream;
 };
+
+} // namespace org::clod

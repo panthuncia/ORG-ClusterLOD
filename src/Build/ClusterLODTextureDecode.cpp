@@ -1,4 +1,4 @@
-#include <CLod/ClusterLODTextureDecode.h>
+#include <ORGClusterLOD/ClusterLODTextureDecode.h>
 
 #include <algorithm>
 #include <array>
@@ -10,7 +10,7 @@
 // libktx reads the container (level index, Zstandard/zlib inflation, Basis Universal transcoding) and DirectXTex decodes the
 // block-compressed levels, both as the renderer's KTX2 provider and texture conditioning use them (Ktx2Textures.cpp).
 
-namespace clod_texture {
+namespace org::clod::clod_texture {
 
 	namespace {
 

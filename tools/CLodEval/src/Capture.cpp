@@ -11,20 +11,21 @@
 
 #include <nlohmann/json.hpp>
 
+#include "Core/HostPaths.h"
 #include "Core/Image.h"
 #include "Core/MergeHierarchy.h"
 #include "Core/Metrics.h"
 #include "Core/Process.h"
 #include "Transition.h"
 
-namespace clodeval {
+namespace org::clod::eval {
 namespace fs = std::filesystem;
 using image::Plane;
 
 namespace {
 	constexpr uint32_t kOutputColor = 0u;
 	constexpr uint32_t kOutputVoxelGeometryPath = 34u;  // OutputType::VOXEL_GEOMETRY_PATH
-	constexpr std::string_view kSettingPrefix = "BASICRENDERER_CLOD_";
+	constexpr std::string_view kSettingPrefix = "ORGCLOD_";
 	constexpr uint32_t kAnalyzerVersion = 1u;
 
 	std::string ReadText(const fs::path& path)
@@ -144,10 +145,9 @@ namespace {
 		if (assetSettings.empty()) {
 			assetSettings = paths.directory / "no_asset_settings.json";
 		}
-		request.environment["SARP_ASSET_SETTINGS_CONFIG"] = assetSettings.string();
-		request.environment["SARP_CACHE_ROOT"] = paths.cacheRoot.string();
+		SetHostPaths(request, paths.cacheRoot, assetSettings);
 		if (suite.capture.pagePoolSlabs != 0u) {
-			request.environment["BASICRENDERER_CLOD_PAGE_POOL_SLABS"] = std::to_string(suite.capture.pagePoolSlabs);
+			request.environment["ORGCLOD_PAGE_POOL_SLABS"] = std::to_string(suite.capture.pagePoolSlabs);
 		}
 		request.pathPrepend = { captureTool.parent_path() };
 		return request;
@@ -887,8 +887,7 @@ bool RunRootViewer(const fs::path& rootMetadata, const fs::path& directory, cons
 	request.executable = options.captureTool;
 	request.workingDirectory = options.captureTool.parent_path();
 	request.clearEnvironmentPrefixes = { std::string(kSettingPrefix) };
-	request.environment["SARP_ASSET_SETTINGS_CONFIG"] = assetSettings.string();
-	request.environment["SARP_CACHE_ROOT"] = cacheRoot.string();
+	SetHostPaths(request, cacheRoot, assetSettings);
 	request.pathPrepend = { options.captureTool.parent_path() };
 	request.logPath = directory / "viewer.log";
 	request.arguments = { "--view", configPath.string() };

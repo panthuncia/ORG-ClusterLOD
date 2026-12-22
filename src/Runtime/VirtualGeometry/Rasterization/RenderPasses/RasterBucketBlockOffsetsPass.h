@@ -8,6 +8,8 @@
 
 namespace org { class Buffer; }
 
+namespace org::clod {
+
 struct RasterBucketBlockOffsetsBindings {
     org::modules::ModulePipeline pipeline;
     org::DeclaredViewToken offsets, blockSums, scannedBlockSums, totalCount;
@@ -52,3 +54,5 @@ private:
     bool m_enabled = false;
     void SizeBuffers(uint32_t numBuckets);
 };
+
+} // namespace org::clod

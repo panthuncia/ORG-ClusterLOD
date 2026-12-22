@@ -12,7 +12,7 @@
 #include "Core/Image.h"
 #include "Core/Metrics.h"
 
-namespace clodeval {
+namespace org::clod::eval {
 namespace fs = std::filesystem;
 using image::Plane;
 

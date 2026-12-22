@@ -1,8 +1,8 @@
-#include <CLod/ClusterLODTextureColor.h>
+#include <ORGClusterLOD/ClusterLODTextureColor.h>
 
 #include <cmath>
 
-namespace clod_texture {
+namespace org::clod::clod_texture {
 
 	namespace {
 

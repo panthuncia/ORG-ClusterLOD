@@ -37,14 +37,14 @@
 
 #include <DirectXMath.h>
 
-#include <CLod/ClusterLODNormalSpread.h>
+#include <ORGClusterLOD/ClusterLODNormalSpread.h>
 
 #include "Analyzers/Analyzers.h"
 #include "Core/Analyzer.h"
 #include "Core/ErrorChannels.h"
 #include "Core/TriangleGrid.h"
 
-namespace clodeval {
+namespace org::clod::eval {
 namespace {
 	using DirectX::XMFLOAT3;
 

@@ -1,4 +1,4 @@
-#include <CLod/Runtime/CLodDiskStreaming.h>
+#include <ORGClusterLOD/Runtime/CLodDiskStreaming.h>
 
 #include <algorithm>
 #include <chrono>
@@ -11,12 +11,12 @@
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
 
-#include <CLod/CachePack.h>
-#include <CLod/Runtime/CLodRuntime.h>
+#include <ORGClusterLOD/CachePack.h>
+#include <ORGClusterLOD/Runtime/CLodRuntime.h>
 #include <BasicTelemetry/Telemetry.h>
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 
-namespace clod {
+namespace org::clod {
 
 namespace {
 
@@ -38,7 +38,7 @@ uint32_t CLodIoAdmissionTarget() {
 		uint32_t result = 2048u;
 		char* value = nullptr;
 		size_t length = 0u;
-		if (_dupenv_s(&value, &length, "SARP_CLOD_IO_ADMISSION_DEPTH") == 0 &&
+		if (_dupenv_s(&value, &length, "ORGCLOD_IO_ADMISSION_DEPTH") == 0 &&
 			value != nullptr) {
 			char* end = nullptr;
 			const unsigned long parsed = std::strtoul(value, &end, 10);
@@ -60,7 +60,7 @@ uint32_t CLodIoDispatchLimit() {
 		uint32_t result = 2048u;
 		char* value = nullptr;
 		size_t length = 0u;
-		if (_dupenv_s(&value, &length, "SARP_CLOD_IO_DISPATCH_LIMIT") == 0 && value != nullptr) {
+		if (_dupenv_s(&value, &length, "ORGCLOD_IO_DISPATCH_LIMIT") == 0 && value != nullptr) {
 			char* end = nullptr;
 			const unsigned long parsed = std::strtoul(value, &end, 10);
 			if (end != value && parsed > 0u) {
@@ -80,7 +80,7 @@ uint32_t CLodIoTaskBatchSize() {
 		uint32_t result = 8u;
 		char* value = nullptr;
 		size_t length = 0u;
-		if (_dupenv_s(&value, &length, "SARP_CLOD_IO_TASK_BATCH_SIZE") == 0 &&
+		if (_dupenv_s(&value, &length, "ORGCLOD_IO_TASK_BATCH_SIZE") == 0 &&
 			value != nullptr) {
 			char* end = nullptr;
 			const unsigned long parsed = std::strtoul(value, &end, 10);
@@ -233,7 +233,7 @@ void CLodDiskStreamingPipeline::DispatchBatch() {
 	// Dispatch small request batches to amortize scheduler, result-lock, and
 	// wake-up overhead. Requests are still ordered by coordinator priority
 	// before admission, and the bounded batch size limits head-of-line delay.
-	auto& runner = clod::CLodTaskRunner();
+	auto& runner = org::clod::CLodTaskRunner();
 	const uint32_t taskBatchSize = CLodIoTaskBatchSize();
 	for (size_t batchBegin = 0; batchBegin < batch.size(); batchBegin += taskBatchSize) {
 		const size_t batchEnd = std::min(
@@ -243,8 +243,8 @@ void CLodDiskStreamingPipeline::DispatchBatch() {
 		for (size_t requestIndex = batchBegin; requestIndex < batchEnd; ++requestIndex) {
 			taskRequests.push_back(std::move(batch[requestIndex]));
 		}
-		runner.Submit({}, clod::CLodTaskLane::Streaming, clod::CLodTaskKind::GeometryStreaming, "CLodDiskStreaming",
-			[this, requests = std::move(taskRequests)](const clod::CLodTaskContext&) mutable {
+		runner.Submit({}, org::clod::CLodTaskLane::Streaming, org::clod::CLodTaskKind::GeometryStreaming, "CLodDiskStreaming",
+			[this, requests = std::move(taskRequests)](const org::clod::CLodTaskContext&) mutable {
 			std::vector<CLodDiskStreamingResult> completedResults;
 			completedResults.reserve(requests.size());
 			for (auto& request : requests) {
@@ -384,9 +384,9 @@ void CLodDiskStreamingPipeline::DispatchBatch() {
 					ZoneScopedN("CLodDiskStreaming::AcquireMappedPayloadViews::WarmRanges");
 					ZoneValue(layout.pageBlobSizes.size());
 					const bool recordWarmTiming =
-						clod::CLodTelemetryEnabled();
+						org::clod::CLodTelemetryEnabled();
 					if (recordWarmTiming) {
-						clod::CLodAddCounter(
+						org::clod::CLodAddCounter(
 							"CLod.DiskStreaming.Prefetch.CandidatePages",
 							layout.pageBlobSizes.size());
 					}
@@ -437,7 +437,7 @@ void CLodDiskStreamingPipeline::DispatchBatch() {
 						}
 					}
 					if (recordWarmTiming && alreadyWarmPageCount != 0u) {
-						clod::CLodAddCounter(
+						org::clod::CLodAddCounter(
 							"CLod.DiskStreaming.Prefetch.AlreadyWarmPages",
 							alreadyWarmPageCount);
 					}
@@ -447,12 +447,12 @@ void CLodDiskStreamingPipeline::DispatchBatch() {
 							? basic_telemetry::NowNs()
 							: 0u;
 						if (recordWarmTiming) {
-							clod::CLodAddCounter(
+							org::clod::CLodAddCounter(
 								"CLod.DiskStreaming.Prefetch.Calls");
-							clod::CLodAddCounter(
+							org::clod::CLodAddCounter(
 								"CLod.DiskStreaming.Prefetch.ColdPages",
 								warmOffsets.size());
-							clod::CLodAddCounter(
+							org::clod::CLodAddCounter(
 								"CLod.DiskStreaming.Prefetch.ColdBytes",
 								std::accumulate(
 									warmSizes.begin(),
@@ -464,12 +464,12 @@ void CLodDiskStreamingPipeline::DispatchBatch() {
 								warmOffsets,
 								warmSizes);
 						if (recordWarmTiming) {
-							clod::CLodRecord(
+							org::clod::CLodRecord(
 								"CLod.DiskStreaming.PrefetchColdPages",
 								basic_telemetry::NowNs() -
 									warmStartNs);
 							if (!prefetched) {
-								clod::CLodAddCounter(
+								org::clod::CLodAddCounter(
 									"CLod.DiskStreaming.Prefetch.Failures");
 							}
 						}
@@ -1226,7 +1226,7 @@ uint32_t CLodDiskStreamingPipeline::QueueBatch(const std::vector<CLodGroupDiskIO
 
 void CLodDiskStreamingPipeline::FillDebugStats(CLodStreamingDebugStats& stats) const {
 	stats.ioAdmissionTarget = CLodIoAdmissionTarget();
-	stats.ioWorkerCount = clod::CLodTaskRunner().BlockingThreadCount();
+	stats.ioWorkerCount = org::clod::CLodTaskRunner().BlockingThreadCount();
 	stats.ioTaskBatchSize = CLodIoTaskBatchSize();
 	{
 		std::lock_guard<std::mutex> lock(m_clodDiskStreamingMutex);
@@ -1267,4 +1267,4 @@ void CLodDiskStreamingPipeline::FillDebugStats(CLodStreamingDebugStats& stats) c
 	}
 }
 
-} // namespace clod
+} // namespace org::clod

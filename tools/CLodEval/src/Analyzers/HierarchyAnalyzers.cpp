@@ -9,7 +9,7 @@
 
 #include "Core/MergeHierarchy.h"
 
-namespace clodeval {
+namespace org::clod::eval {
 
 namespace {
 

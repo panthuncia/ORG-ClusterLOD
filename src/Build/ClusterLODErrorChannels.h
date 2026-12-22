@@ -9,14 +9,14 @@
 #include <cstddef>
 #include <cstdint>
 
-#include <CLod/ClusterLODTextureColor.h>
+#include <ORGClusterLOD/ClusterLODTextureColor.h>
 
 #include "Build/ClusterLODBuildState.h"
 #include "Build/ClusterLODSimplifyValidation.h"
 #include "Build/ClusterLODTopology.h"
 #include "Build/ClusterLODUvRemapBuilder.h"
 
-namespace clod_detail {
+namespace org::clod::clod_detail {
 
 	struct ErrorChannelStats
 	{
@@ -122,7 +122,7 @@ namespace clod_detail {
 
 	// Fills state.errorChannels for every group from the raw per-group streams (state.groupVertexChunks and the meshlet chunks,
 	// which must still be held). original is the untouched source; vertexStrideBytes the stride of the group vertex records (the
-	// position at its start, the normal at clod::VertexLayout::NormalOffset when hasNormals).
+	// position at its start, the normal at org::clod::VertexLayout::NormalOffset when hasNormals).
 	//
 	// For group g, S(g) is every cluster whose refined group is g, in whichever group it was placed: the representation that
 	// replaces g's clusters at a cut. Its channels:

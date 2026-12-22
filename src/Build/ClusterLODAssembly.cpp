@@ -1,5 +1,5 @@
-#include <CLod/CLodCache.h>
-#include <CLod/ClusterLODUtilities.h>
+#include <ORGClusterLOD/CLodCache.h>
+#include <ORGClusterLOD/ClusterLODUtilities.h>
 #include "Build/ClusterLODVoxelPacking.h"
 #include "Build/ClusterLODPagePackingTelemetry.h"
 #include "Build/ClusterLODBuildState.h"
@@ -38,21 +38,23 @@
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
 
-#include <CLod/CLodBuildHost.h>
+#include <ORGClusterLOD/CLodBuildHost.h>
 #include <condition_variable>
 #include <exception>
 #include <memory>
-#include <CLod/CLodVertexFormat.h>
-#include <CLod/SGGX.h>
-#include <CLod/VoxelGroupBuilder.h>
+#include <ORGClusterLOD/CLodVertexFormat.h>
+#include <ORGClusterLOD/SGGX.h>
+#include <ORGClusterLOD/VoxelGroupBuilder.h>
 #include <meshoptimizer.h>
 
-#include <CLod/clodPageFormat.h>
+#include <ORGClusterLOD/clodPageFormat.h>
 
 #include "Build/ClusterLODBuildState.h"
 #include "Build/ClusterLODVoxelFallback.h"
 #include "Build/ClusterLODHierarchy.h"
 #include "Build/ClusterLODSkinningSidecar.h"
+
+namespace org::clod {
 
 using namespace clod_detail;
 
@@ -188,11 +190,11 @@ namespace
 		}
 	};
 
-	clod::sggx::SymmetricMatrix3 TransformSGGX3x4(
+	org::clod::sggx::SymmetricMatrix3 TransformSGGX3x4(
 		const ClusterLODAssemblyTransform& transform,
-		const clod::sggx::SymmetricMatrix3& source)
+		const org::clod::sggx::SymmetricMatrix3& source)
 	{
-		using clod::sggx::Float3;
+		using org::clod::sggx::Float3;
 
 		const Float3 r0(transform.row0.x, transform.row0.y, transform.row0.z);
 		const Float3 r1(transform.row1.x, transform.row1.y, transform.row1.z);
@@ -241,7 +243,7 @@ namespace
 			}
 		}
 
-		clod::sggx::SymmetricMatrix3 result{
+		org::clod::sggx::SymmetricMatrix3 result{
 			transformed[0][0],
 			transformed[1][1],
 			transformed[2][2],
@@ -270,7 +272,7 @@ namespace
 
 		struct SGGXAccum
 		{
-			clod::sggx::SymmetricMatrix3 sum{};
+			org::clod::sggx::SymmetricMatrix3 sum{};
 			float weight = 0.0f;
 		};
 
@@ -360,8 +362,8 @@ namespace
 					(transformedMax.y - transformedMin.y) *
 					(transformedMax.z - transformedMin.z),
 					1.0e-12f);
-				const clod::sggx::SymmetricMatrix3 transformedSGGX =
-					TransformSGGX3x4(sourceInstance.localToTarget, clod::sggx::DecodeAxialSGGX(sourceCell.sggxAxisAndSigmas));
+				const org::clod::sggx::SymmetricMatrix3 transformedSGGX =
+					TransformSGGX3x4(sourceInstance.localToTarget, org::clod::sggx::DecodeAxialSGGX(sourceCell.sggxAxisAndSigmas));
 
 				for (uint32_t z = zMin; z <= zMax; ++z)
 				{
@@ -408,8 +410,8 @@ namespace
 				continue;
 			}
 
-			const clod::sggx::SymmetricMatrix3 averagedSGGX = accumIt->second.sum * (1.0f / accumIt->second.weight);
-			parentCell.sggxAxisAndSigmas = clod::sggx::EncodeAxialSGGX(clod::sggx::CompressSGGXToAxial(averagedSGGX));
+			const org::clod::sggx::SymmetricMatrix3 averagedSGGX = accumIt->second.sum * (1.0f / accumIt->second.weight);
+			parentCell.sggxAxisAndSigmas = org::clod::sggx::EncodeAxialSGGX(org::clod::sggx::CompressSGGXToAxial(averagedSGGX));
 		}
 	}
 
@@ -1680,3 +1682,5 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifactsPreservingTriangleOn
 		instances.size());
 	return BuildClusterLODAssemblyArtifacts(parts, instances, settings, preferredNodeWidth, false);
 }
+
+} // namespace org::clod

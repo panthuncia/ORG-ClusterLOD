@@ -1,9 +1,9 @@
-// CLod's host services (CLod/Runtime/CLodHost.h): one installed CLodHostServices, read through the accessors, with no fallback to
+// CLod's host services (ORGClusterLOD/Runtime/CLodHost.h): one installed CLodHostServices, read through the accessors, with no fallback to
 // any particular host.
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodPublishedState.h>
-#include <CLod/Runtime/CLodRasterBucketTraits.h>
-#include <CLod/Runtime/CLodSettings.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodPublishedState.h>
+#include <ORGClusterLOD/Runtime/CLodRasterBucketTraits.h>
+#include <ORGClusterLOD/Runtime/CLodSettings.h>
 
 #include <algorithm>
 #include <atomic>
@@ -26,7 +26,7 @@
 #include <ORGModuleServices/Modules/ShaderInterfaceService.h>
 #include <ORGModuleServices/Modules/TelemetryService.h>
 
-namespace clod {
+namespace org::clod {
 
 	namespace {
 
@@ -55,7 +55,7 @@ namespace clod {
 
 		const Installed& Required() {
 			if (const auto* installed = TryInstalled()) return *installed;
-			throw std::logic_error("CLod's host services are not installed (clod::InstallCLodHostServices)");
+			throw std::logic_error("CLod's host services are not installed (org::clod::InstallCLodHostServices)");
 		}
 
 		// CLod's own panel service, for a host that offers none. Never destroyed before exit, so a registration that outlives a
@@ -113,7 +113,7 @@ namespace clod {
 				if (const auto value = convert(found->second)) return *value;
 			}
 			throw std::logic_error("CLod reads the setting '" + std::string(name) +
-				"', which it does not declare with that type (clod::MakeCLodSettingDeclarations)");
+				"', which it does not declare with that type (org::clod::MakeCLodSettingDeclarations)");
 		}
 
 		template<class T, class Convert>
@@ -283,22 +283,22 @@ namespace clod {
 	std::function<double()> CLodFloatSettingGetter(std::string_view name) { return Getter<double>(name, ToFloat); }
 	std::function<int64_t()> CLodEnumSettingValueGetter(std::string_view name) { return Getter<int64_t>(name, ToInt); }
 
-} // namespace clod
-
 // CLodRasterBucketTraits.h: the installed services' raster bucket queries.
 uint32_t CLodHostRasterBucketTraits(uint32_t hostRasterFlags)
 {
-	return clod::InstalledCLodHostServices().rasterBucketTraits(hostRasterFlags);
+	return org::clod::InstalledCLodHostServices().rasterBucketTraits(hostRasterFlags);
 }
 
 uint32_t CLodHostRasterBucketGeometryFlags(uint32_t hostRasterFlags)
 {
-	const auto& provider = clod::InstalledCLodHostServices().rasterBucketGeometryFlags;
+	const auto& provider = org::clod::InstalledCLodHostServices().rasterBucketGeometryFlags;
 	return provider ? provider(hostRasterFlags) : hostRasterFlags;
 }
 
 std::vector<org::modules::PipelineShaderDefine> CLodHostRasterBucketDefines(uint32_t hostRasterFlags)
 {
-	const auto& provider = clod::InstalledCLodHostServices().rasterBucketDefines;
+	const auto& provider = org::clod::InstalledCLodHostServices().rasterBucketDefines;
 	return provider ? provider(hostRasterFlags) : std::vector<org::modules::PipelineShaderDefine>{};
 }
+
+} // namespace org::clod

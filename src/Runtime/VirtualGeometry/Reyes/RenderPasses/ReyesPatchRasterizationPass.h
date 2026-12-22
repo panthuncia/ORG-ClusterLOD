@@ -7,21 +7,23 @@
 
 #include "Interfaces/IDynamicDeclaredResources.h"
 #include "Render/DeclaredTableLayout.h"
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
 #include "Render/PreparedTablePublisher.h"
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
 #include <ORGModuleServices/Modules/RecordHelpers.h>
 #include <ORGModuleServices/Modules/PassRevision.h>
-#include <CLod/Runtime/CLodDisplacementVariants.h>
+#include <ORGClusterLOD/Runtime/CLodDisplacementVariants.h>
 #include "Resources/PixelBuffer.h"
 
 namespace org { class Buffer; }
 namespace org { class ResourceGroup; }
 
+namespace org::clod {
+
 struct ReyesPatchRasterBindings {
-    clod::CLodDisplacingPipeline pipeline; // displaces through the host: one pipeline per host displacement variant
+    org::clod::CLodDisplacingPipeline pipeline; // displaces through the host: one pipeline per host displacement variant
     org::modules::ModuleCommandSignature commandSignature;
     org::DeclaredViewToken visible, transforms, diceQueue, diceCounter, work, workCounter;
     org::DeclaredViewToken tessConfigs, tessVertices, tessTriangles;
@@ -97,7 +99,9 @@ private:
     std::vector<CLodViewRasterInfo> m_viewRasterInfos;
     std::vector<uint32_t> ViewInputCameras() const;
     // Takes this frame's views; returns whether what the pass declares changed.
-    bool UpdateViews(const clod::CLodFrame& frame);
+    bool UpdateViews(const org::clod::CLodFrame& frame);
     bool m_declaredResourcesChanged = true;
-    clod::CLodDisplacingPipeline m_pipeline; // for Revision: the active variant's pipeline is the one Record binds
+    org::clod::CLodDisplacingPipeline m_pipeline; // for Revision: the active variant's pipeline is the one Record binds
 };
+
+} // namespace org::clod

@@ -1,8 +1,8 @@
-#include <CLod/CLodBuildHost.h>
+#include <ORGClusterLOD/CLodBuildHost.h>
 
 #include <atomic>
 
-namespace clod {
+namespace org::clod {
 
 namespace {
 
@@ -41,4 +41,4 @@ SkeletonReferenceValidator GetSkeletonReferenceValidator() noexcept {
 	return g_skeletonReferenceValidator.load(std::memory_order_acquire);
 }
 
-} // namespace clod
+} // namespace org::clod

@@ -1,4 +1,4 @@
-#include <CLod/ClusterLODUtilities.h>
+#include <ORGClusterLOD/ClusterLODUtilities.h>
 #include "Build/ClusterLODPagePackingTelemetry.h"
 
 #include <limits>
@@ -32,18 +32,20 @@
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
 
-#include <CLod/CLodBuildHost.h>
+#include <ORGClusterLOD/CLodBuildHost.h>
 #include <condition_variable>
 #include <exception>
 #include <memory>
-#include <CLod/CLodVertexFormat.h>
-#include <CLod/SGGX.h>
-#include <CLod/VoxelGroupBuilder.h>
+#include <ORGClusterLOD/CLodVertexFormat.h>
+#include <ORGClusterLOD/SGGX.h>
+#include <ORGClusterLOD/VoxelGroupBuilder.h>
 #include <meshoptimizer.h>
 
-#include <CLod/clodPageFormat.h>
+#include <ORGClusterLOD/clodPageFormat.h>
 
 #include "Build/ClusterLODVoxelPacking.h"
+
+namespace org::clod {
 
 namespace
 {
@@ -463,6 +465,8 @@ namespace
 			outSegments[pageIndex].pageIndex = pageIndex;
 		}
 	}
+
+} // namespace org::clod
 
 	// Compute the exact byte size of a packed page blob in the new SoA format:
 	// Header(64) + Descriptors(64*N) + PositionBitstream + optional streams + TriangleStream

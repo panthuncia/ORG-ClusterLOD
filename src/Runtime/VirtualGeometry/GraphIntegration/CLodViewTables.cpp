@@ -6,11 +6,13 @@
 #include "Resources/PixelBuffer.h"
 #include <ORGModuleServices/Modules/PassRevision.h>
 
+namespace org::clod {
+
 CLodDeclaredViewDepthTable::CLodDeclaredViewDepthTable() : m_rows(CLodMaxViewDepthIndices) {
     for (uint32_t i = 0; i < CLodMaxViewDepthIndices; ++i) m_rows[i].cameraBufferIndex = i;
 }
 
-bool CLodDeclaredViewDepthTable::Update(std::span<const clod::CLodViewInput> views, bool useHistoryDepth) {
+bool CLodDeclaredViewDepthTable::Update(std::span<const org::clod::CLodViewInput> views, bool useHistoryDepth) {
     std::vector<Input> inputs;
     m_withoutHistory.clear();
     std::vector<CLodViewDepthSRVIndex> rows(CLodMaxViewDepthIndices);
@@ -68,7 +70,7 @@ void CLodDeclaredViewRasterTable::AppendRevision(std::vector<uint64_t>& out) con
 }
 
 std::vector<CLodViewRasterInfo> BuildCLodVisibilityViewRasterInfoRows(
-    std::span<const clod::CLodViewInput> views,
+    std::span<const org::clod::CLodViewInput> views,
     uint32_t viewCount, CLodRasterOutputKind outputKind) {
     std::vector<CLodViewRasterInfo> rows(viewCount);
     const bool virtualShadow = outputKind == CLodRasterOutputKind::VirtualShadow;
@@ -97,7 +99,7 @@ std::vector<CLodViewRasterInfo> BuildCLodVisibilityViewRasterInfoRows(
     return rows;
 }
 
-bool CLodDeclaredViewRasterTable::Update(std::span<const clod::CLodViewInput> views, uint32_t viewCount,
+bool CLodDeclaredViewRasterTable::Update(std::span<const org::clod::CLodViewInput> views, uint32_t viewCount,
     CLodRasterOutputKind outputKind, bool bindVisibility) {
     auto rows = BuildCLodVisibilityViewRasterInfoRows(views, viewCount, outputKind);
     // The row count is part of the declaration. It grows in powers of two, so new views (shadow cascades, say)
@@ -163,3 +165,5 @@ uint32_t CLodViewRasterDeclaration::Publish(const org::PassPrepareContext& prepa
             if (camera < rows.size() && !Routes(camera)) rows[camera] = {};
     return layout.Publish(preparation, publisher, std::span<const CLodViewRasterInfo>(rows));
 }
+
+} // namespace org::clod

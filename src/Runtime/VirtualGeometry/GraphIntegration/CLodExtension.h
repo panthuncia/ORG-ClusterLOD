@@ -7,15 +7,17 @@
 #include "Render/RenderGraph/ModuleBindings.h"
 #include "Render/RenderGraph/RenderGraphExtension.h"
 namespace org { class RenderGraph; }
-#include <CLod/Runtime/CLodVisKeySpace.h>
+#include <ORGClusterLOD/Runtime/CLodVisKeySpace.h>
 #include "VirtualGeometry/GraphIntegration/CLodExtensionComponents.h"
 #include "VirtualGeometry/GraphIntegration/CLodManifest.h"
 #include "VirtualGeometry/GraphIntegration/CLodRasterPipeline.h"
 #include "VirtualGeometry/Streaming/CLodStreamingGraphBinding.h"
 
+namespace org::clod {
+
 class CLodStreamingSystem;
 struct CLodStreamingGraphBinding;
-namespace clod { class CLodBuildContext; }
+class CLodBuildContext;
 class CLodCoreExports;
 struct CLodVariantTraits;
 
@@ -27,11 +29,11 @@ struct CLodVariantTraits;
 // work itself (CLodStreamingTailWork).
 class CLodStreamingTailExtension final : public org::IRenderGraphExtension {
 public:
-    CLodStreamingTailExtension(std::shared_ptr<CLodStreamingSystem> streamingSystem, std::shared_ptr<clod::CLodBuildContext> buildContext);
+    CLodStreamingTailExtension(std::shared_ptr<CLodStreamingSystem> streamingSystem, std::shared_ptr<org::clod::CLodBuildContext> buildContext);
     // CLod as a module (CLodManifestRole::StreamingTail): no imports, it uses only CLod's own resources.
     const org::ModuleManifest* GetManifest() const override
     {
-        static const org::ModuleManifest manifest = clod::MakeCLodManifest(clod::CLodManifestRole::StreamingTail);
+        static const org::ModuleManifest manifest = org::clod::MakeCLodManifest(org::clod::CLodManifestRole::StreamingTail);
         return &manifest;
     }
     void PrepareForBuild(org::RenderGraph& rg) override;
@@ -43,7 +45,7 @@ private:
     std::shared_ptr<CLodStreamingGraphBinding> BuildBinding();
 
     std::shared_ptr<CLodStreamingSystem> m_streamingSystem;
-    std::shared_ptr<clod::CLodBuildContext> m_buildContext;
+    std::shared_ptr<org::clod::CLodBuildContext> m_buildContext;
     std::shared_ptr<CLodStreamingGraphBinding> m_binding;
     CLodStreamingTailWork m_work;
     org::QueueSlotIndex m_uploadQueueSlot{};
@@ -61,7 +63,7 @@ public:
     explicit CLodExtension(uint32_t maxVisibleClusters, CLodExtensionOptions options = {});
     ~CLodExtension() override;
 
-    // CLod as a module (CLodManifestRole::Core): the anchors it exports (clod::kAnchors) and its CLodIn imports.
+    // CLod as a module (CLodManifestRole::Core): the anchors it exports (org::clod::kAnchors) and its CLodIn imports.
     const org::ModuleManifest* GetManifest() const override { return &m_manifest; }
     void PrepareForBuild(org::RenderGraph& rg) override;
     void Initialize(org::RenderGraph& rg) override;
@@ -72,8 +74,8 @@ public:
     const CLodRasterPipeline& Pipeline() const { return m_pipeline; }
     // The visibility key space of this graph's CLod: its own cluster and Reyes patch ranges, laid out from the pipeline's
     // capacities. A host reserves the ids of its other producers here (ReserveExternal).
-    clod::CLodVisKeySpace& VisKeySpace() { return m_visKeySpace; }
-    const clod::CLodVisKeySpace& VisKeySpace() const { return m_visKeySpace; }
+    org::clod::CLodVisKeySpace& VisKeySpace() { return m_visKeySpace; }
+    const org::clod::CLodVisKeySpace& VisKeySpace() const { return m_visKeySpace; }
 
 private:
     // ICLodPipelineVariant: the visibility buffer's Reyes patch raster, and the passes other extensions contribute.
@@ -91,8 +93,10 @@ private:
 
     CLodRasterPipeline m_pipeline;
     org::ModuleManifest m_manifest;
-    clod::CLodVisKeySpace m_visKeySpace;
+    org::clod::CLodVisKeySpace m_visKeySpace;
     std::shared_ptr<CLodCoreExports> m_exports;
     // This graph's streaming binding: its after-frame submission is ignored unless the binding is the attached one.
     std::shared_ptr<CLodStreamingGraphBinding> m_streamingBinding;
 };
+
+} // namespace org::clod

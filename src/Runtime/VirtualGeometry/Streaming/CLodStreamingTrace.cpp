@@ -16,6 +16,8 @@
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
+namespace org::clod {
+
 void CLodStreamingSystem::EnsureStreamingDiagnosticsCapacity(uint32_t requiredGroupCount) {
     if (requiredGroupCount > m_streamingDiagnosticsByGroup.size()) {
         m_streamingDiagnosticsByGroup.resize(requiredGroupCount);
@@ -100,7 +102,7 @@ void CLodStreamingSystem::RecordStreamingDiskQueued(uint32_t groupIndex) {
 
 void CLodStreamingSystem::RecordStreamingCompletion(
     uint32_t groupIndex,
-    const clod::CLodDiskStreamingCompletion& completion) {
+    const org::clod::CLodDiskStreamingCompletion& completion) {
     EnsureStreamingDiagnosticsCapacity(groupIndex + 1u);
     auto& diag = m_streamingDiagnosticsByGroup[groupIndex];
     if (!diag.active) {
@@ -765,4 +767,6 @@ void CLodStreamingSystem::WriteStreamingRequestTraceReport() {
         m_completedStreamingRequestTraces.size(),
         outputPath);
 }
+
+} // namespace org::clod
 

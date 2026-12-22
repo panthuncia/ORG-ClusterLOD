@@ -7,6 +7,8 @@
 
 namespace org { class Buffer; }
 
+namespace org::clod {
+
 struct ReyesCounterCopyBindings {
     org::ResourceBindingToken source;
     org::ResourceBindingToken destination;
@@ -44,3 +46,5 @@ private:
     std::shared_ptr<org::Buffer> m_sourceCounterBuffer;
     std::shared_ptr<org::Buffer> m_destCounterBuffer;
 };
+
+} // namespace org::clod

@@ -29,7 +29,7 @@
 #include "Core/Appearance.h"
 #include "Core/ErrorChannels.h"
 
-namespace clodeval {
+namespace org::clod::eval {
 namespace {
 	// Fixed cuts in mesh units, 2^kMinCutLog2 to 2^kMaxCutLog2, so two builds compare cut by cut.
 	constexpr int kMinCutLog2 = -14;

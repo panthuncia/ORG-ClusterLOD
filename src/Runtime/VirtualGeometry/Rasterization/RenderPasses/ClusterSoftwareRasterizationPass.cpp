@@ -6,19 +6,21 @@
 
 #include <BasicTelemetry/Tracy.h>
 
-#include <CLod/Runtime/CLodTelemetry.h>
+#include <ORGClusterLOD/Runtime/CLodTelemetry.h>
 
-#include <CLod/Runtime/CLodRasterPipelines.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodRasterPipelines.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
 #include "Render/Runtime/UploadTypes.h"
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
 #include "Render/MemoryIntrospectionAPI.h"
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
-#include <CLod/Runtime/CLodCommon.h>
-#include <CLod/RootConstants/clodClearUintBufferRootConstants.h>
-#include <CLod/RootConstants/clodRasterizationRootConstants.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/RootConstants/clodClearUintBufferRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodRasterizationRootConstants.h>
+
+namespace org::clod {
 
 namespace {
 
@@ -142,13 +144,13 @@ ClusterSoftwareRasterizationPass::ClusterSoftwareRasterizationPass(
     , m_outputKind(outputKind)
     , m_runWhenComputeSWRasterEnabledOnly(runWhenComputeSWRasterEnabledOnly) {
     if (m_outputKind == CLodRasterOutputKind::VirtualShadow &&
-        clod::CLodBoolSetting(
+        org::clod::CLodBoolSetting(
             CLodDynamicWindVertexCacheEnabledSettingName)) {
         constexpr uint64_t hashEntryStride = 36u;
         constexpr uint64_t workRecordStride = sizeof(uint32_t);
         constexpr uint64_t positionStride = sizeof(float) * 3u;
         const uint64_t budgetMiB = std::min<uint32_t>(
-            static_cast<uint32_t>(clod::CLodIntSetting(
+            static_cast<uint32_t>(org::clod::CLodIntSetting(
                 CLodDynamicWindVertexCacheMiBSettingName)),
             512u);
         const uint64_t budgetBytes = budgetMiB * 1024u * 1024u;
@@ -213,23 +215,23 @@ ClusterSoftwareRasterizationPass::~ClusterSoftwareRasterizationPass() = default;
 
 ClusterSoftwareRasterBindings ClusterSoftwareRasterizationPass::Declare(org::PassBuilder& declaration) {
     // A new graph's first declaration: from the views its build started with, as the first Update will see them.
-    if (const auto seed = clod::ReadCLodBuildSeed())
+    if (const auto seed = org::clod::ReadCLodBuildSeed())
         (void)m_viewRasterInfoTable.Update(seed->views, seed->viewCameraBufferSize, m_outputKind);
     auto* builder = &declaration;
     builder->PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     builder->ShaderResource(
-        CLod::AssemblyMaterialBases,
-        CLod::MeshTemplates,
-        CLod::MeshMetadata,
-        CLod::Groups,
-        CLod::AssemblyTransforms,
-        CLod::AssemblyBoneRemaps,
-        CLod::AssemblyBoneRemapIndices,
-        CLodIn::View::Cameras);
-    clod::DeclareCLodSceneImports(*builder);
-    clod::DeclareCLodDeformationImports(*builder);
-    clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceMaterialRaster });
-    builder->UnorderedAccess(CLodIn::Outputs::DebugVisualization);
+        org::clod::res::AssemblyMaterialBases,
+        org::clod::res::MeshTemplates,
+        org::clod::res::MeshMetadata,
+        org::clod::res::Groups,
+        org::clod::res::AssemblyTransforms,
+        org::clod::res::AssemblyBoneRemaps,
+        org::clod::res::AssemblyBoneRemapIndices,
+        org::clod::in::view::Cameras);
+    org::clod::DeclareCLodSceneImports(*builder);
+    org::clod::DeclareCLodDeformationImports(*builder);
+    org::clod::DeclareCLodShaderInterfaces(*builder, { org::clod::kShaderInterfaceMaterialRaster });
+    builder->UnorderedAccess(org::clod::in::outputs::DebugVisualization);
     // The skin cache pipelines exist only with the cache's buffers.
     const bool skinCache = static_cast<bool>(m_dynamicWindSkinCacheHashBuffer);
     const std::vector<org::modules::PipelineShaderDefine> skinCacheDefines = {
@@ -238,16 +240,16 @@ ClusterSoftwareRasterBindings ClusterSoftwareRasterizationPass::Declare(org::Pas
     };
     const auto skinCachePipeline = [&](const wchar_t* entry, const char* name) {
         return skinCache
-            ? clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/dynamicWindSkinCache.hlsl",
+            ? org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/dynamicWindSkinCache.hlsl",
                 entry, name, skinCacheDefines))
             : org::modules::ModulePipeline{};
     };
     ClusterSoftwareRasterBindings bindings{
-        clod::CLodPipelineService().DeclareCommandSignature(org::modules::ConstantsDispatchCommandSignature(3, sizeof(RasterizeClustersCommand),
+        org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::ConstantsDispatchCommandSignature(3, sizeof(RasterizeClustersCommand),
             "CLod_ClusterSoftwareRaster.Signature")),
-        clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
+        org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
         skinCache
-            ? clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
+            ? org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
                 L"ClearUintStructuredBufferCSMain", "CLod_DynamicWindSkinCacheClear"))
             : org::modules::ModulePipeline{},
         skinCachePipeline(L"DynamicWindSkinCacheBuildCS", "CLod_DynamicWindSkinCacheBuild"),
@@ -265,16 +267,16 @@ ClusterSoftwareRasterBindings ClusterSoftwareRasterizationPass::Declare(org::Pas
     if (m_outputKind == CLodRasterOutputKind::VirtualShadow) {
         bindings.virtualShadow = true;
 #if CLOD_WITH_VIRTUAL_SHADOWS
-        builder->ShaderResource(Vsm::ClipmapInfo, Vsm::PhysicalPageInfo, Vsm::ViewSlices);
+        builder->ShaderResource(org::vsm::res::ClipmapInfo, org::vsm::res::PhysicalPageInfo, org::vsm::res::ViewSlices);
         // A cluster that fails to load is counted there (rasterWorkDroppedCount).
-        builder->UnorderedAccess(Vsm::Stats);
+        builder->UnorderedAccess(org::vsm::res::Stats);
 #endif
         if (m_telemetryBuffer) {
             bindings.telemetry = builder->UnorderedAccess(m_telemetryBuffer).View();
             bindings.hasTelemetry = true;
         }
         // The skin cache needs the host's wind membership (CLodIn::Deformation::WindSkeletonMembership, which a host binds while a wind cache is on).
-        const std::string_view windMembership = CLodIn::Deformation::WindSkeletonMembership;
+        const std::string_view windMembership = org::clod::in::deformation::WindSkeletonMembership;
         if (m_dynamicWindSkinCacheHashBuffer && !windMembership.empty()) {
             bindings.skinMapping = builder->UnorderedAccess(m_dynamicWindSkinCacheMappingBuffer).View();
             bindings.skinHash = builder->UnorderedAccess(m_dynamicWindSkinCacheHashBuffer).View();
@@ -302,12 +304,12 @@ ClusterSoftwareRasterBindings ClusterSoftwareRasterizationPass::Declare(org::Pas
         builder->ShaderResource(org::modules::ResourceGroupResolver(m_slabResourceGroup));
     }
 
-    builder->ConstantBuffer(CLod::Frame);
+    builder->ConstantBuffer(org::clod::res::Frame);
     return bindings;
 }
 
 void ClusterSoftwareRasterizationPass::Update(const org::UpdateExecutionContext& executionContext) {
-    const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+    const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
     const auto& context = *frame;
     m_declaredResourcesChanged = m_viewRasterInfoTable.Update(context.views, context.viewCameraBufferSize, m_outputKind);
     // The skin cache's generation for this run (it runs with virtual shadow output and buckets).
@@ -331,12 +333,12 @@ bool ClusterSoftwareRasterizationPass::DeclaredResourcesChanged() const {
 void ClusterSoftwareRasterizationPass::TakeFrameValues(const org::UpdateExecutionContext& execution) {
     m_taken = {};
     if (m_runWhenComputeSWRasterEnabledOnly && !CLodSoftwareRasterUsesCompute(
-        clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName)))
+        org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName)))
         return;
     if (m_outputKind == CLodRasterOutputKind::VisibilityBuffer &&
-        clod::CLodBoolSetting(CLodDisableNonVoxelVisibilitySettingName))
+        org::clod::CLodBoolSetting(CLodDisableNonVoxelVisibilitySettingName))
         return;
-    const auto context = clod::ReadCLodFrame(execution.hostData);
+    const auto context = org::clod::ReadCLodFrame(execution.hostData);
     if (!context) return;
     m_taken.active = true;
     if (m_outputKind == CLodRasterOutputKind::VirtualShadow) {
@@ -358,7 +360,7 @@ void ClusterSoftwareRasterizationPass::TakeFrameValues(const org::UpdateExecutio
     const uint32_t recordedBuckets = (std::min)(numBuckets, m_taken.argumentCapacity);
     m_taken.steps.reserve(recordedBuckets);
     for (uint32_t bucket = 0; bucket < recordedBuckets; ++bucket) {
-        auto pipeline = clod::CLodRequestSoftwareRasterPipeline(context->rasterBucketFlags[bucket], m_outputKind);
+        auto pipeline = org::clod::CLodRequestSoftwareRasterPipeline(context->rasterBucketFlags[bucket], m_outputKind);
         if (pipeline.Ready()) m_taken.steps.push_back({std::move(pipeline), uint64_t{bucket} * stride});
     }
 }
@@ -396,3 +398,5 @@ ClusterSoftwareRasterFrame ClusterSoftwareRasterizationPass::Prepare(
     if (frame.hasSkinCache) frame.skinCacheGeneration = m_dynamicWindSkinCacheGeneration;
     return frame;
 }
+
+} // namespace org::clod

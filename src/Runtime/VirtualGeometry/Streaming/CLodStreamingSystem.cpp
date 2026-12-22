@@ -2,7 +2,7 @@
 #include "Render/RenderGraph/RenderGraph.h"
 #include "VirtualGeometry/Streaming/CLodStreamingInternals.h"
 #include "VirtualGeometry/Streaming/CLodStreamingTraceInternals.h"
-#include <CLod/Runtime/CLodAnchors.h>
+#include <ORGClusterLOD/Runtime/CLodAnchors.h>
 
 #include <algorithm>
 #include <bit>
@@ -23,9 +23,9 @@
 #include <BasicTelemetry/Tracy.h>
 #include <nlohmann/json.hpp>
 
-#include <CLod/Runtime/CLodRuntime.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodGeometryStore.h>
+#include <ORGClusterLOD/Runtime/CLodRuntime.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodGeometryStore.h>
 #include "VirtualGeometry/Streaming/RenderPasses/CLodStreamingBeginFramePass.h"
 #include "VirtualGeometry/Streaming/RenderPasses/CLodStreamingFeedbackSortPass.h"
 #include "VirtualGeometry/Streaming/CLodStreamingReadbackSources.h"
@@ -43,7 +43,9 @@
 #include "Resources/BackedResource.h"
 #include <BasicTelemetry/Telemetry.h>
 #include <ORGModuleServices/Modules/FileReadService.h>
-#include <CLod/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+
+namespace org::clod {
 
 namespace {
 uint64_t ClodDiagNowMs()
@@ -56,7 +58,7 @@ uint64_t ClodDiagNowMs()
 bool HostHoldsCLodStreamingService()
 {
     static bool logged = false;
-    const bool suppressed = (clod::CLodHostStreamingHold() & clod::CLodStreamingHoldService) != 0u;
+    const bool suppressed = (org::clod::CLodHostStreamingHold() & org::clod::CLodStreamingHoldService) != 0u;
     if (suppressed && !logged) {
         logged = true;
         spdlog::info("CLod streaming: suspending streaming service while the host holds it");
@@ -67,7 +69,7 @@ bool HostHoldsCLodStreamingService()
 bool HostHoldsCLodStreamingReadbacks()
 {
     static bool logged = false;
-    const bool suppressed = (clod::CLodHostStreamingHold() & clod::CLodStreamingHoldReadbacks) != 0u;
+    const bool suppressed = (org::clod::CLodHostStreamingHold() & org::clod::CLodStreamingHoldReadbacks) != 0u;
     if (suppressed && !logged) {
         logged = true;
         spdlog::info("CLod streaming: suppressing new streaming feedback readbacks for deterministic sampling");
@@ -729,7 +731,7 @@ std::shared_ptr<CLodStreamingGraphBinding> CLodStreamingGraphBinding::Create() {
     binding->runtimeState->SetName("CLod Streaming Runtime State");
     tagBufferUsage(binding->runtimeState, "Cluster LOD streaming");
 
-    binding->frameConstants = clod::AcquireCLodFrameConstantsBuffer();
+    binding->frameConstants = org::clod::AcquireCLodFrameConstantsBuffer();
 
     binding->usedGroupsCounter = CreateAliasedUnmaterializedStructuredBuffer(1, sizeof(uint32_t), true, false, false, false);
     binding->usedGroupsCounter->SetName("CLod Used Groups Counter");
@@ -912,20 +914,20 @@ CLodStreamingSystem::CLodStreamingSystem() {
     // cache-valid. Three slots saturated during normal scene loading and
     // caused permanently stale VSM pages, while eight kept every tested
     // feedback frame lossless. At least eight, and at least the host's frames in flight.
-    m_streamingReadbackRingSize = std::max<uint32_t>(clod::CLodFramesInFlight(), 8u);
+    m_streamingReadbackRingSize = std::max<uint32_t>(org::clod::CLodFramesInFlight(), 8u);
 
-    m_getStreamingCpuUploadBudgetRequests = clod::CLodIntSettingGetter(CLodStreamingCpuUploadBudgetSettingName);
+    m_getStreamingCpuUploadBudgetRequests = org::clod::CLodIntSettingGetter(CLodStreamingCpuUploadBudgetSettingName);
     m_streamingCpuUploadBudgetRequests = std::max(static_cast<uint32_t>(m_getStreamingCpuUploadBudgetRequests()), 1u);
 
     CreateResidencyStorage(m_streamingStorageGroupCapacity);
 
     // Frames bind the bitset of their published geometry cut; before the first cut, the initial allocation. Made once:
     // every graph registers the same resolver.
-    m_nonResidentBits = clod::CLodPublishedState().BindNonResidentBits(m_initialResidencyStorage);
+    m_nonResidentBits = org::clod::CLodPublishedState().BindNonResidentBits(m_initialResidencyStorage);
 
     // Self-managed readback pipeline
     {
-        auto device = clod::CLodDevice();
+        auto device = org::clod::CLodDevice();
         auto result = device.CreateTimeline(m_streamingReadbackFencePtr, 0, "CLodStreamingReadbackFence");
         if (result == rhi::Result::Ok && m_streamingReadbackFencePtr) {
             m_streamingReadbackFenceHandle = m_streamingReadbackFencePtr.Get();
@@ -948,8 +950,8 @@ CLodStreamingSystem::CLodStreamingSystem() {
 #if CLOD_WITH_VIRTUAL_SHADOWS
     const uint64_t virtualShadowDependencyCountStagingBytes = sizeof(uint32_t);
     const uint64_t virtualShadowDependenciesStagingBytes =
-        static_cast<uint64_t>(VsmPredictedPageListCapacity()) *
-        sizeof(VsmPredictedPage);
+        static_cast<uint64_t>(org::vsm::VsmPredictedPageListCapacity()) *
+        sizeof(org::vsm::VsmPredictedPage);
 #endif
     m_readbackStagingSlots.resize(m_streamingReadbackRingSize);
     for (uint32_t i = 0; i < m_streamingReadbackRingSize; ++i) {
@@ -1336,7 +1338,7 @@ void CLodStreamingSystem::StartStreamingService() {
     m_streamingLastProcessedFence = 0;
     m_streamingObservedServiceEpoch = 0;
     m_streamingDrainScheduled.store(false, std::memory_order_release);
-    m_streamingTaskScope = clod::CLodTaskRunner().CreateScope("CLodStreaming");
+    m_streamingTaskScope = org::clod::CLodTaskRunner().CreateScope("CLodStreaming");
     if (!m_streamingTaskScope) {
         spdlog::error("CLod streaming cannot start before the unified task scheduler");
         m_streamingServiceStop.store(true, std::memory_order_release);
@@ -1565,14 +1567,14 @@ void CLodStreamingSystem::RunStreamingServiceWork() {
 
 void CLodStreamingSystem::RegisterGraphResources(org::RenderGraph& rg, const CLodStreamingGraphBinding& binding) {
     // The residency storages learn of their producer when the binding is attached (AttachGraph).
-    rg.RegisterResolver(CLod::StreamingNonResidentBits, m_nonResidentBits->Resolver());
-    rg.RegisterResource(CLod::StreamingLoadRequestKeys, binding.loadRequestKeys);
-    rg.RegisterResource(CLod::StreamingLoadRequests, binding.loadRequests);
-    rg.RegisterResource(CLod::StreamingLoadCounter, binding.loadCounter);
-    rg.RegisterResource(CLod::StreamingRuntimeState, binding.runtimeState);
-    rg.RegisterResource(CLod::StreamingTouchedGroupsCounter, binding.usedGroupsCounter);
-    rg.RegisterResource(CLod::StreamingTouchedGroups, binding.usedGroupsBuffer);
-    rg.RegisterResource(CLod::StreamingTouchedGroupsBits, binding.usedGroupsBits);
+    rg.RegisterResolver(org::clod::res::StreamingNonResidentBits, m_nonResidentBits->Resolver());
+    rg.RegisterResource(org::clod::res::StreamingLoadRequestKeys, binding.loadRequestKeys);
+    rg.RegisterResource(org::clod::res::StreamingLoadRequests, binding.loadRequests);
+    rg.RegisterResource(org::clod::res::StreamingLoadCounter, binding.loadCounter);
+    rg.RegisterResource(org::clod::res::StreamingRuntimeState, binding.runtimeState);
+    rg.RegisterResource(org::clod::res::StreamingTouchedGroupsCounter, binding.usedGroupsCounter);
+    rg.RegisterResource(org::clod::res::StreamingTouchedGroups, binding.usedGroupsBuffer);
+    rg.RegisterResource(org::clod::res::StreamingTouchedGroupsBits, binding.usedGroupsBits);
 }
 
 void CLodStreamingSystem::GatherStructuralPasses(
@@ -1595,7 +1597,7 @@ void CLodStreamingSystem::GatherStructuralPasses(
             outFirstWord = 0u;
             return false;
         },
-		[this](const clod::CLodFrame& frame) {
+		[this](const org::clod::CLodFrame& frame) {
             // Groups past the capacity of the bitset this frame binds read as
             // nonresident; its published geometry never references them.
             return std::min(m_publishedActiveGroupScanCount, BoundResidencyCapacity(frame));
@@ -1613,7 +1615,7 @@ void CLodStreamingSystem::GatherStructuralPasses(
     // Keep the CLod front-end behind the visibility/depth clear so the graph
     // cannot legally sink ClearVisibilityBufferPass after CLod rasterization.
     auto streamingBeginInsertPoint =
-        org::ExternalInsertPoint::After(std::string(clod::kAnchorVisibilityClear));
+        org::ExternalInsertPoint::After(std::string(org::clod::kAnchorVisibilityClear));
     streamingBeginInsertPoint.keepExtensionOrder = false;
     streamingBeginPassDesc.At(std::move(streamingBeginInsertPoint));
     outPasses.push_back(std::move(streamingBeginPassDesc));
@@ -2441,7 +2443,7 @@ void CLodStreamingSystem::PrefetchChildGroupLayouts(uint32_t parentGroupIndex, I
 
 void CLodStreamingSystem::InstallPrefetchedChildGroupLayouts(
     uint32_t parentGroupIndex,
-    std::vector<clod::CLodPrefetchedChildLayout>&& prefetchedLayouts) {
+    std::vector<org::clod::CLodPrefetchedChildLayout>&& prefetchedLayouts) {
     if (prefetchedLayouts.empty()) {
         return;
     }
@@ -2709,7 +2711,7 @@ void CLodStreamingSystem::PublishFilledResidencyStorages(uint64_t completedBatch
     }
 }
 
-uint32_t CLodStreamingSystem::BoundResidencyCapacity(const clod::CLodFrame& frame) const {
+uint32_t CLodStreamingSystem::BoundResidencyCapacity(const org::clod::CLodFrame& frame) const {
     if (!m_nonResidentBits) return 0u;
     const auto buffer = m_nonResidentBits->FrameBits(frame);
     return buffer ? static_cast<uint32_t>(buffer->GetSize() / sizeof(uint32_t)) * 32u : 0u;
@@ -2746,7 +2748,7 @@ void CLodStreamingSystem::InitializeActiveRange(
             continue;
         }
 
-        const clod::CLodGroupStreamingInfo info = meshManager->GetCLodGroupStreamingInfo(groupIndex);
+        const org::clod::CLodGroupStreamingInfo info = meshManager->GetCLodGroupStreamingInfo(groupIndex);
         PreAllocatedPages preAlloc{};
         if (info.valid && info.pageCount > 0u) {
             preAlloc = PreAllocatePagesForGroup(groupIndex, info, meshManager);
@@ -2926,18 +2928,18 @@ void CLodStreamingSystem::ScheduleStreamingDrain() {
     bool expected = false;
     if (!m_streamingDrainScheduled.compare_exchange_strong(
             expected, true, std::memory_order_acq_rel, std::memory_order_acquire)) return;
-    if (!clod::CLodTaskRunner().Submit(
+    if (!org::clod::CLodTaskRunner().Submit(
             m_streamingTaskScope,
-            clod::CLodTaskLane::Streaming,
-            clod::CLodTaskKind::General,
+            org::clod::CLodTaskLane::Streaming,
+            org::clod::CLodTaskKind::General,
             "CLodStreamingDrain",
-            [this](const clod::CLodTaskContext& context) { StreamingDrainTask(context); })) {
+            [this](const org::clod::CLodTaskContext& context) { StreamingDrainTask(context); })) {
         m_streamingDrainScheduled.store(false, std::memory_order_release);
         spdlog::error("CLod streaming drain submission was rejected");
     }
 }
 
-void CLodStreamingSystem::StreamingDrainTask(const clod::CLodTaskContext& context) {
+void CLodStreamingSystem::StreamingDrainTask(const org::clod::CLodTaskContext& context) {
         const auto finishDrain = [this]() {
             m_streamingDrainScheduled.store(false, std::memory_order_release);
             if (!m_streamingServiceStop.load(std::memory_order_acquire) &&
@@ -3043,7 +3045,7 @@ void CLodStreamingSystem::StreamingDrainTask(const clod::CLodTaskContext& contex
                     }
                     virtualShadowDependencyCount = std::min<uint32_t>(
                         virtualShadowDependencyCount,
-                        VsmPredictedPageListCapacity());
+                        org::vsm::VsmPredictedPageListCapacity());
                     if (virtualShadowDependencyCount > 0u &&
                         slot.virtualShadowDependenciesStaging) {
                         auto apiResource =
@@ -3052,7 +3054,7 @@ void CLodStreamingSystem::StreamingDrainTask(const clod::CLodTaskContext& contex
                         apiResource.Map(&mapped);
                         if (mapped) {
                             const auto* dependencies =
-                                static_cast<const VsmPredictedPage*>(mapped);
+                                static_cast<const org::vsm::VsmPredictedPage*>(mapped);
                             m_virtualShadowReadbackBatchScratch.insert(
                                 m_virtualShadowReadbackBatchScratch.end(),
                                 dependencies,
@@ -3309,9 +3311,9 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
     // default) is also the per-pass budget. Each pass carries fixed bookkeeping (page
     // protection, maintenance, stats), so a smaller cap bounds throughput: the former
     // 32 held a radius-100 load at about 3.3k groups/s, against about 10k at 500.
-    // BASICRENDERER_CLOD_STREAMING_PASS_REQUESTS caps it further.
+    // ORGCLOD_STREAMING_PASS_REQUESTS caps it further.
     static const uint32_t passRequestCap = [] {
-        const char* text = std::getenv("BASICRENDERER_CLOD_STREAMING_PASS_REQUESTS");
+        const char* text = std::getenv("ORGCLOD_STREAMING_PASS_REQUESTS");
         const unsigned long value = text != nullptr && text[0] != '\0' ? std::strtoul(text, nullptr, 10) : 0ul;
         return value != 0ul ? static_cast<uint32_t>(std::min<unsigned long>(value, 4096ul)) : 4096u;
     }();
@@ -3414,7 +3416,7 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
         }
         {
             ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::ProtectReferencedPages::UsedGroups");
-            const bool recordCpuTiming = clod::CLodTelemetryEnabled();
+            const bool recordCpuTiming = org::clod::CLodTelemetryEnabled();
             const uint64_t timingStartNs =
                 recordCpuTiming ? basic_telemetry::NowNs() : 0u;
             for (uint32_t wordIndex : m_usedGroupsWordsCpu) {
@@ -3429,14 +3431,14 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
                 }
             }
             if (recordCpuTiming) {
-                clod::CLodRecord(
+                org::clod::CLodRecord(
                     "CLod.Bookkeeping.ProtectReferencedPages.UsedGroups",
                     basic_telemetry::NowNs() - timingStartNs);
             }
         }
         {
             ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::ProtectReferencedPages::RecentlyUsedOwnedGroups");
-            const bool recordCpuTiming = clod::CLodTelemetryEnabled();
+            const bool recordCpuTiming = org::clod::CLodTelemetryEnabled();
             const uint64_t timingStartNs =
                 recordCpuTiming ? basic_telemetry::NowNs() : 0u;
             const uint64_t protectedUsedWindow = static_cast<uint64_t>(std::max<uint32_t>(m_streamingReadbackRingSize, 1u) + 1u);
@@ -3467,7 +3469,7 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
             }
             m_recentlyUsedGroupsCpu.resize(retainedGroupCount);
             if (recordCpuTiming) {
-                clod::CLodRecord(
+                org::clod::CLodRecord(
                     "CLod.Bookkeeping.ProtectReferencedPages.RecentlyUsedOwnedGroups",
                     basic_telemetry::NowNs() - timingStartNs);
             }
@@ -3523,7 +3525,7 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
 
     struct QueuedStreamingCandidate {
         uint32_t groupIndex = 0u;
-        clod::CLodGroupDiskIOBatchRequest request;
+        org::clod::CLodGroupDiskIOBatchRequest request;
     };
     std::vector<QueuedStreamingCandidate> diskIoBatch;
     diskIoBatch.reserve(admissionBudget);
@@ -3679,7 +3681,7 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
             ZoneScopedN("CLodStreamingWorker::QueueDiskIoBatch");
             TracyPlot("CLodStreaming.Service.DiskIoBatchSize", static_cast<int64_t>(diskIoBatch.size()));
 
-            std::vector<clod::CLodGroupDiskIOBatchRequest> batchRequests;
+            std::vector<org::clod::CLodGroupDiskIOBatchRequest> batchRequests;
             {
                 ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::QueueDiskIoBatch::BuildRequests");
                 batchRequests.reserve(diskIoBatch.size());
@@ -3776,3 +3778,5 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
         m_streamingDiagnosticsCommitToResidentWorstThisFrame = 0u;
     }
 }
+
+} // namespace org::clod

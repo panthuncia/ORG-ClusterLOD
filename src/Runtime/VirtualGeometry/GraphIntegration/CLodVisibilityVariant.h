@@ -7,9 +7,16 @@
 #include "Render/RenderGraph/RenderGraphExtension.h"
 namespace org { class RenderGraph; }
 
+namespace org::clod {
+
 class CLodRasterPipeline;
 struct CLodVariantTraits;
+
+} // namespace org::clod
+
 namespace org { class ResourceGroup; }
+
+namespace org::clod {
 
 // The visibility buffer variant's own passes in the CLod core extension: the raster of diced Reyes patches. It reads the core
 // pipeline's buffers through CLodRasterPipeline::Resources().
@@ -50,3 +57,5 @@ private:
         std::vector<org::ExternalPassDesc>& outPasses,
         uint32_t phaseIndex);
 };
+
+} // namespace org::clod

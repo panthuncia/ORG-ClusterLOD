@@ -3,11 +3,13 @@
 #include <array>
 #include <memory>
 
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
 
 namespace org { class Buffer; }
+
+namespace org::clod {
 
 class ReyesTessellationTableUploadPass final
     : public org::TypedRenderGraphPass<ReyesTessellationTableUploadPass> {
@@ -32,3 +34,5 @@ private:
     std::array<uint64_t, 3> m_uploadedGenerations{
         UINT64_MAX, UINT64_MAX, UINT64_MAX };
 };
+
+} // namespace org::clod

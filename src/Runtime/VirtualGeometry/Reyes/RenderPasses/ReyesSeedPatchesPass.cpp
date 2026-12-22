@@ -1,12 +1,14 @@
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesSeedPatchesPass.h"
 #include "Render/PassBuilders.h"
 
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
-#include <CLod/RootConstants/clodReyesSeedRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodReyesSeedRootConstants.h>
 #include "Resources/Buffers/Buffer.h"
+
+namespace org::clod {
 
 ReyesSeedPatchesPass::ReyesSeedPatchesPass(
     std::shared_ptr<org::Buffer> visibleClustersBuffer,
@@ -38,9 +40,9 @@ ReyesSeedPatchesBindings ReyesSeedPatchesPass::Declare(org::PassBuilder& builder
         builder.ShaderResource(org::modules::ResourceGroupResolver(m_slabResourceGroup));
     }
     ReyesSeedPatchesBindings bindings{
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/reyesSeedPatches.hlsl",
+        org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/reyesSeedPatches.hlsl",
             L"ReyesSeedPatchesCS", "CLod.ReyesSeedPatches.PSO")),
-        clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
+        org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
         builder.ShaderResource(m_visibleClustersBuffer), builder.ShaderResource(m_ownedClustersBuffer),
         builder.ShaderResource(m_ownedClustersCounterBuffer), builder.UnorderedAccess(m_splitQueueBuffer),
         builder.UnorderedAccess(m_splitQueueCounterBuffer), builder.UnorderedAccess(m_splitQueueOverflowBuffer),
@@ -70,3 +72,5 @@ void ReyesSeedPatchesPass::Record(const ReyesSeedPatchesBindings& bindings, org:
     org::modules::record::DispatchComputeIndirect(recording, bindings.pipeline, constants, bindings.commandSignature,
         bindings.indirectArgs);
 }
+
+} // namespace org::clod

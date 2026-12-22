@@ -3,9 +3,9 @@
 Cluster level-of-detail geometry for OpenRenderGraph hosts. The part that needs no GPU:
 
 - `CLodCacheFormat`: the `.clodmeta`/`.clodbin`/`.clodomm` cache format, its page decoder, the cache pack, and the cache
-  root (`CLod/CachePaths.h`).
+  root (`ORGClusterLOD/CachePaths.h`).
 - `CLodBuildCore`: the hierarchy generator (clustering, simplification, merge hierarchies, page packing, skinning
-  sidecars), the voxelizer, the mesh-ingest input (`clod::MeshIngest`) and the cache store.
+  sidecars), the voxelizer, the mesh-ingest input (`org::clod::MeshIngest`) and the cache store.
 - `CLodEval` (`tools/CLodEval`): CPU-only measurement of CLod hierarchies. It runs the host's cache builder as a child
   process.
 
@@ -13,16 +13,16 @@ The runtime is `CLodRuntime` (`src/Runtime/`, built when `CLOD_BUILD_RUNTIME` is
 Reyes, voxels, ray tracing, and two optional parts: its writer of the virtual shadow map (`src/Runtime/VirtualShadows/`, the
 shadow variant, with `CLOD_WITH_VIRTUAL_SHADOWS`) and its transparent output (`src/Runtime/Transparency/`, the alpha variant,
 with `CLOD_WITH_TRANSPARENCY`). It links OpenRenderGraph, BasicRHI and ORGModuleServices, and for its parts the virtual shadow
-map's core library and the transparency module's contract. `CLod/Runtime/CLodFeatures.h` says which parts a build has; without
+map's core library and the transparency module's contract. `ORGClusterLOD/Runtime/CLodFeatures.h` says which parts a build has; without
 one, `MakeCLodExtension` throws for its variant. A host links it and installs its services (below); it needs no host symbols at
 link time. It is made of:
 
-- its public headers (`include/CLod/Runtime/`): the module and its extensions (`CLodModule.h`), options, settings, anchors,
+- its public headers (`include/ORGClusterLOD/Runtime/`): the module and its extensions (`CLodModule.h`), options, settings, anchors,
   diagnostics and telemetry records, GPU record layouts, the frame and scene inputs, geometry store, its storage interface and disk
   streaming, page pool and instance types, raster pipelines, ray-tracing and runtime interfaces, shader interface and resource names, the visibility key space and the
   raster bucket traits (BasicRenderer forwards them from `Extensions/VirtualGeometry/`). Its private headers stay beside the
   sources in `src/Runtime/`, a private include directory of `CLodRuntime`;
-- the runtime passes' root-constant layouts (`include/CLod/RootConstants/`), plain macros shared by the passes (C++) and the
+- the runtime passes' root-constant layouts (`include/ORGClusterLOD/RootConstants/`), plain macros shared by the passes (C++) and the
   shaders;
 - the shaders (`shaders/`: the entry shaders, and in `shaders/include/` geometry fetch, page access and decode, skinning, Reyes
   patches, visibility packing, the raster and cluster types, occlusion culling, cluster rasterization, ray-tracing hits and
@@ -36,7 +36,7 @@ link time. It is made of:
   `shaders/include/clodScene.hlsli` builds the rest on top (the mesh templates, CLod's frame constants, the culling cameras,
   derived from the camera rows and the frame). Every include is spelled through a prefix (`CLodShaders/`, `CLodHost/`, `ORGModuleServices/`,
   `VsmShaders/`, `OitShaders/`); `CLodModuleBoundaryAudit` fails on a bare path. The transparent output draws through the transparency
-  module's contract (`OitShaders/include/oitFragment.hlsli`, `OIT/OitPhase.h`) and asks the host what each surface looks like
+  module's contract (`OitShaders/include/oitFragment.hlsli`, `ORGTransparency/OitPhase.h`) and asks the host what each surface looks like
   through `CLodHost/clod_material_shade.hlsli` (clod.material.shade: throughput, premultiplied radiance; the lighting switches are
   arguments, from the pass's own root constants). BasicRenderer's `CLodShaderBoundaryAudit` counts CLod's shaders' includes into its tree (none);
 - the geometry/material split of a visible surface. CLod owns everything from a visibility key to the surface: `ClodFetchVisKey`
@@ -52,68 +52,68 @@ link time. It is made of:
   throughput alone;
 - the depth pyramid two-phase occlusion culling reads is the host's (BasicRenderer uses the ORG-DepthPyramid module): CLod
   schedules none. The host places a pyramid pass after each opaque raster phase's linear depth copy
-  (`clod::CLodDepthPyramidInsertPoint`) and binds CLod's anchors `clod.depth-pyramid-phase1/2` (`CLod/Runtime/CLodAnchors.h`)
+  (`org::clod::CLodDepthPyramidInsertPoint`) and binds CLod's anchors `clod.depth-pyramid-phase1/2` (`ORGClusterLOD/Runtime/CLodAnchors.h`)
   to them, which phase-2 culling and the single-pass variants' culling follow. Without a pyramid, turn occlusion culling off;
-- CLod names no host pass. It places its passes against the host anchors it uses (`clod::kAnchorsUsed`: besides the pyramid,
+- CLod names no host pass. It places its passes against the host anchors it uses (`org::clod::kAnchorsUsed`: besides the pyramid,
   `clod.visibility-clear`, the host's clear of the visibility buffer, `clod.visibility-read`, its first reader of the finished
   buffer, and the optional `clod.lighting`), which the host binds to its passes, and takes the host's insert points for the
   transparent tail and composite and for the ray tracing scene build in `CLodExtensionOptions`. It exports the anchors in
-  `clod::kAnchors` (`CLodAnchorPassName` gives the pass behind each) for other modules to place passes against;
-- the host services (`CLod/Runtime/CLodHost.h`, `src/Runtime/CLodHost.cpp`): what the runtime asks of its host, in one
-  `clod::CLodHostServices` the host installs before CLod runs (`InstallCLodHostServices`): an ORGModuleServices module host
+  `org::clod::kAnchors` (`CLodAnchorPassName` gives the pass behind each) for other modules to place passes against;
+- the host services (`ORGClusterLOD/Runtime/CLodHost.h`, `src/Runtime/CLodHost.cpp`): what the runtime asks of its host, in one
+  `org::clod::CLodHostServices` the host installs before CLod runs (`InstallCLodHostServices`): an ORGModuleServices module host
   (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional; a setting the host does not keep has its declared default), a frame source for builds, a task
-  runner, a device, a raster bucket's traits for its raster flags, its published state (`CLod/Runtime/CLodPublishedState.h`: how streaming's residency bitset reaches frames,
+  runner, a device, a raster bucket's traits for its raster flags, its published state (`ORGClusterLOD/Runtime/CLodPublishedState.h`: how streaming's residency bitset reaches frames,
   and the host's published buffers a culling pass declares), and
   optionally: a raster bucket's material defines, the host's shading defines, its moved shadow caster query, the
   descriptor service CLod's own views come from (required for ray tracing), per-pipeline debug defines, what a measurement
   holds of streaming (`streamingHold`) and the host's displacement variant (`displacementVariant`). The accessors read only
   what was installed; there is no fallback to a particular host;
-- the displacement variants (`CLod/Runtime/CLodDisplacementVariants.h`): the host's Reyes displacement code can change at
+- the displacement variants (`ORGClusterLOD/Runtime/CLodDisplacementVariants.h`): the host's Reyes displacement code can change at
   run time (BasicRenderer's material programs). A variant is an id and a define list the host offers. The passes that
   displace (Reyes raster, deep visibility, VSM raster) declare their pipeline through `CLodDisplacingPipeline`, and the
   work graph culling pass joins as a participant when its Reyes node is on. The first displacing pass takes the host's
   variant at once; a later one builds in the background (`RequestPipeline`, `RequestWorkGraph`), and all passes switch in
   the same frame once every one is ready. Until then the old variant serves;
-- each frame's `clod::CLodFrame` (`CLod/Runtime/CLodFrame.h`): the host makes it once, when it makes the frame's host data, and
+- each frame's `org::clod::CLodFrame` (`ORGClusterLOD/Runtime/CLodFrame.h`): the host makes it once, when it makes the frame's host data, and
   carries it there (`ORGModuleServices/Modules/HostFrame.h`); CLod's passes read it with `ReadCLodFrame`;
 - the runtime's own contract types:
-  - the scene data it owns (`CLod/Runtime/CLodSceneLayouts.h`): the mesh templates (`CLod::MeshTemplates`, a table in the
+  - the scene data it owns (`ORGClusterLOD/Runtime/CLodSceneLayouts.h`): the mesh templates (`CLod::MeshTemplates`, a table in the
     geometry store whose rows the host gives when it registers a template; BasicRenderer aliases the row as `PerMeshInstanceCB`)
     and its per-frame constants (`CLod::Frame`, which CLod writes each frame from its frame source);
   - the camera, which is ORGModuleServices' scene contract `Camera`;
-  - the host resources CLod imports (`CLodIn`, `CLod/Runtime/CLodResourceNames.h`). CLod's passes declare them under these
+  - the host resources CLod imports (`org::clod::in`, `ORGClusterLOD/Runtime/CLodResourceNames.h`). CLod's passes declare them under these
     logical names, and the host binds each to one of its own resources (`org::ModuleBindings`). They are:
     - the cameras;
-    - the scene's draw records, instance transforms and skinned assembly placements (`CLodIn::Scene`);
-    - the skinning data (`CLodIn::Deformation`), with the wind's skeleton membership optional;
+    - the scene's draw records, instance transforms and skinned assembly placements (`org::clod::in::scene`);
+    - the skinning data (`org::clod::in::deformation`), with the wind's skeleton membership optional;
     - the targets CLod writes.
 
     The scene and skinning buffers are in the host's own layouts: only the host's implementations of `CLodHost/clod_scene.hlsli`
     and `CLodHost/clod_deformation.hlsli` read them. The host's material data is not imported: it reaches CLod through the host's
-    material shader interfaces (`CLod/Runtime/CLodShaderInterfaces.h`), whose resource lists the host registers;
+    material shader interfaces (`ORGClusterLOD/Runtime/CLodShaderInterfaces.h`), whose resource lists the host registers;
   - the mesh identity check, compiled only into validation builds (CMake `CLOD_MESH_IDENTITY_VALIDATION`, with
-    `BASICRENDERER_CLOD_SOURCE_GROUP_VALIDATION` at run time): it compares the host's `ClodHostDrawMeshIdentity` against the
+    `ORGCLOD_SOURCE_GROUP_VALIDATION` at run time): it compares the host's `ClodHostDrawMeshIdentity` against the
     CLod mesh a draw reads;
-  - the phase key its draw lists are found by (`CLod/Runtime/CLodPhase.h`, a phase name, with CLod's own phases);
-  - the raster bucket key, opaque to CLod: the host turns it into traits and defines (`CLod/Runtime/CLodRasterBucketTraits.h`);
-  - the material resolve options it passes to the host's resolve (`CLod/RootConstants/clodMaterialResolveRootConstants.h`);
-  - small utilities (`CLod/Util/`: a bounded single-producer queue, a proportional budget allocator).
+  - the phase key its draw lists are found by (`ORGClusterLOD/Runtime/CLodPhase.h`, a phase name, with CLod's own phases);
+  - the raster bucket key, opaque to CLod: the host turns it into traits and defines (`ORGClusterLOD/Runtime/CLodRasterBucketTraits.h`);
+  - the material resolve options it passes to the host's resolve (`ORGClusterLOD/RootConstants/clodMaterialResolveRootConstants.h`);
+  - small utilities (`ORGClusterLOD/Util/`: a bounded single-producer queue, a proportional budget allocator).
 
   Its pipelines are ORGModuleServices pipeline descriptions declared through the module host. The root-constant headers
   bring the module ABI's slot names into scope in C++ (`clodRootConstantSlots.h`), so each stands alone.
 
-A host compiles the shaders at run time and reaches them through the `CLodShaders/` include prefix (`clod::kShaderPrefix`):
+A host compiles the shaders at run time and reaches them through the `CLodShaders/` include prefix (`org::clod::kShaderPrefix`):
 `clod_stage_module_shaders(<target> <dir>)` stages the headers under `<dir>/include/`, the constant layouts under
 `<dir>/CLod/RootConstants/` and the page format under `<dir>/CLod/`, and CLod registers `<dir>` as its shader root at install
-when the host passes it as `CLodHostServices::shaderDirectory`. The host registers `CLodHost/` (`clod::kHostShaderPrefix`) for
+when the host passes it as `CLodHostServices::shaderDirectory`. The host registers `CLodHost/` (`org::clod::kHostShaderPrefix`) for
 its implementations of CLod's interfaces.
 
-Public headers are `include/CLod/`. What the libraries ask of their host is `CLod/CLodBuildHost.h`: a task runner for the
+Public headers are `include/ORGClusterLOD/`. What the libraries ask of their host is `ORGClusterLOD/CLodBuildHost.h`: a task runner for the
 generator's parallel loops and a check of cached skeleton references, both optional. `CLodModuleBoundaryAudit` (ctest)
 fails if anything here includes a host header, or if a public header names a host's surface kinds or its material bins:
 what a material palette entry holds is the host's (`CLodMaterialPaletteEntry::hostWords`).
 
-`CLod/clodPageFormat.h` holds the meshlet and page sizes as plain macros, so C++ and HLSL read the same text; shaders read it
+`ORGClusterLOD/clodPageFormat.h` holds the meshlet and page sizes as plain macros, so C++ and HLSL read the same text; shaders read it
 as `CLodShaders/CLod/clodPageFormat.h`.
 
 ## Building
@@ -139,10 +139,11 @@ A host may set, before adding this directory:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CLOD_CACHE_ROOT_ENVIRONMENT_VARIABLE` | `CLOD_CACHE_ROOT` | the environment variable that names the cache root |
 | `CLOD_SPDLOG_TARGET` | `spdlog::spdlog_header_only` | the spdlog target to link |
 | `CLOD_TBB_LINK_LIBRARY` | (none) | an extra oneTBB import library |
 | `CLOD_EVAL_PROVENANCE_DIR` | this directory | the git checkout CLodEval records as provenance |
+| `CLOD_EVAL_CACHE_ROOT_VARIABLE` | `ORGCLOD_CACHE_ROOT` | the environment variable that names the cache root of the host tools CLodEval runs |
+| `CLOD_EVAL_ASSET_SETTINGS_VARIABLE` | `ORGCLOD_ASSET_SETTINGS` | the one that names their per-asset settings file |
 | `CLOD_EVAL_RUNTIME_DIR` | the build root | where `CLodEval.exe` goes (beside the host's cache builder) |
 | `CLOD_BUILD_RUNTIME` | `OFF` | build `CLodRuntime`; it needs the host's OpenRenderGraph, BasicRHI and ORGModuleServices targets, and those of its parts |
 | `CLOD_WITH_VIRTUAL_SHADOWS` | `ON` | build the virtual shadow map writer (the shadow variant); needs `ORGVirtualShadows::Core` |

@@ -2,15 +2,17 @@
 #include "Render/PassBuilders.h"
 
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
 #include "Render/Runtime/UploadTypes.h"
 #include "Resources/Buffers/Buffer.h"
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
-#include <CLod/RootConstants/clodReyesBuildRasterWorkRootConstants.h>
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/RootConstants/clodReyesBuildRasterWorkRootConstants.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
+
+namespace org::clod {
 
 ReyesBuildRasterWorkPass::ReyesBuildRasterWorkPass(
     std::shared_ptr<org::Buffer> diceQueueBuffer,
@@ -54,25 +56,25 @@ ReyesBuildRasterWorkPass::ReyesBuildRasterWorkPass(
 ReyesBuildRasterWorkBindings ReyesBuildRasterWorkPass::Declare(org::PassBuilder& builder)
 {
     // A new graph's first declaration: from the views its build started with, as the first Update will see them.
-    if (const auto seed = clod::ReadCLodBuildSeed(); seed && m_enableViewDepthOcclusion)
+    if (const auto seed = org::clod::ReadCLodBuildSeed(); seed && m_enableViewDepthOcclusion)
         (void)m_viewDepthTable.Update(seed->views.Span(), m_phaseIndex == 1u);
     builder.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     builder.ShaderResource(
-        CLod::AssemblyMaterialBases,
-        CLod::MeshTemplates,
-        CLodIn::View::Cameras,
-        CLod::MeshMetadata,
-        CLod::AssemblyTransforms,
-        CLod::AssemblyBoneRemaps,
-        CLod::AssemblyBoneRemapIndices);
-    clod::DeclareCLodSceneImports(builder);
-    clod::DeclareCLodDeformationImports(builder);
-    builder.ConstantBuffer(CLod::Frame);
-    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterial });
+        org::clod::res::AssemblyMaterialBases,
+        org::clod::res::MeshTemplates,
+        org::clod::in::view::Cameras,
+        org::clod::res::MeshMetadata,
+        org::clod::res::AssemblyTransforms,
+        org::clod::res::AssemblyBoneRemaps,
+        org::clod::res::AssemblyBoneRemapIndices);
+    org::clod::DeclareCLodSceneImports(builder);
+    org::clod::DeclareCLodDeformationImports(builder);
+    builder.ConstantBuffer(org::clod::res::Frame);
+    org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterial });
     ReyesBuildRasterWorkBindings bindings{
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/reyesBuildRasterWork.hlsl",
+        org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/reyesBuildRasterWork.hlsl",
             L"BuildReyesRasterWorkCS", "CLod.ReyesBuildRasterWork.PSO")),
-        clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
+        org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
         builder.ShaderResource(m_diceQueueBuffer).View(),
         builder.ShaderResource(m_diceQueueCounterBuffer).View()};
     if (m_diceQueueReadOffsetBuffer) {
@@ -115,21 +117,21 @@ ReyesBuildRasterWorkBindings ReyesBuildRasterWorkPass::Declare(org::PassBuilder&
     bindings.capacity = m_rasterWorkCapacity;
     bindings.phase = m_phaseIndex;
     bindings.replayCapacity = m_replayDiceQueueCapacity;
-    bindings.useAabbOcclusion = clod::CLodBoolSetting(CLodReyesUseAabbOcclusionSettingName);
+    bindings.useAabbOcclusion = org::clod::CLodBoolSetting(CLodReyesUseAabbOcclusionSettingName);
     m_pipelines.Clear();
     m_pipelines.Add(bindings.pipeline);
     return bindings;
 }
 
 void ReyesBuildRasterWorkPass::TakeFrameValues(const org::UpdateExecutionContext& executionContext) {
-    const auto frame = clod::ReadCLodFrame(executionContext.hostData);
-    if (!frame || frame->stagedRun == clod::kCLodNotStaged) return;
+    const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
+    if (!frame || frame->stagedRun == org::clod::kCLodNotStaged) return;
     m_declaredResourcesChanged = m_enableViewDepthOcclusion && m_viewDepthTable.Update(frame->views.Span(), m_phaseIndex == 1u);
 }
 
 void ReyesBuildRasterWorkPass::Update(const org::UpdateExecutionContext& executionContext)
 {
-    const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+    const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
     m_declaredResourcesChanged = m_enableViewDepthOcclusion && frame
         && m_viewDepthTable.Update(frame->views.Span(), m_phaseIndex == 1u);
     const uint32_t zero = 0u;
@@ -171,3 +173,5 @@ void ReyesBuildRasterWorkPass::Record(const ReyesBuildRasterWorkBindings& bindin
     org::modules::record::DispatchComputeIndirect(recording, bindings.pipeline, constants, bindings.commandSignature,
         bindings.indirectArgs);
 }
+
+} // namespace org::clod

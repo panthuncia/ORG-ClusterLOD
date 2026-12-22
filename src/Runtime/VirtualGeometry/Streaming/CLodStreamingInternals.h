@@ -5,12 +5,14 @@
 
 #include "VirtualGeometry/Streaming/CLodStreamingSystem.h"
 
+namespace org::clod {
+
 namespace
 {
 constexpr uint64_t kInvalidCLodMeshPageKey = (std::numeric_limits<uint64_t>::max)();
 
 uint64_t CLodReadyCompletionStorageBytes(
-	const clod::CLodDiskStreamingCompletion& completion)
+	const org::clod::CLodDiskStreamingCompletion& completion)
 {
 	uint64_t bytes = 0u;
 	for (const auto& blob : completion.pageBlobs) {
@@ -27,3 +29,5 @@ uint64_t CLodReadyCompletionStorageBytes(
 	return bytes;
 }
 }
+
+} // namespace org::clod

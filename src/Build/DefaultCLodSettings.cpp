@@ -1,6 +1,7 @@
-#include <CLod/DefaultCLodSettings.h>
+#include <ORGClusterLOD/DefaultCLodSettings.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cctype>
 #include <cstdlib>
@@ -15,6 +16,8 @@
 
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
+
+namespace org::clod {
 
 namespace
 {
@@ -31,6 +34,9 @@ namespace
         uint64_t hash = 0u;
     };
 
+    // Constant-initialized, so a host may install from a static initializer in any translation unit.
+    std::atomic<AssetSettingsPathProvider> g_assetSettingsPathProvider{ nullptr };
+
     std::string NormalizeObject(std::string_view value)
     {
         std::string result(value.substr(0, value.find('#')));
@@ -44,11 +50,8 @@ namespace
 
     std::optional<std::filesystem::path> FindConfigPath()
     {
-        char* configuredRaw = nullptr;
-        size_t configuredLength = 0;
-        if (_dupenv_s(&configuredRaw, &configuredLength, "SARP_ASSET_SETTINGS_CONFIG") == 0) {
-            const std::unique_ptr<char, decltype(&std::free)> configured(configuredRaw, &std::free);
-            if (configuredLength > 1) return std::filesystem::path(configured.get());
+        if (const AssetSettingsPathProvider provider = g_assetSettingsPathProvider.load(std::memory_order_acquire)) {
+            if (std::filesystem::path configured = provider(); !configured.empty()) return configured;
         }
 
         std::error_code ec;
@@ -107,12 +110,12 @@ namespace
                 }
                 result.hash = result.rules.empty() ? 0u : hash;
                 spdlog::info(
-                    "SARP asset CLod settings: loaded {} asset rule(s) from '{}' config_hash=0x{:016X}",
+                    "CLod asset settings: loaded {} asset rule(s) from '{}' config_hash=0x{:016X}",
                     result.rules.size(),
                     path->string(),
                     result.hash);
             } catch (const std::exception& error) {
-                spdlog::error("SARP asset CLod settings: failed to load '{}': {}", path->string(), error.what());
+                spdlog::error("CLod asset settings: failed to load '{}': {}", path->string(), error.what());
                 result = {};
             }
             return result;
@@ -120,7 +123,7 @@ namespace
         return config;
     }
 
-    // BR's cluster host word (ClusterLODBuilderSettings::clusterHostWord): half the larger side of the cluster's bounds in
+    // BasicRenderer's cluster host word (ClusterLODBuilderSettings::clusterHostWord): half the larger side of the cluster's bounds in
     // Skyrim's horizontal plane (x, -z), as float bits. A host's virtual texture marking read it as the cluster's radius;
     // that marking was never enabled and is gone, so nothing reads it now. It stays because it is part of the cache format.
     // A cluster without vertices takes its sphere's radius. This is the computation the builder made itself before the hook,
@@ -305,7 +308,7 @@ ClusterLODBuilderSettings GetDefaultBuilderSettings(std::string_view assetIdenti
                 ApplySettings(rule.settings, settings);
                 matchedOverride = true;
             } catch (const std::exception& error) {
-                spdlog::error("SARP asset CLod settings for '{}' are invalid: {}", assetIdentifier, error.what());
+                spdlog::error("CLod asset settings for '{}' are invalid: {}", assetIdentifier, error.what());
             }
             break;
         }
@@ -317,11 +320,16 @@ ClusterLODBuilderSettings GetDefaultBuilderSettings(std::string_view assetIdenti
         const char* fork = settings.voxelFork == ClusterLODVoxelForkMode::Off ? "off" :
             settings.voxelFork == ClusterLODVoxelForkMode::Auto ? "auto" : "forced";
         spdlog::info(
-            "SARP asset CLod settings applied: object='{}' coverage_preservation_mode='{}' voxel_fork='{}' grid={} rays={} scale={}",
+            "CLod asset settings applied: object='{}' coverage_preservation_mode='{}' voxel_fork='{}' grid={} rays={} scale={}",
             assetIdentifier, mode, fork, settings.voxelGridBaseResolution,
             settings.voxelRaysPerCell, settings.voxelFallbackScalingFactor);
     }
     return settings;
+}
+
+void SetAssetSettingsPathProvider(AssetSettingsPathProvider provider) noexcept
+{
+    g_assetSettingsPathProvider.store(provider, std::memory_order_release);
 }
 
 uint64_t GetCLodAssetSettingsConfigHash()
@@ -340,3 +348,5 @@ uint64_t GetCLodAssetSettingsHash(std::string_view assetIdentifier)
     }
     return 0u;
 }
+
+} // namespace org::clod

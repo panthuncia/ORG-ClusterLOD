@@ -1,9 +1,11 @@
-#include <CLod/Runtime/ReyesTessellationTable.h>
+#include <ORGClusterLOD/Runtime/ReyesTessellationTable.h>
 
 #include <algorithm>
 #include <stdexcept>
 
 #include "VirtualGeometry/Reyes/Tessellation/ReyesTessellationReferenceSource.h"
+
+namespace org::clod {
 
 namespace {
 
@@ -106,3 +108,5 @@ const ReyesTessellationTableData& GetReyesTessellationTableData()
     static const ReyesTessellationTableData generatedTableData = BuildReferenceReyesTessellationTableData();
     return generatedTableData;
 }
+
+} // namespace org::clod

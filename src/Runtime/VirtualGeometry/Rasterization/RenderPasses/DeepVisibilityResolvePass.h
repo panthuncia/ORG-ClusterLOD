@@ -12,6 +12,8 @@
 namespace org { class Buffer; }
 namespace org { class PixelBuffer; }
 
+namespace org::clod {
+
 struct DeepVisibilityResolveBindings {
     org::modules::ModulePipeline pipeline;
     org::DeclaredViewToken headPointers, nodes, counter, overflow, visibleClusters, stats;
@@ -75,3 +77,5 @@ private:
     bool m_punctualLights = false;
     uint32_t m_renderWidth = 0, m_renderHeight = 0, m_globalPsoFlags = 0;
 };
+
+} // namespace org::clod

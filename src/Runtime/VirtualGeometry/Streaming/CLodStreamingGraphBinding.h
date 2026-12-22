@@ -12,6 +12,8 @@ class Buffer;
 class ExternalClient;
 }
 
+namespace org::clod {
+
 // What CLod streaming uses of the frame graphs: the feedback buffers their passes write. A build that declares Visibility makes
 // one (the opaque CLod variant owns streaming) and records it in its FrameBuildOutputs. The renderer attaches it to the
 // persistent streaming service after the build (CLodStreamingSystem::AttachGraph), so a build never changes the service the
@@ -31,7 +33,7 @@ struct CLodStreamingGraphBinding {
     std::shared_ptr<org::Buffer> usedGroupsBits;
     std::shared_ptr<org::Buffer> sourceGroupMismatchCounter;
     std::shared_ptr<org::Buffer> sourceGroupMismatchDetails;
-    // CLod::Frame (clod::AcquireCLodFrameConstantsBuffer), which the streaming begin pass writes each frame. The geometry store
+    // CLod::Frame (org::clod::AcquireCLodFrameConstantsBuffer), which the streaming begin pass writes each frame. The geometry store
     // registers it, not the binding: graphs without CLod streaming read it too.
     std::shared_ptr<org::Buffer> frameConstants;
 
@@ -73,3 +75,5 @@ struct CLodStreamingTailWork {
     std::function<void(org::ExternalClient&, org::QueueSlotIndex)> submitAsyncUploads;
     std::function<void(org::ExternalClient&)> submitStreamingReadback;
 };
+
+} // namespace org::clod

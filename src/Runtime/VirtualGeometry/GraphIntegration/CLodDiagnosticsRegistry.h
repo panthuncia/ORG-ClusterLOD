@@ -10,12 +10,12 @@
 #include <unordered_map>
 #include <vector>
 
-#include <CLod/Runtime/CLodBuildContext.h>
-#include <CLod/Runtime/CLodDiagnostics.h>
+#include <ORGClusterLOD/Runtime/CLodBuildContext.h>
+#include <ORGClusterLOD/Runtime/CLodDiagnostics.h>
 
 namespace org { class Resource; }
 
-namespace clod {
+namespace org::clod {
 
 	// CLod's diagnostics directory: the resources CLod's extensions published for diagnostics, with the variant and the buffer
 	// names each is listed under (CLodDiagnosticRecord). Process-wide, any thread. It replaces the renderer's ECS directory CLod
@@ -67,4 +67,4 @@ namespace clod {
 	// Records into the build's context, or applies at once without one.
 	void RecordCLodDiagnostic(CLodBuildContext* context, CLodDiagnosticRecord record);
 
-} // namespace clod
+} // namespace org::clod

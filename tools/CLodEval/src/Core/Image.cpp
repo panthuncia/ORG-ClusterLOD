@@ -8,7 +8,7 @@
 #include <fstream>
 #include <unordered_map>
 
-namespace clodeval::image {
+namespace org::clod::eval::image {
 namespace fs = std::filesystem;
 
 namespace {

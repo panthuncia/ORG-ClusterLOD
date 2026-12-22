@@ -1,4 +1,4 @@
-#include <CLod/Runtime/CLodRasterPipelines.h>
+#include <ORGClusterLOD/Runtime/CLodRasterPipelines.h>
 
 #include <cstdlib>
 #include <cstring>
@@ -7,10 +7,10 @@
 #include <tuple>
 #include <utility>
 
-#include <CLod/Runtime/CLodRasterBucketTraits.h>
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodRasterBucketTraits.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 
-namespace clod {
+namespace org::clod {
 
 	namespace {
 
@@ -58,13 +58,13 @@ namespace clod {
 		}
 
 		org::modules::ModulePipeline RequestOrDeclare(const org::modules::GraphicsPipelineDesc& desc) {
-			auto& service = clod::CLodPipelineService();
+			auto& service = org::clod::CLodPipelineService();
 			if (auto pipeline = service.RequestPipeline(desc)) return pipeline;
 			return service.DeclarePipeline(desc);
 		}
 
 		org::modules::ModulePipeline RequestOrDeclare(const org::modules::ComputePipelineDesc& desc) {
-			auto& service = clod::CLodPipelineService();
+			auto& service = org::clod::CLodPipelineService();
 			if (auto pipeline = service.RequestPipeline(desc)) return pipeline;
 			return service.DeclarePipeline(desc);
 		}
@@ -94,7 +94,7 @@ namespace clod {
 		std::vector<PipelineShaderDefine> defines;
 		// Diagnostic for page addressing bugs: identifies the exact page, segment and group whose addressing diverged. It costs
 		// about 20% of hardware raster, so it is opt-in.
-		static const bool sourceGroupValidation = ReadTruthyEnvironmentFlag("BASICRENDERER_CLOD_SOURCE_GROUP_VALIDATION");
+		static const bool sourceGroupValidation = ReadTruthyEnvironmentFlag("ORGCLOD_SOURCE_GROUP_VALIDATION");
 		if (sourceGroupValidation) {
 			defines.push_back({ L"CLOD_ENABLE_SOURCE_GROUP_VALIDATION", L"1" });
 #if defined(CLOD_MESH_IDENTITY_VALIDATION) && CLOD_MESH_IDENTITY_VALIDATION
@@ -140,7 +140,7 @@ namespace clod {
 			break;
 		case CLodRasterOutputKind::DeepVisibility:
 			// Shaded at capture (DeepVisibilityOutput.hlsl): the fragment's surface fetched as AVBOIT's passes fetch it.
-			for (auto& define : clod::CLodHostShadingDefines(hostPipelineFlags)) defines.push_back(std::move(define));
+			for (auto& define : org::clod::CLodHostShadingDefines(hostPipelineFlags)) defines.push_back(std::move(define));
 			PrependAVBOITDefines(defines, flags);
 			desc.pixel = PipelineShaderSource{ L"CLodShaders/DeepVisibilityOutput.hlsl", L"DeepVisibilityBufferPSMain", L"ps_6_6" };
 			desc.name = "CLod.DeepVisibilityRaster";
@@ -154,7 +154,7 @@ namespace clod {
 			desc.name = outputKind == CLodRasterOutputKind::AVBOITOccupancy ? "CLod.AVBOITOccupancy" : "CLod.AVBOITRaster";
 			break;
 		case CLodRasterOutputKind::AVBOITShading: {
-			for (auto& define : clod::CLodHostShadingDefines(hostPipelineFlags)) defines.push_back(std::move(define));
+			for (auto& define : org::clod::CLodHostShadingDefines(hostPipelineFlags)) defines.push_back(std::move(define));
 			PrependAVBOITDefines(defines, flags);
 			desc.pixel = PipelineShaderSource{ L"CLodShaders/AVBOITShade.hlsl", L"AVBOITShadePSMain", L"ps_6_6" };
 			desc.name = "CLod.AVBOITShade";
@@ -210,7 +210,7 @@ namespace clod {
 
 	org::modules::ComputePipelineDesc CLodDeepVisibilityResolvePipelineDesc(uint32_t hostPipelineFlags) {
 		return org::modules::ComputePipeline(L"CLodShaders/DeepVisibilityResolve.hlsl", L"CLodDeepVisibilityResolveCS",
-			"CLod.DeepVisibilityResolve.PSO", clod::CLodHostShadingDefines(hostPipelineFlags));
+			"CLod.DeepVisibilityResolve.PSO", org::clod::CLodHostShadingDefines(hostPipelineFlags));
 	}
 
 	org::modules::ModulePipeline CLodRequestHardwareRasterPipeline(CLodRasterOutputKind outputKind, uint32_t flags,
@@ -219,7 +219,7 @@ namespace clod {
 		if (outputKind != CLodRasterOutputKind::VisibilityBuffer) singleView = false;
 		if (!IsShadingKind(outputKind)) hostPipelineFlags = 0;
 		flags = PassFlags(flags, IsAVBOITKind(outputKind) || outputKind == CLodRasterOutputKind::DeepVisibility);
-		const VariantKey key{ &clod::CLodPipelineService(), static_cast<uint32_t>(outputKind), static_cast<uint32_t>(flags), wireframe,
+		const VariantKey key{ &org::clod::CLodPipelineService(), static_cast<uint32_t>(outputKind), static_cast<uint32_t>(flags), wireframe,
 			singleView, hostPipelineFlags };
 		return FindOrRequest(key, [&] {
 			return CLodHardwareRasterPipelineDesc(outputKind, flags, wireframe, singleView, hostPipelineFlags);
@@ -230,9 +230,9 @@ namespace clod {
 		// Software raster has two variants per bucket: the virtual shadow map's and everything else's.
 		if (outputKind != CLodRasterOutputKind::VirtualShadow) outputKind = CLodRasterOutputKind::VisibilityBuffer;
 		flags = PassFlags(flags, false);
-		const VariantKey key{ &clod::CLodPipelineService(), 0x100u | static_cast<uint32_t>(outputKind), static_cast<uint32_t>(flags), false,
+		const VariantKey key{ &org::clod::CLodPipelineService(), 0x100u | static_cast<uint32_t>(outputKind), static_cast<uint32_t>(flags), false,
 			false, 0u };
 		return FindOrRequest(key, [&] { return CLodSoftwareRasterPipelineDesc(flags, outputKind); });
 	}
 
-} // namespace clod
+} // namespace org::clod

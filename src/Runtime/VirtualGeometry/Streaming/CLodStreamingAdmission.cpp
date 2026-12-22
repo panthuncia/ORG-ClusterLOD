@@ -5,6 +5,8 @@
 #include <utility>
 #include <tracy/Tracy.hpp>
 
+namespace org::clod {
+
 bool CLodStreamingSystem::TryQueuePendingLoadRequest(
     const CLodStreamingRequest& req,
     uint32_t priority,
@@ -635,3 +637,5 @@ bool CLodStreamingSystem::PopHighestPriorityPendingStreamingRequest(
     }
     return RemovePendingStreamingRequestAt(0u, outRequest);
 }
+
+} // namespace org::clod

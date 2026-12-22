@@ -6,11 +6,13 @@
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
 
-#include <CLod/Runtime/CLodInstances.h>
+#include <ORGClusterLOD/Runtime/CLodInstances.h>
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
 
 namespace org { class Buffer; }
 namespace org { class PixelBuffer; }
+
+namespace org::clod {
 
 // One moved instance whose shadow pages are invalidated (clodVsmWriter.hlsl's CLodMovedInstanceInvalidationInput).
 struct CLodMovedInstanceInvalidationInput
@@ -35,9 +37,9 @@ struct CLodVirtualShadowInvalidateMovedInstancesFrame {
 
 // The CLod writer's preparation pass: invalidates the shadow pages under the casters that moved since last frame (their previous
 // and current bounds, from CLod's scene tables), and marks them in the moved-instance bitset CLod's shadow culling reads to draw
-// them again. Casters that settled (clod::CLodInstanceSettled) invalidate the pages under their current bounds and stay unmarked,
+// them again. Casters that settled (org::clod::CLodInstanceSettled) invalidate the pages under their current bounds and stay unmarked,
 // so the static layer is rerendered with them. It runs after the VSM frees wrapped pages and before the VSM's own invalidation
-// (vsm::IWriter::GatherPreparation).
+// (org::vsm::IWriter::GatherPreparation).
 class CLodVirtualShadowInvalidateMovedInstancesPass final : public org::TypedRenderGraphPass<CLodVirtualShadowInvalidateMovedInstancesPass,
     CLodVirtualShadowInvalidateMovedInstancesFrame, CLodVirtualShadowInvalidateMovedInstancesBindings> {
 public:
@@ -50,8 +52,8 @@ public:
         std::shared_ptr<org::Buffer> dirtyPageFlagsBuffer,
         std::shared_ptr<org::Buffer> pageMetadataBuffer,
         std::shared_ptr<org::Buffer> statsBuffer,
-        // The host's moved shadow casters this frame (BasicRenderer: clod::BrCLodInstanceChanges). Null: none.
-        std::shared_ptr<const clod::ICLodInstanceChanges> instanceChanges);
+        // The host's moved shadow casters this frame (BasicRenderer: org::clod::BrCLodInstanceChanges). Null: none.
+        std::shared_ptr<const org::clod::ICLodInstanceChanges> instanceChanges);
 
     CLodVirtualShadowInvalidateMovedInstancesBindings Declare(org::PassBuilder& builder);
     void Update(const org::UpdateExecutionContext& executionContext) override;
@@ -69,6 +71,8 @@ private:
     std::shared_ptr<org::Buffer> m_dirtyPageFlagsBuffer;
     std::shared_ptr<org::Buffer> m_pageMetadataBuffer;
     std::shared_ptr<org::Buffer> m_statsBuffer;
-    std::shared_ptr<const clod::ICLodInstanceChanges> m_instanceChanges;
+    std::shared_ptr<const org::clod::ICLodInstanceChanges> m_instanceChanges;
     uint32_t m_pendingInputCount = 0u;
 };
+
+} // namespace org::clod

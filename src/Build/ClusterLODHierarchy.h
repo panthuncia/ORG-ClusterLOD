@@ -4,7 +4,7 @@
 #include <functional>
 #include <algorithm>
 
-namespace clod_detail {
+namespace org::clod::clod_detail {
 
 	inline void AssignSingleRootPartRecord(ClusterLODPrebuiltData& data, uint32_t rootNode)
 	{

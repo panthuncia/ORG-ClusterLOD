@@ -7,7 +7,7 @@
 #include <rhi.h>
 
 #include "Interfaces/IDynamicDeclaredResources.h"
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
 #include "Render/PreparedTablePublisher.h"
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
@@ -18,6 +18,8 @@
 
 namespace org { class Buffer; }
 namespace org { class ResourceGroup; }
+
+namespace org::clod {
 
 struct VoxelRasterBindings {
     org::modules::ModulePipeline buildArgs;
@@ -93,3 +95,5 @@ private:
     org::modules::PipelineRevisionSet m_pipelines;
     VoxelRasterFrame m_taken{};
 };
+
+} // namespace org::clod

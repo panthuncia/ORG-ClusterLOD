@@ -17,6 +17,8 @@
 namespace org { class Buffer; }
 namespace org { class PixelBuffer; }
 
+namespace org::clod {
+
 struct ReyesSplitFrameData {
     uint32_t viewDepthTableIndex = 0xFFFFFFFFu;
     bool operator==(const ReyesSplitFrameData&) const = default;
@@ -69,7 +71,7 @@ public:
 
     ReyesSplitBindings Declare(org::PassBuilder& builder);
     void Update(const org::UpdateExecutionContext& executionContext) override;
-    // A staged recording's frame (clod::CLodFrame::stagedRun), whose Update does not run: the view depth table as its Update takes it.
+    // A staged recording's frame (org::clod::CLodFrame::stagedRun), whose Update does not run: the view depth table as its Update takes it.
     void TakeFrameValues(const org::UpdateExecutionContext& executionContext) override;
     bool DeclaredResourcesChanged() const override { return m_declaredResourcesChanged; }
     // Kept recordings (M6 step 8): beyond its bindings and pipelines, Record bakes the index of the view table Prepare
@@ -114,3 +116,5 @@ private:
     uint32_t m_maxSplitPassCount = 0u;
     uint32_t m_phaseIndex = 0u;
 };
+
+} // namespace org::clod

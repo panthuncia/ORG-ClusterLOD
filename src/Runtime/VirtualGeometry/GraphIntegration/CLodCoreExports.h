@@ -12,6 +12,9 @@
 
 namespace org { class Buffer; }
 namespace org { class Resource; }
+
+namespace org::clod {
+
 struct CLodVariantTraits;
 
 // The names under which the CLod core extension exports its resources (CLodCoreExports).
@@ -60,3 +63,5 @@ private:
     std::unordered_map<std::string, std::shared_ptr<org::Resource>> m_resources;
     PassContributor m_afterPhase1Compaction;
 };
+
+} // namespace org::clod

@@ -11,6 +11,8 @@
 
 namespace org { class Buffer; }
 
+namespace org::clod {
+
 struct ReyesDiceBindings {
     org::modules::ModulePipeline pipeline;
     org::modules::ModuleCommandSignature commandSignature;
@@ -53,3 +55,5 @@ private:
     uint32_t m_maxDiceQueueEntries = 0u;
     uint32_t m_phaseIndex = 0u;
 };
+
+} // namespace org::clod

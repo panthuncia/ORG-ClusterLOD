@@ -1,4 +1,4 @@
-#include <CLod/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
 
 #include <mutex>
 #include <set>
@@ -9,11 +9,11 @@
 #include <ORGModuleServices/Modules/ShaderInterfaceDeclare.h>
 #include <ORGModuleServices/Modules/ShaderInterfaceService.h>
 
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include "Render/PassBuilders.h"
 
-namespace clod {
+namespace org::clod {
 
 	namespace {
 		void WarnMissingOnce(std::string_view id)
@@ -30,7 +30,7 @@ namespace clod {
 	bool DeclareCLodShaderInterfaces(org::RenderPassBuilder& builder, std::initializer_list<std::string_view> ids,
 		CLodShaderInterfaceUse use)
 	{
-		const org::modules::IShaderInterfaceService& service = clod::CLodShaderInterfaceService();
+		const org::modules::IShaderInterfaceService& service = org::clod::CLodShaderInterfaceService();
 		org::modules::ShaderInterfaceDeclarer declarer(builder);
 		org::modules::ShaderInterfaceDeclareOptions options;
 		options.includeUnorderedAccess = use == CLodShaderInterfaceUse::Full;
@@ -46,13 +46,13 @@ namespace clod {
 
 	void DeclareCLodSceneImports(org::RenderPassBuilder& builder)
 	{
-		builder.ShaderResource(CLodIn::Scene::DrawRecords, CLodIn::Scene::InstanceTransforms, CLodIn::Scene::SkinnedAssemblyPlacements);
+		builder.ShaderResource(org::clod::in::scene::DrawRecords, org::clod::in::scene::InstanceTransforms, org::clod::in::scene::SkinnedAssemblyPlacements);
 	}
 
 	void DeclareCLodDeformationImports(org::RenderPassBuilder& builder)
 	{
-		builder.ShaderResource(CLodIn::Deformation::SkinningInstances, CLodIn::Deformation::BoneTransforms,
-			CLodIn::Deformation::InverseSkinMatrices);
+		builder.ShaderResource(org::clod::in::deformation::SkinningInstances, org::clod::in::deformation::BoneTransforms,
+			org::clod::in::deformation::InverseSkinMatrices);
 	}
 
-} // namespace clod
+} // namespace org::clod

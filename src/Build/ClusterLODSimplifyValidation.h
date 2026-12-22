@@ -10,7 +10,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace clod_detail {
+namespace org::clod::clod_detail {
 
 	// A triangle surface. Corners index positions and unit shading normals (strides in bytes; normals may be null, which turns
 	// the shading test off). The builder points both the original and every candidate at the source vertex buffer; a builder
@@ -89,7 +89,7 @@ namespace clod_detail {
 		SimplifyValidationReject_SourceCoverage = 1u << 4,
 	};
 
-	// Diagnostics (BASICRENDERER_CLOD_QUERY_STATS=1): counts of SimplifyTriangleBvh::GatherNearJoint traversals by the site that made
+	// Diagnostics (ORGCLOD_QUERY_STATS=1): counts of SimplifyTriangleBvh::GatherNearJoint traversals by the site that made
 	// them (QueryStatsScope), logged by LogQueryStats. Process-wide; off costs one branch per traversal.
 	enum class QuerySite : uint32_t
 	{

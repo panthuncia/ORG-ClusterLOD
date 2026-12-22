@@ -1,4 +1,4 @@
-#include <CLod/VoxelSurfaceTrace.h>
+#include <ORGClusterLOD/VoxelSurfaceTrace.h>
 
 #include <algorithm>
 #include <bit>
@@ -9,7 +9,7 @@
 #include <oneapi/tbb/parallel_sort.h>
 #include <oneapi/tbb/task_arena.h>
 
-namespace CLodCache {
+namespace org::clod::CLodCache {
 	namespace {
 		constexpr int32_t kBlockCells = 4;
 		constexpr int32_t kRaysPerAxis = 6;

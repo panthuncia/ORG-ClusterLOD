@@ -1,11 +1,11 @@
-#include <CLod/Runtime/CLodBuildContext.h>
+#include <ORGClusterLOD/Runtime/CLodBuildContext.h>
 
 #include <utility>
 
 #include "VirtualGeometry/GraphIntegration/CLodDiagnosticsRegistry.h"
 #include "VirtualGeometry/Streaming/CLodStreamingGraphBinding.h"
 
-namespace clod {
+namespace org::clod {
 
 	void CLodBuildContext::Begin(Inputs inputs) {
 		std::scoped_lock lock(m_mutex);
@@ -72,4 +72,4 @@ namespace clod {
 		return std::exchange(m_diagnostics, {});
 	}
 
-} // namespace clod
+} // namespace org::clod

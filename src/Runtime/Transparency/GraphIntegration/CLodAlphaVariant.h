@@ -11,8 +11,11 @@ namespace org { class RenderGraph; }
 
 namespace org { class Buffer; }
 namespace org { class ResourceGroup; }
+
+namespace org::clod {
+
 struct CLodVariantTraits;
-namespace clod { struct CLodPhase; }
+struct CLodPhase;
 
 // CLod's transparent geometry ("CLodAlpha"): its own single-pass CLod culling and raster pipeline for alpha-blended geometry,
 // resolved either through deep visibility (a per-pixel linked list, CLod's own) or through the transparency module's AVBOIT
@@ -26,7 +29,7 @@ public:
     // CLod as a module (CLodManifestRole::Alpha): its CLodIn imports.
     const org::ModuleManifest* GetManifest() const override
     {
-        static const org::ModuleManifest manifest = clod::MakeCLodManifest(clod::CLodManifestRole::Alpha);
+        static const org::ModuleManifest manifest = org::clod::MakeCLodManifest(org::clod::CLodManifestRole::Alpha);
         return &manifest;
     }
     void GatherStructuralPasses(org::RenderGraph& rg, std::vector<org::ExternalPassDesc>& outPasses) override;
@@ -38,7 +41,7 @@ private:
     void AppendSinglePassPasses(
         const CLodVariantTraits& traits,
         const std::shared_ptr<org::ResourceGroup>& slabGroup,
-        const clod::CLodPhase& renderPhase,
+        const org::clod::CLodPhase& renderPhase,
         bool useAVBOIT,
         bool useReyesForThisVariant,
         bool disableReyesTessellation,
@@ -54,3 +57,5 @@ private:
     std::shared_ptr<org::Buffer> m_deepVisibilityOverflowCounterBuffer;
     std::shared_ptr<org::Buffer> m_deepVisibilityStatsBuffer;
 };
+
+} // namespace org::clod

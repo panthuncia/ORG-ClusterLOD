@@ -6,11 +6,11 @@
 
 #include "Render/RenderGraph/ModuleBindings.h"
 
-namespace clod {
+namespace org::clod {
 
 	// Which CLod extension a manifest describes. Each CLod extension id the host registers has one.
 	enum class CLodManifestRole : uint8_t {
-		Core,          // CLodExtension ("CLodOpaque"): culling, streaming, the visibility buffer raster; exports clod::kAnchors
+		Core,          // CLodExtension ("CLodOpaque"): culling, streaming, the visibility buffer raster; exports org::clod::kAnchors
 		Alpha,         // CLodAlphaVariant ("CLodAlpha")
 		Shadow,        // CLodShadowVariant ("CLodShadow")
 		RayTracing,    // CLodRayTracingVariant ("CLodRayTracing")
@@ -34,4 +34,4 @@ namespace clod {
 	// nothing of the host's for it).
 	std::span<const std::string_view> CLodShaderInterfacesUsed(CLodManifestRole role);
 
-} // namespace clod
+} // namespace org::clod

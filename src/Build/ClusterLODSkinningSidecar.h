@@ -3,7 +3,7 @@
 #include "Build/ClusterLODBuildState.h"
 #include <unordered_map>
 
-namespace clod_detail {
+namespace org::clod::clod_detail {
 
 struct NodeBoneSet {
     std::vector<uint32_t> bones;

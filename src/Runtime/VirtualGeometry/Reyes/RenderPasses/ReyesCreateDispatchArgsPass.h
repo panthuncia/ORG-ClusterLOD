@@ -9,6 +9,8 @@
 
 namespace org { class Buffer; }
 
+namespace org::clod {
+
 struct ReyesCreateDispatchArgsBindings {
     org::modules::ModulePipeline pipeline;
     org::DeclaredViewToken sourceCounter, indirectArgs, sourceBaseCounter;
@@ -43,3 +45,5 @@ private:
     uint32_t m_threadsPerGroup = 64u;
     uint32_t m_maxWorkItemCount = 0xFFFFFFFFu;
 };
+
+} // namespace org::clod

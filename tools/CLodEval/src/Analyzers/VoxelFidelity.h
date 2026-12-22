@@ -9,7 +9,7 @@
 // Compares what a voxel group draws against the triangles it stands for, with no renderer and no camera. Every occupied
 // cell draws solid, so projecting cells and triangles along a few directions gives what any view of the group would show.
 // The features describe the source surface at the group's cell size, for finding what predicts a bad result.
-namespace clodeval {
+namespace org::clod::eval {
 
 struct VoxelGroupFidelity {
 	uint32_t group = 0;

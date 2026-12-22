@@ -34,7 +34,7 @@
 #include "Core/Analyzer.h"
 #include "Core/TriangleGrid.h"
 
-namespace clodeval {
+namespace org::clod::eval {
 namespace {
 	using DirectX::XMFLOAT3;
 

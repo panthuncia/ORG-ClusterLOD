@@ -13,6 +13,8 @@
 namespace org { class Buffer; }
 namespace org { class Resource; }
 
+namespace org::clod {
+
 enum class CLodUploadTicketState : uint8_t {
     Published,
     Claimed,
@@ -117,3 +119,5 @@ private:
     std::vector<std::shared_ptr<CLodUploadPage>> m_openPages;
     std::vector<CLodUploadCopy> m_copies;
 };
+
+} // namespace org::clod

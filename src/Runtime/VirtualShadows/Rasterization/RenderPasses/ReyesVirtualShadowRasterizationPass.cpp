@@ -4,18 +4,20 @@
 #include <string_view>
 
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "Render/MemoryIntrospectionAPI.h"
 #include "Render/Runtime/UploadTypes.h"
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
 #include "Resources/Buffers/Buffer.h"
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
-#include <CLod/RootConstants/clodRasterizationRootConstants.h>
-#include <CLod/RootConstants/clodReyesPatchRasterRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodRasterizationRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodReyesPatchRasterRootConstants.h>
+
+namespace org::clod {
 
 ReyesVirtualShadowRasterizationPass::ReyesVirtualShadowRasterizationPass(
     std::shared_ptr<org::Buffer> visibleClustersBuffer,
@@ -62,31 +64,31 @@ ReyesVirtualShadowRasterBindings ReyesVirtualShadowRasterizationPass::Declare(or
     declaration.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     auto* builder = &declaration;
     builder->ShaderResource(
-        CLod::AssemblyMaterialBases,
-        CLod::MeshTemplates,
-        CLodIn::View::Cameras,
-        Vsm::ClipmapInfo,
-        Vsm::PhysicalPageInfo,
-        Vsm::ViewSlices,
-        CLod::MeshMetadata);
-    clod::DeclareCLodSceneImports(*builder);
-    clod::DeclareCLodDeformationImports(*builder);
+        org::clod::res::AssemblyMaterialBases,
+        org::clod::res::MeshTemplates,
+        org::clod::in::view::Cameras,
+        org::vsm::res::ClipmapInfo,
+        org::vsm::res::PhysicalPageInfo,
+        org::vsm::res::ViewSlices,
+        org::clod::res::MeshMetadata);
+    org::clod::DeclareCLodSceneImports(*builder);
+    org::clod::DeclareCLodDeformationImports(*builder);
     // The displacement material and what the host's displacement reads.
-    clod::DeclareCLodShaderInterfaces(*builder, { clod::kShaderInterfaceMaterialDisplacement });
-    builder->ConstantBuffer(CLod::Frame);
+    org::clod::DeclareCLodShaderInterfaces(*builder, { org::clod::kShaderInterfaceMaterialDisplacement });
+    builder->ConstantBuffer(org::clod::res::Frame);
 
     if (m_slabResourceGroup) {
         builder->ShaderResource(org::modules::ResourceGroupResolver(m_slabResourceGroup));
     }
-    auto defines = clod::CLodHostPipelineDebugDefines("CLod.ReyesPatchVirtualShadowRaster.PSO");
+    auto defines = org::clod::CLodHostPipelineDebugDefines("CLod.ReyesPatchVirtualShadowRaster.PSO");
     defines.push_back({ L"CLOD_VSM_TWO_LAYER_REYES_VERSION", L"2" });
     org::modules::CommandSignatureDesc signature;
     signature.args = {{.kind = rhi::IndirectArgKind::Dispatch}};
     signature.byteStride = sizeof(CLodReyesDispatchIndirectCommand);
     signature.name = "CLod.ReyesPatchVirtualShadowRaster.Signature";
-    return {clod::CLodDisplacingPipeline::Declare(org::modules::ComputePipeline(L"CLodShaders/reyesPatchVirtualShadowRaster.hlsl",
+    return {org::clod::CLodDisplacingPipeline::Declare(org::modules::ComputePipeline(L"CLodShaders/reyesPatchVirtualShadowRaster.hlsl",
                 L"ReyesPatchVirtualShadowRasterCS", "CLod.ReyesPatchVirtualShadowRaster.PSO", std::move(defines))),
-        clod::CLodPipelineService().DeclareCommandSignature(signature), builder->ShaderResource(m_visibleClustersBuffer).View(), builder->ShaderResource(m_visibleClusterTransformIndicesBuffer).View(),
+        org::clod::CLodPipelineService().DeclareCommandSignature(signature), builder->ShaderResource(m_visibleClustersBuffer).View(), builder->ShaderResource(m_visibleClusterTransformIndicesBuffer).View(),
         builder->ShaderResource(m_diceQueueBuffer).View(), builder->ShaderResource(m_diceQueueCounterBuffer).View(),
         builder->ShaderResource(m_rasterWorkBuffer).View(), builder->ShaderResource(m_rasterWorkCounterBuffer).View(),
         builder->ShaderResource(m_tessTableConfigsBuffer).View(), builder->ShaderResource(m_tessTableVerticesBuffer).View(),
@@ -99,10 +101,10 @@ ReyesVirtualShadowRasterBindings ReyesVirtualShadowRasterizationPass::Declare(or
 
 void ReyesVirtualShadowRasterizationPass::Update(const org::UpdateExecutionContext& executionContext)
 {
-    const auto frame = clod::ReadCLodFrame(executionContext.hostData);
+    const auto frame = org::clod::ReadCLodFrame(executionContext.hostData);
     // Before Prepare reads the active displacement variant (a new one becomes active in every displacing pass at once).
-    clod::TickCLodDisplacementVariants(frame->scalars.frameNumber);
-    const VsmResolutionConfig virtualShadowConfig = CLodVirtualShadowBuildRuntimeResolutionConfig();
+    org::clod::TickCLodDisplacementVariants(frame->scalars.frameNumber);
+    const org::vsm::VsmResolutionConfig virtualShadowConfig = CLodVirtualShadowBuildRuntimeResolutionConfig();
     m_shadowConfig = virtualShadowConfig;
 
     const auto numViews = frame->viewCameraBufferSize;
@@ -170,7 +172,9 @@ void ReyesVirtualShadowRasterizationPass::Record(const ReyesVirtualShadowRasterB
     constants[CLOD_RASTER_VIRTUAL_SHADOW_PHYSICAL_PAGES_DESCRIPTOR_INDEX] = index(bindings.physicalPages);
     constants[CLOD_RASTER_VIRTUAL_SHADOW_DYNAMIC_PAGES_DESCRIPTOR_INDEX] = index(bindings.dynamicPages);
     constants[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_RESOLUTION] = frame.pageTableResolution;
-    constants[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_COUNT] = VsmMaxSupportedClipmapCount;
+    constants[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_COUNT] = org::vsm::VsmMaxSupportedClipmapCount;
     constants[CLOD_RASTER_VIRTUAL_SHADOW_VIRTUAL_RESOLUTION] = frame.virtualResolution;
     org::modules::record::DispatchComputeIndirect(recording, frame.pipeline, constants, bindings.commandSignature, bindings.indirectArgs);
 }
+
+} // namespace org::clod

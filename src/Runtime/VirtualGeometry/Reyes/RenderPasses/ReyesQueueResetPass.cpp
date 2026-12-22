@@ -1,13 +1,15 @@
 #include "VirtualGeometry/Reyes/RenderPasses/ReyesQueueResetPass.h"
 #include "Render/PassBuilders.h"
 
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "Render/Runtime/UploadTypes.h"
-#include <CLod/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include "Resources/Buffers/Buffer.h"
-#include <CLod/RootConstants/clodReyesResetRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodReyesResetRootConstants.h>
+
+namespace org::clod {
 
 ReyesQueueResetPass::ReyesQueueResetPass(
     std::shared_ptr<org::Buffer> fullClusterCounter,
@@ -49,10 +51,10 @@ ReyesQueueResetBindings ReyesQueueResetPass::Declare(org::PassBuilder& declarati
     declaration.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     auto* builder = &declaration;
     ReyesQueueResetBindings bindings{
-        clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
+        org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
             L"ClearReyesQueueCountersCSMain", "CLod.ReyesQueueReset.ClearCounters.PSO")),
         m_ownershipBitsetBuffer
-            ? clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
+            ? org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
                 L"ClearReyesOwnershipBitsetCSMain", "CLod.ReyesQueueReset.ClearOwnershipBitset.PSO"))
             : org::modules::ModulePipeline{},
         builder->UnorderedAccess(m_fullClusterCounter),
@@ -86,7 +88,7 @@ ReyesQueueResetBindings ReyesQueueResetPass::Declare(org::PassBuilder& declarati
     bindings.ownershipBitsetWordCount = m_ownershipBitsetWordCount;
     bindings.clearDiceQueueCounter = m_clearDiceQueueCounter;
 
-    builder->ConstantBuffer(CLod::Frame);
+    builder->ConstantBuffer(org::clod::res::Frame);
     m_pipelines.Clear();
     m_pipelines.Add(bindings.clearCountersPipeline);
     m_pipelines.Add(bindings.clearOwnershipBitsetPipeline);
@@ -135,3 +137,5 @@ void ReyesQueueResetPass::Update(const org::UpdateExecutionContext& executionCon
     telemetry.configuredMaxSplitPassCount = CLodReyesMaxSplitPassCount;
     UploadBufferData(&telemetry, sizeof(CLodReyesTelemetry), org::runtime::UploadTarget::FromShared(m_telemetryBuffer), 0);
 }
+
+} // namespace org::clod

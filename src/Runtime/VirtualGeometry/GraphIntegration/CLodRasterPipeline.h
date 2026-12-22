@@ -7,7 +7,7 @@
 
 #include "Interfaces/IResourceProvider.h"
 #include "Render/RenderGraph/RenderGraphExtension.h"
-#include <CLod/Runtime/CLodModule.h>
+#include <ORGClusterLOD/Runtime/CLodModule.h>
 #include "VirtualGeometry/GraphIntegration/CLodExtensionComponents.h"
 #include "VirtualGeometry/Streaming/CLodStreamingGraphBinding.h"
 
@@ -15,12 +15,21 @@ namespace org { class Buffer; }
 namespace org { class PixelBuffer; }
 namespace org { class RenderGraph; }
 namespace org { class ResourceGroup; }
-namespace clod { class CLodRayTracingSystem; }
-namespace clod { class CLodBuildContext; }
+
+namespace org::clod {
+
+class CLodRayTracingSystem;
+class CLodBuildContext;
 class CLodStreamingSystem;
-namespace vsm { class WriterRegistry; }
+
+} // namespace org::clod
+
+namespace org::vsm { class WriterRegistry; }
+
+namespace org::clod {
+
 struct CLodVariantTraits;
-namespace clod { struct CLodPhase; }
+struct CLodPhase;
 
 // The buffers and sizes one CLod culling and raster pipeline makes. The variant extensions that run the pipeline read them
 // through CLodRasterPipeline::Resources(). The member names are the ones the extension used before the split.
@@ -197,7 +206,7 @@ public:
     virtual void AppendSinglePassPasses(
         const CLodVariantTraits&,
         const std::shared_ptr<org::ResourceGroup>&,
-        const clod::CLodPhase&,
+        const org::clod::CLodPhase&,
         bool /*useAVBOIT*/,
         bool /*useReyesForThisVariant*/,
         bool /*disableReyesTessellation*/,
@@ -272,4 +281,6 @@ private:
 
 // The streaming binding of the build `context` belongs to, made by the first CLod extension that asks
 // (CLodBuildContext::StreamingBinding). Null without a context or outside its build.
-CLodStreamingGraphBinding* BuildCLodStreamingBinding(clod::CLodBuildContext* context);
+CLodStreamingGraphBinding* BuildCLodStreamingBinding(org::clod::CLodBuildContext* context);
+
+} // namespace org::clod

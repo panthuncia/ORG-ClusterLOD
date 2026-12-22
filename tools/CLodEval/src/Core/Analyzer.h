@@ -12,7 +12,7 @@
 #include "Core/Metrics.h"
 #include "Core/SourceTextures.h"
 
-namespace clodeval {
+namespace org::clod::eval {
 
 // What an analyzer is given. The capture bundle and reference will be added here when image
 // analyzers arrive; an analyzer states what it needs so the runner can skip what it cannot run.

@@ -16,7 +16,7 @@
 // screen when it does. A narrow field of view from far away gives one world-pixel size across the whole asset, so
 // the cut is the same everywhere, as an orthographic view would make it. Stepping the threshold rather than
 // moving the camera keeps every frame pixel-aligned, so the difference between two is purely the LOD change.
-namespace clodeval {
+namespace org::clod::eval {
 
 // Distance at which a view of this field of view is worldHeight tall.
 double TelephotoDistance(double worldHeight, double fovDegrees);

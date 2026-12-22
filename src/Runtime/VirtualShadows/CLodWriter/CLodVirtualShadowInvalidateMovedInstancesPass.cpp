@@ -4,15 +4,17 @@
 #include <vector>
 
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "Render/Runtime/UploadTypes.h"
 #include "Resources/Buffers/Buffer.h"
 #include "Resources/PixelBuffer.h"
-#include <VSM/VsmRootConstants.h>
-#include <VSM/RootConstants/vsmInvalidateRootConstants.h>
+#include <ORGVirtualShadowMaps/VsmRootConstants.h>
+#include <ORGVirtualShadowMaps/RootConstants/vsmInvalidateRootConstants.h>
+
+namespace org::clod {
 
 CLodVirtualShadowInvalidateMovedInstancesPass::CLodVirtualShadowInvalidateMovedInstancesPass(
     std::shared_ptr<org::Buffer> invalidationInputsBuffer,
@@ -23,7 +25,7 @@ CLodVirtualShadowInvalidateMovedInstancesPass::CLodVirtualShadowInvalidateMovedI
     std::shared_ptr<org::Buffer> dirtyPageFlagsBuffer,
     std::shared_ptr<org::Buffer> pageMetadataBuffer,
     std::shared_ptr<org::Buffer> statsBuffer,
-    std::shared_ptr<const clod::ICLodInstanceChanges> instanceChanges)
+    std::shared_ptr<const org::clod::ICLodInstanceChanges> instanceChanges)
     : m_invalidationInputsBuffer(std::move(invalidationInputsBuffer))
     , m_invalidationCountBuffer(std::move(invalidationCountBuffer))
     , m_invalidatedInstancesBitsetBuffer(std::move(invalidatedInstancesBitsetBuffer))
@@ -40,11 +42,11 @@ CLodVirtualShadowInvalidateMovedInstancesBindings CLodVirtualShadowInvalidateMov
 {
     builder.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     builder.ShaderResource(
-        Vsm::SliceCameras,
-        CLod::MeshTemplates);
-    clod::DeclareCLodSceneImports(builder);
-    builder.ConstantBuffer(CLod::Frame);
-    return {clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodVsmWriter.hlsl",
+        org::vsm::res::SliceCameras,
+        org::clod::res::MeshTemplates);
+    org::clod::DeclareCLodSceneImports(builder);
+    builder.ConstantBuffer(org::clod::res::Frame);
+    return {org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodVsmWriter.hlsl",
                 L"CLodVirtualShadowInvalidatePagesCSMain", "CLod.VirtualShadow.InvalidatePages.PSO")),
         builder.ShaderResource(m_invalidationInputsBuffer), builder.ShaderResource(m_invalidationCountBuffer),
         builder.ShaderResource(m_clipmapInfoBuffer),
@@ -67,8 +69,8 @@ void CLodVirtualShadowInvalidateMovedInstancesPass::Update(const org::UpdateExec
         invalidatedInstancesBitset[drawRecordIndex >> 5u] |= 1u << (drawRecordIndex & 31u);
     };
 
-    auto invalidateMovedCaster = [&](const clod::CLodInstanceChange& change) {
-        const bool skinned = (change.flags & clod::CLodInstanceSkinned) != 0u;
+    auto invalidateMovedCaster = [&](const org::clod::CLodInstanceChange& change) {
+        const bool skinned = (change.flags & org::clod::CLodInstanceSkinned) != 0u;
         const uint32_t dynamicSkinnedClipmapCount =
             g_clodSkinnedShadowEffectiveDynamicClipmapCount.load(std::memory_order_relaxed);
         const uint32_t clipmapMask = skinned
@@ -82,13 +84,13 @@ void CLodVirtualShadowInvalidateMovedInstancesPass::Update(const org::UpdateExec
         // A moved caster: the pages under where it was and where it is, and it is marked, so the culling draws it into the dynamic
         // layer this frame. A settled one: the pages under where it is, unmarked, so they are rerendered with it in the static
         // layer. Marked, it would be left out of that layer for good.
-        const bool settled = (change.flags & clod::CLodInstanceSettled) != 0u;
+        const bool settled = (change.flags & org::clod::CLodInstanceSettled) != 0u;
         const uint32_t flags = settled
-            ? VsmInvalidationFlagUseCurrentBounds
-            : VsmInvalidationFlagUsePreviousBounds | VsmInvalidationFlagUseCurrentBounds;
+            ? org::vsm::VsmInvalidationFlagUseCurrentBounds
+            : org::vsm::VsmInvalidationFlagUsePreviousBounds | org::vsm::VsmInvalidationFlagUseCurrentBounds;
 
         for (uint32_t drawRecordIndex : change.instances) {
-            if (inputs.size() >= VsmMaxInvalidationInputs) {
+            if (inputs.size() >= org::vsm::VsmMaxInvalidationInputs) {
                 break;
             }
 
@@ -144,10 +146,12 @@ void CLodVirtualShadowInvalidateMovedInstancesPass::Record(const CLodVirtualShad
     constants[VSM_INVALIDATE_PAGE_TABLE_DESCRIPTOR_INDEX] = recording.Index(bindings.pageTable);
     constants[VSM_INVALIDATE_DIRTY_FLAGS_DESCRIPTOR_INDEX] = recording.Index(bindings.dirtyFlags);
     constants[VSM_INVALIDATE_PAGE_METADATA_DESCRIPTOR_INDEX] = recording.Index(bindings.pageMetadata);
-    constants[VSM_INVALIDATE_CLIPMAP_COUNT] = VsmMaxSupportedClipmapCount;
+    constants[VSM_INVALIDATE_CLIPMAP_COUNT] = org::vsm::VsmMaxSupportedClipmapCount;
     constants[VSM_INVALIDATE_LOCAL_FACE_COUNT] =
         g_vsmActiveLocalFaceCount.load(std::memory_order_relaxed);
     constants[VSM_INVALIDATE_PAGE_TABLE_RESOLUTION] = frame.pageTableResolution;
     constants[VSM_INVALIDATE_STATS_DESCRIPTOR_INDEX] = recording.Index(bindings.stats);
     org::modules::record::DispatchCompute(recording, bindings.pipeline, constants, (frame.pendingInputCount + 63u) / 64u);
 }
+
+} // namespace org::clod

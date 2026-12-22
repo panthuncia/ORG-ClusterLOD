@@ -9,12 +9,12 @@
 #include <span>
 #include <vector>
 
-#include <CLod/ClusterLODUvRemap.h>
+#include <ORGClusterLOD/ClusterLODUvRemap.h>
 
 #include "Build/ClusterLODSimplifyValidation.h"
 #include "Build/ClusterLODTopology.h"
 
-namespace clod_detail {
+namespace org::clod::clod_detail {
 
 	struct UvRemapSettings
 	{

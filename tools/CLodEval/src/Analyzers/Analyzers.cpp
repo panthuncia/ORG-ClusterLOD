@@ -2,7 +2,7 @@
 
 #include "Core/Analyzer.h"
 
-namespace clodeval {
+namespace org::clod::eval {
 
 const std::vector<std::unique_ptr<IAnalyzer>>& AllAnalyzers()
 {

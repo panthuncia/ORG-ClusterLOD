@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-namespace clodeval {
+namespace org::clod::eval {
 
 GroupErrorChannels ReadGroupErrorChannels(const ClusterLODPrebuiltData& data)
 {

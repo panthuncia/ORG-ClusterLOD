@@ -10,7 +10,7 @@
 
 #include <lz4.h>
 
-namespace clodeval {
+namespace org::clod::eval {
 
 namespace {
 	constexpr double kStreamingPageBytes = 256.0 * 1024.0;

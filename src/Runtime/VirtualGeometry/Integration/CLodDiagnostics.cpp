@@ -1,18 +1,18 @@
-#include <CLod/Runtime/CLodDiagnostics.h>
+#include <ORGClusterLOD/Runtime/CLodDiagnostics.h>
 
 #include <algorithm>
 #include <array>
 #include <cstring>
 #include <utility>
 
-#include <CLod/Runtime/CLodTelemetry.h>
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodTelemetry.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 
 #include "VirtualGeometry/GraphIntegration/CLodDiagnosticsRegistry.h"
 
 // CLod publishes its diagnostic buffers in its diagnostics directory (PublishCLodResource, CLodDiagnosticsRegistry): each under
 // its variant and buffer names. The lookups here ask that directory.
-namespace clod {
+namespace org::clod {
 
 	namespace {
 
@@ -160,4 +160,4 @@ namespace clod {
 		return description;
 	}
 
-} // namespace clod
+} // namespace org::clod

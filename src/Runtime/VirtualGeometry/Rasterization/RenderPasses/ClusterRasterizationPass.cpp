@@ -11,26 +11,28 @@
 #include <BasicTelemetry/Tracy.h>
 #include <ORGModuleServices/Modules/PassRevision.h>
 
-#include <CLod/Runtime/CLodRasterBucketTraits.h>
-#include <CLod/Runtime/CLodRasterPipelines.h>
-#include <CLod/Runtime/CLodTelemetry.h>
-#include <CLod/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodRasterBucketTraits.h>
+#include <ORGClusterLOD/Runtime/CLodRasterPipelines.h>
+#include <ORGClusterLOD/Runtime/CLodTelemetry.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "Render/MemoryIntrospectionAPI.h"
 #include "Render/Runtime/UploadTypes.h"
-#include <CLod/Runtime/CLodResourceNames.h>
-#include <CLod/Runtime/CLodShaderInterfaces.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
 #if CLOD_WITH_TRANSPARENCY
-#include <OIT/OitAvboitTypes.h>
-#include <OIT/OitPhase.h>
-#include <OIT/OitResourceNames.h>
+#include <ORGTransparency/OitAvboitTypes.h>
+#include <ORGTransparency/OitPhase.h>
+#include <ORGTransparency/OitResourceNames.h>
 #endif
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
-#include <CLod/Runtime/CLodHost.h>
-#include <CLod/Runtime/CLodFrame.h>
-#include <CLod/RootConstants/clodRasterizationRootConstants.h>
-#include <CLod/RootConstants/clodFetchRootConstants.h>
-#include <CLod/RootConstants/clodMaterialResolveRootConstants.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/RootConstants/clodRasterizationRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodFetchRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodMaterialResolveRootConstants.h>
+
+namespace org::clod {
 
 namespace {
 constexpr uint32_t kDeepVisibilityAverageFragmentsPerPixel = 5u;
@@ -81,23 +83,23 @@ ClusterRasterizationPass::~ClusterRasterizationPass() = default;
 
 ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builder) {
     // A new graph's first declaration: from the views its build started with, as the first Update will see them.
-    if (const auto seed = clod::ReadCLodBuildSeed()) (void)UpdateViews(*seed);
+    if (const auto seed = org::clod::ReadCLodBuildSeed()) (void)UpdateViews(*seed);
     builder.ShaderResource(
-        CLod::AssemblyMaterialBases,
-        CLod::MeshTemplates,
-        CLodIn::View::Cameras,
-        CLod::GroupChunks,
-        CLod::Groups,
-        CLod::GroupPageMap,
-        CLod::Segments,
-        CLod::MeshMetadata,
-        CLod::AssemblyTransforms,
-        CLod::AssemblyBoneRemaps,
-        CLod::AssemblyBoneRemapIndices);
-    clod::DeclareCLodSceneImports(builder);
-    clod::DeclareCLodDeformationImports(builder);
+        org::clod::res::AssemblyMaterialBases,
+        org::clod::res::MeshTemplates,
+        org::clod::in::view::Cameras,
+        org::clod::res::GroupChunks,
+        org::clod::res::Groups,
+        org::clod::res::GroupPageMap,
+        org::clod::res::Segments,
+        org::clod::res::MeshMetadata,
+        org::clod::res::AssemblyTransforms,
+        org::clod::res::AssemblyBoneRemaps,
+        org::clod::res::AssemblyBoneRemapIndices);
+    org::clod::DeclareCLodSceneImports(builder);
+    org::clod::DeclareCLodDeformationImports(builder);
     // The alpha tests', and the visibility output's material reads (utilities.hlsli).
-    clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialRaster, clod::kShaderInterfaceMaterialResolve });
+    org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialRaster, org::clod::kShaderInterfaceMaterialResolve });
     builder.IsGeometryPass();
     ClusterRasterBindings bindings;
     {
@@ -109,7 +111,7 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
         signature.byteStride = sizeof(RasterizeClustersCommand);
         signature.layout = org::modules::abi::ModuleLayoutKind::Graphics;
         signature.name = "CLod.ClusterRasterization.Signature";
-        bindings.commandSignature = clod::CLodPipelineService().DeclareCommandSignature(signature);
+        bindings.commandSignature = org::clod::CLodPipelineService().DeclareCommandSignature(signature);
     }
     bindings.histogram = builder.ShaderResource(m_rasterBucketsHistogramBuffer);
     bindings.visible = builder.ShaderResource(m_compactedVisibleClustersBuffer);
@@ -161,20 +163,20 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
     // ClodHostShadeSurface, premultiplied radiance).
     if (m_outputKind == CLodRasterOutputKind::AVBOITOccupancy || m_outputKind == CLodRasterOutputKind::AVBOIT
         || m_outputKind == CLodRasterOutputKind::AVBOITShading || m_outputKind == CLodRasterOutputKind::DeepVisibility)
-        clod::DeclareCLodShaderInterfaces(builder, { clod::kShaderInterfaceMaterialShade });
+        org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialShade });
     if (m_outputKind == CLodRasterOutputKind::AVBOITOccupancy) {
-        oit::DeclarePhase(builder, oit::Phase::Occupancy);
+        org::oit::DeclarePhase(builder, org::oit::Phase::Occupancy);
     } else if (m_outputKind == CLodRasterOutputKind::AVBOIT) {
-        oit::DeclarePhase(builder, oit::Phase::Capture);
+        org::oit::DeclarePhase(builder, org::oit::Phase::Capture);
     } else if (m_outputKind == CLodRasterOutputKind::AVBOITShading) {
-        const oit::PhaseDeclaration phase = oit::DeclarePhase(builder, oit::Phase::Shade);
+        const org::oit::PhaseDeclaration phase = org::oit::DeclarePhase(builder, org::oit::Phase::Shade);
         bindings.colors = phase.colors;
         bindings.hasColors = true;
 #if CLOD_WITH_VIRTUAL_SHADOWS
         if (m_declaredShadowsEnabled) {
-            builder.ConstantBuffer(Vsm::Frame);
-            builder.ShaderResource(Vsm::ClipmapInfo, Vsm::PhysicalPageInfo, Vsm::PhysicalPages, Vsm::SliceCameras);
-            builder.ShaderResource(Vsm::PageTable, {static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)});
+            builder.ConstantBuffer(org::vsm::res::Frame);
+            builder.ShaderResource(org::vsm::res::ClipmapInfo, org::vsm::res::PhysicalPageInfo, org::vsm::res::PhysicalPages, org::vsm::res::SliceCameras);
+            builder.ShaderResource(org::vsm::res::PageTable, {static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)});
         }
 #endif
         bindings.depth = phase.depth;
@@ -183,9 +185,9 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
 #if CLOD_WITH_VIRTUAL_SHADOWS
     // Deep visibility's capture lights its fragments (DeepVisibilityOutput.hlsl).
     if (m_outputKind == CLodRasterOutputKind::DeepVisibility && m_declaredShadowsEnabled) {
-        builder.ConstantBuffer(Vsm::Frame);
-        builder.ShaderResource(Vsm::ClipmapInfo, Vsm::PhysicalPageInfo, Vsm::PhysicalPages, Vsm::SliceCameras);
-        builder.ShaderResource(Vsm::PageTable, {static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)});
+        builder.ConstantBuffer(org::vsm::res::Frame);
+        builder.ShaderResource(org::vsm::res::ClipmapInfo, org::vsm::res::PhysicalPageInfo, org::vsm::res::PhysicalPages, org::vsm::res::SliceCameras);
+        builder.ShaderResource(org::vsm::res::PageTable, {static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)});
     }
 #endif
 #endif
@@ -195,12 +197,12 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
         bindings.pageTable = builder.UnorderedAccess(m_virtualShadowPageTableTexture, {static_cast<uint32_t>(org::UAVViewType::Texture2DArrayFull)});
         bindings.physicalPages = builder.UnorderedAccess(m_virtualShadowPhysicalPagesTexture);
         bindings.dynamicPages = builder.UnorderedAccess(m_virtualShadowDynamicPagesTexture);
-        builder.ShaderResource(Vsm::ClipmapInfo, Vsm::PhysicalPageInfo, Vsm::ViewSlices);
-        builder.UnorderedAccess(Vsm::Stats);
+        builder.ShaderResource(org::vsm::res::ClipmapInfo, org::vsm::res::PhysicalPageInfo, org::vsm::res::ViewSlices);
+        builder.UnorderedAccess(org::vsm::res::Stats);
     }
 #endif
     if (m_slabResourceGroup) builder.ShaderResource(static_cast<const org::IResourceResolver&>(org::modules::ResourceGroupResolver(m_slabResourceGroup)));
-    builder.ConstantBuffer(CLod::Frame);
+    builder.ConstantBuffer(org::clod::res::Frame);
     bindings.avboitShading = m_outputKind == CLodRasterOutputKind::AVBOITShading;
     bindings.singleViewVisibility = m_outputKind == CLodRasterOutputKind::VisibilityBuffer && m_viewInputs.size() == 1u;
     m_declaredSingleViewVisibility = bindings.singleViewVisibility;
@@ -210,10 +212,10 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
 void ClusterRasterizationPass::Initialize() {}
 
 void ClusterRasterizationPass::Update(const org::UpdateExecutionContext& executionContext) {
-    m_declaredResourcesChanged = UpdateViews(*clod::ReadCLodFrame(executionContext.hostData));
+    m_declaredResourcesChanged = UpdateViews(*org::clod::ReadCLodFrame(executionContext.hostData));
 }
 
-bool ClusterRasterizationPass::UpdateViews(const clod::CLodFrame& frame) {
+bool ClusterRasterizationPass::UpdateViews(const org::clod::CLodFrame& frame) {
     const auto virtualShadowConfig = CLodVirtualShadowBuildRuntimeResolutionConfig();
 
     auto numViews = frame.viewCameraBufferSize;
@@ -228,7 +230,7 @@ bool ClusterRasterizationPass::UpdateViews(const clod::CLodFrame& frame) {
     const auto rasterDimension = [&](uint32_t dimension) {
 #if CLOD_WITH_TRANSPARENCY
         return lowResolutionAVBOITRaster
-            ? (dimension + oit::AvboitDefaultDownsampleFactor - 1u) / oit::AvboitDefaultDownsampleFactor
+            ? (dimension + org::oit::AvboitDefaultDownsampleFactor - 1u) / org::oit::AvboitDefaultDownsampleFactor
             : dimension;
 #else
         (void)lowResolutionAVBOITRaster;
@@ -376,10 +378,10 @@ bool ClusterRasterFrame::operator==(const ClusterRasterFrame& other) const {
 
 void ClusterRasterizationPass::TakeFrameValues(const org::UpdateExecutionContext& execution) {
     m_taken = {};
-    const auto frame = clod::ReadCLodFrame(execution.hostData);
+    const auto frame = org::clod::ReadCLodFrame(execution.hostData);
     if (!frame) return;
     m_taken.disabled = m_outputKind == CLodRasterOutputKind::VisibilityBuffer &&
-        clod::CLodBoolSetting(CLodDisableNonVoxelVisibilitySettingName);
+        org::clod::CLodBoolSetting(CLodDisableNonVoxelVisibilitySettingName);
     if (m_taken.disabled) return;
     m_taken.telemetryEnabled = IsCLodWorkGraphTelemetryEnabled();
     if (m_outputKind == CLodRasterOutputKind::VirtualShadow) {
@@ -410,7 +412,7 @@ void ClusterRasterizationPass::TakeFrameValues(const org::UpdateExecutionContext
         if (i >= frame->rasterBucketFlags.size()) throw std::out_of_range("CLod raster bucket has no flags");
         const auto flags = frame->rasterBucketFlags[i];
         if (transparent && CLodRasterBucketHasTrait(flags, CLodRasterBucketTraitNoTransparentSurface)) continue;
-        auto pipeline = clod::CLodRequestHardwareRasterPipeline(m_outputKind, flags, m_wireframe,
+        auto pipeline = org::clod::CLodRequestHardwareRasterPipeline(m_outputKind, flags, m_wireframe,
             m_declaredSingleViewVisibility, static_cast<uint32_t>(frame->hostPipelineFlags));
         if (!pipeline.Ready()) {
             ++m_taken.missingPrograms;
@@ -446,7 +448,7 @@ void ClusterRasterizationPass::Revision(std::vector<uint64_t>& out) const {
 ClusterRasterFrame ClusterRasterizationPass::Prepare(
     const ClusterRasterBindings& bindings, const org::PassPrepareContext& preparation) const {
     if (m_taken.disabled) return {};
-    const auto hostFrame = clod::ReadCLodFrame(preparation.preparationData);
+    const auto hostFrame = org::clod::ReadCLodFrame(preparation.preparationData);
     if (!hostFrame) throw std::logic_error("CLod raster preparation requires the owned render snapshot");
     ClusterRasterFrame frame{};
     const bool phase1 = m_rasterBucketsIndirectArgsBuffer->GetName().find("HW phase1") != std::string::npos;
@@ -456,9 +458,9 @@ ClusterRasterFrame ClusterRasterizationPass::Prepare(
     BT_PLOT("CLod.RasterArgs.ConsumerResourceIndex", static_cast<int64_t>(argumentHandle.index));
     BT_PLOT("CLod.RasterArgs.ConsumerResourceGeneration", static_cast<int64_t>(argumentHandle.generation));
     if (phase1) {
-        clod::CLodSetGauge("CLod.Phase1Args.ConsumerResourceIndex",
+        org::clod::CLodSetGauge("CLod.Phase1Args.ConsumerResourceIndex",
             static_cast<int64_t>(argumentHandle.index));
-        clod::CLodSetGauge("CLod.Phase1Args.ConsumerResourceGeneration",
+        org::clod::CLodSetGauge("CLod.Phase1Args.ConsumerResourceGeneration",
             static_cast<int64_t>(argumentHandle.generation));
         BT_PLOT("CLod.RasterArgs.PrimaryConsumerResourceIndex", static_cast<int64_t>(argumentHandle.index));
         BT_PLOT("CLod.RasterArgs.PrimaryConsumerResourceGeneration", static_cast<int64_t>(argumentHandle.generation));
@@ -471,7 +473,7 @@ ClusterRasterFrame ClusterRasterizationPass::Prepare(
     }
     if (bindings.avboitShading) {
         // Only with the shadow map's resources declared: in stochastic mode it doesn't exist, and lights are unshadowed here.
-        frame.shadows = m_declaredShadowsEnabled && m_taken.shadowingMode == clod::CLodShadowingMode::VirtualShadowMaps;
+        frame.shadows = m_declaredShadowsEnabled && m_taken.shadowingMode == org::clod::CLodShadowingMode::VirtualShadowMaps;
         frame.punctualLights = m_taken.punctualLights;
     }
     // The view table and the single-view visibility UAV are resolved against
@@ -484,22 +486,22 @@ ClusterRasterFrame ClusterRasterizationPass::Prepare(
             [](const CLodViewRasterInfo& info) { return info.scissorMaxX != 0u; });
         if (validView != m_viewRasterInfos.end()) {
             if (!bindings.visibilityBuffers.empty())
-                clod::CLodSetGauge("CLod.Phase1.PrimaryVisibilityDescriptorIndex",
+                org::clod::CLodSetGauge("CLod.Phase1.PrimaryVisibilityDescriptorIndex",
                     static_cast<int64_t>(preparation.Resolve(bindings.visibilityBuffers.front()).index));
-            clod::CLodSetGauge("CLod.Phase1.PrimaryVisibilityWidth",
+            org::clod::CLodSetGauge("CLod.Phase1.PrimaryVisibilityWidth",
                 static_cast<int64_t>(validView->scissorMaxX));
-            clod::CLodSetGauge("CLod.Phase1.PrimaryVisibilityHeight",
+            org::clod::CLodSetGauge("CLod.Phase1.PrimaryVisibilityHeight",
                 static_cast<int64_t>(validView->scissorMaxY));
         }
         if (bindings.visibilityBuffers.size() == 1u) {
             const auto frozenVisibility = bindings.singleViewVisibility
                 ? preparation.Resolve(bindings.visibilityBuffers.front()).index : 0xFFFFFFFFu;
             const auto& resourceHeap = hostFrame->hostResourceHeap;
-            clod::CLodSetGauge("CLod.Phase1.View.Visibility.Frozen",
+            org::clod::CLodSetGauge("CLod.Phase1.View.Visibility.Frozen",
                 static_cast<int64_t>(frozenVisibility));
-            clod::CLodSetGauge("CLod.Phase1.PreparedResourceHeapIndex",
+            org::clod::CLodSetGauge("CLod.Phase1.PreparedResourceHeapIndex",
                 static_cast<int64_t>(resourceHeap.index));
-            clod::CLodSetGauge("CLod.Phase1.PreparedResourceHeapGeneration",
+            org::clod::CLodSetGauge("CLod.Phase1.PreparedResourceHeapGeneration",
                 static_cast<int64_t>(resourceHeap.generation));
         }
     }
@@ -526,13 +528,13 @@ ClusterRasterFrame ClusterRasterizationPass::Prepare(
                 ++commandLayoutMismatches;
             }
             if (phase1) {
-                clod::CLodSetGauge("CLod.Phase1Args.CommandLayoutIndex",
+                org::clod::CLodSetGauge("CLod.Phase1Args.CommandLayoutIndex",
                     static_cast<int64_t>(commandLayout.index));
-                clod::CLodSetGauge("CLod.Phase1Args.CommandLayoutGeneration",
+                org::clod::CLodSetGauge("CLod.Phase1Args.CommandLayoutGeneration",
                     static_cast<int64_t>(commandLayout.generation));
-                clod::CLodSetGauge("CLod.Phase1Args.PipelineLayoutIndex",
+                org::clod::CLodSetGauge("CLod.Phase1Args.PipelineLayoutIndex",
                     static_cast<int64_t>(payload->layout.index));
-                clod::CLodSetGauge("CLod.Phase1Args.PipelineLayoutGeneration",
+                org::clod::CLodSetGauge("CLod.Phase1Args.PipelineLayoutGeneration",
                     static_cast<int64_t>(payload->layout.generation));
             }
         }
@@ -542,7 +544,7 @@ ClusterRasterFrame ClusterRasterizationPass::Prepare(
     BT_PLOT("CLod.RasterArgs.MissingHardwarePrograms",
         static_cast<int64_t>(missingPrograms));
     if (phase1) {
-        clod::CLodSetGauge("CLod.Phase1Args.CommandLayoutMismatches",
+        org::clod::CLodSetGauge("CLod.Phase1Args.CommandLayoutMismatches",
             static_cast<int64_t>(commandLayoutMismatches));
     }
     return frame;
@@ -556,17 +558,17 @@ void ClusterRasterizationPass::Record(const ClusterRasterBindings& bindings, con
     if (frame.steps.empty()) return;
     if (frame.phase1VisibilityDiagnostics) {
         const auto arguments = context.Resolve(bindings.indirectArgs).GetHandle();
-        clod::CLodSetGauge("CLod.Phase1.RecordedSteps",
+        org::clod::CLodSetGauge("CLod.Phase1.RecordedSteps",
             static_cast<int64_t>(frame.steps.size()));
-        clod::CLodSetGauge("CLod.Phase1.RecordedArgumentResourceIndex",
+        org::clod::CLodSetGauge("CLod.Phase1.RecordedArgumentResourceIndex",
             static_cast<int64_t>(arguments.index));
-        clod::CLodSetGauge("CLod.Phase1.RecordedArgumentResourceGeneration",
+        org::clod::CLodSetGauge("CLod.Phase1.RecordedArgumentResourceGeneration",
             static_cast<int64_t>(arguments.generation));
         if (const auto* payload = frame.steps.front().pipeline.PeekPayload()) {
             const auto firstPipeline = payload->pso->GetHandle();
-            clod::CLodSetGauge("CLod.Phase1.RecordedFirstPipelineIndex",
+            org::clod::CLodSetGauge("CLod.Phase1.RecordedFirstPipelineIndex",
                 static_cast<int64_t>(firstPipeline.index));
-            clod::CLodSetGauge("CLod.Phase1.RecordedFirstPipelineGeneration",
+            org::clod::CLodSetGauge("CLod.Phase1.RecordedFirstPipelineGeneration",
                 static_cast<int64_t>(firstPipeline.generation));
         }
     }
@@ -643,3 +645,5 @@ void ClusterRasterizationPass::Record(const ClusterRasterBindings& bindings, con
     }
     commands.EndPass();
 }
+
+} // namespace org::clod

@@ -10,10 +10,12 @@
 #include <cstdint>
 #include <vector>
 
-#include <CLod/CLodSourceTypes.h>
+#include <ORGClusterLOD/CLodSourceTypes.h>
 #include <memory>
 
 #include "Build/ClusterLODSimplifyValidation.h"
+
+namespace org::clod {
 
 struct clodMesh;
 struct clodReplacementCandidate;
@@ -55,7 +57,7 @@ namespace clod_detail {
 	struct ReplacementVertexStore
 	{
 		std::vector<std::byte> vertices;
-		std::vector<clod::UvSetData> uvSets;
+		std::vector<org::clod::UvSetData> uvSets;
 		std::vector<float>* attributes = nullptr;          // the builder's simplification attribute stream, or null
 		std::vector<unsigned char>* vertexLock = nullptr;  // the builder's per-vertex lock flags, or null
 		std::vector<uint32_t>* charts = nullptr;           // follow-up: per-vertex UV chart (inherited from the replaced vertex), or null
@@ -127,8 +129,10 @@ namespace clod_detail {
 			uint64_t second = 0;
 		};
 		mutable std::vector<FanKey> m_fanKeys;
-		uint32_t m_fanMemo = 2u; // BASICRENDERER_CLOD_FIT_FAN_MEMO (diagnostics): 0 off, 1 count only, 2 skip
+		uint32_t m_fanMemo = 2u; // ORGCLOD_FIT_FAN_MEMO (diagnostics): 0 off, 1 count only, 2 skip
 		mutable std::atomic<uint64_t> m_fitNs = 0;
 	};
 
 }
+
+} // namespace org::clod

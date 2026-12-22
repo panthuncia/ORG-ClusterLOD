@@ -1,4 +1,4 @@
-#include <CLod/ClusterLODUtilities.h>
+#include <ORGClusterLOD/ClusterLODUtilities.h>
 #include "Build/ClusterLODVoxelPacking.h"
 #include "Build/ClusterLODPagePackingTelemetry.h"
 #include "Build/ClusterLODBuildState.h"
@@ -35,23 +35,23 @@
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
 
-#include <CLod/CLodBuildHost.h>
+#include <ORGClusterLOD/CLodBuildHost.h>
 #include <condition_variable>
 #include <exception>
 #include <memory>
-#include <CLod/CLodVertexFormat.h>
-#include <CLod/SGGX.h>
-#include <CLod/VoxelGroupBuilder.h>
-#include <CLod/VoxelSurfaceTrace.h>
+#include <ORGClusterLOD/CLodVertexFormat.h>
+#include <ORGClusterLOD/SGGX.h>
+#include <ORGClusterLOD/VoxelGroupBuilder.h>
+#include <ORGClusterLOD/VoxelSurfaceTrace.h>
 #include <meshoptimizer.h>
 
-#include <CLod/clodPageFormat.h>
+#include <ORGClusterLOD/clodPageFormat.h>
 
 #include "Build/ClusterLODBuildState.h"
 #include "Build/ClusterLODVoxelFallback.h"
 #include "Build/ClusterLODVoxelClosure.h"
 
-namespace clod_detail
+namespace org::clod::clod_detail
 {
 	struct VoxelFallbackGroupAnalysis
 	{
@@ -230,9 +230,9 @@ namespace clod_detail
 	{
 		DirectX::XMFLOAT3 position{};
 		const size_t offset = static_cast<size_t>(vertexIndex) * vertexStrideBytes;
-		std::memcpy(&position.x, vertices.data() + offset + clod::VertexLayout::PositionOffset, sizeof(float));
-		std::memcpy(&position.y, vertices.data() + offset + clod::VertexLayout::PositionOffset + sizeof(float), sizeof(float));
-		std::memcpy(&position.z, vertices.data() + offset + clod::VertexLayout::PositionOffset + sizeof(float) * 2, sizeof(float));
+		std::memcpy(&position.x, vertices.data() + offset + org::clod::VertexLayout::PositionOffset, sizeof(float));
+		std::memcpy(&position.y, vertices.data() + offset + org::clod::VertexLayout::PositionOffset + sizeof(float), sizeof(float));
+		std::memcpy(&position.z, vertices.data() + offset + org::clod::VertexLayout::PositionOffset + sizeof(float) * 2, sizeof(float));
 		return position;
 	}
 
@@ -1145,7 +1145,7 @@ namespace clod_detail
 		struct DownsampleCellAccum
 		{
 			VoxelCell cell{};
-			clod::sggx::SymmetricMatrix3 sggxSum{};
+			org::clod::sggx::SymmetricMatrix3 sggxSum{};
 			float sggxWeight = 0.0f;
 		};
 
@@ -1170,7 +1170,7 @@ namespace clod_detail
 			DownsampleCellAccum& accum = cells[key];
 			VoxelCell& dst = accum.cell;
 			const float sourceWeight = std::max(sourceCell.opacity, 1.0e-6f);
-			accum.sggxSum = accum.sggxSum + clod::sggx::DecodeAxialSGGX(sourceCell.sggxAxisAndSigmas) * sourceWeight;
+			accum.sggxSum = accum.sggxSum + org::clod::sggx::DecodeAxialSGGX(sourceCell.sggxAxisAndSigmas) * sourceWeight;
 			accum.sggxWeight += sourceWeight;
 
 			if (dst.opacity <= sourceCell.opacity)
@@ -1192,8 +1192,8 @@ namespace clod_detail
 		{
 			if (accum.sggxWeight > 1.0e-12f)
 			{
-				const clod::sggx::SymmetricMatrix3 sggx = accum.sggxSum * (1.0f / accum.sggxWeight);
-				accum.cell.sggxAxisAndSigmas = clod::sggx::EncodeAxialSGGX(clod::sggx::CompressSGGXToAxial(sggx));
+				const org::clod::sggx::SymmetricMatrix3 sggx = accum.sggxSum * (1.0f / accum.sggxWeight);
+				accum.cell.sggxAxisAndSigmas = org::clod::sggx::EncodeAxialSGGX(org::clod::sggx::CompressSGGXToAxial(sggx));
 			}
 			result.activeCells.push_back(accum.cell);
 		}
@@ -2408,7 +2408,7 @@ namespace clod_detail
 				std::vector<uint8_t> results(pending.size(), 0u);
 				std::atomic<size_t> next = 0u;
 				oneapi::tbb::this_task_arena::isolate([&] {
-					clod::ParallelFor("ClusterLODVoxelFallback::SeedVerdicts", std::min(kParallelVerdicts, pending.size()), [&](size_t) {
+					org::clod::ParallelFor("ClusterLODVoxelFallback::SeedVerdicts", std::min(kParallelVerdicts, pending.size()), [&](size_t) {
 						for (size_t k = next.fetch_add(1u); k < pending.size(); k = next.fetch_add(1u)) {
 							results[k] = evaluate(pending[k].first, pending[k].second) ? 1u : 0u;
 						}
@@ -2737,7 +2737,7 @@ namespace clod_detail
 				}
 			}
 			oneapi::tbb::this_task_arena::isolate([&] {
-				clod::ParallelFor("ClusterLODVoxelFallback::AnalyzeGroups", pending.size(),
+				org::clod::ParallelFor("ClusterLODVoxelFallback::AnalyzeGroups", pending.size(),
 					[&](size_t k) { analyzeGroup(pending[k]); });
 			});
 			for (const uint32_t groupIndex : pending)

@@ -9,9 +9,11 @@
 #include <vector>
 
 #include <BasicTelemetry/Telemetry.h>
-#include <CLod/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
+
+namespace org::clod {
 
 void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* meshManager) {
     ZoneScopedN("CLodStreamingSystem::ApplyDiskStreamingCompletions");
@@ -20,7 +22,7 @@ void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* me
         return;
     }
 
-    std::vector<clod::CLodDiskStreamingCompletion> completions;
+    std::vector<org::clod::CLodDiskStreamingCompletion> completions;
     {
         ZoneScopedN("CLodStreamingSystem::ApplyDiskStreamingCompletions::DrainCompletions");
         meshManager->DrainCompletedCLodDiskStreamingGroups(completions);
@@ -68,7 +70,7 @@ void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* me
         ZoneScopedN("CLodStreamingSystem::ApplyDiskStreamingCompletions::ApplyCompletions");
         m_uploadStream->BeginBulkUpload();
         const bool recordCpuTiming =
-            clod::CLodTelemetryEnabled() && !completions.empty();
+            org::clod::CLodTelemetryEnabled() && !completions.empty();
         const uint64_t applyLoopStartNs =
             recordCpuTiming ? basic_telemetry::NowNs() : 0u;
         uint64_t allocatePagesNs = 0u;
@@ -284,14 +286,14 @@ void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* me
                 completion.segmentNeedsFetch = preAlloc.segmentNeedsFetch;
                 completion.preAllocatedPages = preAlloc.pagesBySegment;
                 const bool payloadGpuReady =
-                    completion.payloadKind == clod::CLodDiskStreamingPayloadKind::GpuPagesReady;
+                    completion.payloadKind == org::clod::CLodDiskStreamingPayloadKind::GpuPagesReady;
                 const bool payloadUsesExistingPages =
-                    completion.payloadKind == clod::CLodDiskStreamingPayloadKind::ReusedExistingPages;
+                    completion.payloadKind == org::clod::CLodDiskStreamingPayloadKind::ReusedExistingPages;
                 const bool payloadNeedsCpuUpload =
-                    completion.payloadKind == clod::CLodDiskStreamingPayloadKind::CpuPageBlobs;
+                    completion.payloadKind == org::clod::CLodDiskStreamingPayloadKind::CpuPageBlobs;
                 const bool payloadUsesMappedViews =
                     completion.payloadKind ==
-                    clod::CLodDiskStreamingPayloadKind::
+                    org::clod::CLodDiskStreamingPayloadKind::
                         CpuMappedPageViews;
 
                 // Validate the preallocation immediately before using it. A
@@ -556,23 +558,25 @@ void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* me
         if (recordCpuTiming) {
             const uint64_t applyLoopNs =
                 basic_telemetry::NowNs() - applyLoopStartNs;
-            clod::CLodRecord(
+            org::clod::CLodRecord(
                 "CLod.ApplyCompletions",
                 applyLoopNs);
-            clod::CLodRecord(
+            org::clod::CLodRecord(
                 "CLod.ApplyCompletions.AllocatePages",
                 allocatePagesNs);
-            clod::CLodRecord(
+            org::clod::CLodRecord(
                 "CLod.ApplyCompletions.ResolvePayloads",
                 resolvePayloadsNs);
             if (stagePayloadsNs != 0u) {
-                clod::CLodRecord(
+                org::clod::CLodRecord(
                     "CLod.ApplyCompletions.StagePayloads",
                     stagePayloadsNs);
             }
-            clod::CLodAddCounter(
+            org::clod::CLodAddCounter(
                 "CLod.ApplyCompletions.Processed",
                 completions.size());
         }
     }
 }
+
+} // namespace org::clod

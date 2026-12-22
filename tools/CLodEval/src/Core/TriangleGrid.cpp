@@ -4,7 +4,7 @@
 #include <cmath>
 #include <limits>
 
-namespace clodeval {
+namespace org::clod::eval {
 
 std::array<double, 3> ClosestPointBarycentric(const Vec& p, const Vec& a, const Vec& b, const Vec& c)
 {
