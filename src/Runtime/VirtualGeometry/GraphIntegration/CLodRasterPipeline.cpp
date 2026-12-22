@@ -76,7 +76,7 @@ CLodTransparencyMode GetTransparencyMode(CLodExtensionType type)
         return CLodTransparencyMode::LinkedListDeepVisibility;
     }
 
-    return clod::CLodTryGetEnumSetting<CLodTransparencyMode>(CLodTransparencyModeSettingName).value();
+    return clod::CLodEnumSetting<CLodTransparencyMode>(CLodTransparencyModeSettingName);
 }
 
 struct StructuralSchedulingPolicy {
@@ -97,12 +97,12 @@ StructuralSchedulingPolicy BuildStructuralSchedulingPolicy(
     bool enableReyes)
 {
     const auto softwareRasterMode =
-        clod::CLodTryGetEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName).value();
+        clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName);
     const auto cullingBackendMode =
-        clod::CLodTryGetEnumSetting<CLodCullingBackend>(CLodCullingBackendSettingName).value();
+        clod::CLodEnumSetting<CLodCullingBackend>(CLodCullingBackendSettingName);
     const auto shadowVSMRasterMode =
         traits.type == CLodExtensionType::Shadow
-            ? clod::CLodTryGetEnumSetting<CLodVSMRasterMode>(CLodVSMRasterModeSettingName).value()
+            ? clod::CLodEnumSetting<CLodVSMRasterMode>(CLodVSMRasterModeSettingName)
             : CLodVSMRasterMode::Standard;
     const CLodTransparencyMode transparencyMode = GetTransparencyMode(type);
     const bool disableReyesTessellation = !enableReyes;
@@ -125,7 +125,7 @@ StructuralSchedulingPolicy BuildStructuralSchedulingPolicy(
         traits.rasterOutputKind == CLodRasterOutputKind::VisibilityBuffer &&
         cullingBackendMode == CLodCullingBackend::WorkGraph &&
         cullingSoftwareRaster == CLodSoftwareRasterMode::WorkGraph &&
-        clod::CLodTryGetBoolSetting(CLodWorkGraphReyesVisibilitySettingName).value();
+        clod::CLodBoolSetting(CLodWorkGraphReyesVisibilitySettingName);
 
     return StructuralSchedulingPolicy{
         .transparencyMode = transparencyMode,
@@ -283,7 +283,7 @@ ReyesResourceSizing BuildReyesResourceSizing(const CLodVariantTraits& traits, ui
         idealBudgetBytes += item.idealBytes;
     }
 
-    const uint64_t configuredBudgetBytes = static_cast<uint64_t>(static_cast<uint32_t>(clod::CLodTryGetIntSetting(CLodReyesResourceBudgetBytesSettingName).value()));
+    const uint64_t configuredBudgetBytes = static_cast<uint64_t>(static_cast<uint32_t>(clod::CLodIntSetting(CLodReyesResourceBudgetBytesSettingName)));
     const uint64_t effectiveBudgetBytes = configuredBudgetBytes == 0u ? idealBudgetBytes : configuredBudgetBytes;
     const budget::ProportionalBudgetResult budgetResult = budget::AllocateProportionalBudget(budgetItems, effectiveBudgetBytes);
 

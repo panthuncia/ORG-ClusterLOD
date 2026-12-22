@@ -61,7 +61,7 @@ link time. It is made of:
   `clod::kAnchors` (`CLodAnchorPassName` gives the pass behind each) for other modules to place passes against;
 - the host services (`CLod/Runtime/CLodHost.h`, `src/Runtime/CLodHost.cpp`): what the runtime asks of its host, in one
   `clod::CLodHostServices` the host installs before CLod runs (`InstallCLodHostServices`): an ORGModuleServices module host
-  (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional), a frame source for builds, a task
+  (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional; a setting the host does not keep has its declared default), a frame source for builds, a task
   runner, a device, a raster bucket's traits for its raster flags, its published state (`CLod/Runtime/CLodPublishedState.h`: how streaming's residency bitset reaches frames,
   and the host's published buffers a culling pass declares), and
   optionally: a raster bucket's material defines, the host's shading defines, its moved shadow caster query, the

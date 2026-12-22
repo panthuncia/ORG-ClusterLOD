@@ -3,9 +3,12 @@
 #include <CLod/Runtime/CLodHost.h>
 #include <CLod/Runtime/CLodPublishedState.h>
 #include <CLod/Runtime/CLodRasterBucketTraits.h>
+#include <CLod/Runtime/CLodSettings.h>
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -95,16 +98,64 @@ namespace clod {
 			return value ? convert(*value) : std::nullopt;
 		}
 
+		// The default CLod declares a setting with. A setting CLod reads and does not declare is a defect of CLod, which a host
+		// could only meet as an unexplained failure, so the error names it.
 		template<class T, class Convert>
-		std::function<T()> Getter(std::string_view name, Convert convert, T otherwise) {
-			auto* settings = Settings();
-			if (!settings) return {};
-			auto reader = settings->MakeSettingReader(name);
-			if (!reader) return {};
-			return [reader = std::move(reader), convert, otherwise]() -> T {
-				const auto value = reader();
+		T DeclaredDefault(std::string_view name, Convert convert) {
+			static const auto declared = [] {
+				std::map<std::string, modules::SettingValue, std::less<>> defaults;
+				for (const auto& decl : MakeCLodSettingDeclarations()) {
+					if (const auto desc = ToModuleSettingDesc(decl)) defaults.emplace(desc->id, desc->defaultValue);
+				}
+				return defaults;
+			}();
+			if (const auto found = declared.find(name); found != declared.end()) {
+				if (const auto value = convert(found->second)) return *value;
+			}
+			throw std::logic_error("CLod reads the setting '" + std::string(name) +
+				"', which it does not declare with that type (clod::MakeCLodSettingDeclarations)");
+		}
+
+		template<class T, class Convert>
+		T Get(std::string_view name, Convert convert) {
+			const auto value = TryGet<T>(name, convert);
+			return value ? *value : DeclaredDefault<T>(name, convert);
+		}
+
+		// The host's reader of one setting, made as soon as the host has the setting.
+		class LateReader {
+		public:
+			explicit LateReader(std::string_view name) : m_name(name) { TryBind(); }
+
+			std::optional<modules::SettingValue> operator()() {
+				if (!m_bound.load(std::memory_order_acquire) && !TryBind()) return std::nullopt;
+				return m_reader();
+			}
+
+		private:
+			bool TryBind() {
+				std::lock_guard lock(m_mutex);
+				if (m_bound.load(std::memory_order_relaxed)) return true;
+				auto* settings = Settings();
+				if (!settings) return false;
+				m_reader = settings->MakeSettingReader(m_name);
+				if (!m_reader) return false;
+				m_bound.store(true, std::memory_order_release);
+				return true;
+			}
+
+			std::string m_name;
+			std::mutex m_mutex;
+			std::atomic<bool> m_bound{ false };
+			modules::ISettingsService::SettingReader m_reader;
+		};
+
+		template<class T, class Convert>
+		std::function<T()> Getter(std::string_view name, Convert convert) {
+			return [reader = std::make_shared<LateReader>(name), convert, declared = DeclaredDefault<T>(name, convert)]() -> T {
+				const auto value = (*reader)();
 				const std::optional<T> converted = value ? convert(*value) : std::nullopt;
-				return converted.value_or(otherwise);
+				return converted.value_or(declared);
 			};
 		}
 
@@ -222,10 +273,15 @@ namespace clod {
 	std::optional<double> CLodTryGetFloatSetting(std::string_view name) { return TryGet<double>(name, ToFloat); }
 	std::optional<int64_t> CLodTryGetEnumSettingValue(std::string_view name) { return TryGet<int64_t>(name, ToInt); }
 
-	std::function<bool()> CLodBoolSettingGetter(std::string_view name) { return Getter<bool>(name, ToBool, false); }
-	std::function<int64_t()> CLodIntSettingGetter(std::string_view name) { return Getter<int64_t>(name, ToInt, int64_t{ 0 }); }
-	std::function<double()> CLodFloatSettingGetter(std::string_view name) { return Getter<double>(name, ToFloat, 0.0); }
-	std::function<int64_t()> CLodEnumSettingValueGetter(std::string_view name) { return Getter<int64_t>(name, ToInt, int64_t{ 0 }); }
+	bool CLodBoolSetting(std::string_view name) { return Get<bool>(name, ToBool); }
+	int64_t CLodIntSetting(std::string_view name) { return Get<int64_t>(name, ToInt); }
+	double CLodFloatSetting(std::string_view name) { return Get<double>(name, ToFloat); }
+	int64_t CLodEnumSettingValue(std::string_view name) { return Get<int64_t>(name, ToInt); }
+
+	std::function<bool()> CLodBoolSettingGetter(std::string_view name) { return Getter<bool>(name, ToBool); }
+	std::function<int64_t()> CLodIntSettingGetter(std::string_view name) { return Getter<int64_t>(name, ToInt); }
+	std::function<double()> CLodFloatSettingGetter(std::string_view name) { return Getter<double>(name, ToFloat); }
+	std::function<int64_t()> CLodEnumSettingValueGetter(std::string_view name) { return Getter<int64_t>(name, ToInt); }
 
 } // namespace clod
 

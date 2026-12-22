@@ -379,7 +379,7 @@ void ClusterRasterizationPass::TakeFrameValues(const org::UpdateExecutionContext
     const auto frame = clod::ReadCLodFrame(execution.hostData);
     if (!frame) return;
     m_taken.disabled = m_outputKind == CLodRasterOutputKind::VisibilityBuffer &&
-        clod::CLodTryGetBoolSetting(CLodDisableNonVoxelVisibilitySettingName).value();
+        clod::CLodBoolSetting(CLodDisableNonVoxelVisibilitySettingName);
     if (m_taken.disabled) return;
     m_taken.telemetryEnabled = IsCLodWorkGraphTelemetryEnabled();
     if (m_outputKind == CLodRasterOutputKind::VirtualShadow) {

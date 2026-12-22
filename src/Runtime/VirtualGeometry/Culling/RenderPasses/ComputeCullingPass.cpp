@@ -60,12 +60,12 @@ ComputeCullingPass::~ComputeCullingPass() = default;
 void ComputeCullingPass::CreateWindCache()
 {
     if (!m_config.isFirstPass || !m_config.UsesVirtualShadowOutput()
-        || !clod::CLodTryGetBoolSetting(CLodDynamicWindBoundsCacheEnabledSettingName).value()) {
+        || !clod::CLodBoolSetting(CLodDynamicWindBoundsCacheEnabledSettingName)) {
         return;
     }
     constexpr uint64_t entryStride = 48u;
     const uint64_t budgetMiB = std::min<uint32_t>(
-        static_cast<uint32_t>(clod::CLodTryGetIntSetting(CLodDynamicWindBoundsCacheMiBSettingName).value()), 256u);
+        static_cast<uint32_t>(clod::CLodIntSetting(CLodDynamicWindBoundsCacheMiBSettingName)), 256u);
     m_windCache.entryCount = static_cast<uint32_t>(budgetMiB * 1024u * 1024u / entryStride);
     if (m_windCache.entryCount == 0u) return;
     m_windCache.bounds = CreateAliasedUnmaterializedRawBuffer(

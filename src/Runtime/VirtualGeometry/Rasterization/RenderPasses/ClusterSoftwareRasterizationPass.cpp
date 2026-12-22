@@ -142,14 +142,14 @@ ClusterSoftwareRasterizationPass::ClusterSoftwareRasterizationPass(
     , m_outputKind(outputKind)
     , m_runWhenComputeSWRasterEnabledOnly(runWhenComputeSWRasterEnabledOnly) {
     if (m_outputKind == CLodRasterOutputKind::VirtualShadow &&
-        clod::CLodTryGetBoolSetting(
-            CLodDynamicWindVertexCacheEnabledSettingName).value()) {
+        clod::CLodBoolSetting(
+            CLodDynamicWindVertexCacheEnabledSettingName)) {
         constexpr uint64_t hashEntryStride = 36u;
         constexpr uint64_t workRecordStride = sizeof(uint32_t);
         constexpr uint64_t positionStride = sizeof(float) * 3u;
         const uint64_t budgetMiB = std::min<uint32_t>(
-            static_cast<uint32_t>(clod::CLodTryGetIntSetting(
-                CLodDynamicWindVertexCacheMiBSettingName).value()),
+            static_cast<uint32_t>(clod::CLodIntSetting(
+                CLodDynamicWindVertexCacheMiBSettingName)),
             512u);
         const uint64_t budgetBytes = budgetMiB * 1024u * 1024u;
         const uint64_t metadataBytes = budgetBytes / 4u;
@@ -331,10 +331,10 @@ bool ClusterSoftwareRasterizationPass::DeclaredResourcesChanged() const {
 void ClusterSoftwareRasterizationPass::TakeFrameValues(const org::UpdateExecutionContext& execution) {
     m_taken = {};
     if (m_runWhenComputeSWRasterEnabledOnly && !CLodSoftwareRasterUsesCompute(
-        clod::CLodTryGetEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName).value()))
+        clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName)))
         return;
     if (m_outputKind == CLodRasterOutputKind::VisibilityBuffer &&
-        clod::CLodTryGetBoolSetting(CLodDisableNonVoxelVisibilitySettingName).value())
+        clod::CLodBoolSetting(CLodDisableNonVoxelVisibilitySettingName))
         return;
     const auto context = clod::ReadCLodFrame(execution.hostData);
     if (!context) return;

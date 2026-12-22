@@ -51,7 +51,7 @@ namespace clod {
 		// - IModulePipelineService (required): the pipelines and command signatures CLod's passes declare;
 		// - IShaderInterfaceService (required): the host's implementations of CLod's shader interfaces (CLodShaderInterfaces.h,
 		//   clod.material and the optional ones), registered by the host;
-		// - ISettingsService: CLod's settings (none without it);
+		// - ISettingsService: CLod's settings (their declared defaults without it, CLodSettings.h);
 		// - ITelemetryService: gauges and counters (dropped without it);
 		// - IDebugPanelService: CLod's debug panels (CLod keeps its own without it);
 		// - IFileReadService: disk streaming's reads.
@@ -158,14 +158,22 @@ namespace clod {
 	std::optional<double> CLodTryGetFloatSetting(std::string_view name);
 	std::optional<int64_t> CLodTryGetEnumSettingValue(std::string_view name);
 
-	// For a setting read again and again (each frame): the host's ISettingsService::MakeSettingReader, made once. Empty when
-	// there is no such setting or the host offers no settings; a value of another kind reads as false / 0.
+	// What CLod reads its own settings with: the value as above, else the default CLod declares the setting with
+	// (MakeCLodSettingDeclarations). So a host without a settings service, or a read before RegisterCLodSettings, gets the
+	// declared defaults. Throws std::logic_error naming the setting when CLod declares none of that name and kind.
+	bool CLodBoolSetting(std::string_view name);
+	int64_t CLodIntSetting(std::string_view name);
+	double CLodFloatSetting(std::string_view name);
+	int64_t CLodEnumSettingValue(std::string_view name);
+
+	// The same for a setting read again and again (each frame), through the host's ISettingsService::MakeSettingReader. A getter
+	// made before the host has the setting returns the declared default until it does. Never empty; throws as above.
 	std::function<bool()> CLodBoolSettingGetter(std::string_view name);
 	std::function<int64_t()> CLodIntSettingGetter(std::string_view name);
 	std::function<double()> CLodFloatSettingGetter(std::string_view name);
 	std::function<int64_t()> CLodEnumSettingValueGetter(std::string_view name);
 
-	// Typed forms of the two enum reads. E must be the setting's own enum type: the integer is cast to it unchecked.
+	// Typed forms of the enum reads. E must be the setting's own enum type: the integer is cast to it unchecked.
 	template<class E>
 	std::optional<E> CLodTryGetEnumSetting(std::string_view name) {
 		static_assert(std::is_enum_v<E>, "CLodTryGetEnumSetting reads enum settings");
@@ -175,11 +183,15 @@ namespace clod {
 	}
 
 	template<class E>
+	E CLodEnumSetting(std::string_view name) {
+		static_assert(std::is_enum_v<E>, "CLodEnumSetting reads enum settings");
+		return static_cast<E>(CLodEnumSettingValue(name));
+	}
+
+	template<class E>
 	std::function<E()> CLodEnumSettingGetter(std::string_view name) {
 		static_assert(std::is_enum_v<E>, "CLodEnumSettingGetter reads enum settings");
-		auto getter = CLodEnumSettingValueGetter(name);
-		if (!getter) return {};
-		return [getter = std::move(getter)]() -> E { return static_cast<E>(getter()); };
+		return [getter = CLodEnumSettingValueGetter(name)]() -> E { return static_cast<E>(getter()); };
 	}
 
 } // namespace clod

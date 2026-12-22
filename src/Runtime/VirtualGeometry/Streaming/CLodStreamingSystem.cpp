@@ -915,12 +915,7 @@ CLodStreamingSystem::CLodStreamingSystem() {
     m_streamingReadbackRingSize = std::max<uint32_t>(clod::CLodFramesInFlight(), 8u);
 
     m_getStreamingCpuUploadBudgetRequests = clod::CLodIntSettingGetter(CLodStreamingCpuUploadBudgetSettingName);
-    if (m_getStreamingCpuUploadBudgetRequests) {
-        m_streamingCpuUploadBudgetRequests = std::max(static_cast<uint32_t>(m_getStreamingCpuUploadBudgetRequests()), 1u);
-    }
-    else {
-        m_streamingCpuUploadBudgetRequests = 10000u;
-    }
+    m_streamingCpuUploadBudgetRequests = std::max(static_cast<uint32_t>(m_getStreamingCpuUploadBudgetRequests()), 1u);
 
     CreateResidencyStorage(m_streamingStorageGroupCapacity);
 
@@ -3308,10 +3303,7 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
 
     {
         ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::RefreshBudget");
-        if (m_getStreamingCpuUploadBudgetRequests) {
-            m_streamingCpuUploadBudgetRequests = std::max(static_cast<uint32_t>(m_getStreamingCpuUploadBudgetRequests()), 1u);
-        }
-        m_streamingCpuUploadBudgetRequests = std::max(m_streamingCpuUploadBudgetRequests, 1u);
+        m_streamingCpuUploadBudgetRequests = std::max(static_cast<uint32_t>(m_getStreamingCpuUploadBudgetRequests()), 1u);
     }
     // The configured admission ceiling (clodStreamingCpuUploadBudgetRequests, 500 by
     // default) is also the per-pass budget. Each pass carries fixed bookkeeping (page

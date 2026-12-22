@@ -178,9 +178,9 @@ void CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies(
     if (requests.empty()) {
         return;
     }
-    // Read by name at each batch, as before; a missing setting throws, as the renderer's getter did.
-    if (!clod::CLodTryGetBoolSetting(
-             VsmDirectionalPredictiveLodInvalidationSettingName).value()) {
+    // Read by name at each batch.
+    if (!clod::CLodBoolSetting(
+             VsmDirectionalPredictiveLodInvalidationSettingName)) {
         return;
     }
     ZoneScopedN("CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies");

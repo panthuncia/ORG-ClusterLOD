@@ -91,7 +91,7 @@ ReyesPatchRasterBindings ReyesPatchRasterizationPass::Declare(org::PassBuilder& 
     }
     bindings.phase = m_phaseIndex;
     bindings.patchIndexBase = m_patchVisibilityIndexBase;
-    bindings.enabled = !clod::CLodTryGetBoolSetting(CLodDisableNonVoxelVisibilitySettingName).value();
+    bindings.enabled = !clod::CLodBoolSetting(CLodDisableNonVoxelVisibilitySettingName);
     m_pipeline = bindings.pipeline;
     return bindings;
 }

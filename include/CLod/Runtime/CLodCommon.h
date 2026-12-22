@@ -91,16 +91,16 @@ inline constexpr float CLodReyesDiceRatePixelsMax = 8.0f;
 
 inline bool CLodReyesUseNormalMaps()
 {
-    return !clod::CLodTryGetBoolSetting(CLodReyesGeometricNormalSettingName).value();
+    return !clod::CLodBoolSetting(CLodReyesGeometricNormalSettingName);
 }
 
 inline float CLodReyesObjectNormalMapBlend()
 {
-    if (!clod::CLodTryGetBoolSetting(CLodReyesGeometricNormalSettingName).value()) {
+    if (!clod::CLodBoolSetting(CLodReyesGeometricNormalSettingName)) {
         return 1.0f;
     }
     return std::clamp(
-        static_cast<float>(clod::CLodTryGetFloatSetting(CLodReyesObjectNormalMapBlendSettingName).value()),
+        static_cast<float>(clod::CLodFloatSetting(CLodReyesObjectNormalMapBlendSettingName)),
         0.0f,
         1.0f);
 }
@@ -108,7 +108,7 @@ inline float CLodReyesObjectNormalMapBlend()
 inline float CLodReyesDiceRatePixels()
 {
     return std::clamp(
-        static_cast<float>(clod::CLodTryGetFloatSetting(CLodReyesDiceRatePixelsSettingName).value()),
+        static_cast<float>(clod::CLodFloatSetting(CLodReyesDiceRatePixelsSettingName)),
         CLodReyesDiceRatePixelsMin,
         CLodReyesDiceRatePixelsMax);
 }
@@ -270,11 +270,11 @@ constexpr uint32_t CLodVirtualShadowMovedInstanceBitWordCount()
 inline vsm::ResolutionSettings CLodVirtualShadowReadResolutionSettings()
 {
     return vsm::ResolutionSettings{
-        .maxBackingResolution = static_cast<uint32_t>(clod::CLodTryGetIntSetting(VsmDirectionalMaxBackingResolutionSettingName).value()),
-        .maxPhysicalPages = static_cast<uint32_t>(clod::CLodTryGetIntSetting(VsmDirectionalMaxPhysicalPagesSettingName).value()),
-        .lodBias = static_cast<float>(clod::CLodTryGetFloatSetting(VsmDirectionalLodBiasSettingName).value()),
-        .autoLodBias = clod::CLodTryGetBoolSetting(VsmDirectionalAutoLodBiasSettingName).value(),
-        .autoLodBiasScale = static_cast<float>(clod::CLodTryGetFloatSetting(VsmDirectionalAutoLodBiasScaleSettingName).value()),
+        .maxBackingResolution = static_cast<uint32_t>(clod::CLodIntSetting(VsmDirectionalMaxBackingResolutionSettingName)),
+        .maxPhysicalPages = static_cast<uint32_t>(clod::CLodIntSetting(VsmDirectionalMaxPhysicalPagesSettingName)),
+        .lodBias = static_cast<float>(clod::CLodFloatSetting(VsmDirectionalLodBiasSettingName)),
+        .autoLodBias = clod::CLodBoolSetting(VsmDirectionalAutoLodBiasSettingName),
+        .autoLodBiasScale = static_cast<float>(clod::CLodFloatSetting(VsmDirectionalAutoLodBiasScaleSettingName)),
     };
 }
 

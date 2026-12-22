@@ -33,14 +33,14 @@ namespace {
         constants.screenResX = frame.scalars.renderSize.width;
         constants.screenResY = frame.scalars.renderSize.height;
         constants.debugMode = frame.debugMode;
-        constants.lodErrorPixels = static_cast<float>(clod::CLodTryGetFloatSetting(CLodLodErrorPixelsSettingName).value_or(1.0));
+        constants.lodErrorPixels = static_cast<float>(clod::CLodFloatSetting(CLodLodErrorPixelsSettingName));
         constants.lodAppearanceWeight =
-            (std::max)(0.0f, static_cast<float>(clod::CLodTryGetFloatSetting(CLodLodAppearanceWeightSettingName).value_or(0.0)));
+            (std::max)(0.0f, static_cast<float>(clod::CLodFloatSetting(CLodLodAppearanceWeightSettingName)));
         constants.lodGeometricChannel = static_cast<uint32_t>((std::min<int64_t>)(
-            (std::max<int64_t>)(clod::CLodTryGetIntSetting(CLodLodGeometricChannelSettingName).value_or(0), 0), CLodLodGeometricChannelMax));
+            (std::max<int64_t>)(clod::CLodIntSetting(CLodLodGeometricChannelSettingName), 0), CLodLodGeometricChannelMax));
         constants.reyesDiceRatePixels = CLodReyesDiceRatePixels();
-        const double depthOffset = clod::CLodTryGetFloatSetting(CLodRasterDepthOffsetSettingName).value_or(0.0);
-        const double depthOffsetNear = clod::CLodTryGetFloatSetting(CLodRasterDepthOffsetNearSettingName).value_or(1024.0);
+        const double depthOffset = clod::CLodFloatSetting(CLodRasterDepthOffsetSettingName);
+        const double depthOffsetNear = clod::CLodFloatSetting(CLodRasterDepthOffsetNearSettingName);
         constants.depthOffset = std::isfinite(depthOffset) && depthOffset > 0.0 ? static_cast<float>(depthOffset) : 0.0f;
         constants.depthOffsetNear = std::isfinite(depthOffsetNear) && depthOffsetNear > 0.0 ? static_cast<float>(depthOffsetNear) : 0.0f;
         return constants;

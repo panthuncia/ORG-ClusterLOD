@@ -51,7 +51,7 @@ RasterBucketCreateCommandFrame RasterBucketCreateCommandPass::Prepare(
 void RasterBucketCreateCommandPass::TakeFrameValues(const org::UpdateExecutionContext& execution) {
     const auto context = clod::ReadCLodFrame(execution.hostData);
     const bool enabled = !m_runWhenComputeSWRasterEnabledOnly ||
-        CLodSoftwareRasterUsesCompute(clod::CLodTryGetEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName).value());
+        CLodSoftwareRasterUsesCompute(clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName));
     m_taken = {context ? context->rasterBucketCount : 0u, enabled ? 1u : 0u};
 }
 

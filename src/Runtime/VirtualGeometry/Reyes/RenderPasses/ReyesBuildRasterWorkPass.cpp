@@ -115,7 +115,7 @@ ReyesBuildRasterWorkBindings ReyesBuildRasterWorkPass::Declare(org::PassBuilder&
     bindings.capacity = m_rasterWorkCapacity;
     bindings.phase = m_phaseIndex;
     bindings.replayCapacity = m_replayDiceQueueCapacity;
-    bindings.useAabbOcclusion = clod::CLodTryGetBoolSetting(CLodReyesUseAabbOcclusionSettingName).value();
+    bindings.useAabbOcclusion = clod::CLodBoolSetting(CLodReyesUseAabbOcclusionSettingName);
     m_pipelines.Clear();
     m_pipelines.Add(bindings.pipeline);
     return bindings;

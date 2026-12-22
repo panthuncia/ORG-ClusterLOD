@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -15,6 +16,9 @@
 #include <CLod/Runtime/CLodCommon.h>
 #include <CLod/Runtime/CLodDiagnostics.h>
 #include <CLod/Runtime/CLodHost.h>
+#if CLOD_WITH_VIRTUAL_SHADOWS
+#include <VSM/VsmSettings.h>
+#endif
 
 namespace clod {
 
@@ -88,6 +92,24 @@ namespace clod {
 		constexpr const char* kShadows = "CLod/VirtualShadows";
 		constexpr const char* kDebug = "CLod/Debug";
 
+#if CLOD_WITH_VIRTUAL_SHADOWS
+		// A setting the VSM declares (VSM/VsmSettings.h), in CLod's table under the same name: its default, range and description
+		// are the VSM's. The environment variable, when given and set, replaces the default of a count.
+		template<class T>
+		CLodSettingDecl VsmDecl(const char* name, const char* environmentVariable = nullptr) {
+			const auto* desc = vsm::FindSettingDesc(name);
+			if (!desc) throw std::logic_error("CLod's settings name '" + std::string(name) + "', which the virtual shadow map does not declare");
+			T value{};
+			if constexpr (std::is_same_v<T, bool>) value = std::get<bool>(desc->defaultValue);
+			else if constexpr (std::is_same_v<T, float>) value = static_cast<float>(std::get<double>(desc->defaultValue));
+			else value = static_cast<T>(std::get<int64_t>(desc->defaultValue));
+			if constexpr (std::is_same_v<T, uint32_t>) {
+				if (environmentVariable) value = ReadUintEnvironmentValue(environmentVariable, value);
+			}
+			return Ranged(Decl<T>(name, value, kShadows, desc->description.c_str()), desc->minimum, desc->maximum);
+		}
+#endif
+
 		template<class T>
 		modules::SettingValue ToModuleValue(const T& value) {
 			if constexpr (std::is_same_v<T, bool>) return modules::SettingValue{ value };
@@ -103,8 +125,7 @@ namespace clod {
 		d.reserve(80);
 
 #if CLOD_WITH_VIRTUAL_SHADOWS
-		d.push_back(Ranged(Decl<int32_t>(VsmSkinnedShadowDynamicClipmapCountOverrideSettingName, -1, kShadows,
-			"Clipmaps the dynamic skinned shadow casters render into; -1 keeps the computed count."), -1.0, std::nullopt));
+		d.push_back(VsmDecl<int32_t>(VsmSkinnedShadowDynamicClipmapCountOverrideSettingName));
 #endif
 
 		d.push_back(Named(Decl<CLodCullingBackend>(CLodCullingBackendSettingName, CLodCullingBackend::PureCompute, kCulling,
@@ -187,44 +208,37 @@ namespace clod {
 		d.push_back(Decl<bool>(CLodDisableReyesRasterizationSettingName, hostDefaults.reyesRasterizationDisabled, kReyes,
 			"Disables Reyes tessellation and VSM Reyes routing."));
 #if CLOD_WITH_VIRTUAL_SHADOWS
-		d.push_back(Decl<bool>(VsmDisableVirtualShadowPageCachingSettingName, false, kShadows, "Re-renders every virtual shadow page each frame."));
-		d.push_back(Decl<uint32_t>(VsmDirectionalMaxBackingResolutionSettingName, VsmDefaultBackingResolution, kShadows,
-			"Directional VSM backing resolution."));
-		d.push_back(Decl<uint32_t>(VsmDirectionalMaxPhysicalPagesSettingName,
-			ReadUintEnvironmentValue("SARP_CLOD_VSM_MAX_PHYSICAL_PAGES", 4096u), kShadows, "Directional VSM physical pages."));
-		d.push_back(Decl<float>(VsmDirectionalLodBiasSettingName, VsmDefaultDirectionalLodBias, kShadows,
-			"Directional VSM texel density bias, in mips."));
-		d.push_back(Decl<bool>(VsmDirectionalAutoLodBiasSettingName, !ReadTruthyEnvironmentFlag("SARP_CLOD_VSM_DISABLE_AUTO_LOD_BIAS"),
-			kShadows, "Automatic directional VSM LOD bias from the page budget."));
-		d.push_back(Decl<float>(VsmDirectionalAutoLodBiasScaleSettingName, 1.0f, kShadows, "Scale of the automatic bias."));
+		d.push_back(VsmDecl<bool>(VsmDisableVirtualShadowPageCachingSettingName));
+		d.push_back(VsmDecl<uint32_t>(VsmDirectionalMaxBackingResolutionSettingName));
+		d.push_back(VsmDecl<uint32_t>(VsmDirectionalMaxPhysicalPagesSettingName, "SARP_CLOD_VSM_MAX_PHYSICAL_PAGES"));
+		d.push_back(VsmDecl<float>(VsmDirectionalLodBiasSettingName));
+		auto autoLodBias = VsmDecl<bool>(VsmDirectionalAutoLodBiasSettingName);
+		if (ReadTruthyEnvironmentFlag("SARP_CLOD_VSM_DISABLE_AUTO_LOD_BIAS")) autoLodBias.defaultValue = false;
+		d.push_back(std::move(autoLodBias));
+		d.push_back(VsmDecl<float>(VsmDirectionalAutoLodBiasScaleSettingName));
 		d.push_back(Decl<bool>(VsmDirectionalPredictiveLodInvalidationSettingName, true, kShadows,
 			"Invalidates shadow pages on streaming upgrades."));
-		d.push_back(Decl<uint32_t>(VsmDirectionalPageRenderBudgetSettingName, ReadUintEnvironmentValue("SARP_CLOD_VSM_PAGE_BUDGET", 500u),
-			kShadows, "New and invalidated pages rendered per frame; 0 is unlimited."));
-		d.push_back(Decl<uint32_t>(VsmDirectionalUpgradePageRenderBudgetSettingName,
-			ReadUintEnvironmentValue("SARP_CLOD_VSM_UPGRADE_PAGE_BUDGET", 500u), kShadows, "Pages re-rendered per frame for upgrades; 0 is unlimited."));
-		d.push_back(Decl<uint32_t>(VsmUpgradeCooldownFramesSettingName, ReadUintEnvironmentValue("SARP_CLOD_VSM_UPGRADE_COOLDOWN_FRAMES", 8u),
-			kShadows, "Frames a page waits before an upgrade renders it again; 0 disables."));
+		d.push_back(VsmDecl<uint32_t>(VsmDirectionalPageRenderBudgetSettingName, "SARP_CLOD_VSM_PAGE_BUDGET"));
+		d.push_back(VsmDecl<uint32_t>(VsmDirectionalUpgradePageRenderBudgetSettingName, "SARP_CLOD_VSM_UPGRADE_PAGE_BUDGET"));
+		d.push_back(VsmDecl<uint32_t>(VsmUpgradeCooldownFramesSettingName, "SARP_CLOD_VSM_UPGRADE_COOLDOWN_FRAMES"));
 		d.push_back(Decl<uint32_t>(VsmDebugLightSettingName, ReadUintEnvironmentValue("SARP_CLOD_VSM_DEBUG_LIGHT", 0xFFFFFFFFu), kDebug,
 			"The light the VSM debug outputs show; the maximum value is the sun."));
 		d.push_back(Decl<std::vector<uint32_t>>(VsmDebugLightIndicesSettingName, {}, kDebug, "Lights that have a virtual shadow map."));
 		d.push_back(Decl<std::vector<std::string>>(VsmDebugLightLabelsSettingName, {}, kDebug, "Labels of those lights."));
-		d.push_back(Decl<uint32_t>(VsmDirectionalReceiverSubpageModeSettingName, VsmReceiverSubpageModeOff, kShadows,
-			"Receiver subpage mode."));
+		d.push_back(VsmDecl<uint32_t>(VsmDirectionalReceiverSubpageModeSettingName));
 #endif
 		d.push_back(Decl<bool>(CLodDynamicWindBoundsCacheEnabledSettingName, false, kWind, "Caches wind-deformed cluster bounds."));
 		d.push_back(Decl<uint32_t>(CLodDynamicWindBoundsCacheMiBSettingName, 16u, kWind, "Size of the wind bounds cache, MiB."));
 		d.push_back(Decl<bool>(CLodDynamicWindVertexCacheEnabledSettingName, false, kWind, "Caches wind-deformed vertices."));
 		d.push_back(Decl<uint32_t>(CLodDynamicWindVertexCacheMiBSettingName, 64u, kWind, "Size of the wind vertex cache, MiB."));
 #if CLOD_WITH_VIRTUAL_SHADOWS
-		d.push_back(Decl<bool>(VsmDirectionalDynamicContentFilterSettingName, false, kShadows, "Filters dynamic content from the directional VSM."));
+		d.push_back(VsmDecl<bool>(VsmDirectionalDynamicContentFilterSettingName));
 		d.push_back(Decl<float>(VsmDirectionalSourceAngleDegreesSettingName, VsmDefaultDirectionalSourceAngleDegrees, kShadows,
 			"Directional light source angle, degrees."));
 		d.push_back(Decl<uint32_t>(VsmLocalMaxFacesSettingName, VsmDefaultLocalMaxFaces, kShadows, "Local light VSM faces."));
-		d.push_back(Decl<float>(VsmLocalLodBiasSettingName, VsmDefaultLocalLodBias, kShadows, "Local VSM LOD bias, mips."));
-		d.push_back(Decl<float>(VsmLocalMovingLodBiasSettingName, VsmDefaultLocalMovingLodBias, kShadows,
-			"Local VSM coarsening for moving lights, mips."));
-		d.push_back(Decl<bool>(VsmLocalForceInvalidateSettingName, false, kShadows, "Invalidates every local VSM face each frame."));
+		d.push_back(VsmDecl<float>(VsmLocalLodBiasSettingName));
+		d.push_back(VsmDecl<float>(VsmLocalMovingLodBiasSettingName));
+		d.push_back(VsmDecl<bool>(VsmLocalForceInvalidateSettingName));
 #endif
 		d.push_back(Decl<uint32_t>(CLodReyesResourceBudgetBytesSettingName, 512u * 1024u * 1024u * 1u, kReyes, "Reyes resource budget, bytes."));
 		return d;

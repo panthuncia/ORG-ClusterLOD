@@ -189,7 +189,7 @@ org::modules::WorkGraphPipelineDesc WorkGraphCullingPass::WorkGraphDesc(const cl
     const bool virtualShadow = m_config.UsesVirtualShadowOutput();
     const bool reyes = m_resources.reyes.enabled;
     const bool voxels = m_voxelQueueTable.Enabled();
-    const bool rigidOnly = clod::CLodTryGetBoolSetting(CLodWorkGraphRigidOnlySettingName).value();
+    const bool rigidOnly = clod::CLodBoolSetting(CLodWorkGraphRigidOnlySettingName);
     org::modules::WorkGraphPipelineDesc desc;
     desc.library = { L"CLodShaders/workGraphCulling.hlsl", L"", L"lib_6_8" };
     desc.defines = {

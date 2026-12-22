@@ -125,7 +125,7 @@ ReyesSplitBindings ReyesSplitPass::Declare(org::PassBuilder& declaration)
     bindings.capacity = m_maxSplitQueueEntries;
     bindings.maxPassCount = m_maxSplitPassCount;
     bindings.phase = m_phaseIndex;
-    bindings.useAabbOcclusion = clod::CLodTryGetBoolSetting(CLodReyesUseAabbOcclusionSettingName).value();
+    bindings.useAabbOcclusion = clod::CLodBoolSetting(CLodReyesUseAabbOcclusionSettingName);
     m_pipelines.Clear();
     m_pipelines.Add(bindings.clearCountersPipeline);
     m_pipelines.Add(bindings.pipeline);
