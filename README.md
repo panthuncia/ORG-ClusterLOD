@@ -121,17 +121,16 @@ as `CLodShaders/CLod/clodPageFormat.h`.
 As a subdirectory of a host (BasicRenderer adds it), or on its own:
 
 ```powershell
-cmake -S . -B build -DORGCLUSTERLOD_BASIC_TELEMETRY_DIR=<BasicTelemetry> -DORGCLUSTERLOD_MESHOPTIMIZER_DIR=<meshoptimizer>
+cmake -S . -B build -DORG_BASIC_TELEMETRY_DIR=<BasicTelemetry> -DORGCLUSTERLOD_MESHOPTIMIZER_DIR=<meshoptimizer>
 ```
 
-The defaults are `external/BasicTelemetry` and `external/meshoptimizer`; without a meshoptimizer tree, the meshoptimizer
-package is used. The libraries also need Boost (container_hash), DirectX-Headers, DirectXTex, KTX, Tracy, Embree, lz4,
+Without `ORGCLUSTERLOD_MESHOPTIMIZER_DIR`, the meshoptimizer package is used; either way it must be version 1.3 or later. The libraries also need Boost (container_hash), DirectX-Headers, DirectXTex, KTX, Tracy, Embree, lz4,
 nlohmann_json, spdlog and oneTBB, from vcpkg or another package source.
 
 With `-DCLOD_BUILD_RUNTIME=ON`, a standalone build also builds `CLodRuntime`, from the source trees named by
-`ORGCLUSTERLOD_OPENRENDERGRAPH_DIR` (OpenRenderGraph, with BasicRHI), `ORGCLUSTERLOD_MODULE_SERVICES_DIR`,
-and, for the parts that are on, `ORGCLUSTERLOD_VIRTUAL_SHADOWS_DIR` and `ORGCLUSTERLOD_TRANSPARENCY_DIR` (defaults:
-`external/<name>`). The library builds on its own and links into any executable that installs its services.
+`ORG_MODULE_SERVICES_DIR` and, when they are not beside it, `ORG_OPENRENDERGRAPH_DIR`, `ORG_BASICRHI_DIR` and
+`ORG_MODULE_SERVICES_TREE_SITTER_HLSL_DIR`, and, for the parts that are on, `ORG_VIRTUAL_SHADOW_MAPS_DIR` and `ORG_TRANSPARENCY_DIR`.
+`ORGCLUSTERLOD_BUILD_TESTS` and `ORGCLUSTERLOD_BUILD_TOOLS` (CLodEval) are on by default on its own and off in a host. The library builds on its own and links into any executable that installs its services.
 `-DCLOD_BUILD_RUNTIME_CORE_CHECK=ON` adds `CLodRuntimeCoreCheck` (not built by default): the runtime with both parts off,
 linked against neither module, so that a part's code leaking into the core fails to compile.
 

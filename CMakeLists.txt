@@ -28,42 +28,55 @@ option(CLOD_WITH_TRANSPARENCY "Build CLod's transparent output (the alpha varian
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(ORGClusterLOD LANGUAGES C CXX)
     enable_testing()
-    # Standalone, BasicTelemetry and meshoptimizer come from source trees (the repository's submodules by default); without a
-    # meshoptimizer tree, from a package.
-    set(ORGCLUSTERLOD_BASIC_TELEMETRY_DIR "${CMAKE_CURRENT_LIST_DIR}/external/BasicTelemetry" CACHE PATH "BasicTelemetry source tree")
-    set(ORGCLUSTERLOD_MESHOPTIMIZER_DIR "${CMAKE_CURRENT_LIST_DIR}/external/meshoptimizer" CACHE PATH "meshoptimizer source tree")
+    # On its own, the package takes BasicTelemetry and meshoptimizer from source trees; without a meshoptimizer tree, from a package.
+    # A host defines both targets, before or after it adds this directory.
+    # The runtime (CLOD_BUILD_RUNTIME) also needs OpenRenderGraph (with BasicRHI), ORGModuleServices and, for its optional
+    # parts, the virtual shadow map library and the transparency contract. OpenRenderGraph brings BasicTelemetry.
+    if(CLOD_BUILD_RUNTIME)
+        set(ORG_MODULE_SERVICES_DIR "" CACHE PATH "ORGModuleServices source tree")
+        if(NOT EXISTS "${ORG_MODULE_SERVICES_DIR}/cmake/OrgModule.cmake")
+            message(FATAL_ERROR "ORGClusterLOD's runtime (CLOD_BUILD_RUNTIME) needs ORGModuleServices: set ORG_MODULE_SERVICES_DIR to its source "
+                "tree (https://github.com/panthuncia/ORGModuleServices); it is \"${ORG_MODULE_SERVICES_DIR}\".")
+        endif()
+        set(ORG_MODULE_SERVICES_CMAKE_DIR "${ORG_MODULE_SERVICES_DIR}/cmake")
+        include("${ORG_MODULE_SERVICES_CMAKE_DIR}/OrgModule.cmake")
+        org_module_dependencies(ORGClusterLOD)
+        if(CLOD_WITH_VIRTUAL_SHADOWS)
+            org_module_dependency(ORGClusterLOD ORGVirtualShadows::Core ORG_VIRTUAL_SHADOW_MAPS_DIR ORG-VirtualShadowMaps
+                DOWNLOAD "https://github.com/panthuncia/ORG-VirtualShadowMaps, or turn CLOD_WITH_VIRTUAL_SHADOWS off")
+        endif()
+        if(CLOD_WITH_TRANSPARENCY)
+            org_module_dependency(ORGClusterLOD ORGTransparency::Contract ORG_TRANSPARENCY_DIR ORG-Transparency
+                DOWNLOAD "https://github.com/panthuncia/ORG-Transparency, or turn CLOD_WITH_TRANSPARENCY off")
+        endif()
+    endif()
     if(NOT TARGET BasicTelemetry::Core)
-        add_subdirectory("${ORGCLUSTERLOD_BASIC_TELEMETRY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/BasicTelemetry")
+        set(ORG_BASIC_TELEMETRY_DIR "" CACHE PATH "BasicTelemetry source tree")
+        if(NOT EXISTS "${ORG_BASIC_TELEMETRY_DIR}/CMakeLists.txt")
+            message(FATAL_ERROR "ORGClusterLOD needs BasicTelemetry: set ORG_BASIC_TELEMETRY_DIR to its source tree "
+                "(https://github.com/panthuncia/BasicTelemetry); it is \"${ORG_BASIC_TELEMETRY_DIR}\".")
+        endif()
+        add_subdirectory("${ORG_BASIC_TELEMETRY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/BasicTelemetry")
     endif()
     if(NOT TARGET meshoptimizer)
-        if(EXISTS "${ORGCLUSTERLOD_MESHOPTIMIZER_DIR}/CMakeLists.txt")
+        set(ORGCLUSTERLOD_MESHOPTIMIZER_DIR "" CACHE PATH "meshoptimizer source tree (empty: find_package)")
+        if(ORGCLUSTERLOD_MESHOPTIMIZER_DIR)
             add_subdirectory("${ORGCLUSTERLOD_MESHOPTIMIZER_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/meshoptimizer")
         else()
-            find_package(meshoptimizer CONFIG REQUIRED)
+            find_package(meshoptimizer CONFIG QUIET)
+            if(NOT TARGET meshoptimizer::meshoptimizer)
+                message(FATAL_ERROR "ORGClusterLOD needs meshoptimizer 1.3 or later: set ORGCLUSTERLOD_MESHOPTIMIZER_DIR to its source tree "
+                    "(https://github.com/zeux/meshoptimizer), or install the package (vcpkg port meshoptimizer).")
+            endif()
             add_library(meshoptimizer ALIAS meshoptimizer::meshoptimizer)
         endif()
     endif()
-    # The runtime (CLOD_BUILD_RUNTIME) also needs OpenRenderGraph (with BasicRHI), ORGModuleServices and, for its optional
-    # parts, the virtual shadow map library and the transparency contract, from source trees.
-    if(CLOD_BUILD_RUNTIME)
-        set(ORGCLUSTERLOD_OPENRENDERGRAPH_DIR "${CMAKE_CURRENT_LIST_DIR}/external/OpenRenderGraph" CACHE PATH "OpenRenderGraph source tree")
-        set(ORGCLUSTERLOD_MODULE_SERVICES_DIR "${CMAKE_CURRENT_LIST_DIR}/external/ORGModuleServices" CACHE PATH "ORGModuleServices source tree")
-        set(ORGCLUSTERLOD_VIRTUAL_SHADOWS_DIR "${CMAKE_CURRENT_LIST_DIR}/external/VirtualShadows" CACHE PATH "ORG virtual shadow map source tree")
-        set(ORGCLUSTERLOD_TRANSPARENCY_DIR "${CMAKE_CURRENT_LIST_DIR}/external/Transparency" CACHE PATH "ORG transparency source tree")
-        if(NOT TARGET OpenRenderGraph::OpenRenderGraph)
-            add_subdirectory("${ORGCLUSTERLOD_OPENRENDERGRAPH_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/OpenRenderGraph")
-        endif()
-        if(NOT TARGET ORGModuleServices::ORGModuleServices)
-            add_subdirectory("${ORGCLUSTERLOD_MODULE_SERVICES_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/ORGModuleServices")
-        endif()
-        if(CLOD_WITH_VIRTUAL_SHADOWS AND NOT TARGET ORGVirtualShadows::Core)
-            add_subdirectory("${ORGCLUSTERLOD_VIRTUAL_SHADOWS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/VirtualShadows")
-        endif()
-        if(CLOD_WITH_TRANSPARENCY AND NOT TARGET ORGTransparency::Contract)
-            add_subdirectory("${ORGCLUSTERLOD_TRANSPARENCY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/Transparency")
-        endif()
-    endif()
+    set(_clod_top_level ON)
+else()
+    set(_clod_top_level OFF)
 endif()
+option(ORGCLUSTERLOD_BUILD_TESTS "Build ORGClusterLOD's tests" ${_clod_top_level})
+option(ORGCLUSTERLOD_BUILD_TOOLS "Build ORGClusterLOD's command line tools (CLodEval)" ${_clod_top_level})
 
 if(NOT CLOD_SPDLOG_TARGET)
     set(CLOD_SPDLOG_TARGET "spdlog::spdlog_header_only")
@@ -78,6 +91,23 @@ find_package(embree CONFIG REQUIRED)
 find_package(lz4 CONFIG REQUIRED)
 find_package(nlohmann_json REQUIRED CONFIG)
 find_package(spdlog REQUIRED CONFIG)
+# vcpkg's fmt and spdlog, built with cl, pass cl's options (/Zc:...) on to whoever links them; clang++ with the GNU driver reads those as
+# file names. OrgModule.cmake does the same for the other modules, but the core library builds without ORGModuleServices.
+if(NOT MSVC AND CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
+    foreach(_clod_package_target fmt::fmt fmt::fmt-header-only spdlog::spdlog spdlog::spdlog_header_only)
+        set(_clod_package_imported FALSE)
+        if(TARGET ${_clod_package_target})
+            get_target_property(_clod_package_imported ${_clod_package_target} IMPORTED)
+        endif()
+        if(_clod_package_imported)
+            get_target_property(_clod_package_options ${_clod_package_target} INTERFACE_COMPILE_OPTIONS)
+            if(_clod_package_options)
+                list(FILTER _clod_package_options EXCLUDE REGEX "^/")
+                set_property(TARGET ${_clod_package_target} PROPERTY INTERFACE_COMPILE_OPTIONS "${_clod_package_options}")
+            endif()
+        endif()
+    endforeach()
+endif()
 if(NOT TARGET TBB::tbb)
     find_package(TBB CONFIG REQUIRED)
 endif()
@@ -223,7 +253,9 @@ if(CLOD_TBB_LINK_LIBRARY)
     target_link_libraries(CLodBuildCore PUBLIC "${CLOD_TBB_LINK_LIBRARY}")
 endif()
 
-add_subdirectory(tools/CLodEval)
+if(ORGCLUSTERLOD_BUILD_TOOLS)
+    add_subdirectory(tools/CLodEval)
+endif()
 
 # The runtime's shaders are compiled at run time by the host, from a directory it chooses and registers as the "CLodShaders/"
 # include prefix; every include of them is spelled through that prefix:
@@ -491,36 +523,28 @@ if(CLOD_BUILD_RUNTIME)
     endif()
 endif()
 
-# Kept as global properties, because hosts call clod_stage_module_shaders from their own directories.
-foreach(_clodList CLOD_SHADER_FILES CLOD_SHADER_INCLUDE_FILES CLOD_SHADER_ROOT_CONSTANT_HEADERS CLOD_SHADER_PAGE_FORMAT_HEADER)
-    set_property(GLOBAL PROPERTY ${_clodList} ${${_clodList}})
-endforeach()
+# clod_stage_module_shaders(<target> <stage dir>): stages the runtime's shaders into <stage dir> before <target> builds. Only with the
+# runtime, whose dependency ORGModuleServices has the staging code; the libraries above build without it.
+if(CLOD_BUILD_RUNTIME)
+    if(NOT ORG_MODULE_SERVICES_CMAKE_DIR)
+        message(FATAL_ERROR "ORGClusterLOD's runtime (CLOD_BUILD_RUNTIME) needs ORGModuleServices: add it to the build before ORGClusterLOD.")
+    endif()
+    include("${ORG_MODULE_SERVICES_CMAKE_DIR}/OrgModule.cmake")
+    org_module_shader_files(CLod "" ${CLOD_SHADER_FILES})
+    org_module_shader_files(CLod "include" ${CLOD_SHADER_INCLUDE_FILES})
+    org_module_shader_files(CLod "CLod/RootConstants" ${CLOD_SHADER_ROOT_CONSTANT_HEADERS})
+    org_module_shader_files(CLod "CLod" ${CLOD_SHADER_PAGE_FORMAT_HEADER})
 
-# clod_stage_module_shaders(<target> <stage dir>): stages the runtime's shaders into <stage dir> before <target> builds.
-function(clod_stage_module_shaders target stage_dir)
-    foreach(_clodList CLOD_SHADER_FILES CLOD_SHADER_INCLUDE_FILES CLOD_SHADER_ROOT_CONSTANT_HEADERS CLOD_SHADER_PAGE_FORMAT_HEADER)
-        get_property(${_clodList} GLOBAL PROPERTY ${_clodList})
-    endforeach()
-    string(MAKE_C_IDENTIFIER "${target}" _id)
-    set(_stamp "${CMAKE_CURRENT_BINARY_DIR}/${_id}_CLodShaders.stamp")
-    add_custom_command(
-        OUTPUT "${_stamp}"
-        COMMAND "${CMAKE_COMMAND}" -E make_directory "${stage_dir}/include" "${stage_dir}/CLod/RootConstants"
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${CLOD_SHADER_FILES} "${stage_dir}"
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${CLOD_SHADER_INCLUDE_FILES} "${stage_dir}/include"
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${CLOD_SHADER_ROOT_CONSTANT_HEADERS} "${stage_dir}/CLod/RootConstants"
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${CLOD_SHADER_PAGE_FORMAT_HEADER} "${stage_dir}/CLod"
-        COMMAND "${CMAKE_COMMAND}" -E touch "${_stamp}"
-        DEPENDS ${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES} ${CLOD_SHADER_ROOT_CONSTANT_HEADERS} ${CLOD_SHADER_PAGE_FORMAT_HEADER}
-        COMMENT "Staging the CLod runtime's shaders for ${target}"
-        VERBATIM)
-    add_custom_target(${_id}_CLodShaders DEPENDS "${_stamp}")
-    add_dependencies(${target} ${_id}_CLodShaders)
-endfunction()
+    function(clod_stage_module_shaders target stage_dir)
+        org_module_stage_shaders(CLod "${target}" "${stage_dir}")
+    endfunction()
+endif()
 
 # The boundary: every file the libraries and CLodEval compile, and every header they include from this tree, stays in this
 # tree; an include that resolves into a host's tree fails (cmake/CLodModuleBoundaryAudit.cmake).
-add_test(NAME CLodModuleBoundaryAudit
-    COMMAND "${CMAKE_COMMAND}"
-        "-DCLOD_MODULE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
-        -P "${CMAKE_CURRENT_LIST_DIR}/cmake/CLodModuleBoundaryAudit.cmake")
+if(ORGCLUSTERLOD_BUILD_TESTS)
+    add_test(NAME CLodModuleBoundaryAudit
+        COMMAND "${CMAKE_COMMAND}"
+            "-DCLOD_MODULE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            -P "${CMAKE_CURRENT_LIST_DIR}/cmake/CLodModuleBoundaryAudit.cmake")
+endif()
