@@ -959,37 +959,60 @@ namespace CLodCache {
 			return true;
 		}
 
+		// A whole file, opened so that another thread or process can replace or delete it meanwhile. A std::ifstream does
+		// not share deletion on Windows: a reader would make the writer's delete fail.
+		bool ReadFileSharingDelete(const std::filesystem::path& path, std::vector<std::byte>& bytes)
+		{
+			bytes.clear();
+#ifdef _WIN32
+			const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+				nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+			if (file == INVALID_HANDLE_VALUE) {
+				return false;
+			}
+			LARGE_INTEGER size{};
+			bool ok = GetFileSizeEx(file, &size) && size.QuadPart >= 0 && size.QuadPart <= (std::numeric_limits<DWORD>::max)();
+			if (ok) {
+				bytes.resize(static_cast<std::size_t>(size.QuadPart));
+				DWORD read = 0;
+				ok = ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr) && read == bytes.size();
+			}
+			CloseHandle(file);
+			return ok;
+#else
+			std::ifstream file(path, std::ios::binary | std::ios::ate);
+			if (!file.is_open()) {
+				return false;
+			}
+			bytes.resize(static_cast<std::size_t>(file.tellg()));
+			file.seekg(0);
+			file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+			return file.good();
+#endif
+		}
+
+		// Deletes a file that others may hold open for a moment. True when it is gone.
+		bool RemoveFileWithRetry(const std::filesystem::path& path, std::error_code& ec)
+		{
+			constexpr int kAttempts = 50;
+			for (int attempt = 0; attempt < kAttempts; ++attempt) {
+				ec.clear();
+				std::filesystem::remove(path, ec);
+				if (!ec) {
+					return true;
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(2));
+			}
+			return false;
+		}
+
 		bool ReadMetadataBlob(const std::wstring& cachePath, std::vector<std::byte>& blob)
 		{
 			if (CachePack::Entry packed{}; CachePack::Find(cachePath, packed)) {
 				return ParseMetadataFileBytes({ packed.data, static_cast<std::size_t>(packed.size) }, blob);
 			}
-			std::ifstream file(cachePath, std::ios::binary);
-			if (!file.is_open()) {
-				return false;
-			}
-
-			uint32_t magic = 0;
-			uint32_t version = 0;
-			uint64_t blobSize = 0;
-			file.read(reinterpret_cast<char*>(&magic), sizeof(magic));
-			file.read(reinterpret_cast<char*>(&version), sizeof(version));
-			file.read(reinterpret_cast<char*>(&blobSize), sizeof(blobSize));
-			if (!file.good() || magic != kMetadataMagic || version != kMetadataVersion) {
-				return false;
-			}
-			if (blobSize > static_cast<uint64_t>((std::numeric_limits<std::size_t>::max)())) {
-				return false;
-			}
-			if (blobSize > static_cast<uint64_t>((std::numeric_limits<std::streamsize>::max)())) {
-				return false;
-			}
-
-			blob.resize(static_cast<std::size_t>(blobSize));
-			if (!blob.empty()) {
-				file.read(reinterpret_cast<char*>(blob.data()), static_cast<std::streamsize>(blob.size()));
-			}
-			return file.good();
+			std::vector<std::byte> file;
+			return ReadFileSharingDelete(cachePath, file) && ParseMetadataFileBytes(file, blob);
 		}
 
 		template<typename T>
@@ -1626,22 +1649,31 @@ namespace CLodCache {
 		return TryLoad(MergedMeshCacheKey(assetKey), MergedMeshBuildConfigHash(assetKey));
 	}
 
-	void RemoveMergedMesh(std::string_view assetKey)
+	bool RemoveMergedMesh(std::string_view assetKey)
 	{
 		const CacheLookup lookup = BuildCacheLookup(MergedMeshCacheKey(assetKey), MergedMeshBuildConfigHash(assetKey));
 		// The pack may hold it alone (its build deletes loose files): the note drops it there, and stops it being served.
 		CachePack::NoteFileChanged(lookup.metadataPath);
 		CachePack::NoteFileChanged(lookup.containerPath);
 		EraseMetadataFromMemoryCache(lookup.metadataPath);
+		// The metadata first, and the pages only once it is gone: metadata without its pages would name an entry that
+		// cannot be drawn, and Save would refuse to replace it.
 		std::error_code ec;
-		std::filesystem::remove(lookup.metadataPath, ec);
-		std::filesystem::remove(lookup.containerPath, ec);
+		if (!RemoveFileWithRetry(lookup.metadataPath, ec)) {
+			spdlog::warn("Could not delete merged mesh '{}' (its files are kept): '{}': {}", assetKey, ws2s(lookup.metadataPath), ec.message());
+			return false;
+		}
+		if (!RemoveFileWithRetry(lookup.containerPath, ec)) {
+			// Harmless: nothing names the file now, and a new build under the key writes over it.
+			spdlog::warn("Could not delete the pages of merged mesh '{}': '{}': {}", assetKey, ws2s(lookup.containerPath), ec.message());
+		}
+		return true;
 	}
 
 	bool SaveMergedMesh(std::string_view assetKey, const ClusterLODPrebuiltData& prebuiltData, const ClusterLODCacheBuildPayload& payload)
 	{
 		// Merged meshes are rebuilt on every preprocess, and Save never overwrites an entry: remove the previous one.
-		RemoveMergedMesh(assetKey);
+		if (!RemoveMergedMesh(assetKey)) return false;
 		return Save(MergedMeshCacheKey(assetKey), MergedMeshBuildConfigHash(assetKey), prebuiltData, payload);
 	}
 
@@ -1662,9 +1694,9 @@ namespace CLodCache {
 		std::error_code ec;
 		for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
 			if (it->path().extension() != L".clodmeta") continue;
-			std::ifstream in(it->path(), std::ios::binary);
-			const std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-			consider({ reinterpret_cast<const std::byte*>(bytes.data()), bytes.size() });
+			// Worlds merge in parallel: another one may be replacing this file.
+			std::vector<std::byte> bytes;
+			if (ReadFileSharingDelete(it->path(), bytes)) consider(bytes);
 		}
 		std::vector<std::string> out(keys.begin(), keys.end());
 		std::sort(out.begin(), out.end());

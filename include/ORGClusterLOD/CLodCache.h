@@ -115,8 +115,9 @@ uint64_t MergedMeshBuildConfigHash(std::string_view assetKey);
 std::optional<CacheData> TryLoadMergedMesh(std::string_view assetKey);
 // Replaces whatever an earlier build saved under the key.
 bool SaveMergedMesh(std::string_view assetKey, const ClusterLODPrebuiltData& prebuiltData, const ClusterLODCacheBuildPayload& payload);
-// Deletes the merged mesh's files, and stops the cache pack serving them.
-void RemoveMergedMesh(std::string_view assetKey);
+// Deletes the merged mesh's files, and stops the cache pack serving them. False, with both files kept, when its metadata
+// could not be deleted.
+bool RemoveMergedMesh(std::string_view assetKey);
 // The asset keys of the merged meshes on disk (loose or in the pack) whose keys start with the prefix, sorted.
 std::vector<std::string> ListMergedMeshes(std::string_view assetKeyPrefix);
 // Whether a .clodmeta file is what TryLoad would read for its own key today: the current schema, and the build config
