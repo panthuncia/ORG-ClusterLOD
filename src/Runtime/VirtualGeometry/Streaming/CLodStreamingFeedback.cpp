@@ -70,7 +70,9 @@ void CLodStreamingSystem::PollCompletedReadbackSlots() {
         return;
     }
 
-    m_streamingDiagnosticsDecodedRequestsThisFrame += static_cast<uint32_t>(m_readbackBatchScratch.size());
+    // The GPU asks for an unloadable group as long as it is in view: such a request is answered, not outstanding.
+    m_streamingDiagnosticsDecodedRequestsThisFrame += static_cast<uint32_t>(std::ranges::count_if(
+        m_readbackBatchScratch, [this](const auto& decoded) { return !IsGroupUnloadable(decoded.groupIndex); }));
     uint32_t queuedCount = 0;
     {
         ZoneScopedN("CLodStreamingSystem::PollCompletedReadbackSlots::QueueLoadRequests");

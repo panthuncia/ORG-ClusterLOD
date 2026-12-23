@@ -1236,6 +1236,8 @@ void CLodStreamingSystem::ResetStreamingStateForShutdown() {
         UINT32_MAX);
     m_pendingResidencyCommitGroups.clear();
     m_groupsUsingPinnedStorage.clear();
+    m_groupLoadFailures.clear();
+    m_unloadableGroups.clear();
     m_usedGroupsWordsCpu.clear();
     m_recentlyUsedGroupsCpu.clear();
     std::fill(m_parentGroupByGroup.begin(), m_parentGroupByGroup.end(), UINT32_MAX);

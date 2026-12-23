@@ -167,6 +167,13 @@ private:
         const CLodStreamingRequest& requestedLoad,
         uint32_t requestedPriority,
         uint64_t readbackDecodedNs);
+    // A load that failed because of what was read. After MaxGroupLoadAttempts in a row the group is unloadable: it is reported
+    // once and it and its finer groups are not requested again, so the object stays on the coarser groups that are resident.
+    void RecordGroupLoadFailure(uint32_t groupIndex);
+    // Whether the group or one of its coarser groups is unloadable: then it can never be shown.
+    bool IsGroupUnloadable(uint32_t groupIndex);
+    // The range's mesh is gone or replaced: its groups may be tried again.
+    void ForgetGroupLoadFailures(uint32_t begin, uint32_t end);
     void EnsureStreamingStorageCapacity(uint32_t requiredGroupCount);
     void ProcessStreamingDomainEvents();
     void RebuildStreamingDomainFromSnapshot(ICLodGeometryStorage* meshManager);
@@ -596,6 +603,10 @@ private:
     uint32_t m_pagePopEvictionsThisUpdate = 0u;
     uint32_t m_pagePopEvictionBudgetThisUpdate = 0u;
     std::unordered_set<uint32_t> m_groupsUsingPinnedStorage;
+    static constexpr uint32_t MaxGroupLoadAttempts = 3u;
+    // Failed loads in a row, only for groups whose last load failed; and the groups that reached the limit.
+    std::unordered_map<uint32_t, uint32_t> m_groupLoadFailures;
+    std::unordered_set<uint32_t> m_unloadableGroups;
     bool m_pageLruInitialized = false;
     uint32_t m_streamingResidentGroupsCount = 0u;
     uint32_t m_streamingActiveGroupScanCount = 0u;

@@ -54,7 +54,11 @@ void AppendCLodRayTracingPasses(
         auto visibilityDesc = org::ExternalPassDesc::Compute(MakeVariantPassName(traits, "VisibilityPass"), std::make_shared<RayTracedVisibilityPass>(
             inputs.rayTracingSystem, inputs.slabResourceGroup, inputs.rayTracedVisibilityMode, primary.visibleClusters,
             primary.visibleClusterTransformIndices, primary.visibleClusterCapacity));
-        visibilityDesc.At(org::ExternalInsertPoint::Before(std::string(org::clod::kAnchorVisibilityRead)));
+        // Over raster's finished visibility, and before the opaque linear depth copy, which takes the rays' depth with raster's.
+        auto visibilityInsertPoint = org::ExternalInsertPoint::After(std::string(org::clod::CLodAnchorPassName(org::clod::kAnchorAfterRasterPhase2)));
+        visibilityInsertPoint.AlsoBefore(std::string(org::clod::CLodAnchorPassName(org::clod::kAnchorAfterDepthCopy)));
+        visibilityInsertPoint.AlsoBefore(std::string(org::clod::kAnchorVisibilityRead));
+        visibilityDesc.At(std::move(visibilityInsertPoint));
         outPasses.push_back(std::move(visibilityDesc));
     }
 }

@@ -77,6 +77,8 @@ struct CLodDiskStreamingCompletion {
 	uint32_t groupGlobalIndex = 0;
 	uint32_t groupsBase = 0;
 	bool success = false;
+	// Without success: the request was dropped (its storage was rebuilt, its mesh is gone), which says nothing about the page.
+	bool cancelled = false;
 	CLodDiskStreamingPayloadKind payloadKind = CLodDiskStreamingPayloadKind::CpuPageBlobs;
 	ClusterLODGroupChunk chunk{};
 	std::vector<uint32_t> meshPageIndices;

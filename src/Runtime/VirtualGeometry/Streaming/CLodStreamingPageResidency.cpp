@@ -1695,18 +1695,9 @@ void CLodStreamingSystem::ReleasePreAllocatedPages(const PreAllocatedPages& page
                     continue;
                 }
                 RetirePhysicalPage(page, meshManager, IsPhysicalPagePinnedStorage(page));
-            } else if (meshManager != nullptr) {
-                if (IsPhysicalPagePinnedStorage(page)) {
-                    if (PagePool* pool = meshManager->GetCLodPagePool()) {
-                        pool->FreePinnedPages(std::vector<uint32_t>{ page });
-                    }
-                    if (page < m_pagePinnedStorage.size()) {
-                        m_pagePinnedStorage[page] = 0u;
-                    }
-                } else if (IsPhysicalPageCleanForFreshAllocation(page)) {
-                    PageLruForPage(page).Insert(page);
-                }
             }
+            // A reused page belongs to the group that fetches it, or is retired already: freeing it here would hand it to
+            // another group while that group still publishes it.
             continue;
         }
 

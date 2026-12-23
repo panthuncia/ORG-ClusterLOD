@@ -32,6 +32,8 @@ void CLodStreamingSystem::RebuildStreamingDomainFromSnapshot(ICLodGeometryStorag
     }
     m_usedGroupsWordsCpu.clear();
     m_streamingResidentGroupsCount = 0u;
+    m_groupLoadFailures.clear();
+    m_unloadableGroups.clear();
 
     EnsureStreamingStorageCapacity(snapshot.maxGroupIndex);
     m_streamingActiveGroupScanCount = snapshot.maxGroupIndex;
@@ -180,6 +182,7 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
             }
             MarkStreamingActiveGroupsBitsDirty();
             releaseRemovedRange(event.groupsBase, event.groupCount);
+            ForgetGroupLoadFailures(event.groupsBase, rangeEnd);
             break;
         default:
             break;

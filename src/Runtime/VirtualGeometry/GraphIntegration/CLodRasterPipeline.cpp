@@ -1841,7 +1841,9 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
     std::string phase1CullAfterPassName;
     if (traits.scheduleMode == CLodVariantTraits::ScheduleMode::SinglePassCullOnly ||
         traits.scheduleMode == CLodVariantTraits::ScheduleMode::SinglePassDeepVisibility) {
-        phase1CullAfterPassName = m_options.pathTraced ? "CLod::StreamingBeginFramePass" : std::string(org::clod::kAnchorDepthPyramidPhase2);
+        // Ray traced primary visibility comes before the visibility buffer is read, and so before the depth pyramid.
+        phase1CullAfterPassName = m_options.pathTraced || m_options.scheduleRayTracedVisibility ? "CLod::StreamingBeginFramePass"
+            : std::string(org::clod::kAnchorDepthPyramidPhase2);
     }
     else {
         if (traits.type == CLodExtensionType::Shadow) {

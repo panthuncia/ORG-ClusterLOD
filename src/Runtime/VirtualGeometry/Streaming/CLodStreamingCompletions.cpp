@@ -448,6 +448,7 @@ void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* me
                     ReleasePreAllocatedPages(preAlloc, meshManager);
                     m_pendingResidencyCommitGroups.erase(groupIndex);
                     clearCompletionRequestState();
+                    RecordGroupLoadFailure(groupIndex);
                     continue;
                 }
                 if (queuedPayloadUpload) {
@@ -473,6 +474,7 @@ void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* me
                     ReleasePreAllocatedPages(preAlloc, meshManager);
                     m_pendingResidencyCommitGroups.erase(groupIndex);
                     clearCompletionRequestState();
+                    RecordGroupLoadFailure(groupIndex);
                     continue;
                 }
 
@@ -539,6 +541,9 @@ void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* me
                 if (wordAddress < m_streamingPinnedGroupsBitsCpu.size() &&
                     (m_streamingPinnedGroupsBitsCpu[wordAddress] & bitMask) != 0u) {
                     m_streamingResidencyInitializedBitsCpu[wordAddress] &= ~bitMask;
+                }
+                if (!completion.cancelled) {
+                    RecordGroupLoadFailure(groupIndex);
                 }
             }
 

@@ -93,6 +93,13 @@ void CLodStreamingSystem::CommitPendingResidencyPromotions(ICLodGeometryStorage*
 
             if (!IsGroupSelectedParentResident(groupIndex, meshManager)) {
                 ZoneScopedN("CLodStreamingSystem::CommitPendingResidencyPromotions::ApplyPromotions::DeferForParents");
+                if (IsGroupUnloadable(groupIndex)) {
+                    // Its coarser group never comes: give the pages back instead of holding them for it.
+                    ReleaseGroupResidency(groupIndex, meshManager, true);
+                    ClearStreamingRequestInProgress(groupIndex);
+                    ClearPendingLoadPriority(groupIndex);
+                    continue;
+                }
                 m_pendingResidencyCommitGroups.insert(groupIndex);
                 if (groupIndex < m_streamingDiagnosticsByGroup.size()) {
                     ++m_streamingDiagnosticsByGroup[groupIndex].promotionDeferrals;
@@ -196,6 +203,8 @@ void CLodStreamingSystem::CommitPendingResidencyPromotions(ICLodGeometryStorage*
             {
                 ZoneScopedN("CLodStreamingSystem::CommitPendingResidencyPromotions::ApplyPromotions::FinalizeBookkeeping");
                 m_pendingResidencyUploadFenceByGroup.erase(groupIndex);
+                m_groupLoadFailures.erase(groupIndex);
+                m_unloadableGroups.erase(groupIndex);
                 RecordStreamingPromoted(groupIndex);
                 ClearStreamingRequestInProgress(groupIndex);
                 ClearPendingLoadPriority(groupIndex);

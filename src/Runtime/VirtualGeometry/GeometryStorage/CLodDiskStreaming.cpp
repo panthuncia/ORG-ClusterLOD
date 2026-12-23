@@ -629,7 +629,7 @@ void CLodDiskStreamingPipeline::ProcessIO() {
 			if (result.generation != currentGeneration) {
 				spdlog::info("CLod streaming: rejecting stale IO result for group {} (gen {} vs current {})",
 					result.groupGlobalIndex, result.generation, currentGeneration);
-				newCompletions.push_back({ result.groupGlobalIndex, false });
+				newCompletions.push_back({ .groupGlobalIndex = result.groupGlobalIndex, .cancelled = true });
 				finishedGroups.push_back(result.groupGlobalIndex);
 				continue;
 			}
@@ -640,16 +640,13 @@ void CLodDiskStreamingPipeline::ProcessIO() {
 				const auto residencyLock = m_storage.LockCLodResidency();
 				CLodDiskStreamingCompletion completion{};
 				applyResult = PrepareCompletedResult(result, result.preAllocatedPages, completion);
-				if (applyResult == DiskStreamingApplyResult::Prepared) {
+				if (applyResult != DiskStreamingApplyResult::DeferredPendingUpload) {
 					newCompletions.push_back(std::move(completion));
 				}
 			}
 
 			if (applyResult == DiskStreamingApplyResult::DeferredPendingUpload) {
 				continue;
-			}
-			if (applyResult == DiskStreamingApplyResult::FailedPermanent) {
-				newCompletions.push_back({ result.groupGlobalIndex, false });
 			}
 			finishedGroups.push_back(result.groupGlobalIndex);
 		}
@@ -694,6 +691,7 @@ CLodDiskStreamingPipeline::DiskStreamingApplyResult CLodDiskStreamingPipeline::P
 
 	CLodDiskCompletionTarget target;
 	if (!m_storage.GetCLodCompletionTarget(result.groupGlobalIndex, target)) {
+		outCompletion.cancelled = true;
 		return DiskStreamingApplyResult::FailedPermanent;
 	}
 	const uint32_t localIndex = target.groupLocalIndex;
@@ -926,10 +924,11 @@ void CLodDiskStreamingPipeline::FinalizePendingUploads(
 	for (size_t uploadIndex = 0; uploadIndex < m_clodPendingDirectStorageUploads.size();) {
 		auto& pendingUpload = m_clodPendingDirectStorageUploads[uploadIndex];
 
-		auto finishUpload = [&](bool success) {
+		auto finishUpload = [&](bool success, bool cancelled = false) {
 			CLodDiskStreamingCompletion completion{};
 			completion.groupGlobalIndex = pendingUpload.groupGlobalIndex;
 			completion.success = success;
+			completion.cancelled = cancelled;
 			if (success) {
 				completion.payloadKind = CLodDiskStreamingPayloadKind::GpuPagesReady;
 				completion.chunk = pendingUpload.chunk;
@@ -964,7 +963,7 @@ void CLodDiskStreamingPipeline::FinalizePendingUploads(
 				pendingUpload.groupGlobalIndex,
 				pendingUpload.generation,
 				currentGeneration);
-			finishUpload(false);
+			finishUpload(false, true);
 			continue;
 		}
 

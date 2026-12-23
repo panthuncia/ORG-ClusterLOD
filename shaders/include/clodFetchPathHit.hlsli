@@ -26,7 +26,7 @@ BarycentricDeriv CLodPathHitBarycentrics(float2 barycentrics, float3 edge1WS, fl
     // Head on, every direction on the plane is across the ray, and the cross product above has no length to normalize.
     acrossRay = sinIncidenceSq > 1e-6f ? acrossRay * rsqrt(sinIncidenceSq) : normalize(edge1WS);
     const float incidence = dot(windingNormalWS, rayDirection);
-    // Raster's x and y derivatives cross to point away from the viewer, and cotangent_frame_from_derivs takes its sign from that.
+    // Raster's x and y derivatives cross to point away from the viewer.
     const float3 alongRay = cross(incidence < 0.0f ? -windingNormalWS : windingNormalWS, acrossRay);
     const float3 footprintX = acrossRay * coneWidth;
     const float3 footprintY = alongRay * coneWidth / max(abs(incidence), 0.05f);

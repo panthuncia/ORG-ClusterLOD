@@ -526,7 +526,7 @@ struct CLodStreamingOperationStats {
     uint32_t loadUnique = 0;
     uint32_t loadApplied = 0;
     uint32_t loadFailed = 0;
-    uint32_t decodedRequests = 0;
+    uint32_t decodedRequests = 0;  // without those for groups that cannot load
     uint32_t queuedLoadRequests = 0;
     uint32_t duplicateRequests = 0;
 

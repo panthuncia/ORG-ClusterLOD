@@ -3,9 +3,50 @@
 
 #include <algorithm>
 #include <utility>
+#include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
 
 namespace org::clod {
+
+void CLodStreamingSystem::RecordGroupLoadFailure(uint32_t groupIndex) {
+    if (++m_groupLoadFailures[groupIndex] < MaxGroupLoadAttempts || !m_unloadableGroups.insert(groupIndex).second) {
+        return;
+    }
+    uint32_t parent = UINT32_MAX;
+    if (TryGetCachedParentGroup(groupIndex, parent)) {
+        spdlog::error(
+            "CLod streaming: group {} could not be loaded in {} attempts and is not requested again; the coarser group {} stands in for it",
+            groupIndex, MaxGroupLoadAttempts, parent);
+    } else {
+        spdlog::error(
+            "CLod streaming: group {} could not be loaded in {} attempts and is not requested again; it is a coarsest group, so nothing stands in for it",
+            groupIndex, MaxGroupLoadAttempts);
+    }
+}
+
+bool CLodStreamingSystem::IsGroupUnloadable(uint32_t groupIndex) {
+    if (m_unloadableGroups.empty()) {
+        return false;
+    }
+    uint32_t current = groupIndex;
+    for (uint32_t hop = 0u; hop <= m_streamingStorageGroupCapacity; ++hop) {
+        if (m_unloadableGroups.contains(current)) {
+            return true;
+        }
+        uint32_t parent = 0u;
+        if (!TryGetCachedParentGroup(current, parent) || parent == current) {
+            return false;
+        }
+        current = parent;
+    }
+    return false;
+}
+
+void CLodStreamingSystem::ForgetGroupLoadFailures(uint32_t begin, uint32_t end) {
+    const auto inRange = [begin, end](uint32_t groupIndex) { return groupIndex >= begin && groupIndex < end; };
+    std::erase_if(m_groupLoadFailures, [&](const auto& entry) { return inRange(entry.first); });
+    std::erase_if(m_unloadableGroups, inRange);
+}
 
 bool CLodStreamingSystem::TryQueuePendingLoadRequest(
     const CLodStreamingRequest& req,
@@ -94,6 +135,10 @@ uint32_t CLodStreamingSystem::QueueLoadRequestWithParents(
         if (IsGroupResident(parentGroup)) {
             continue;
         }
+        // A finer group is shown only over resident coarser ones.
+        if (m_unloadableGroups.contains(parentGroup)) {
+            return queuedCount;
+        }
 
         CLodStreamingRequest parentLoad = requestedLoad;
         parentLoad.groupGlobalIndex = parentGroup;
@@ -109,6 +154,9 @@ uint32_t CLodStreamingSystem::QueueLoadRequestWithParents(
         }
     }
 
+    if (m_unloadableGroups.contains(requestedLoad.groupGlobalIndex)) {
+        return queuedCount;
+    }
     if (TryQueuePendingLoadRequest(
             requestedLoad,
             requestedPriority,
