@@ -330,6 +330,15 @@ inline std::atomic<uint64_t>& g_clodSkinnedShadowOneShotInvalidationCount = CLod
 // slot is free again.
 inline std::atomic<uint32_t>& g_vsmActiveLocalFaceCount = CLodVirtualShadowDefaultState()->Counters().activeLocalFaceCount;
 inline std::atomic<bool>& g_clodVirtualShadowFeedbackRecoveryRequested = CLodVirtualShadowDefaultState()->FeedbackRecoveryRequest();
+
+// A shadow raster pass's bucket this frame: drawn, or left out while its pipeline builds. A bucket drawn after it was left out
+// starts the shadow cache over (org::vsm::State::CastersLeftOut).
+inline void CLodVirtualShadowNoteBucket(uint32_t rasterFlags, bool software, bool drawn)
+{
+    const uint64_t what = (uint64_t{software ? 1u : 0u} << 32) | rasterFlags;
+    auto& state = *CLodVirtualShadowDefaultState();
+    drawn ? state.CastersDrawn(what) : state.CastersLeftOut(what);
+}
 inline uint32_t VsmActiveSliceCount() noexcept {
     return org::vsm::VsmActiveSliceCount(g_vsmActiveLocalFaceCount.load(std::memory_order_relaxed));
 }

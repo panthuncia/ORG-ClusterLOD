@@ -414,7 +414,9 @@ void ClusterRasterizationPass::TakeFrameValues(const org::UpdateExecutionContext
         if (transparent && CLodRasterBucketHasTrait(flags, CLodRasterBucketTraitNoTransparentSurface)) continue;
         auto pipeline = org::clod::CLodRequestHardwareRasterPipeline(m_outputKind, flags, m_wireframe,
             m_declaredSingleViewVisibility, static_cast<uint32_t>(frame->hostPipelineFlags));
-        if (!pipeline.Ready()) {
+        const bool ready = pipeline.Ready();
+        if (m_outputKind == CLodRasterOutputKind::VirtualShadow) CLodVirtualShadowNoteBucket(flags, false, ready);
+        if (!ready) {
             ++m_taken.missingPrograms;
             continue;
         }

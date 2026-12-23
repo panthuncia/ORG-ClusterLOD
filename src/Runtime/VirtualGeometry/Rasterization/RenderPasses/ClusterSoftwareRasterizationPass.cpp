@@ -361,7 +361,9 @@ void ClusterSoftwareRasterizationPass::TakeFrameValues(const org::UpdateExecutio
     m_taken.steps.reserve(recordedBuckets);
     for (uint32_t bucket = 0; bucket < recordedBuckets; ++bucket) {
         auto pipeline = org::clod::CLodRequestSoftwareRasterPipeline(context->rasterBucketFlags[bucket], m_outputKind);
-        if (pipeline.Ready()) m_taken.steps.push_back({std::move(pipeline), uint64_t{bucket} * stride});
+        const bool ready = pipeline.Ready();
+        if (m_outputKind == CLodRasterOutputKind::VirtualShadow) CLodVirtualShadowNoteBucket(context->rasterBucketFlags[bucket], true, ready);
+        if (ready) m_taken.steps.push_back({std::move(pipeline), uint64_t{bucket} * stride});
     }
 }
 
