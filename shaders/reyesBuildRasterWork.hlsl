@@ -99,12 +99,7 @@ float3 ReyesBuildRasterDecodeSkinnedPosition(
     uint assemblyTransformIndex)
 {
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pagePoolSlabDescriptorIndex)];
-    float3 localPos = CLodLoadPagePosition(
-        slab,
-        hdr.compressedPositionQuantExp,
-        pageByteOffset + hdr.positionBitstreamOffset,
-        desc.positionBitOffset,
-        meshletLocalVertex);
+    float3 localPos = CLodLoadMeshletPosition(slab, pageByteOffset, hdr, desc, meshletLocalVertex);
 
     if ((vertexFlags & VERTEX_SKINNED) != 0u)
     {

@@ -332,7 +332,7 @@ void VoxelRasterLoadCubeHeader(
     cubeCoord = d0.x;
     dominantBoneIndex = d0.y;
     occupancyMask = d0.zw;
-    activeBounds = slab.Load(addr + 28u);
+    activeBounds = slab.Load(addr + CLOD_VOXEL_CUBE_RECORD_ACTIVE_BOUNDS_BYTE_OFFSET);
 }
 
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW

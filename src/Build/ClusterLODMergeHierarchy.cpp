@@ -590,8 +590,8 @@ namespace
 		std::memcpy(blob.data() + offset, &value, sizeof(T));
 	}
 
-	// Pages name the groups their clusters refine into, mesh-locally: a copy at groupBase renames them. Triangle
-	// descriptors keep refined group + 1 in the top 16 bits of word 5; voxel cluster and cube records keep it whole.
+	// Pages name the groups their clusters refine into, mesh-locally: a copy at groupBase renames them. Throws for one past what a
+	// triangle descriptor holds.
 	void RebasePageGroups(std::vector<std::byte>& blob, uint32_t groupBase)
 	{
 		const auto rebase = [&](int32_t group) { return group >= 0 ? group + static_cast<int32_t>(groupBase) : group; };
@@ -618,15 +618,10 @@ namespace
 		if (magic != CLOD_TRIANGLE_PAGE_MAGIC) throw std::runtime_error("merge hierarchy: an embedded mesh has a page of unknown kind");
 		const CLodPageHeader header = LoadAt<CLodPageHeader>(blob, 0u);
 		for (uint32_t m = 0; m < header.meshletCount; ++m) {
-			const size_t offset = static_cast<size_t>(header.descriptorOffset) + static_cast<size_t>(m) * sizeof(CLodMeshletDescriptor) +
-				offsetof(CLodMeshletDescriptor, triangleCountAndRefinedGroup);
-			uint32_t word = LoadAt<uint32_t>(blob, offset);
-			const int32_t refined = static_cast<int32_t>(word >> 16u) - 1;
-			if (refined < 0) continue;
-			const uint32_t renamed = static_cast<uint32_t>(rebase(refined)) + 1u;
-			if (renamed > 0xFFFFu) throw std::runtime_error("merge hierarchy: an embedded mesh's refined group is past the 16 bits a descriptor holds");
-			word = (word & 0xFFFFu) | (renamed << 16u);
-			StoreAt(blob, offset, word);
+			const size_t offset = static_cast<size_t>(header.descriptorOffset) + static_cast<size_t>(m) * sizeof(CLodMeshletDescriptor);
+			CLodMeshletDescriptor descriptor = LoadAt<CLodMeshletDescriptor>(blob, offset);
+			descriptor.triangleCountAndRefinedGroup = CLodPackTriangleCountAndRefinedGroup(CLodDescTriangleCount(descriptor), rebase(CLodDescRefinedGroupId(descriptor)));
+			StoreAt(blob, offset, descriptor);
 		}
 	}
 

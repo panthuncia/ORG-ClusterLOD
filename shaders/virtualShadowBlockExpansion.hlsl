@@ -166,18 +166,9 @@ void VsmLoadClusterScreenCoverage(
     }
     return;
 #endif
-    const uint positionBitstreamBase = pageSlabByteOffset + hdr.positionBitstreamOffset;
-
     for (uint v = GI; v < vertCount; v += SW_RASTER_THREADS)
     {
-        float3 localPos = CLodPageDecodeCompressedPosition(
-            v,
-            positionBitstreamBase,
-            desc.positionBitOffset,
-            CLodDescBitsX(desc), CLodDescBitsY(desc), CLodDescBitsZ(desc),
-            hdr.compressedPositionQuantExp,
-            int3(desc.minQx, desc.minQy, desc.minQz),
-            pageSlabDescriptorIndex);
+        float3 localPos = CLodPageDecodePosition(v, hdr, desc, pageSlabByteOffset, pageSlabDescriptorIndex);
 #if defined(PSO_SKINNED)
         SkinningInfluences skinning = CLodPageDecodePackedJoints(v, hdr, desc, pageSlabByteOffset, pageSlabDescriptorIndex);
         skinning = CLodPageDecodePackedWeights(v, hdr, desc, pageSlabByteOffset, pageSlabDescriptorIndex, skinning);

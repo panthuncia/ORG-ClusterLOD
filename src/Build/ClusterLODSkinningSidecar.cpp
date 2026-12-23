@@ -85,7 +85,7 @@ namespace org::clod::clod_detail
 			std::memcpy(&desc, blob.data() + descriptorOffset, sizeof(desc));
 			const uint64_t boneBegin = static_cast<uint64_t>(header.boneIndexStreamOffset) +
 				static_cast<uint64_t>(desc.boneListOffset) * sizeof(uint32_t);
-			const uint32_t descriptorBoneCount = CLodClusterCullMetadataBoneCount(desc.boneCount);
+			const uint32_t descriptorBoneCount = CLodDescBoneCount(desc);
 			const uint64_t boneEnd = boneBegin + static_cast<uint64_t>(descriptorBoneCount) * sizeof(uint32_t);
 			if (boneEnd > blob.size()) return false;
 			for (uint32_t bone = 0u; bone < descriptorBoneCount; ++bone)

@@ -208,9 +208,9 @@ bool CLodResolvePatchKey(
 ClodResolvedTriangle CLodResolveLoadTriangle(uint3 triIdx, MeshletResolveData md, uint assemblyTransformIndex)
 {
     ClodResolvedTriangle tri;
-    tri.p0 = DecodeCompressedPosition(triIdx.x, md);
-    tri.p1 = DecodeCompressedPosition(triIdx.y, md);
-    tri.p2 = DecodeCompressedPosition(triIdx.z, md);
+    tri.p0 = DecodeMeshletPosition(triIdx.x, md);
+    tri.p1 = DecodeMeshletPosition(triIdx.y, md);
+    tri.p2 = DecodeMeshletPosition(triIdx.z, md);
     tri.previousP0 = tri.p0;
     tri.previousP1 = tri.p1;
     tri.previousP2 = tri.p2;
@@ -467,7 +467,7 @@ ClodUvSample ClodInterpolateUvSet(MeshletResolveData md, uint3 triIdx, Barycentr
     sample.dUVdy = float2(interpU.z, interpV.z);
 #if CLOD_UV_REMAP
     // Stage 6 step 2: a remapped cluster's UV set 0 comes from its remap block (clodUvRemap.hlsli), derivatives through the remap.
-    if (uvSetIndex == 0u && uvInfo.uvDesc.reserved0 != 0u && g_clodUvRemapTriangle != CLOD_UV_REMAP_UNKNOWN_TRIANGLE)
+    if (uvSetIndex == 0u && uvInfo.uvDesc.uvRemapOffset != 0u && g_clodUvRemapTriangle != CLOD_UV_REMAP_UNKNOWN_TRIANGLE)
     {
         const bool swapped = (g_clodUvRemapTriangle & CLOD_UV_REMAP_SWAPPED_CORNERS) != 0u;
         const float3 lambda = swapped ? bary.m_lambda.xzy : bary.m_lambda;
@@ -475,7 +475,7 @@ ClodUvSample ClodInterpolateUvSet(MeshletResolveData md, uint3 triIdx, Barycentr
         const float3 lambdaDdy = swapped ? bary.m_ddy.xzy : bary.m_ddy;
         ByteAddressBuffer remapSlab = ResourceDescriptorHeap[NonUniformResourceIndex(md.pagePoolSlabDescriptorIndex)];
         const CLodUvRemapSample remap = CLodEvaluateUvRemap(
-            remapSlab, md.pageByteOffset + uvInfo.uvDesc.reserved0, g_clodUvRemapTriangle & ~CLOD_UV_REMAP_SWAPPED_CORNERS, lambda.y, lambda.z);
+            remapSlab, md.pageByteOffset + uvInfo.uvDesc.uvRemapOffset, g_clodUvRemapTriangle & ~CLOD_UV_REMAP_SWAPPED_CORNERS, lambda.y, lambda.z);
         if (remap.remapped)
         {
             sample.uv = remap.uv;

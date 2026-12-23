@@ -75,7 +75,7 @@ bool CLodRtGroupBuildable(ClusterLODGroup group, uint clusters, out uint slab, o
     uint offset = 0u;
     if (!CLodRtGroupPlacement(group, slab, offset, signature)) return false;
     const CLodPageHeader header = LoadPageHeader(slab, offset);
-    return header.formatAndKind == CLOD_TRIANGLE_PAGE_MAGIC && header.compressedPositionQuantExp == CLOD_POSITION_FORMAT_FLOAT3;
+    return header.formatAndKind == CLOD_TRIANGLE_PAGE_MAGIC && header.positionFormat == CLOD_POSITION_FORMAT_FLOAT3;
 }
 
 #endif // CLOD_RAY_TRACING_GROUPS_HLSLI

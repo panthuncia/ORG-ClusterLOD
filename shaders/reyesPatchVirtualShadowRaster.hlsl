@@ -19,16 +19,8 @@ float3 DecodeReyesVirtualShadowPosition(
     uint vertexFlags,
     uint skinningInstanceSlot)
 {
-    float3 localPos = DecodeCompressedPosition(
-        meshletLocalVertex,
-        pageByteOffset + hdr.positionBitstreamOffset,
-        desc.positionBitOffset,
-        CLodDescBitsX(desc),
-        CLodDescBitsY(desc),
-        CLodDescBitsZ(desc),
-        hdr.compressedPositionQuantExp,
-        int3(desc.minQx, desc.minQy, desc.minQz),
-        pagePoolSlabDescriptorIndex);
+    float3 localPos = DecodeMeshletPosition(
+        meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex);
     if ((vertexFlags & VERTEX_SKINNED) != 0u)
     {
         SkinningInfluences skinning = DecodePackedJoints(

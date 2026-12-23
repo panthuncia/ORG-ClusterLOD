@@ -191,7 +191,7 @@ ClusterLODMergePartGeometry ExtractClusterLODMergePartGeometry(const org::clod::
 				}
 				// Every cluster names its palette slot in descriptor word 15 (ClusterLODClustering; 0 for a mesh without slots): its
 				// triangles keep it, as the part-local slot a merge offsets by the item's material base.
-				const uint16_t slot = static_cast<uint16_t>(CLodDescriptorMaterialSlot(meshlet.descriptor));
+				const uint16_t slot = static_cast<uint16_t>(meshlet.descriptor.materialSlot);
 				for (uint32_t t = 0; t < meshlet.triangleCount; ++t) {
 					const auto tri = page.Triangle(meshlet, t);
 					g.indices.insert(g.indices.end(), { base + tri[0], base + tri[1], base + tri[2] });

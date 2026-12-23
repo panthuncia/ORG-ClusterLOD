@@ -39,7 +39,7 @@ uint32_t ComputeVoxelClusterCullMetadata(
 	uint32_t firstCube,
 	uint32_t cubeCount)
 {
-	uint32_t flags = CLOD_CLUSTER_KIND_VOXEL;
+	uint32_t flags = 0u;
 	bool hasSkinned = false;
 	bool hasRigid = false;
 	const uint32_t endCube = std::min<uint32_t>(
@@ -57,10 +57,10 @@ uint32_t ComputeVoxelClusterCullMetadata(
 		}
 	}
 	if (hasSkinned)
-		flags |= (CLOD_CLUSTER_CULL_FLAG_ANIMATED | CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW) << CLOD_CLUSTER_CULL_FLAGS_SHIFT;
+		flags |= CLOD_CLUSTER_CULL_FLAG_ANIMATED | CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW;
 	if (hasRigid)
-		flags |= CLOD_CLUSTER_CULL_FLAG_RIGID_COMPONENT << CLOD_CLUSTER_CULL_FLAGS_SHIFT;
-	return flags;
+		flags |= CLOD_CLUSTER_CULL_FLAG_RIGID_COMPONENT;
+	return CLodPackClusterCullMetadata(CLOD_CLUSTER_KIND_VOXEL, flags, 0u);
 }
 
 namespace
@@ -3850,7 +3850,7 @@ void BuildVoxelClustersFromCubes(PackedVoxelGroupBuildResult& packed, uint32_t m
 			cluster.firstCube = clusterBegin;
 			cluster.cubeCount = clusterEnd - clusterBegin;
 			cluster.refinedGroup = refinedGroup;
-			cluster.flags = ComputeVoxelClusterCullMetadata(packed.cubeRecords, cluster.firstCube, cluster.cubeCount);
+			cluster.kindFlagsAndBoneCount = ComputeVoxelClusterCullMetadata(packed.cubeRecords, cluster.firstCube, cluster.cubeCount);
 			cluster.bounds = DirectX::XMFLOAT4(center.x, center.y, center.z, radius);
 			cluster.aabbMinAndVoxelWidth = packed.metadata.aabbMinAndVoxelWidth;
 			cluster.resolution = packed.metadata.resolution;

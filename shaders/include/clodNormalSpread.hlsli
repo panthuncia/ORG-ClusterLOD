@@ -42,12 +42,12 @@ float CLodLoadNormalSpread(MeshletResolveData md, uint3 triIdx, float3 lambda)
         md.uvSetCount,
         md.drawcallAndMeshlet.y,
         0u);
-    if (desc.reserved1 == 0u)
+    if (desc.normalSpreadOffset == 0u)
     {
         return 0.0f;
     }
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(md.pagePoolSlabDescriptorIndex)];
-    const uint block = md.pageByteOffset + desc.reserved1;
+    const uint block = md.pageByteOffset + desc.normalSpreadOffset;
     return max(dot(lambda, float3(
         CLodNormalSpreadVertex(slab, block, triIdx.x),
         CLodNormalSpreadVertex(slab, block, triIdx.y),

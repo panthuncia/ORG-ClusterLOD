@@ -63,10 +63,8 @@ namespace
 {
 	using clod_detail::ClusterLODBuildState;
 	using clod_detail::AppendBits;
-	using clod_detail::ComputePageBlobSize;
+	using clod_detail::TrianglePageTotals;
 	using clod_detail::CLOD_STREAMING_PAGE_SIZE_BYTES;
-	using clod_detail::CLOD_VOXEL_ATTRIBUTE_SAMPLES_COMPACT;
-	using clod_detail::CLOD_NATIVE_POSITION_FORMAT;
 	using clod_detail::CLOD_NATIVE_POSITION_STRIDE_BYTES;
 	using clod_detail::FinalizeMeshWidePagePacking;
 	using clod_detail::BuildVoxelFallbackCandidates;
@@ -1128,7 +1126,7 @@ namespace
 		output.groupChunk.groupVertexCount = output.group.groupVertexCount;
 		output.groupChunk.meshletCount = static_cast<uint32_t>(output.meshlets.size());
 		output.groupChunk.meshletTrianglesByteCount = static_cast<uint32_t>(output.meshletTriangles.size());
-		output.groupChunk.compressedPositionQuantExp = CLOD_NATIVE_POSITION_FORMAT;
+		output.groupChunk.compressedPositionQuantExp = CLOD_POSITION_FORMAT_FLOAT3;
 		output.groupChunk.compressedFlags = 0u;
 		if (!compressedNormalWords.empty())
 		{
@@ -1141,7 +1139,6 @@ namespace
 			const bool hasNormals = !compressedNormalWords.empty();
 			const bool hasTangentFrames = !compressedTangentFrameWords.empty();
 			const bool hasColors = !compressedColorWords.empty();
-			auto align4 = [](size_t v) -> size_t { return (v + 3u) & ~size_t(3); };
 
 			// === Per-meshlet compression parameters ===
 			struct PerUvSetCompression {
@@ -1168,7 +1165,7 @@ namespace
 
 			auto GetMeshletPositionBytes = [](const meshopt_Meshlet& meshlet) -> uint32_t
 			{
-				static_assert(CLOD_NATIVE_POSITION_FORMAT == CLOD_POSITION_FORMAT_FLOAT3);
+				static_assert(CLOD_POSITION_FORMAT_FLOAT3 == CLOD_POSITION_FORMAT_FLOAT3);
 				return meshlet.vertex_count * CLOD_NATIVE_POSITION_STRIDE_BYTES;
 			};
 
@@ -1331,21 +1328,6 @@ namespace
 				}
 			}
 
-			auto GetMeshletNormalWords = [&](uint32_t pageMask, const meshopt_Meshlet& meshlet) -> uint32_t
-			{
-				return ((pageMask & CLOD_PAGE_ATTRIBUTE_NORMAL) != 0u) ? meshlet.vertex_count : 0u;
-			};
-
-			auto GetMeshletTangentFrameWords = [&](uint32_t pageMask, const meshopt_Meshlet& meshlet) -> uint32_t
-			{
-				return ((pageMask & CLOD_PAGE_ATTRIBUTE_TANGENT_FRAME) != 0u) ? meshlet.vertex_count : 0u;
-			};
-
-			auto GetMeshletColorWords = [&](uint32_t pageMask, const meshopt_Meshlet& meshlet) -> uint32_t
-			{
-				return ((pageMask & CLOD_PAGE_ATTRIBUTE_COLOR) != 0u) ? meshlet.vertex_count : 0u;
-			};
-
 			auto GetMeshletUvBits = [&](uint32_t pageUvSetIndex, const meshopt_Meshlet& meshlet, const PerMeshletCompression& comp) -> uint64_t
 			{
 				if (pageUvSetIndex < comp.uvSets.size())
@@ -1357,62 +1339,31 @@ namespace
 				return static_cast<uint64_t>(meshlet.vertex_count) * 2ull;
 			};
 
-			struct PageTotals {
-				uint32_t totalPositionBytes = 0;
-				std::vector<uint64_t> totalUvBitsPerSet;
-				uint32_t totalVertexCount = 0;
-				uint32_t totalNormalWords = 0;
-				uint32_t totalTangentFrameWords = 0;
-				uint32_t totalColorWords = 0;
-				uint32_t totalBoneIndexCount = 0;
-				uint32_t totalTriangleBytes = 0;
-			};
-
-			auto AddMeshletToPageTotals = [&](PageTotals totals, uint32_t currentMask, uint32_t currentUvSetCount, uint32_t candidateMask, uint32_t candidateUvSetCount, uint32_t meshletIndex) -> PageTotals
+			auto AddMeshletToPageTotals = [&](TrianglePageTotals totals, uint32_t candidateMask, uint32_t candidateUvSetCount, uint32_t meshletIndex) -> TrianglePageTotals
 			{
 				const auto& meshlet = output.meshlets[meshletIndex];
 				const auto& comp = perMeshletComp[meshletIndex];
-				if (candidateUvSetCount > currentUvSetCount)
-				{
-					totals.totalUvBitsPerSet.resize(candidateUvSetCount, 0ull);
-					const uint64_t backfillBitsPerMissingSet = static_cast<uint64_t>(totals.totalVertexCount) * 2ull;
-					for (uint32_t uvSetIndex = currentUvSetCount; uvSetIndex < candidateUvSetCount; ++uvSetIndex)
-					{
-						totals.totalUvBitsPerSet[uvSetIndex] = backfillBitsPerMissingSet;
-					}
-				}
-				if ((currentMask & CLOD_PAGE_ATTRIBUTE_NORMAL) == 0u && (candidateMask & CLOD_PAGE_ATTRIBUTE_NORMAL) != 0u)
-				{
-					totals.totalNormalWords = totals.totalVertexCount;
-				}
-				if ((currentMask & CLOD_PAGE_ATTRIBUTE_TANGENT_FRAME) == 0u && (candidateMask & CLOD_PAGE_ATTRIBUTE_TANGENT_FRAME) != 0u)
-				{
-					totals.totalTangentFrameWords = totals.totalVertexCount;
-				}
-				if ((currentMask & CLOD_PAGE_ATTRIBUTE_COLOR) == 0u && (candidateMask & CLOD_PAGE_ATTRIBUTE_COLOR) != 0u)
-				{
-					totals.totalColorWords = totals.totalVertexCount;
-				}
-
-				totals.totalPositionBytes += GetMeshletPositionBytes(meshlet);
-				totals.totalVertexCount += meshlet.vertex_count;
+				CLodTrianglePageCounts& counts = totals.counts;
+				// A UV set new to the page backfills its earlier vertices with one-bit zeros.
+				totals.uvBitsPerSet.resize(candidateUvSetCount, static_cast<uint64_t>(counts.vertices) * 2ull);
 				for (uint32_t uvSetIndex = 0; uvSetIndex < candidateUvSetCount; ++uvSetIndex)
 				{
-					totals.totalUvBitsPerSet[uvSetIndex] += GetMeshletUvBits(uvSetIndex, meshlet, comp);
+					totals.uvBitsPerSet[uvSetIndex] += GetMeshletUvBits(uvSetIndex, meshlet, comp);
 				}
-				totals.totalNormalWords += GetMeshletNormalWords(candidateMask, meshlet);
-				totals.totalTangentFrameWords += GetMeshletTangentFrameWords(candidateMask, meshlet);
-				totals.totalColorWords += GetMeshletColorWords(candidateMask, meshlet);
+				counts.attributeMask = candidateMask;
+				counts.uvSets = candidateUvSetCount;
+				++counts.meshlets;
+				counts.vertices += meshlet.vertex_count;
+				counts.triangles += meshlet.triangle_count;
 				if (comp.boneList.size() <= nodeBoneLimit)
-					totals.totalBoneIndexCount += static_cast<uint32_t>(comp.boneList.size());
-				totals.totalTriangleBytes += meshlet.triangle_count * 3u;
+					counts.bones += static_cast<uint32_t>(comp.boneList.size());
 				return totals;
 			};
 
 			// === Page binning (simplified: no vertex set dedup) ===
 			struct PageBin {
 				std::vector<uint32_t> meshletIndices;
-				PageTotals totals;
+				TrianglePageTotals totals;
 				uint32_t attributeMask = 0;
 				uint32_t uvSetCount = 0;
 				size_t spreadReserve = 0; // stage 6 step 3
@@ -1430,19 +1381,8 @@ namespace
 					PageBin& currentPage = pageBins.back();
 					uint32_t candidateMask = currentPage.attributeMask | comp.attributeMask;
 					uint32_t candidateUvSetCount = std::max(currentPage.uvSetCount, static_cast<uint32_t>(comp.uvSets.size()));
-					PageTotals candidateTotals = AddMeshletToPageTotals(currentPage.totals, currentPage.attributeMask, currentPage.uvSetCount, candidateMask, candidateUvSetCount, mi);
-					const size_t candidateSize = ComputePageBlobSize(
-						candidateMask,
-						static_cast<uint32_t>(currentPage.meshletIndices.size() + 1ull),
-						candidateUvSetCount,
-						candidateTotals.totalPositionBytes,
-						candidateTotals.totalUvBitsPerSet,
-						candidateTotals.totalVertexCount,
-						candidateTotals.totalNormalWords,
-						candidateTotals.totalTangentFrameWords,
-						candidateTotals.totalColorWords,
-						candidateTotals.totalBoneIndexCount,
-						candidateTotals.totalTriangleBytes);
+					TrianglePageTotals candidateTotals = AddMeshletToPageTotals(currentPage.totals, candidateMask, candidateUvSetCount, mi);
+					const size_t candidateSize = static_cast<size_t>(CLodPlanTrianglePage(candidateTotals.Counts()).totalBytes);
 
 					// Stage 6 step 3: leave room for the simplified clusters' normal spread blocks, which the mesh-wide pages append
 					// (a page holding one segment alone is then still no larger than a page).
@@ -1465,7 +1405,7 @@ namespace
 						PageBin& newPage = pageBins.back();
 						newPage.attributeMask = comp.attributeMask;
 						newPage.uvSetCount = static_cast<uint32_t>(comp.uvSets.size());
-						newPage.totals = AddMeshletToPageTotals(PageTotals{}, 0u, 0u, newPage.attributeMask, newPage.uvSetCount, mi);
+						newPage.totals = AddMeshletToPageTotals(TrianglePageTotals{}, newPage.attributeMask, newPage.uvSetCount, mi);
 						newPage.meshletIndices.push_back(mi);
 						if (reserveNormalSpread && mi < meshletBucketTag.size() && meshletBucketTag[mi] >= 0)
 						{
@@ -1573,9 +1513,7 @@ namespace
 					break;
 			}
 
-			// === Build page blobs: new SoA format ===
-			// Layout: Header | CoreDescriptors | Optional host words | UvDescriptors | PositionStream | Optional normal stream |
-			//         UV bitstream directory | UV bitstreams | TriangleStream
+			// === Build page blobs (the layout: format/clod_page.format.jsonc) ===
 			output.pageBlobs.resize(pageBins.size());
 			TracyPlot("CLOD.Build.GroupOutput.Pages", static_cast<int64_t>(pageBins.size()));
 			TracyPlot("CLOD.Build.GroupOutput.Segments", static_cast<int64_t>(output.segments.size()));
@@ -1586,7 +1524,7 @@ namespace
 				const PageBin& page = pageBins[pi];
 				const uint32_t pageMeshletCount = static_cast<uint32_t>(page.meshletIndices.size());
 				if (pageMeshletCount == 0) continue;
-				const PageTotals& pageTotals = page.totals;
+				const CLodTrianglePageCounts pageCounts = page.totals.Counts();
 				const bool pageHasNormals = (page.attributeMask & CLOD_PAGE_ATTRIBUTE_NORMAL) != 0u;
 				const bool pageHasTangentFrames = (page.attributeMask & CLOD_PAGE_ATTRIBUTE_TANGENT_FRAME) != 0u;
 				const bool pageHasColors = (page.attributeMask & CLOD_PAGE_ATTRIBUTE_COLOR) != 0u;
@@ -1595,75 +1533,13 @@ namespace
 				const bool pageHasUvSets = page.uvSetCount > 0u;
 				const bool pageHasHostWords = (page.attributeMask & CLOD_PAGE_ATTRIBUTE_HOST_WORDS) != 0u;
 
-				// Compute stream offsets
-				const uint32_t descriptorOffset = static_cast<uint32_t>(align4(CLOD_PAGE_HEADER_SIZE));
-				const size_t descriptorBytes = static_cast<size_t>(pageMeshletCount) * sizeof(CLodMeshletDescriptor);
-				// The host words follow the core descriptors (CLodPageHostWordOffset), and shift everything after them.
-				const uint32_t hostWordOffset = static_cast<uint32_t>(align4(descriptorOffset + descriptorBytes));
-				const size_t afterDescriptorBytes = pageHasHostWords
-					? align4(static_cast<size_t>(hostWordOffset) + static_cast<size_t>(pageMeshletCount) * sizeof(uint32_t))
-					: static_cast<size_t>(descriptorOffset) + descriptorBytes;
-				const uint32_t uvDescriptorOffset = pageHasUvSets
-					? static_cast<uint32_t>(align4(afterDescriptorBytes))
-					: 0u;
-				const size_t uvDescriptorBytes = pageHasUvSets
-					? static_cast<size_t>(pageMeshletCount) * static_cast<size_t>(page.uvSetCount) * sizeof(CLodMeshletUvDescriptor)
-					: 0u;
-				const uint32_t positionBitstreamOffset = static_cast<uint32_t>(align4(pageHasUvSets ? (uvDescriptorOffset + uvDescriptorBytes) : afterDescriptorBytes));
-				const size_t positionBytes = static_cast<size_t>(pageTotals.totalPositionBytes);
-				const uint32_t normalArrayOffset = pageHasNormals
-					? static_cast<uint32_t>(align4(positionBitstreamOffset + positionBytes))
-					: 0u;
-				const size_t normalBytes = pageHasNormals ? static_cast<size_t>(pageTotals.totalNormalWords) * sizeof(uint32_t) : 0u;
-				const uint32_t tangentFrameArrayOffset = pageHasTangentFrames
-					? static_cast<uint32_t>(align4(pageHasNormals ? (normalArrayOffset + normalBytes) : (positionBitstreamOffset + positionBytes)))
-					: 0u;
-				const size_t tangentFrameBytes = pageHasTangentFrames ? static_cast<size_t>(pageTotals.totalTangentFrameWords) * sizeof(uint32_t) : 0u;
-				const size_t afterNormalAndTangentBytes = pageHasTangentFrames
-					? (static_cast<size_t>(tangentFrameArrayOffset) + tangentFrameBytes)
-					: (pageHasNormals
-						? (static_cast<size_t>(normalArrayOffset) + normalBytes)
-						: (static_cast<size_t>(positionBitstreamOffset) + positionBytes));
-				const uint32_t colorArrayOffset = pageHasColors
-					? static_cast<uint32_t>(align4(afterNormalAndTangentBytes))
-					: 0u;
-				const size_t colorBytes = pageHasColors ? static_cast<size_t>(pageTotals.totalColorWords) * sizeof(uint32_t) : 0u;
-				const size_t afterColorBytes = pageHasColors
-					? (static_cast<size_t>(colorArrayOffset) + colorBytes)
-					: afterNormalAndTangentBytes;
-				const uint32_t jointArrayOffset = pageHasJoints
-					? static_cast<uint32_t>(align4(afterColorBytes))
-					: 0u;
-				const size_t jointBytes = pageHasJoints ? static_cast<size_t>(pageTotals.totalVertexCount) * sizeof(DirectX::XMUINT4) * 2u : 0u;
-				const size_t afterJointBytes = pageHasJoints
-					? (static_cast<size_t>(jointArrayOffset) + jointBytes)
-					: afterColorBytes;
-				const uint32_t weightArrayOffset = pageHasWeights
-					? static_cast<uint32_t>(align4(afterJointBytes))
-					: 0u;
-				const size_t weightBytes = pageHasWeights ? static_cast<size_t>(pageTotals.totalVertexCount) * sizeof(DirectX::XMFLOAT4) * 2u : 0u;
-				const size_t afterWeightBytes = pageHasWeights
-					? (static_cast<size_t>(weightArrayOffset) + weightBytes)
-					: afterJointBytes;
-				const uint32_t uvBitstreamDirectoryOffset = pageHasUvSets
-					? static_cast<uint32_t>(align4(afterWeightBytes))
-					: 0u;
 				std::vector<uint32_t> uvBitstreamOffsets(page.uvSetCount, 0u);
-				size_t uvBitstreamCursor = pageHasUvSets
-					? align4(static_cast<size_t>(uvBitstreamDirectoryOffset) + static_cast<size_t>(page.uvSetCount) * sizeof(uint32_t))
-					: align4(afterWeightBytes);
-				for (uint32_t uvSetIndex = 0; uvSetIndex < page.uvSetCount; ++uvSetIndex)
+				const CLodTrianglePagePlan plan = CLodPlanTrianglePage(pageCounts, uvBitstreamOffsets);
+				if (plan.totalBytes > CLOD_PAGE_SIZE)
 				{
-					uvBitstreamOffsets[uvSetIndex] = static_cast<uint32_t>(uvBitstreamCursor);
-					const size_t uvWords = static_cast<size_t>((pageTotals.totalUvBitsPerSet[uvSetIndex] + 31ull) / 32ull);
-					const size_t uvBytes = uvWords * sizeof(uint32_t);
-					uvBitstreamCursor = align4(uvBitstreamCursor + uvBytes);
+					throw std::runtime_error(std::format("ClusterLOD: a page of {} clusters takes {} bytes, more than a page holds", pageMeshletCount, plan.totalBytes));
 				}
-				const uint32_t boneIndexStreamOffset = static_cast<uint32_t>(align4(uvBitstreamCursor));
-				const size_t boneIndexBytes = static_cast<size_t>(pageTotals.totalBoneIndexCount) * sizeof(uint32_t);
-				const uint32_t triangleStreamOffset = static_cast<uint32_t>(align4(boneIndexStreamOffset + boneIndexBytes));
-
-				const size_t totalBlobSize = align4(triangleStreamOffset + pageTotals.totalTriangleBytes);
+				const size_t totalBlobSize = static_cast<size_t>(plan.totalBytes);
 				auto& blob = output.pageBlobs[pi];
 				blob.assign(totalBlobSize, std::byte{0});
 
@@ -1671,8 +1547,7 @@ namespace
 				std::vector<std::vector<uint32_t>> pageUvWordsPerSet(page.uvSetCount);
 				for (uint32_t uvSetIndex = 0; uvSetIndex < page.uvSetCount; ++uvSetIndex)
 				{
-					const uint64_t uvBits = uvSetIndex < pageTotals.totalUvBitsPerSet.size() ? pageTotals.totalUvBitsPerSet[uvSetIndex] : 0ull;
-					pageUvWordsPerSet[uvSetIndex].assign(static_cast<size_t>((uvBits + 31ull) / 32ull), 0u);
+					pageUvWordsPerSet[uvSetIndex].assign(static_cast<size_t>((pageCounts.bitsPerSet[uvSetIndex] + 31ull) / 32ull), 0u);
 				}
 				uint32_t pagePositionByteCursor = 0;
 				std::vector<uint64_t> pageUvBitCursors(page.uvSetCount, 0ull);
@@ -1687,24 +1562,20 @@ namespace
 					const auto& comp = perMeshletComp[mi];
 
 					CLodMeshletDescriptor desc{};
-					desc.positionBitOffset = pagePositionByteCursor;
+					desc.positionByteOffset = pagePositionByteCursor;
 					desc.vertexAttributeOffset = vertexAttributeCursor;
 					desc.triangleByteOffset = triangleByteCursor;
 					desc.boneListOffset = boneIndexCursor;
-					desc.bitsAndVertexCount =
-						((meshlet.vertex_count & 0xFFu) << 24u);
+					desc.packedVertexCount = CLodPackVertexCount(meshlet.vertex_count);
 
-					const int32_t tag = meshletBucketTag[mi];
-					const uint32_t refinedGroupEncoded = (tag >= 0) ? static_cast<uint32_t>(tag + 1) : 0u;
-					desc.triangleCountAndRefinedGroup =
-						(meshlet.triangle_count & 0xFFFFu)
-						| (refinedGroupEncoded << 16u);
+					// Throws for a refined group past the 16 bits the word has for it (a mesh of more than 65,534 groups).
+					desc.triangleCountAndRefinedGroup = CLodPackTriangleCountAndRefinedGroup(meshlet.triangle_count, (std::max)(meshletBucketTag[mi], -1));
 					const bool boneOverflow = comp.boneList.size() > nodeBoneLimit;
 					const uint32_t cullFlags = comp.boneList.empty()
 						? 0u
 						: CLOD_CLUSTER_CULL_FLAG_ANIMATED |
 							(boneOverflow ? CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW : 0u);
-					desc.boneCount = CLodPackClusterCullMetadata(
+					desc.kindFlagsAndBoneCount = CLodPackClusterCullMetadata(
 						CLOD_CLUSTER_KIND_TRIANGLE,
 						cullFlags,
 						boneOverflow ? 0u : static_cast<uint32_t>(comp.boneList.size()));
@@ -1720,7 +1591,7 @@ namespace
 					if (pageHasHostWords)
 					{
 						const uint32_t hostWord = comp.hostWord.value_or(0u);
-						std::memcpy(blob.data() + hostWordOffset + static_cast<size_t>(li) * sizeof(uint32_t), &hostWord, sizeof(uint32_t));
+						std::memcpy(blob.data() + plan.hostWords + static_cast<size_t>(li) * sizeof(uint32_t), &hostWord, sizeof(uint32_t));
 					}
 					if (pageHasUvSets)
 					{
@@ -1735,9 +1606,8 @@ namespace
 								uvDesc.uvMinV = uvComp.uvMinV;
 								uvDesc.uvScaleU = uvComp.uvScaleU;
 								uvDesc.uvScaleV = uvComp.uvScaleV;
-								// Bits 16-23 the component count, 0 meaning 2: two-component sets keep their bytes.
-							uvDesc.uvBits = (uvComp.uvBitsU & 0xFFu) | ((uvComp.uvBitsV & 0xFFu) << 8u) |
-								(uvComp.components != 2u ? ((uvComp.components & 0xFFu) << 16u) : 0u);
+								// The component count, 0 meaning 2.
+								uvDesc.uvBits = CLodPackUvBits(uvComp.uvBitsU, uvComp.uvBitsV, uvComp.components != 2u ? uvComp.components : 0u);
 							}
 							else
 							{
@@ -1745,16 +1615,16 @@ namespace
 								uvDesc.uvMinV = 0.0f;
 								uvDesc.uvScaleU = 0.0f;
 								uvDesc.uvScaleV = 0.0f;
-								uvDesc.uvBits = 1u | (1u << 8u);
+								uvDesc.uvBits = CLodPackUvBits(1u, 1u, 0u);
 							}
 							std::memcpy(
-								blob.data() + uvDescriptorOffset + (static_cast<size_t>(li) * static_cast<size_t>(page.uvSetCount) + uvSetIndex) * sizeof(CLodMeshletUvDescriptor),
+								blob.data() + plan.uvDescriptors + (static_cast<size_t>(li) * static_cast<size_t>(page.uvSetCount) + uvSetIndex) * sizeof(CLodMeshletUvDescriptor),
 								&uvDesc,
 								sizeof(CLodMeshletUvDescriptor));
 						}
 					}
 					std::memcpy(
-						blob.data() + descriptorOffset + static_cast<size_t>(li) * sizeof(CLodMeshletDescriptor),
+						blob.data() + plan.descriptors + static_cast<size_t>(li) * sizeof(CLodMeshletDescriptor),
 						&desc,
 						sizeof(CLodMeshletDescriptor));
 
@@ -1763,7 +1633,7 @@ namespace
 					{
 						const uint32_t gv = output.meshletVertices[meshlet.vertex_offset + vi];
 						std::memcpy(
-							blob.data() + positionBitstreamOffset + pagePositionByteCursor + static_cast<size_t>(vi) * sizeof(DirectX::XMFLOAT3),
+							blob.data() + plan.positions + pagePositionByteCursor + static_cast<size_t>(vi) * sizeof(DirectX::XMFLOAT3),
 							&groupPositions[gv],
 							sizeof(DirectX::XMFLOAT3));
 					}
@@ -1780,7 +1650,7 @@ namespace
 								const uint32_t gv = output.meshletVertices[meshlet.vertex_offset + vi];
 								normalWord = compressedNormalWords[gv];
 							}
-							std::memcpy(blob.data() + normalArrayOffset + static_cast<size_t>(vertexAttributeCursor + vi) * sizeof(uint32_t),
+							std::memcpy(blob.data() + plan.normals + static_cast<size_t>(vertexAttributeCursor + vi) * sizeof(uint32_t),
 								&normalWord, sizeof(uint32_t));
 						}
 					}
@@ -1794,7 +1664,7 @@ namespace
 								const uint32_t gv = output.meshletVertices[meshlet.vertex_offset + vi];
 								tangentFrameWord = compressedTangentFrameWords[gv];
 							}
-							std::memcpy(blob.data() + tangentFrameArrayOffset + static_cast<size_t>(vertexAttributeCursor + vi) * sizeof(uint32_t),
+							std::memcpy(blob.data() + plan.tangentFrames + static_cast<size_t>(vertexAttributeCursor + vi) * sizeof(uint32_t),
 								&tangentFrameWord, sizeof(uint32_t));
 						}
 					}
@@ -1808,7 +1678,7 @@ namespace
 								const uint32_t gv = output.meshletVertices[meshlet.vertex_offset + vi];
 								colorWord = compressedColorWords[gv];
 							}
-							std::memcpy(blob.data() + colorArrayOffset + static_cast<size_t>(vertexAttributeCursor + vi) * sizeof(uint32_t),
+							std::memcpy(blob.data() + plan.colors + static_cast<size_t>(vertexAttributeCursor + vi) * sizeof(uint32_t),
 								&colorWord, sizeof(uint32_t));
 						}
 					}
@@ -1822,7 +1692,7 @@ namespace
 								const uint32_t gv = output.meshletVertices[meshlet.vertex_offset + vi];
 								skinning = groupSkinningInfluences[gv];
 							}
-							std::memcpy(blob.data() + jointArrayOffset + static_cast<size_t>(vertexAttributeCursor + vi) * sizeof(DirectX::XMUINT4) * 2u,
+							std::memcpy(blob.data() + plan.joints + static_cast<size_t>(vertexAttributeCursor + vi) * sizeof(DirectX::XMUINT4) * 2u,
 								&skinning.joints0, sizeof(DirectX::XMUINT4) * 2u);
 						}
 					}
@@ -1836,13 +1706,13 @@ namespace
 								const uint32_t gv = output.meshletVertices[meshlet.vertex_offset + vi];
 								skinning = groupSkinningInfluences[gv];
 							}
-							std::memcpy(blob.data() + weightArrayOffset + static_cast<size_t>(vertexAttributeCursor + vi) * sizeof(DirectX::XMFLOAT4) * 2u,
+							std::memcpy(blob.data() + plan.weights + static_cast<size_t>(vertexAttributeCursor + vi) * sizeof(DirectX::XMFLOAT4) * 2u,
 								&skinning.weights0, sizeof(DirectX::XMFLOAT4) * 2u);
 						}
 					}
 					if (!comp.boneList.empty() && comp.boneList.size() <= nodeBoneLimit)
 					{
-						std::memcpy(blob.data() + boneIndexStreamOffset + static_cast<size_t>(boneIndexCursor) * sizeof(uint32_t),
+						std::memcpy(blob.data() + plan.bones + static_cast<size_t>(boneIndexCursor) * sizeof(uint32_t),
 							comp.boneList.data(),
 							comp.boneList.size() * sizeof(uint32_t));
 						boneIndexCursor += static_cast<uint32_t>(comp.boneList.size());
@@ -1881,7 +1751,7 @@ namespace
 
 					// Append per-meshlet triangle bytes (already meshlet-local 0..vertexCount-1)
 					const uint32_t triBytes = meshlet.triangle_count * 3u;
-					std::memcpy(blob.data() + triangleStreamOffset + triangleByteCursor,
+					std::memcpy(blob.data() + plan.triangles + triangleByteCursor,
 						output.meshletTriangles.data() + meshlet.triangle_offset,
 						triBytes);
 					triangleByteCursor += triBytes;
@@ -1889,7 +1759,7 @@ namespace
 
 				if (pageHasUvSets)
 				{
-					std::memcpy(blob.data() + uvBitstreamDirectoryOffset,
+					std::memcpy(blob.data() + plan.uvDirectory,
 						uvBitstreamOffsets.data(),
 						static_cast<size_t>(page.uvSetCount) * sizeof(uint32_t));
 					for (uint32_t uvSetIndex = 0; uvSetIndex < page.uvSetCount; ++uvSetIndex)
@@ -1904,25 +1774,8 @@ namespace
 				}
 
 				// Write header
-				CLodPageHeader header{};
-				header.meshletCount = pageMeshletCount;
-				header.compressedPositionQuantExp = CLOD_NATIVE_POSITION_FORMAT;
-				header.attributeMask = page.attributeMask;
-				header.uvSetCount = page.uvSetCount;
-				header.descriptorOffset = descriptorOffset;
-				header.uvDescriptorOffset = uvDescriptorOffset;
-				header.positionBitstreamOffset = positionBitstreamOffset;
-				header.normalArrayOffset = normalArrayOffset;
-				header.colorArrayOffset = colorArrayOffset;
-				header.jointArrayOffset = jointArrayOffset;
-				header.weightArrayOffset = weightArrayOffset;
-				header.uvBitstreamDirectoryOffset = uvBitstreamDirectoryOffset;
-				header.triangleStreamOffset = triangleStreamOffset;
-				header.boneIndexStreamOffset = boneIndexStreamOffset;
-				header.tangentFrameArrayOffset = tangentFrameArrayOffset;
+				const CLodPageHeader header = CLodMakeTrianglePageHeader(pageCounts, plan);
 				std::memcpy(blob.data(), &header, sizeof(CLodPageHeader));
-
-				assert(blob.size() <= CLOD_PAGE_SIZE && "Page blob exceeds CLOD_PAGE_SIZE");
 			}
 		}
 

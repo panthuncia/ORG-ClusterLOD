@@ -173,9 +173,9 @@ uint CLodLoadRasterCluster(CLodRasterClusterSource source, out CLodRasterCluster
         cluster.meshletIndex);
     cluster.vertexCount = CLodDescVertexCount(descriptor);
     cluster.triangleCount = CLodDescTriangleCount(descriptor);
-    cluster.positionFormat = pageHeader.compressedPositionQuantExp;
-    cluster.positionStreamBase = pageHeader.positionBitstreamOffset;
-    cluster.positionByteOffset = descriptor.positionBitOffset;
+    cluster.positionFormat = pageHeader.positionFormat;
+    cluster.positionStreamBase = pageHeader.positionArrayOffset;
+    cluster.positionByteOffset = descriptor.positionByteOffset;
     cluster.triangleStreamBase = pageHeader.triangleStreamOffset;
     cluster.triangleByteOffset = descriptor.triangleByteOffset;
     cluster.attributeMask = pageHeader.attributeMask;
@@ -199,7 +199,7 @@ uint CLodLoadRasterCluster(CLodRasterClusterSource source, out CLodRasterCluster
     const uint paletteIndex = source.paletteIndex != CLOD_PALETTE_INDEX_FROM_PAGE
         ? source.paletteIndex
         : CLodPaletteIndexFromDescriptor(meshInstance, CLodVisibleClusterGroupID(packedCluster), source.assemblyTransformIndex,
-            CLodDescriptorMaterialSlot(descriptor));
+            descriptor.materialSlot);
     cluster.rasterMaterial = ClodHostRasterMaterial(CLodResolveMaterialSlot(meshInstance, paletteIndex));
     cluster.vertexFlags = geometryData.vertexFlags;
 

@@ -15,10 +15,10 @@
 // (clod/clodMaterialSlot.hlsli), and the host's CLodHost/clod_material.hlsli interprets it.
 
 #include "CLodShaders/include/clodMaterialSlot.hlsli"
+#include "CLodShaders/include/generated/clodPageLayout.hlsli"
 
 // The visible cluster carries no palette index (a ray hit): read the slot from the page.
 static const uint CLOD_PALETTE_INDEX_FROM_PAGE = 0xFFFFFFFFu;
-static const uint CLOD_MESHLET_DESCRIPTOR_MATERIAL_SLOT_BYTE = 60u; // word 15 of the 64-byte descriptor (materialSlot)
 
 bool CLodTemplateHasPalette(ClodMeshTemplate meshTemplate)
 {
@@ -28,7 +28,7 @@ bool CLodTemplateHasPalette(ClodMeshTemplate meshTemplate)
 uint CLodLoadMeshletMaterialSlot(uint slabDescriptorIndex, uint pageByteOffset, uint descriptorOffset, uint meshletIndex)
 {
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(slabDescriptorIndex)];
-    return slab.Load(pageByteOffset + descriptorOffset + meshletIndex * 64u + CLOD_MESHLET_DESCRIPTOR_MATERIAL_SLOT_BYTE);
+    return slab.Load(pageByteOffset + descriptorOffset + meshletIndex * CLOD_MESHLET_DESCRIPTOR_STRIDE + CLOD_MESHLET_DESCRIPTOR_MATERIAL_SLOT_BYTE_OFFSET);
 }
 
 uint CLodAssemblyMaterialBase(uint assemblyTransformIndex)
@@ -53,7 +53,7 @@ bool CLodGroupPartHasMaterialSlots(uint globalGroupIndex)
     return metadata[groups[globalGroupIndex].partIndex].materialSlotCount > 1u;
 }
 
-// A cluster's palette index from its descriptor word 15 (CLodDescriptorMaterialSlot), for passes without culling's
+// A cluster's palette index from its descriptor's materialSlot, for passes without culling's
 // side band. The word is only taken as a slot when the group's part has material slots.
 uint CLodPaletteIndexFromDescriptor(ClodMeshTemplate meshTemplate, uint globalGroupIndex, uint assemblyTransformIndex, uint descriptorWord15)
 {

@@ -558,11 +558,7 @@ void ReyesSplitCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     md.drawcallAndMeshlet = uint2(splitEntry.instanceID, splitEntry.localMeshletIndex);
     md.vertexCount = CLodDescVertexCount(meshletDesc);
     md.triangleCount = CLodDescTriangleCount(meshletDesc);
-    md.bitsX = CLodDescBitsX(meshletDesc);
-    md.bitsY = CLodDescBitsY(meshletDesc);
-    md.bitsZ = CLodDescBitsZ(meshletDesc);
-    md.minQ = int3(meshletDesc.minQx, meshletDesc.minQy, meshletDesc.minQz);
-    md.positionBitOffset = meshletDesc.positionBitOffset;
+    md.positionByteOffset = meshletDesc.positionByteOffset;
     md.vertexAttributeOffset = meshletDesc.vertexAttributeOffset;
     md.triangleByteOffset = meshletDesc.triangleByteOffset;
     md.pageAttributeMask = hdr.attributeMask;
@@ -570,14 +566,14 @@ void ReyesSplitCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     md.pageByteOffset = pageSlabByteOffset;
     md.uvDescriptorBase = pageSlabByteOffset + hdr.uvDescriptorOffset;
     md.uvBitstreamDirectoryBase = pageSlabByteOffset + hdr.uvBitstreamDirectoryOffset;
-    md.positionBitstreamBase = pageSlabByteOffset + hdr.positionBitstreamOffset;
+    md.positionArrayBase = pageSlabByteOffset + hdr.positionArrayOffset;
     md.normalArrayBase = pageSlabByteOffset + hdr.normalArrayOffset;
     md.tangentFrameArrayBase = pageSlabByteOffset + hdr.tangentFrameArrayOffset;
     md.colorArrayBase = pageSlabByteOffset + hdr.colorArrayOffset;
     md.jointArrayBase = pageSlabByteOffset + hdr.jointArrayOffset;
     md.weightArrayBase = pageSlabByteOffset + hdr.weightArrayOffset;
     md.triangleStreamBase = pageSlabByteOffset + hdr.triangleStreamOffset;
-    md.compressedPositionQuantExp = hdr.compressedPositionQuantExp;
+    md.positionFormat = hdr.positionFormat;
     md.pagePoolSlabDescriptorIndex = pageSlabDescriptorIndex;
 
     const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(splitEntry.instanceID);
@@ -592,9 +588,9 @@ void ReyesSplitCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     const uint clipmapIndex = CLodVisibleClusterShadowClipmapIndex(packedCluster);
 
     const uint3 sourceTriangle = DecodeTriangleCompact(min(sourceTriangleIndex, max(0u, md.triangleCount - 1u)), md);
-    const float3 sourcePosition0OS = DecodeCompressedPosition(sourceTriangle.x, md);
-    const float3 sourcePosition1OS = DecodeCompressedPosition(sourceTriangle.y, md);
-    const float3 sourcePosition2OS = DecodeCompressedPosition(sourceTriangle.z, md);
+    const float3 sourcePosition0OS = DecodeMeshletPosition(sourceTriangle.x, md);
+    const float3 sourcePosition1OS = DecodeMeshletPosition(sourceTriangle.y, md);
+    const float3 sourcePosition2OS = DecodeMeshletPosition(sourceTriangle.z, md);
 
     const float3 bary0 = ReyesPatchDomainUVToBarycentrics(splitEntry.domainVertex0UV);
     const float3 bary1 = ReyesPatchDomainUVToBarycentrics(splitEntry.domainVertex1UV);

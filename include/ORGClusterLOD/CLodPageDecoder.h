@@ -40,6 +40,8 @@ struct TriangleMeshlet {
 // A view of a triangle page. The page's bytes must outlive it.
 class TrianglePage {
 public:
+	// Refuses a page whose header is not the one its clusters' counts give (CLodPlanTrianglePage), or with a cluster reaching outside
+	// a section, so the accessors below stay in the page.
 	static bool Parse(std::span<const std::byte> page, TrianglePage& out, std::string* outError = nullptr);
 
 	const CLodPageHeader& Header() const { return m_header; }
@@ -77,8 +79,11 @@ public:
 	std::vector<PageStream> Streams() const;
 
 private:
+	CLodMeshletUvDescriptor UvDescriptor(uint32_t meshletIndex, uint32_t uvSet) const;
+
 	std::span<const std::byte> m_page;
 	CLodPageHeader m_header{};
+	CLodTrianglePagePlan m_plan{};
 };
 
 // A view of a voxel page. The page's bytes must outlive it.

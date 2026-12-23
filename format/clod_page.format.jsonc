@@ -1,0 +1,249 @@
+// The CLod page format: what a page in a .clodbin holds, byte for byte, as the GPU reads it.
+//
+// tools/CLodFormatGen turns this file into the C++ and HLSL that use it (its outputs are checked in):
+//   include/ORGClusterLOD/clodPageFormat.h             the macros C++ and HLSL share
+//   include/ORGClusterLOD/Generated/CLodPageLayout.h   records, constants, bit fields, and the planners that place a page's sections
+//   shaders/include/generated/clodPageLayout.hlsli     records, constants, bit fields and loads
+// After an edit build the target CLodFormatRegenerate. The test CLodFormatGen fails while an output is stale.
+//
+// Any change outside a "doc" changes CLOD_PAGE_LAYOUT_HASH, which is part of every CLod cache's identity: all CLod caches are rebuilt.
+//
+// Types: u32, i32, f32, float2, float4, and u64 (uint2 in HLSL). Little-endian. A page starts with its header at byte 0, and every
+// section starts on 4 bytes. How values are chosen (quantisation, clustering, which cluster goes where) is not described here.
+{
+  "format": "clod_page",
+
+  // Plain macros, so that C++ and HLSL read the same text.
+  "macros": [
+    { "name": "MS_MESHLET_SIZE", "value": 128, "doc": "the most vertices of a cluster (vertex indices are bytes)" },
+    { "name": "MS_MESHLET_MIN_SIZE", "value": 64 },
+    { "name": "CLOD_MAX_CLUSTERS_PER_GROUP", "value": 512 },
+    { "name": "CLOD_PAGE_SIZE", "value": 262144, "doc": "the most bytes of a page" }
+  ],
+
+  "constants": [
+    { "name": "CLOD_TRIANGLE_PAGE_MAGIC", "value": 1279480404, "hex": true, "doc": "TRCL" },
+    { "name": "CLOD_VOXEL_PAGE_MAGIC", "value": 1279481942, "hex": true, "doc": "VXCL" },
+
+    { "name": "CLOD_PAGE_ATTRIBUTE_NORMAL", "bit": 0, "doc": "attributeMask: which optional sections a triangle page has" },
+    { "name": "CLOD_PAGE_ATTRIBUTE_JOINTS", "bit": 1 },
+    { "name": "CLOD_PAGE_ATTRIBUTE_WEIGHTS", "bit": 2 },
+    { "name": "CLOD_PAGE_ATTRIBUTE_COLOR", "bit": 3 },
+    { "name": "CLOD_PAGE_ATTRIBUTE_TANGENT_FRAME", "bit": 4 },
+    { "name": "CLOD_PAGE_ATTRIBUTE_UV_REMAP", "bit": 5, "doc": "some cluster has a UV remap block (ClusterLODUvRemap.h); only builds with lodErrorChannelsTextureRemap write them" },
+    { "name": "CLOD_PAGE_ATTRIBUTE_NORMAL_SPREAD", "bit": 6, "doc": "some cluster has a normal spread block (ClusterLODNormalSpread.h); only builds with lodNormalSpread write them" },
+    { "name": "CLOD_PAGE_ATTRIBUTE_HOST_WORDS", "bit": 7, "doc": "some cluster has a host word (ClusterLODBuilderSettings::clusterHostWord); clusters without one store 0" },
+
+    { "name": "CLOD_POSITION_FORMAT_FLOAT3", "value": 1, "doc": "positionFormat: three floats per vertex, the only format" },
+    { "name": "CLOD_POSITION_FORMAT_FLOAT3_STRIDE_BYTES", "value": 12 },
+
+    { "name": "CLOD_CLUSTER_KIND_TRIANGLE", "value": 0, "doc": "kindFlagsAndBoneCount: the cluster's kind and flags" },
+    { "name": "CLOD_CLUSTER_KIND_VOXEL", "value": 1 },
+    { "name": "CLOD_CLUSTER_CULL_FLAG_ANIMATED", "bit": 0 },
+    { "name": "CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW", "bit": 1 },
+    { "name": "CLOD_CLUSTER_CULL_FLAG_RIGID_COMPONENT", "bit": 2 },
+
+    { "name": "CLOD_VOXEL_STATIC_BONE_INDEX", "value": 4294967295, "hex": true, "doc": "dominantBoneIndex of a cube no bone moves" },
+    { "name": "CLOD_VOXEL_MAX_CUBES_PER_CLUSTER", "value": 128 },
+    { "name": "CLOD_VOXEL_ATTRIBUTE_SAMPLES_COMPACT", "value": 0, "doc": "attributeSamplesPerCube: one sample per occupied cell" }
+  ],
+
+  // Bit parts of a word: "shift" and "width"; "bias" is added before packing (a biased part is signed: -1 with bias 1 is none).
+  // "get" names the function that reads the part, in both languages. "pack" names the C++ function that builds the word; it throws
+  // when a part does not fit.
+  "records": [
+    {
+      "name": "CLodClusterPagePrefix", "size": 16,
+      "doc": "The words both kinds of page header start with.",
+      "fields": [
+        { "name": "formatAndKind", "type": "u32" },
+        { "name": "clusterCount", "type": "u32" },
+        { "name": "descriptorOffset", "type": "u32" },
+        { "name": "boneIndexStreamOffset", "type": "u32" }
+      ]
+    },
+    {
+      "name": "CLodClusterCullHeader", "size": 32,
+      "doc": "The words both kinds of cluster record start with: what culling needs, resident with the page.",
+      "fields": [
+        { "name": "bounds", "type": "float4", "doc": "bind-pose culling sphere" },
+        { "name": "payloadBase", "type": "u32" },
+        { "name": "primitiveCountAndRefinedGroup", "type": "u32" },
+        { "name": "boneListOffset", "type": "u32" },
+        { "name": "kindFlagsAndBoneCount", "type": "u32", "pack": "CLodPackClusterCullMetadata", "bits": [
+          { "name": "kind", "shift": 0, "width": 8, "get": "CLodClusterCullKind" },
+          { "name": "flags", "shift": 8, "width": 8, "get": "CLodClusterCullFlags" },
+          { "name": "boneCount", "shift": 16, "width": 16, "get": "CLodClusterCullBoneCount" }
+        ] }
+      ]
+    },
+    {
+      "name": "CLodPageHeader", "size": 64,
+      "doc": "A triangle page's header. A section the page does not have has offset 0.",
+      "fields": [
+        { "name": "formatAndKind", "type": "u32", "default": "CLOD_TRIANGLE_PAGE_MAGIC" },
+        { "name": "meshletCount", "type": "u32", "countOf": "meshlets" },
+        { "name": "descriptorOffset", "type": "u32", "offsetOf": "descriptors" },
+        { "name": "boneIndexStreamOffset", "type": "u32", "offsetOf": "bones" },
+        { "name": "positionFormat", "type": "u32", "default": "CLOD_POSITION_FORMAT_FLOAT3" },
+        { "name": "attributeMask", "type": "u32", "countOf": "attributeMask" },
+        { "name": "uvSetCount", "type": "u32", "countOf": "uvSets" },
+        { "name": "uvDescriptorOffset", "type": "u32", "offsetOf": "uvDescriptors" },
+        { "name": "positionArrayOffset", "type": "u32", "offsetOf": "positions" },
+        { "name": "normalArrayOffset", "type": "u32", "offsetOf": "normals" },
+        { "name": "colorArrayOffset", "type": "u32", "offsetOf": "colors" },
+        { "name": "jointArrayOffset", "type": "u32", "offsetOf": "joints" },
+        { "name": "weightArrayOffset", "type": "u32", "offsetOf": "weights" },
+        { "name": "uvBitstreamDirectoryOffset", "type": "u32", "offsetOf": "uvDirectory" },
+        { "name": "triangleStreamOffset", "type": "u32", "offsetOf": "triangles" },
+        { "name": "tangentFrameArrayOffset", "type": "u32", "offsetOf": "tangentFrames" }
+      ]
+    },
+    {
+      "name": "CLodMeshletDescriptor", "size": 64, "stride": "CLOD_MESHLET_DESCRIPTOR_STRIDE",
+      "doc": "One triangle cluster. Its first 32 bytes are a CLodClusterCullHeader. Offsets are from the start of their section.",
+      "fields": [
+        { "name": "bounds", "type": "float4", "doc": "bind-pose culling sphere" },
+        { "name": "positionByteOffset", "type": "u32" },
+        { "name": "triangleCountAndRefinedGroup", "type": "u32", "pack": "CLodPackTriangleCountAndRefinedGroup", "bits": [
+          { "name": "triangleCount", "shift": 0, "width": 16, "get": "CLodDescTriangleCount" },
+          { "name": "refinedGroup", "shift": 16, "width": 16, "bias": 1, "get": "CLodDescRefinedGroupId" }
+        ], "doc": "refinedGroup: the mesh-local group this cluster refines into, -1 for original geometry" },
+        { "name": "boneListOffset", "type": "u32", "doc": "in bone indices" },
+        { "name": "kindFlagsAndBoneCount", "type": "u32", "bits": [
+          { "name": "boneCount", "shift": 16, "width": 16, "get": "CLodDescBoneCount" }
+        ], "doc": "as CLodClusterCullHeader's" },
+        { "name": "vertexAttributeOffset", "type": "u32", "doc": "in vertices: into normals, tangent frames, colours, joints and weights" },
+        { "name": "triangleByteOffset", "type": "u32" },
+        { "name": "reserved0", "type": "u32" },
+        { "name": "reserved1", "type": "u32" },
+        { "name": "reserved2", "type": "u32" },
+        { "name": "packedVertexCount", "type": "u32", "pack": "CLodPackVertexCount", "bits": [
+          { "name": "vertexCount", "shift": 24, "width": 8, "get": "CLodDescVertexCount" }
+        ], "doc": "bits 0-23 are 0" },
+        { "name": "sourceGroupLocalIndex", "type": "u32", "default": 4294967295, "doc": "the mesh-local group the cluster belongs to" },
+        { "name": "materialSlot", "type": "u32", "doc": "the part-local material slot: a palette index for meshes built with material slots (merge hierarchies), 0 for every other mesh" }
+      ]
+    },
+    {
+      "name": "CLodMeshletUvDescriptor", "size": 32, "stride": "CLOD_MESHLET_UV_DESCRIPTOR_STRIDE",
+      "doc": "One UV set of one triangle cluster: uv = uvMin + encoded * uvScale.",
+      "fields": [
+        { "name": "uvBitOffset", "type": "u32", "doc": "into this set's bitstream" },
+        { "name": "uvMinU", "type": "f32" },
+        { "name": "uvMinV", "type": "f32" },
+        { "name": "uvScaleU", "type": "f32" },
+        { "name": "uvScaleV", "type": "f32" },
+        { "name": "uvBits", "type": "u32", "pack": "CLodPackUvBits", "bits": [
+          { "name": "bitsU", "shift": 0, "width": 8, "get": "CLodUvDescBitsU" },
+          { "name": "bitsV", "shift": 8, "width": 8, "get": "CLodUvDescBitsV" },
+          { "name": "components", "shift": 16, "width": 8, "get": "CLodUvDescComponentsWord" }
+        ], "doc": "components: 0 means 2; a one-component set has bitsV 0" },
+        { "name": "uvRemapOffset", "type": "u32", "doc": "set 0 only: page-relative byte offset of the cluster's UV remap block, 0 for none" },
+        { "name": "normalSpreadOffset", "type": "u32", "doc": "set 0 only: page-relative byte offset of the cluster's normal spread block, 0 for none" }
+      ]
+    },
+    {
+      "name": "CLodVoxelPageHeader", "size": 64,
+      "doc": "A voxel page's header.",
+      "fields": [
+        { "name": "formatAndKind", "type": "u32", "default": "CLOD_VOXEL_PAGE_MAGIC" },
+        { "name": "clusterCount", "type": "u32", "countOf": "clusters" },
+        { "name": "descriptorOffset", "type": "u32", "offsetOf": "clusterRecords" },
+        { "name": "boneIndexStreamOffset", "type": "u32", "offsetOf": "bones" },
+        { "name": "cubeCount", "type": "u32", "countOf": "cubes" },
+        { "name": "cubeRecordsOffset", "type": "u32", "offsetOf": "cubeRecords" },
+        { "name": "attributeSamplesOffset", "type": "u32", "offsetOf": "attributeSamples" },
+        { "name": "attributeSamplesPerCube", "type": "u32", "default": "CLOD_VOXEL_ATTRIBUTE_SAMPLES_COMPACT" },
+        { "name": "clusterRecordStride", "type": "u32", "default": 64 },
+        { "name": "cubeRecordStride", "type": "u32", "default": 32 },
+        { "name": "attributeSampleStride", "type": "u32", "default": 28 },
+        { "name": "reserved0", "type": "u32" },
+        { "name": "reserved1", "type": "u32" },
+        { "name": "reserved2", "type": "u32" },
+        { "name": "reserved3", "type": "u32" },
+        { "name": "reserved4", "type": "u32" }
+      ]
+    },
+    {
+      "name": "CLodVoxelClusterRecord", "size": 64, "stride": "CLOD_VOXEL_CLUSTER_RECORD_STRIDE",
+      "doc": "One voxel cluster. Its first 32 bytes are read like a CLodClusterCullHeader, except that word 5 is the whole cube count.",
+      "fields": [
+        { "name": "bounds", "type": "float4", "doc": "bind-pose culling sphere" },
+        { "name": "firstCube", "type": "u32" },
+        { "name": "cubeCount", "type": "u32" },
+        { "name": "boneListOffset", "type": "u32", "doc": "in bone indices" },
+        { "name": "kindFlagsAndBoneCount", "type": "u32", "bits": [
+          { "name": "flags", "shift": 8, "width": 8, "get": "CLodVoxelClusterFlags" },
+          { "name": "boneCount", "shift": 16, "width": 16, "get": "CLodVoxelClusterBoneCount" }
+        ], "doc": "as CLodClusterCullHeader's" },
+        { "name": "aabbMinAndVoxelWidth", "type": "float4" },
+        { "name": "resolution", "type": "u32" },
+        { "name": "uvDensity", "type": "float2" },
+        { "name": "refinedGroup", "type": "i32", "default": -1 }
+      ]
+    },
+    {
+      "name": "CLodVoxelCubeRecord", "size": 32, "stride": "CLOD_VOXEL_CUBE_RECORD_STRIDE",
+      "doc": "4x4x4 cells.",
+      "fields": [
+        { "name": "cubeCoord", "type": "u32", "doc": "x:10 | y:10 | z:10, in cubes" },
+        { "name": "dominantBoneIndex", "type": "u32", "default": "CLOD_VOXEL_STATIC_BONE_INDEX" },
+        { "name": "occupancyMask", "type": "u64" },
+        { "name": "opacitySum", "type": "f32" },
+        { "name": "firstAttribute", "type": "u32", "doc": "the sample of the cube's first occupied cell; the others follow in cell order" },
+        { "name": "refinedGroup", "type": "i32", "default": -1 },
+        { "name": "activeBounds", "type": "u32", "doc": "minX/Y/Z and maxX/Y/Z, 2 bits each" }
+      ]
+    },
+    {
+      "name": "CLodVoxelAttributeSample", "size": 28, "stride": "CLOD_VOXEL_ATTRIBUTE_SAMPLE_STRIDE",
+      "doc": "One occupied cell.",
+      "fields": [
+        { "name": "sggxAxisAndSigmas", "type": "float4", "default": [ 0.0, 0.0, 0.0001, 0.5 ], "doc": "xy: octahedral object-space symmetry axis; z, w: sigma perpendicular and parallel" },
+        { "name": "opacity", "type": "f32" },
+        { "name": "uv", "type": "float2" }
+      ]
+    }
+  ],
+
+  // The sections of a page, in file order. "stride" is an element's bytes or a record's name, "count" a product of the page's counts, and
+  // "when" the attribute bit, or the count, without which the section is absent.
+  "pages": [
+    {
+      "name": "TrianglePage", "header": "CLodPageHeader",
+      "counts": [
+        { "name": "meshlets" }, { "name": "vertices" }, { "name": "triangles" }, { "name": "bones" }, { "name": "uvSets" },
+        { "name": "uvRemapWords", "doc": "0: the page has no UV remap blocks" },
+        { "name": "normalSpreadWords", "doc": "0: the page has no normal spread blocks" }
+      ],
+      "sections": [
+        { "name": "descriptors", "stride": "CLodMeshletDescriptor", "count": [ "meshlets" ] },
+        { "name": "hostWords", "stride": 4, "count": [ "meshlets" ], "when": "CLOD_PAGE_ATTRIBUTE_HOST_WORDS", "doc": "no offset in the header: right after the descriptors (CLodPageHostWordOffset)" },
+        { "name": "uvDescriptors", "stride": "CLodMeshletUvDescriptor", "count": [ "meshlets", "uvSets" ], "when": "uvSets", "doc": "by cluster, then by set" },
+        { "name": "positions", "stride": 12, "count": [ "vertices" ] },
+        { "name": "normals", "stride": 4, "count": [ "vertices" ], "when": "CLOD_PAGE_ATTRIBUTE_NORMAL", "doc": "octahedral, snorm16 x 2" },
+        { "name": "tangentFrames", "stride": 4, "count": [ "vertices" ], "when": "CLOD_PAGE_ATTRIBUTE_TANGENT_FRAME", "doc": "angle:16 | sign:1, about the normal's basis" },
+        { "name": "colors", "stride": 4, "count": [ "vertices" ], "when": "CLOD_PAGE_ATTRIBUTE_COLOR", "doc": "RGBA8 unorm" },
+        { "name": "joints", "stride": 32, "count": [ "vertices" ], "when": "CLOD_PAGE_ATTRIBUTE_JOINTS", "doc": "u32 x 8" },
+        { "name": "weights", "stride": 32, "count": [ "vertices" ], "when": "CLOD_PAGE_ATTRIBUTE_WEIGHTS", "doc": "f32 x 8" },
+        { "name": "uvDirectory", "stride": 4, "count": [ "uvSets" ], "when": "uvSets", "doc": "page-relative byte offset of each set's bitstream" },
+        { "name": "uvBits", "bitsPer": "uvSets", "when": "uvSets", "doc": "per set, padded to a word: by cluster and vertex, u in bitsU then v in bitsV bits" },
+        { "name": "bones", "stride": 4, "count": [ "bones" ], "doc": "the clusters' bone lists" },
+        { "name": "triangles", "stride": 3, "count": [ "triangles" ], "doc": "three cluster-local vertex indices, one byte each" },
+        { "name": "uvRemaps", "stride": 4, "count": [ "uvRemapWords" ], "when": "uvRemapWords" },
+        { "name": "normalSpreads", "stride": 4, "count": [ "normalSpreadWords" ], "when": "normalSpreadWords" }
+      ]
+    },
+    {
+      "name": "VoxelPage", "header": "CLodVoxelPageHeader",
+      "counts": [ { "name": "clusters" }, { "name": "cubes" }, { "name": "attributes" }, { "name": "bones" } ],
+      "sections": [
+        { "name": "clusterRecords", "stride": "CLodVoxelClusterRecord", "count": [ "clusters" ] },
+        { "name": "cubeRecords", "stride": "CLodVoxelCubeRecord", "count": [ "cubes" ] },
+        { "name": "attributeSamples", "stride": "CLodVoxelAttributeSample", "count": [ "attributes" ] },
+        { "name": "bones", "stride": 4, "count": [ "bones" ], "doc": "the clusters' bone lists" }
+      ]
+    }
+  ]
+}

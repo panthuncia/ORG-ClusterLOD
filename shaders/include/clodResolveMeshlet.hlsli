@@ -13,11 +13,7 @@ struct MeshletResolveData {
     uint materialSlot;            // The host material slot (clod/clodMaterialSlot.hlsli); CLod does not read it.
     uint vertexCount;
     uint triangleCount;
-    uint bitsX;
-    uint bitsY;
-    uint bitsZ;
-    int3 minQ;
-    uint positionBitOffset;
+    uint positionByteOffset;
     uint vertexAttributeOffset;
     uint triangleByteOffset;
     uint pageAttributeMask;
@@ -25,7 +21,7 @@ struct MeshletResolveData {
     uint uvDescriptorBase;
     uint uvBitstreamDirectoryBase;
     uint pageByteOffset;
-    uint positionBitstreamBase;
+    uint positionArrayBase;
     uint normalArrayBase;
     uint tangentFrameArrayBase;
     uint colorArrayBase;
@@ -33,7 +29,7 @@ struct MeshletResolveData {
     uint weightArrayBase;
     uint triangleStreamBase;
     uint skinningInstanceSlot;
-    uint compressedPositionQuantExp;
+    uint positionFormat;
     uint pagePoolSlabDescriptorIndex;
 };
 
@@ -78,10 +74,10 @@ uint2 ReadPackedBitPair32_BA(ByteAddressBuffer buf, uint startBit, uint countA, 
         ExtractBits32FromPair(secondInFirstWord ? words.x : words.y, secondInFirstWord ? words.y : words.z, secondStart & 31u, countB));
 }
 
-float3 DecodeCompressedPosition(uint meshletLocalVertex, MeshletResolveData d)
+float3 DecodeMeshletPosition(uint meshletLocalVertex, MeshletResolveData d)
 {
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(d.pagePoolSlabDescriptorIndex)];
-    return CLodLoadPagePosition(slab, d.compressedPositionQuantExp, d.positionBitstreamBase, d.positionBitOffset, meshletLocalVertex);
+    return CLodLoadPagePosition(slab, d.positionFormat, d.positionArrayBase, d.positionByteOffset, meshletLocalVertex);
 }
 
 float2 UnpackSnorm16x2(uint packed)
@@ -285,18 +281,14 @@ MeshletResolveData LoadMeshletResolveData(uint clusterIndex)
         if (!fromSideBand)
         {
             paletteIndex = CLodPaletteIndexFromDescriptor(inst, CLodVisibleClusterGroupID(packedCluster), resolveTransformIndex,
-                CLodDescriptorMaterialSlot(desc));
+                desc.materialSlot);
         }
     }
     d.materialSlot = CLodResolveMaterialSlot(inst, paletteIndex);
 
     d.vertexCount = CLodDescVertexCount(desc);
     d.triangleCount = CLodDescTriangleCount(desc);
-    d.bitsX = CLodDescBitsX(desc);
-    d.bitsY = CLodDescBitsY(desc);
-    d.bitsZ = CLodDescBitsZ(desc);
-    d.minQ = int3(desc.minQx, desc.minQy, desc.minQz);
-    d.positionBitOffset = desc.positionBitOffset;
+    d.positionByteOffset = desc.positionByteOffset;
     d.vertexAttributeOffset = desc.vertexAttributeOffset;
     d.triangleByteOffset = desc.triangleByteOffset;
     d.pageAttributeMask = hdr.attributeMask;
@@ -305,7 +297,7 @@ MeshletResolveData LoadMeshletResolveData(uint clusterIndex)
     d.pageByteOffset = pageSlabOff;
     d.uvDescriptorBase = pageSlabOff + hdr.uvDescriptorOffset;
     d.uvBitstreamDirectoryBase = pageSlabOff + hdr.uvBitstreamDirectoryOffset;
-    d.positionBitstreamBase = pageSlabOff + hdr.positionBitstreamOffset;
+    d.positionArrayBase = pageSlabOff + hdr.positionArrayOffset;
     d.normalArrayBase = pageSlabOff + hdr.normalArrayOffset;
     d.tangentFrameArrayBase = pageSlabOff + hdr.tangentFrameArrayOffset;
     d.colorArrayBase = pageSlabOff + hdr.colorArrayOffset;
@@ -313,7 +305,7 @@ MeshletResolveData LoadMeshletResolveData(uint clusterIndex)
     d.weightArrayBase = pageSlabOff + hdr.weightArrayOffset;
     d.triangleStreamBase = pageSlabOff + hdr.triangleStreamOffset;
 
-    d.compressedPositionQuantExp = hdr.compressedPositionQuantExp;
+    d.positionFormat = hdr.positionFormat;
     d.pagePoolSlabDescriptorIndex = pageSlabDesc;
     return d;
 }

@@ -6,9 +6,7 @@
 #include <ORGClusterLOD/clodPageFormat.h>
 
 namespace org::clod::clod_detail {
-	constexpr uint32_t CLOD_STREAMING_PAGE_SIZE_BYTES = 256u * 1024u;
-	constexpr uint32_t CLOD_VOXEL_ATTRIBUTE_SAMPLES_COMPACT = 0u;
-	constexpr uint32_t CLOD_NATIVE_POSITION_FORMAT = CLOD_POSITION_FORMAT_FLOAT3;
+	constexpr uint32_t CLOD_STREAMING_PAGE_SIZE_BYTES = CLOD_PAGE_SIZE;
 	constexpr uint32_t CLOD_NATIVE_POSITION_STRIDE_BYTES = CLOD_POSITION_FORMAT_FLOAT3_STRIDE_BYTES;
 
 	inline void AppendBits(std::vector<uint32_t>& words, uint64_t& bitCursor, uint32_t value, uint32_t bitCount)
@@ -44,65 +42,19 @@ namespace org::clod::clod_detail {
 		bitCursor += bitCount;
 	}
 
-	inline size_t ComputePageBlobSize(
-		uint32_t attributeMask,
-		uint32_t meshletCount,
-		uint32_t pageUvSetCount,
-		uint32_t totalPositionBytes,
-		const std::vector<uint64_t>& totalUvBitsPerSet,
-		uint32_t totalVertexCount,
-		uint32_t totalNormalWords,
-		uint32_t totalTangentFrameWords,
-		uint32_t totalColorWords,
-		uint32_t totalBoneIndexCount,
-		uint32_t totalTriangleBytes)
+	// What a triangle page being filled holds: the counts its layout depends on, with the storage of the per-set bits.
+	struct TrianglePageTotals
 	{
-		auto align4 = [](size_t v) -> size_t { return (v + 3u) & ~size_t(3); };
+		CLodTrianglePageCounts counts;
+		std::vector<uint64_t> uvBitsPerSet;
 
-		size_t size = CLOD_PAGE_HEADER_SIZE; // 64
-		size = align4(size) + align4(static_cast<size_t>(meshletCount) * sizeof(CLodMeshletDescriptor));
-		if ((attributeMask & CLOD_PAGE_ATTRIBUTE_HOST_WORDS) != 0u)
+		CLodTrianglePageCounts Counts() const
 		{
-			size = align4(size) + align4(static_cast<size_t>(meshletCount) * sizeof(uint32_t));
+			CLodTrianglePageCounts result = counts;
+			result.bitsPerSet = uvBitsPerSet;
+			return result;
 		}
-		if (pageUvSetCount > 0u)
-		{
-			size = align4(size) + align4(static_cast<size_t>(meshletCount) * static_cast<size_t>(pageUvSetCount) * sizeof(CLodMeshletUvDescriptor));
-		}
-		size = align4(size) + align4(static_cast<size_t>(totalPositionBytes));
-		if ((attributeMask & CLOD_PAGE_ATTRIBUTE_NORMAL) != 0u)
-		{
-			size = align4(size) + align4(static_cast<size_t>(totalNormalWords) * sizeof(uint32_t));
-		}
-		if ((attributeMask & CLOD_PAGE_ATTRIBUTE_TANGENT_FRAME) != 0u)
-		{
-			size = align4(size) + align4(static_cast<size_t>(totalTangentFrameWords) * sizeof(uint32_t));
-		}
-		if ((attributeMask & CLOD_PAGE_ATTRIBUTE_COLOR) != 0u)
-		{
-			size = align4(size) + align4(static_cast<size_t>(totalColorWords) * sizeof(uint32_t));
-		}
-		if ((attributeMask & CLOD_PAGE_ATTRIBUTE_JOINTS) != 0u)
-		{
-			size = align4(size) + align4(static_cast<size_t>(totalVertexCount) * sizeof(DirectX::XMUINT4) * 2u);
-		}
-		if ((attributeMask & CLOD_PAGE_ATTRIBUTE_WEIGHTS) != 0u)
-		{
-			size = align4(size) + align4(static_cast<size_t>(totalVertexCount) * sizeof(DirectX::XMFLOAT4) * 2u);
-		}
-		if (pageUvSetCount > 0u)
-		{
-			size = align4(size) + align4(static_cast<size_t>(pageUvSetCount) * sizeof(uint32_t));
-			for (uint32_t uvSetIndex = 0; uvSetIndex < pageUvSetCount; ++uvSetIndex)
-			{
-				const uint64_t totalUvBits = uvSetIndex < totalUvBitsPerSet.size() ? totalUvBitsPerSet[uvSetIndex] : 0ull;
-				size = align4(size) + align4(static_cast<size_t>((totalUvBits + 31ull) / 32ull) * sizeof(uint32_t));
-			}
-		}
-		size = align4(size) + align4(static_cast<size_t>(totalBoneIndexCount) * sizeof(uint32_t));
-		size = align4(size) + align4(static_cast<size_t>(totalTriangleBytes));
-		return align4(size);
-	}
+	};
 
 	// One group's error channels (stage 3, docs/clod-simplification-validation.md), mesh units: what the group's simplified output
 	// (the clusters of the segments that refine into it) deviates from the original surface, made monotone through the DAG.

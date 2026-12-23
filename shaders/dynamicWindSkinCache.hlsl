@@ -96,8 +96,8 @@ bool DWLoadCluster(uint sortedClusterIndex, out uint4 packedCluster,
 
     const ClodDrawRecord instanceDrawRecord = ClodHostLoadDrawRecord(drawRecordIndex);
     const ClodMeshTemplate instanceData = ClodLoadMeshTemplate(instanceDrawRecord);
-    StructuredBuffer<CLodMeshMetadata> metadata = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-    const CLodMeshMetadata mesh = metadata[ClodLoadMeshMetadataIndex(instanceDrawRecord)];
+    StructuredBuffer<CLodMeshMetadata> metadataBuffer = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
+    const CLodMeshMetadata mesh = metadataBuffer[ClodLoadMeshMetadataIndex(instanceDrawRecord)];
     if ((mesh.vertexFlags & VERTEX_SKINNED) == 0u ||
         !ClodHostIsValidSkinningSlot(instanceData.skinningInstanceSlot)) return false;
     const ClodSkinningInfo sourceInfo = ClodHostLoadSkinningInfo(instanceData.skinningInstanceSlot);
@@ -110,10 +110,7 @@ bool DWLoadCluster(uint sortedClusterIndex, out uint4 packedCluster,
     if (!ClodHostIsValidSkinningSlot(skinningSlot) ||
         ClodHostSkinBoneCount(ClodHostLoadSkinningInfo(skinningSlot)) == 0u) return false;
 
-    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(drawRecordIndex);
-    StructuredBuffer<CLodMeshMetadata> metadataBuffer =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-    metadata = metadataBuffer[clodMeshMetadataIndex];
+    metadata = mesh;
     pageHeader = LoadPageHeader(slabDescriptor, slabOffset);
     meshletDescriptor = LoadMeshletDescriptor(
         slabDescriptor, slabOffset, pageHeader.descriptorOffset, localMeshletIndex);
@@ -281,14 +278,9 @@ void DynamicWindSkinCacheSkinWorkCS(uint GI : SV_GroupIndex, uint3 groupId : SV_
     const uint vertexCount = CLodDescVertexCount(meshletDescriptor);
     RWStructuredBuffer<float3> positions =
         ResourceDescriptorHeap[CLOD_RASTER_DYNAMIC_WIND_SKIN_CACHE_POSITIONS_DESCRIPTOR_INDEX];
-    const uint positionBitstreamBase = slabOffset + pageHeader.positionBitstreamOffset;
     for (uint vertex = GI; vertex < vertexCount; vertex += SW_CLUSTER_RASTER_THREADS) {
-        float3 localPosition = CLodPageDecodeCompressedPosition(
-            vertex, positionBitstreamBase, meshletDescriptor.positionBitOffset,
-            CLodDescBitsX(meshletDescriptor), CLodDescBitsY(meshletDescriptor),
-            CLodDescBitsZ(meshletDescriptor), pageHeader.compressedPositionQuantExp,
-            int3(meshletDescriptor.minQx, meshletDescriptor.minQy, meshletDescriptor.minQz),
-            slabDescriptor);
+        float3 localPosition = CLodPageDecodePosition(
+            vertex, pageHeader, meshletDescriptor, slabOffset, slabDescriptor);
         SkinningInfluences skinning = CLodPageDecodePackedJoints(
             vertex, pageHeader, meshletDescriptor, slabOffset, slabDescriptor);
         skinning = CLodPageDecodePackedWeights(

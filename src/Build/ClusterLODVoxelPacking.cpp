@@ -159,9 +159,6 @@ namespace
 			return pageBlobs;
 		}
 
-		auto align4 = [](size_t value) -> size_t { return (value + 3u) & ~size_t(3); };
-		const uint32_t clusterRecordOffset = sizeof(CLodVoxelPageHeader);
-
 		pageBlobs.reserve(pageSegments.size());
 		uint32_t runningFirstClusterInGroup = 0u;
 		for (const ClusterLODGroupSegment& segment : pageSegments)
@@ -204,12 +201,9 @@ namespace
 				pageBoneIndexCount += static_cast<uint32_t>(bones.size());
 			}
 
-			const uint32_t pageCubeRecordOffset = static_cast<uint32_t>(align4(static_cast<size_t>(clusterRecordOffset) + pageClusterCount * sizeof(CLodVoxelClusterRecord)));
-			const uint32_t attributeOffset = pageCubeRecordOffset + pageCubeCount * static_cast<uint32_t>(sizeof(CLodVoxelCubeRecord));
-			const uint32_t boneIndexStreamOffset = static_cast<uint32_t>(align4(
-				static_cast<size_t>(attributeOffset) + static_cast<size_t>(pageAttributeCount) * sizeof(CLodVoxelAttributeSample)));
-			const size_t pageSize = static_cast<size_t>(boneIndexStreamOffset) +
-				static_cast<size_t>(pageBoneIndexCount) * sizeof(uint32_t);
+			const CLodVoxelPageCounts counts{ .clusters = pageClusterCount, .cubes = pageCubeCount, .attributes = pageAttributeCount, .bones = pageBoneIndexCount };
+			const CLodVoxelPagePlan plan = CLodPlanVoxelPage(counts);
+			const size_t pageSize = static_cast<size_t>(plan.totalBytes);
 			if (pageSize > CLOD_STREAMING_PAGE_SIZE_BYTES)
 			{
 				spdlog::error(
@@ -225,47 +219,29 @@ namespace
 			}
 
 			std::vector<std::byte> blob(pageSize, std::byte{ 0 });
-			const CLodVoxelPageHeader header = {
-				CLOD_VOXEL_PAGE_MAGIC,
-				pageClusterCount,
-				clusterRecordOffset,
-				boneIndexStreamOffset,
-				pageCubeCount,
-				pageCubeRecordOffset,
-				attributeOffset,
-				CLOD_VOXEL_ATTRIBUTE_SAMPLES_COMPACT,
-				static_cast<uint32_t>(sizeof(CLodVoxelClusterRecord)),
-				static_cast<uint32_t>(sizeof(CLodVoxelCubeRecord)),
-				static_cast<uint32_t>(sizeof(CLodVoxelAttributeSample)),
-				firstClusterInGroup,
-				firstCubeInGroup,
-				0u,
-				0u,
-				0u
-			};
-			StorePod(blob, 0u, header);
+			StorePod(blob, 0u, CLodMakeVoxelPageHeader(counts, plan));
 
 			uint32_t pageBoneCursor = 0u;
 			for (uint32_t clusterIndex = 0; clusterIndex < pageClusterCount; ++clusterIndex)
 			{
 				CLodVoxelClusterRecord pageCluster = clusterRecords[firstClusterInGroup + clusterIndex];
 				pageCluster.firstCube -= firstCubeInGroup;
-				const bool animated = (pageCluster.flags & CLOD_VOXEL_CLUSTER_FLAG_HAS_SKINNED_CUBES) != 0u;
+				const bool animated = (CLodVoxelClusterFlags(pageCluster) & CLOD_CLUSTER_CULL_FLAG_ANIMATED) != 0u;
 				const bool overflow = animated && pageClusterBones[clusterIndex].empty();
 				const uint32_t cullFlags =
 					(animated ? CLOD_CLUSTER_CULL_FLAG_ANIMATED : 0u) |
 					(overflow ? CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW : 0u) |
-					((pageCluster.flags >> CLOD_CLUSTER_CULL_FLAGS_SHIFT) & CLOD_CLUSTER_CULL_FLAG_RIGID_COMPONENT);
-				pageCluster.reserved2 = pageBoneCursor;
-				pageCluster.flags = CLodPackClusterCullMetadata(
+					(CLodVoxelClusterFlags(pageCluster) & CLOD_CLUSTER_CULL_FLAG_RIGID_COMPONENT);
+				pageCluster.boneListOffset = pageBoneCursor;
+				pageCluster.kindFlagsAndBoneCount = CLodPackClusterCullMetadata(
 					CLOD_CLUSTER_KIND_VOXEL,
 					cullFlags,
 					static_cast<uint32_t>(pageClusterBones[clusterIndex].size()));
-				StorePod(blob, clusterRecordOffset + clusterIndex * sizeof(CLodVoxelClusterRecord), pageCluster);
+				StorePod(blob, plan.clusterRecords + clusterIndex * sizeof(CLodVoxelClusterRecord), pageCluster);
 				if (!pageClusterBones[clusterIndex].empty())
 				{
 					std::memcpy(
-						blob.data() + boneIndexStreamOffset + static_cast<size_t>(pageBoneCursor) * sizeof(uint32_t),
+						blob.data() + plan.bones + static_cast<size_t>(pageBoneCursor) * sizeof(uint32_t),
 						pageClusterBones[clusterIndex].data(),
 						pageClusterBones[clusterIndex].size() * sizeof(uint32_t));
 					pageBoneCursor += static_cast<uint32_t>(pageClusterBones[clusterIndex].size());
@@ -279,7 +255,7 @@ namespace
 				const uint32_t globalFirstAttribute = pageCube.firstAttribute;
 				const uint32_t cubeAttributeCount = CountVoxelAttributeSamples(pageCube.occupancyMask);
 				pageCube.firstAttribute = pageAttributeCursor;
-				StorePod(blob, pageCubeRecordOffset + cubeIndex * sizeof(CLodVoxelCubeRecord), pageCube);
+				StorePod(blob, plan.cubeRecords + cubeIndex * sizeof(CLodVoxelCubeRecord), pageCube);
 
 				if (globalFirstAttribute < attributeSampleBase)
 				{
@@ -287,7 +263,7 @@ namespace
 					continue;
 				}
 				const size_t attributeSourceOffset = static_cast<size_t>(globalFirstAttribute - attributeSampleBase) * sizeof(CLodVoxelAttributeSample);
-				const size_t attributeDestOffset = static_cast<size_t>(attributeOffset) +
+				const size_t attributeDestOffset = static_cast<size_t>(plan.attributeSamples) +
 					static_cast<size_t>(pageCube.firstAttribute) * sizeof(CLodVoxelAttributeSample);
 				const size_t attributeBytes = static_cast<size_t>(cubeAttributeCount) * sizeof(CLodVoxelAttributeSample);
 				if (attributeSourceOffset + attributeBytes <= attributeSamples.size() * sizeof(CLodVoxelAttributeSample))
@@ -303,16 +279,6 @@ namespace
 		}
 
 		return pageBlobs;
-	}
-
-	static uint32_t ComputeVoxelPageSizeBytes(uint32_t clusterCount, uint32_t cubeCount, uint32_t attributeCount, uint32_t boneIndexCount)
-	{
-		constexpr uint32_t fixedBytes = sizeof(CLodVoxelPageHeader);
-		return fixedBytes +
-			clusterCount * static_cast<uint32_t>(sizeof(CLodVoxelClusterRecord)) +
-			cubeCount * static_cast<uint32_t>(sizeof(CLodVoxelCubeRecord)) +
-			attributeCount * static_cast<uint32_t>(sizeof(CLodVoxelAttributeSample)) +
-			boneIndexCount * static_cast<uint32_t>(sizeof(uint32_t));
 	}
 
 	void SplitVoxelClustersIntoPageSegments(
@@ -417,11 +383,11 @@ namespace
 					chunkCubes);
 				uint32_t chunkBoneIndexCount = countExplicitBones(sourceCluster.firstCube + cubeOffset, chunkCubes);
 				while (chunkCubes > 0u &&
-					ComputeVoxelPageSizeBytes(
-						pageClusterCount + 1u,
-						pageCubeCount + chunkCubes,
-						pageAttributeCount + chunkAttributes,
-						pageBoneIndexCount + chunkBoneIndexCount) > CLOD_STREAMING_PAGE_SIZE_BYTES)
+					CLodPlanVoxelPage({
+						.clusters = pageClusterCount + 1u,
+						.cubes = pageCubeCount + chunkCubes,
+						.attributes = pageAttributeCount + chunkAttributes,
+						.bones = pageBoneIndexCount + chunkBoneIndexCount }).totalBytes > CLOD_STREAMING_PAGE_SIZE_BYTES)
 				{
 					chunkCubes--;
 					chunkAttributes = CountVoxelAttributeSamples(
@@ -440,7 +406,7 @@ namespace
 				CLodVoxelClusterRecord pageCluster = sourceCluster;
 				pageCluster.firstCube = sourceCluster.firstCube + cubeOffset;
 				pageCluster.cubeCount = chunkCubes;
-				pageCluster.flags = ComputeVoxelClusterCullMetadata(
+				pageCluster.kindFlagsAndBoneCount = ComputeVoxelClusterCullMetadata(
 					std::span<const CLodVoxelCubeRecord>(packed.cubeRecords.data(), packed.cubeRecords.size()),
 					pageCluster.firstCube,
 					pageCluster.cubeCount);

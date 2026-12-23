@@ -78,69 +78,100 @@ bool TrianglePage::Parse(std::span<const std::byte> page, TrianglePage& out, std
 	}
 	out.m_page = page;
 	out.m_header = Load<CLodPageHeader>(page, 0);
-	if (out.m_header.compressedPositionQuantExp != CLOD_POSITION_FORMAT_FLOAT3) {
-		return Fail(outError, std::format("unknown position format {}", out.m_header.compressedPositionQuantExp));
+	const CLodPageHeader& header = out.m_header;
+	if (header.positionFormat != CLOD_POSITION_FORMAT_FLOAT3) {
+		return Fail(outError, std::format("unknown position format {}", header.positionFormat));
 	}
-	const uint64_t descriptorBytes = static_cast<uint64_t>(out.m_header.meshletCount) * sizeof(CLodMeshletDescriptor);
-	if (!RangeFits(out.m_header.descriptorOffset, descriptorBytes, page.size())) {
-		return Fail(outError, std::format("{} meshlet descriptors do not fit in the page", out.m_header.meshletCount));
+
+	// The counts the page was laid out for, from its descriptors. The two descriptor tables' own places need only the cluster and set
+	// counts, so they are checked first.
+	CLodTrianglePageCounts counts{ .attributeMask = header.attributeMask, .meshlets = header.meshletCount, .uvSets = header.uvSetCount };
+	const uint64_t uvDescriptorBytes = uint64_t{ header.meshletCount } * header.uvSetCount * sizeof(CLodMeshletUvDescriptor);
+	if (header.meshletCount > page.size() / sizeof(CLodMeshletDescriptor) || header.uvSetCount > page.size() ||
+		uvDescriptorBytes > page.size()) {
+		return Fail(outError, std::format("{} meshlets with {} UV sets do not fit in a page of {} bytes", header.meshletCount, header.uvSetCount, page.size()));
 	}
-	if (out.HasHostWords()) {
-		// The array sits between the core descriptors and the first stream after them.
-		const uint64_t hostWordOffset = static_cast<uint64_t>(out.m_header.descriptorOffset) + descriptorBytes;
-		const uint64_t hostWordBytes = static_cast<uint64_t>(out.m_header.meshletCount) * sizeof(uint32_t);
-		if (!RangeFits(hostWordOffset, hostWordBytes, page.size())) {
-			return Fail(outError, std::format("{} host words do not fit in the page", out.m_header.meshletCount));
-		}
-		const uint64_t nextOffset = out.m_header.uvDescriptorOffset != 0u ? out.m_header.uvDescriptorOffset : out.m_header.positionBitstreamOffset;
-		if (nextOffset < hostWordOffset + hostWordBytes) {
-			return Fail(outError, std::format("host words [{}, +{}) overlap the stream at {}", hostWordOffset, hostWordBytes, nextOffset));
-		}
+	const CLodTrianglePagePlan tables = CLodPlanTrianglePage(counts);
+	if (header.descriptorOffset != tables.descriptors || header.uvDescriptorOffset != tables.uvDescriptors || tables.positions > page.size()) {
+		return Fail(outError, std::format("the descriptor tables of {} meshlets with {} UV sets are not where the format puts them, or do not fit",
+			header.meshletCount, header.uvSetCount));
 	}
-	for (uint32_t meshletIndex = 0; meshletIndex < out.m_header.meshletCount; ++meshletIndex) {
+	std::vector<uint64_t> bitsPerSet(header.uvSetCount, 0u);
+	for (uint32_t meshletIndex = 0; meshletIndex < header.meshletCount; ++meshletIndex) {
 		const TriangleMeshlet meshlet = out.Meshlet(meshletIndex);
-		const uint64_t positionOffset = static_cast<uint64_t>(out.m_header.positionBitstreamOffset) + meshlet.descriptor.positionBitOffset;
-		if (!RangeFits(positionOffset, static_cast<uint64_t>(meshlet.vertexCount) * sizeof(DirectX::XMFLOAT3), page.size())) {
-			return Fail(outError, std::format("meshlet {} positions do not fit in the page", meshletIndex));
-		}
-		const uint64_t triangleOffset = static_cast<uint64_t>(out.m_header.triangleStreamOffset) + meshlet.descriptor.triangleByteOffset;
-		if (!RangeFits(triangleOffset, static_cast<uint64_t>(meshlet.triangleCount) * 3u, page.size())) {
-			return Fail(outError, std::format("meshlet {} triangles do not fit in the page", meshletIndex));
-		}
-		if (out.HasNormals()) {
-			const uint64_t normalOffset = static_cast<uint64_t>(out.m_header.normalArrayOffset) +
-				static_cast<uint64_t>(meshlet.descriptor.vertexAttributeOffset) * sizeof(uint32_t);
-			if (!RangeFits(normalOffset, static_cast<uint64_t>(meshlet.vertexCount) * sizeof(uint32_t), page.size())) {
-				return Fail(outError, std::format("meshlet {} normals do not fit in the page", meshletIndex));
+		counts.vertices += meshlet.vertexCount;
+		counts.triangles += meshlet.triangleCount;
+		counts.bones += CLodDescBoneCount(meshlet.descriptor);
+		for (uint32_t uvSet = 0; uvSet < header.uvSetCount; ++uvSet) {
+			const CLodMeshletUvDescriptor desc = out.UvDescriptor(meshletIndex, uvSet);
+			bitsPerSet[uvSet] += uint64_t{ meshlet.vertexCount } * (CLodUvDescBitsU(desc) + CLodUvDescBitsV(desc));
+			if (uvSet != 0u) {
+				continue;
 			}
-		}
-		if (out.HasUvRemap() && out.m_header.uvSetCount != 0u && out.m_header.uvDescriptorOffset != 0u) {
-			const uint64_t descriptorOffset = static_cast<uint64_t>(out.m_header.uvDescriptorOffset) +
-				static_cast<uint64_t>(meshletIndex) * out.m_header.uvSetCount * sizeof(CLodMeshletUvDescriptor);
-			if (!RangeFits(descriptorOffset, sizeof(CLodMeshletUvDescriptor), page.size())) {
-				return Fail(outError, std::format("meshlet {} UV descriptor does not fit in the page", meshletIndex));
-			}
-			const uint32_t blockOffset = Load<CLodMeshletUvDescriptor>(page, static_cast<size_t>(descriptorOffset)).reserved0;
 			std::string blockError;
-			if (blockOffset != 0u && (blockOffset >= page.size() || (blockOffset % 4u) != 0u ||
-				!clod_uv_remap::ValidateBlock(page.subspan(blockOffset), meshlet.triangleCount, &blockError))) {
-				return Fail(outError, std::format("meshlet {} UV remap block at {}: {}", meshletIndex, blockOffset, blockError));
+			if (desc.uvRemapOffset != 0u) {
+				if (!out.HasUvRemap() || desc.uvRemapOffset >= page.size() || (desc.uvRemapOffset % 4u) != 0u ||
+					!clod_uv_remap::ValidateBlock(page.subspan(desc.uvRemapOffset), meshlet.triangleCount, &blockError)) {
+					return Fail(outError, std::format("meshlet {} UV remap block at {}: {}", meshletIndex, desc.uvRemapOffset, blockError));
+				}
+				counts.uvRemapWords += clod_uv_remap::BlockSize(page.subspan(desc.uvRemapOffset)) / 4u;
+			}
+			if (desc.normalSpreadOffset != 0u) {
+				if (!out.HasNormalSpread() || desc.normalSpreadOffset >= page.size() || (desc.normalSpreadOffset % 4u) != 0u ||
+					!clod_normal_spread::ValidateBlock(page.subspan(desc.normalSpreadOffset), meshlet.vertexCount)) {
+					return Fail(outError, std::format("meshlet {} normal spread block at {} is malformed", meshletIndex, desc.normalSpreadOffset));
+				}
+				counts.normalSpreadWords += clod_normal_spread::BlockSize(meshlet.vertexCount) / 4u;
 			}
 		}
-		if (out.HasNormalSpread() && out.m_header.uvSetCount != 0u && out.m_header.uvDescriptorOffset != 0u) {
-			const uint64_t descriptorOffset = static_cast<uint64_t>(out.m_header.uvDescriptorOffset) +
-				static_cast<uint64_t>(meshletIndex) * out.m_header.uvSetCount * sizeof(CLodMeshletUvDescriptor);
-			if (!RangeFits(descriptorOffset, sizeof(CLodMeshletUvDescriptor), page.size())) {
-				return Fail(outError, std::format("meshlet {} UV descriptor does not fit in the page", meshletIndex));
-			}
-			const uint32_t blockOffset = Load<CLodMeshletUvDescriptor>(page, static_cast<size_t>(descriptorOffset)).reserved1;
-			if (blockOffset != 0u && (blockOffset >= page.size() || (blockOffset % 4u) != 0u ||
-				!clod_normal_spread::ValidateBlock(page.subspan(blockOffset), meshlet.vertexCount))) {
-				return Fail(outError, std::format("meshlet {} normal spread block at {} is malformed", meshletIndex, blockOffset));
+	}
+
+	// The page is what those counts give...
+	counts.bitsPerSet = bitsPerSet;
+	std::vector<uint32_t> uvBitstreamOffsets(header.uvSetCount, 0u);
+	out.m_plan = CLodPlanTrianglePage(counts, uvBitstreamOffsets);
+	if (out.m_plan.totalBytes != page.size()) {
+		return Fail(outError, std::format("a page of {} meshlets takes {} bytes and has {}", header.meshletCount, out.m_plan.totalBytes, page.size()));
+	}
+	const CLodPageHeader expected = CLodMakeTrianglePageHeader(counts, out.m_plan);
+	if (std::memcmp(&expected, &header, sizeof(header)) != 0) {
+		return Fail(outError, std::format("the header of a page of {} meshlets does not give the layout of its {} vertices, {} triangles and {} bones",
+			header.meshletCount, counts.vertices, counts.triangles, counts.bones));
+	}
+	for (uint32_t uvSet = 0; uvSet < header.uvSetCount; ++uvSet) {
+		if (Load<uint32_t>(page, out.m_plan.uvDirectory + size_t{ uvSet } * 4u) != uvBitstreamOffsets[uvSet]) {
+			return Fail(outError, std::format("UV set {}'s bitstream is not at {}", uvSet, uvBitstreamOffsets[uvSet]));
+		}
+	}
+	// ...and every cluster stays in its sections.
+	for (uint32_t meshletIndex = 0; meshletIndex < header.meshletCount; ++meshletIndex) {
+		const TriangleMeshlet meshlet = out.Meshlet(meshletIndex);
+		const CLodMeshletDescriptor& desc = meshlet.descriptor;
+		if (!RangeFits(desc.positionByteOffset, uint64_t{ meshlet.vertexCount } * CLOD_POSITION_FORMAT_FLOAT3_STRIDE_BYTES,
+				uint64_t{ counts.vertices } * CLOD_POSITION_FORMAT_FLOAT3_STRIDE_BYTES) ||
+			!RangeFits(desc.vertexAttributeOffset, meshlet.vertexCount, counts.vertices)) {
+			return Fail(outError, std::format("meshlet {} vertices are outside the page's", meshletIndex));
+		}
+		if (!RangeFits(desc.triangleByteOffset, uint64_t{ meshlet.triangleCount } * 3u, uint64_t{ counts.triangles } * 3u)) {
+			return Fail(outError, std::format("meshlet {} triangles are outside the page's", meshletIndex));
+		}
+		if (!RangeFits(desc.boneListOffset, CLodDescBoneCount(desc), counts.bones)) {
+			return Fail(outError, std::format("meshlet {} bones are outside the page's", meshletIndex));
+		}
+		for (uint32_t uvSet = 0; uvSet < header.uvSetCount; ++uvSet) {
+			const CLodMeshletUvDescriptor uvDesc = out.UvDescriptor(meshletIndex, uvSet);
+			if (!RangeFits(uvDesc.uvBitOffset, uint64_t{ meshlet.vertexCount } * (CLodUvDescBitsU(uvDesc) + CLodUvDescBitsV(uvDesc)), bitsPerSet[uvSet])) {
+				return Fail(outError, std::format("meshlet {} UV set {} is outside the page's", meshletIndex, uvSet));
 			}
 		}
 	}
 	return true;
+}
+
+CLodMeshletUvDescriptor TrianglePage::UvDescriptor(uint32_t meshletIndex, uint32_t uvSet) const
+{
+	return Load<CLodMeshletUvDescriptor>(m_page, static_cast<size_t>(m_header.uvDescriptorOffset) +
+		(static_cast<size_t>(meshletIndex) * m_header.uvSetCount + uvSet) * sizeof(CLodMeshletUvDescriptor));
 }
 
 std::span<const std::byte> TrianglePage::UvRemapBlock(uint32_t meshletIndex) const
@@ -148,9 +179,7 @@ std::span<const std::byte> TrianglePage::UvRemapBlock(uint32_t meshletIndex) con
 	if (!HasUvRemap() || m_header.uvSetCount == 0u || m_header.uvDescriptorOffset == 0u || meshletIndex >= m_header.meshletCount) {
 		return {};
 	}
-	const uint32_t blockOffset = Load<CLodMeshletUvDescriptor>(
-		m_page, static_cast<size_t>(m_header.uvDescriptorOffset) +
-			static_cast<size_t>(meshletIndex) * m_header.uvSetCount * sizeof(CLodMeshletUvDescriptor)).reserved0;
+	const uint32_t blockOffset = UvDescriptor(meshletIndex, 0u).uvRemapOffset;
 	if (blockOffset == 0u || blockOffset >= m_page.size()) {
 		return {};
 	}
@@ -164,9 +193,7 @@ std::span<const std::byte> TrianglePage::NormalSpreadBlock(uint32_t meshletIndex
 	if (!HasNormalSpread() || m_header.uvSetCount == 0u || m_header.uvDescriptorOffset == 0u || meshletIndex >= m_header.meshletCount) {
 		return {};
 	}
-	const uint32_t blockOffset = Load<CLodMeshletUvDescriptor>(
-		m_page, static_cast<size_t>(m_header.uvDescriptorOffset) +
-			static_cast<size_t>(meshletIndex) * m_header.uvSetCount * sizeof(CLodMeshletUvDescriptor)).reserved1;
+	const uint32_t blockOffset = UvDescriptor(meshletIndex, 0u).normalSpreadOffset;
 	if (blockOffset == 0u || blockOffset >= m_page.size()) {
 		return {};
 	}
@@ -194,9 +221,9 @@ TriangleMeshlet TrianglePage::Meshlet(uint32_t meshletIndex) const
 	TriangleMeshlet meshlet;
 	meshlet.descriptor = Load<CLodMeshletDescriptor>(
 		m_page, m_header.descriptorOffset + static_cast<size_t>(meshletIndex) * sizeof(CLodMeshletDescriptor));
-	meshlet.vertexCount = meshlet.descriptor.bitsAndVertexCount >> 24u;
-	meshlet.triangleCount = meshlet.descriptor.triangleCountAndRefinedGroup & 0xFFFFu;
-	meshlet.refinedGroup = static_cast<int32_t>(meshlet.descriptor.triangleCountAndRefinedGroup >> 16u) - 1;
+	meshlet.vertexCount = CLodDescVertexCount(meshlet.descriptor);
+	meshlet.triangleCount = CLodDescTriangleCount(meshlet.descriptor);
+	meshlet.refinedGroup = CLodDescRefinedGroupId(meshlet.descriptor);
 	return meshlet;
 }
 
@@ -204,7 +231,7 @@ DirectX::XMFLOAT3 TrianglePage::Position(const TriangleMeshlet& meshlet, uint32_
 {
 	return Load<DirectX::XMFLOAT3>(
 		m_page,
-		static_cast<size_t>(m_header.positionBitstreamOffset) + meshlet.descriptor.positionBitOffset +
+		static_cast<size_t>(m_header.positionArrayOffset) + meshlet.descriptor.positionByteOffset +
 			static_cast<size_t>(vertexIndex) * sizeof(DirectX::XMFLOAT3));
 }
 
@@ -229,12 +256,10 @@ DirectX::XMFLOAT2 TrianglePage::Uv(uint32_t meshletIndex, const TriangleMeshlet&
 	if (uvSet >= m_header.uvSetCount || m_header.uvDescriptorOffset == 0u || m_header.uvBitstreamDirectoryOffset == 0u) {
 		return DirectX::XMFLOAT2(0.0f, 0.0f);
 	}
-	const CLodMeshletUvDescriptor desc = Load<CLodMeshletUvDescriptor>(
-		m_page, static_cast<size_t>(m_header.uvDescriptorOffset) +
-			(static_cast<size_t>(meshletIndex) * m_header.uvSetCount + uvSet) * sizeof(CLodMeshletUvDescriptor));
+	const CLodMeshletUvDescriptor desc = UvDescriptor(meshletIndex, uvSet);
 	const uint32_t bitstreamBase = Load<uint32_t>(m_page, static_cast<size_t>(m_header.uvBitstreamDirectoryOffset) + uvSet * 4u);
-	const uint32_t bitsU = desc.uvBits & 0xFFu;
-	const uint32_t bitsV = (desc.uvBits >> 8u) & 0xFFu;
+	const uint32_t bitsU = CLodUvDescBitsU(desc);
+	const uint32_t bitsV = CLodUvDescBitsV(desc);
 	uint64_t cursor = static_cast<uint64_t>(bitstreamBase) * 8u + desc.uvBitOffset +
 		static_cast<uint64_t>(vertexIndex) * (bitsU + bitsV);
 	auto readBits = [&](uint32_t count) -> uint32_t {
@@ -258,10 +283,8 @@ uint32_t TrianglePage::UvComponents(uint32_t meshletIndex, uint32_t uvSet) const
 	if (uvSet >= m_header.uvSetCount || m_header.uvDescriptorOffset == 0u) {
 		return 0u;
 	}
-	const CLodMeshletUvDescriptor desc = Load<CLodMeshletUvDescriptor>(
-		m_page, static_cast<size_t>(m_header.uvDescriptorOffset) +
-			(static_cast<size_t>(meshletIndex) * m_header.uvSetCount + uvSet) * sizeof(CLodMeshletUvDescriptor));
-	const uint32_t components = (desc.uvBits >> 16u) & 0xFFu;
+	const CLodMeshletUvDescriptor desc = UvDescriptor(meshletIndex, uvSet);
+	const uint32_t components = CLodUvDescComponentsWord(desc);
 	return components == 0u ? 2u : components;
 }
 
@@ -275,49 +298,23 @@ DirectX::XMFLOAT3 TrianglePage::Color(const TriangleMeshlet& meshlet, uint32_t v
 
 std::vector<PageStream> TrianglePage::Streams() const
 {
-	// Stage 6 step 2: the remap blocks follow the triangle stream; their region starts at the first block.
-	uint32_t uvRemapOffset = 0u;
-	if (HasUvRemap()) {
-		for (uint32_t meshletIndex = 0; meshletIndex < m_header.meshletCount; ++meshletIndex) {
-			const std::span<const std::byte> block = UvRemapBlock(meshletIndex);
-			if (!block.empty()) {
-				const uint32_t offset = static_cast<uint32_t>(block.data() - m_page.data());
-				uvRemapOffset = uvRemapOffset == 0u ? offset : std::min(uvRemapOffset, offset);
-			}
-		}
-	}
-	// Stage 6 step 3: the normal spread blocks follow the remap blocks.
-	uint32_t normalSpreadOffset = 0u;
-	if (HasNormalSpread()) {
-		for (uint32_t meshletIndex = 0; meshletIndex < m_header.meshletCount; ++meshletIndex) {
-			const std::span<const std::byte> block = NormalSpreadBlock(meshletIndex);
-			if (!block.empty()) {
-				const uint32_t offset = static_cast<uint32_t>(block.data() - m_page.data());
-				normalSpreadOffset = normalSpreadOffset == 0u ? offset : std::min(normalSpreadOffset, offset);
-			}
-		}
-	}
-	// The host words follow the core descriptors.
-	const uint32_t hostWordOffset = HasHostWords()
-		? m_header.descriptorOffset + m_header.meshletCount * static_cast<uint32_t>(sizeof(CLodMeshletDescriptor))
-		: 0u;
-	// In the order the encoder lays them out. An offset of 0 means the stream is absent.
+	// In the format's order. An offset of 0 means the section is absent.
 	const struct { const char* name; uint32_t offset; } layout[] = {
 		{ "header", 0u },
-		{ "meshlet_descriptors", m_header.descriptorOffset },
-		{ "host_words", hostWordOffset },
-		{ "uv_descriptors", m_header.uvDescriptorOffset },
-		{ "positions", m_header.positionBitstreamOffset },
-		{ "normals", m_header.normalArrayOffset },
-		{ "tangent_frames", m_header.tangentFrameArrayOffset },
-		{ "colors", m_header.colorArrayOffset },
-		{ "joints", m_header.jointArrayOffset },
-		{ "weights", m_header.weightArrayOffset },
-		{ "uvs", m_header.uvBitstreamDirectoryOffset },
-		{ "bone_indices", m_header.boneIndexStreamOffset },
-		{ "triangles", m_header.triangleStreamOffset },
-		{ "uv_remap", uvRemapOffset },
-		{ "normal_spread", normalSpreadOffset },
+		{ "meshlet_descriptors", m_plan.descriptors },
+		{ "host_words", m_plan.hostWords },
+		{ "uv_descriptors", m_plan.uvDescriptors },
+		{ "positions", m_plan.positions },
+		{ "normals", m_plan.normals },
+		{ "tangent_frames", m_plan.tangentFrames },
+		{ "colors", m_plan.colors },
+		{ "joints", m_plan.joints },
+		{ "weights", m_plan.weights },
+		{ "uvs", m_plan.uvDirectory },
+		{ "bone_indices", m_plan.bones },
+		{ "triangles", m_plan.triangles },
+		{ "uv_remap", m_plan.uvRemaps },
+		{ "normal_spread", m_plan.normalSpreads },
 	};
 	std::vector<PageStream> streams;
 	size_t index = 0;
@@ -375,11 +372,26 @@ bool VoxelPage::Parse(std::span<const std::byte> page, VoxelPage& out, std::stri
 		return Fail(outError, std::format("{} voxel attributes do not fit in the page", attributeCount));
 	}
 	out.m_attributeCount = static_cast<uint32_t>(attributeCount);
+	uint32_t boneCount = 0;
 	for (uint32_t clusterIndex = 0; clusterIndex < header.clusterCount; ++clusterIndex) {
 		const CLodVoxelClusterRecord cluster = out.Cluster(clusterIndex);
 		if (static_cast<uint64_t>(cluster.firstCube) + cluster.cubeCount > header.cubeCount) {
 			return Fail(outError, std::format(
 				"voxel cluster {} cubes [{}, +{}) exceed the page's {}", clusterIndex, cluster.firstCube, cluster.cubeCount, header.cubeCount));
+		}
+		boneCount += CLodVoxelClusterBoneCount(cluster);
+	}
+	const CLodVoxelPageCounts counts{ .clusters = header.clusterCount, .cubes = header.cubeCount, .attributes = out.m_attributeCount, .bones = boneCount };
+	const CLodVoxelPagePlan plan = CLodPlanVoxelPage(counts);
+	const CLodVoxelPageHeader expected = CLodMakeVoxelPageHeader(counts, plan);
+	if (plan.totalBytes != page.size() || std::memcmp(&expected, &header, sizeof(header)) != 0) {
+		return Fail(outError, std::format("the header of a voxel page of {} bytes does not give the layout of its {} clusters, {} cubes, {} attributes and {} bones",
+			page.size(), counts.clusters, counts.cubes, counts.attributes, counts.bones));
+	}
+	for (uint32_t clusterIndex = 0; clusterIndex < header.clusterCount; ++clusterIndex) {
+		const CLodVoxelClusterRecord cluster = out.Cluster(clusterIndex);
+		if (!RangeFits(cluster.boneListOffset, CLodVoxelClusterBoneCount(cluster), boneCount)) {
+			return Fail(outError, std::format("voxel cluster {} bones are outside the page's", clusterIndex));
 		}
 	}
 	return true;

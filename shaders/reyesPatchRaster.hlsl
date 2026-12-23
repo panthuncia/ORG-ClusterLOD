@@ -28,19 +28,15 @@ static const float REYES_PATCH_RASTER_TINY_TRIANGLE_AREA_EPSILON = 1e-8f;
 static const float REYES_PATCH_RASTER_TINY_TRIANGLE_MAX_EXTENT = 1.5f;
 #endif
 
-float3 DecodeCompressedPosition(
+float3 DecodeMeshletPosition(
     uint meshletLocalVertex,
-    uint positionBitstreamBase,
-    uint positionBitOffset,
-    uint bitsX,
-    uint bitsY,
-    uint bitsZ,
-    uint quantExp,
-    int3 minQ,
+    CLodPageHeader hdr,
+    CLodMeshletDescriptor desc,
+    uint pageByteOffset,
     uint pagePoolSlabDescriptorIndex)
 {
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pagePoolSlabDescriptorIndex)];
-    return CLodLoadPagePosition(slab, quantExp, positionBitstreamBase, positionBitOffset, meshletLocalVertex);
+    return CLodLoadMeshletPosition(slab, pageByteOffset, hdr, desc, meshletLocalVertex);
 }
 
 uint3 DecodeTriangle(ByteAddressBuffer slab, uint triStreamBase, uint triByteOffset, uint triLocalIndex)
@@ -99,16 +95,8 @@ float3 DecodeSkinnedPosition(
     CLodMeshMetadata metadata,
     uint assemblyTransformIndex)
 {
-    float3 localPos = DecodeCompressedPosition(
-        meshletLocalVertex,
-        pageByteOffset + hdr.positionBitstreamOffset,
-        desc.positionBitOffset,
-        CLodDescBitsX(desc),
-        CLodDescBitsY(desc),
-        CLodDescBitsZ(desc),
-        hdr.compressedPositionQuantExp,
-        int3(desc.minQx, desc.minQy, desc.minQz),
-        pagePoolSlabDescriptorIndex);
+    float3 localPos = DecodeMeshletPosition(
+        meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex);
 
     if ((vertexFlags & VERTEX_SKINNED) != 0u)
     {

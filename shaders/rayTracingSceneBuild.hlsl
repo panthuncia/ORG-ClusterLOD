@@ -726,13 +726,13 @@ void CLodRtCacheArgsCS(uint3 id : SV_DispatchThreadID)
     if (slabAddress != 0ull && range.y != CLOD_RT_RANGE_DISCARD) {
         const CLodPageHeader header = LoadPageHeader(slabDescriptor, pageByteOffset);
         if (header.formatAndKind == CLOD_TRIANGLE_PAGE_MAGIC
-            && header.compressedPositionQuantExp == CLOD_POSITION_FORMAT_FLOAT3
+            && header.positionFormat == CLOD_POSITION_FORMAT_FLOAT3
             && localMeshlet < header.meshletCount) {
             const CLodMeshletDescriptor descriptor = LoadMeshletDescriptor(slabDescriptor, pageByteOffset, header.descriptorOffset, localMeshlet);
-            triangleCount = descriptor.triangleCountAndRefinedGroup & 0xFFFFu;
-            vertexCount = (descriptor.bitsAndVertexCount >> 24u) & 0xFFu;
+            triangleCount = CLodDescTriangleCount(descriptor);
+            vertexCount = CLodDescVertexCount(descriptor);
             const uint64_t pageAddress = slabAddress + pageByteOffset;
-            vertexBuffer = pageAddress + header.positionBitstreamOffset + descriptor.positionBitOffset;
+            vertexBuffer = pageAddress + header.positionArrayOffset + descriptor.positionByteOffset;
             indexBuffer = pageAddress + header.triangleStreamOffset + descriptor.triangleByteOffset;
             const uint indexByteBase = pageByteOffset + header.triangleStreamOffset + descriptor.triangleByteOffset;
             if (!CLodRtClusterArgumentsValid(slabDescriptor, indexByteBase, triangleCount, vertexCount)) {
@@ -1232,7 +1232,7 @@ void CLodRtRecordDemandIdentity(uint4 packed, uint groupGlobal, uint draw, uint 
         const CLodPageHeader header = LoadPageHeader(slab, pageOffset);
         if (slab == 0u || header.formatAndKind != CLOD_TRIANGLE_PAGE_MAGIC || header.descriptorOffset == 0u || localMeshlet >= header.meshletCount) return;
         const CLodMeshletDescriptor descriptor = LoadMeshletDescriptor(slab, pageOffset, header.descriptorOffset, localMeshlet);
-        paletteIndex = CLodPaletteIndexFromDescriptor(meshTemplate, groupGlobal, transformIndex, CLodDescriptorMaterialSlot(descriptor));
+        paletteIndex = CLodPaletteIndexFromDescriptor(meshTemplate, groupGlobal, transformIndex, descriptor.materialSlot);
     }
     const uint rasterMaterial = ClodHostRasterMaterial(CLodResolveMaterialSlot(meshTemplate, paletteIndex));
     const uint ommIdentity = ClodHostOmmIdentity(rasterMaterial);

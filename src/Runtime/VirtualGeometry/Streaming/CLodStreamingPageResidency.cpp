@@ -34,6 +34,7 @@
 #include "RenderPasses/StreamingUploadPass.h"
 #include "Resources/BackedResource.h"
 #include <BasicTelemetry/Telemetry.h>
+#include <ORGClusterLOD/CLodPageDecoder.h>
 
 namespace org::clod {
 
@@ -1810,7 +1811,9 @@ bool CLodStreamingSystem::ValidateRenderableCompletion(
             : UINT32_MAX;
         if (needsFetch &&
             expectedLocalGroup != UINT32_MAX &&
-            seg < static_cast<uint32_t>(completion.pageBlobs.size())) {
+            seg < static_cast<uint32_t>(completion.pageBlobs.size()) &&
+            // Voxel records name no source group.
+            CLodCache::GetPageKind(completion.pageBlobs[seg]) == CLodCache::PageKind::Triangle) {
             const auto pageBlob = std::span<const std::byte>(
                 completion.pageBlobs[seg].data(),
                 completion.pageBlobs[seg].size());

@@ -153,7 +153,9 @@ add_library(CLodCacheFormat STATIC
     include/ORGClusterLOD/ClusterLODUvRemap.h
     include/ORGClusterLOD/DefaultCLodSettings.h
     include/ORGClusterLOD/VoxelSurfaceTrace.h
+    include/ORGClusterLOD/Generated/CLodPageLayout.h
     include/ORGClusterLOD/clodPageFormat.h
+    format/clod_page.format.jsonc
     include/ThirdParty/meshoptimizer/clusterlod.h
     src/Asset/CLodMeshAsset.cpp
     src/Cache/CachePack.cpp
@@ -263,6 +265,7 @@ endif()
 #                               writer of the virtual shadow map, deep visibility and AVBOIT, streaming feedback helpers
 #   <dir>/include/              the shaders' headers (shaders/include): geometry fetch, page access, skinning, Reyes patches,
 #                               packing, cluster rasterization, ray-tracing hits, resolve
+#   <dir>/include/generated/    the page format (shaders/include/generated), written by CLodFormatGen from format/clod_page.format.jsonc
 #   <dir>/CLod/RootConstants/   the pass constant headers the shaders share with the passes (include/ORGClusterLOD/RootConstants)
 #   <dir>/CLod/clodPageFormat.h the cache's meshlet and page sizes (include/ORGClusterLOD/clodPageFormat.h), read by C++ and HLSL alike
 # Beyond their own tree, the shaders include only the host's implementations of CLod's interfaces (CLodHost/clod_*.hlsli), the
@@ -347,6 +350,8 @@ set(CLOD_SHADER_INCLUDE_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/vertexLayout.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/visibilityPacking.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/visibleClusterPacking.hlsli")
+set(CLOD_SHADER_GENERATED_INCLUDE_FILES
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/generated/clodPageLayout.hlsli")
 set(CLOD_SHADER_PAGE_FORMAT_HEADER "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/clodPageFormat.h")
 set(CLOD_SHADER_ROOT_CONSTANT_HEADERS
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodClearUintBufferRootConstants.h"
@@ -376,8 +381,8 @@ set(CLOD_SHADER_ROOT_CONSTANT_HEADERS
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodVirtualShadowBuildArgsRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodVirtualShadowReportCompletionRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodWorkGraphRootConstants.h")
-target_sources(CLodCacheFormat PRIVATE ${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES})
-set_source_files_properties(${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES} PROPERTIES HEADER_FILE_ONLY ON)
+target_sources(CLodCacheFormat PRIVATE ${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES} ${CLOD_SHADER_GENERATED_INCLUDE_FILES})
+set_source_files_properties(${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES} ${CLOD_SHADER_GENERATED_INCLUDE_FILES} PROPERTIES HEADER_FILE_ONLY ON)
 # The runtime's C++ (src/Runtime/: the host services, geometry storage and streaming, culling, rasterization, Reyes, ray tracing,
 # the virtual shadow map writer and the transparent output), compiled into CLodRuntime below. Its sources include each other
 # from src/Runtime (VirtualGeometry/..., VirtualShadows/...), which is private to the library.
@@ -532,12 +537,25 @@ if(CLOD_BUILD_RUNTIME)
     include("${ORG_MODULE_SERVICES_CMAKE_DIR}/OrgModule.cmake")
     org_module_shader_files(CLod "" ${CLOD_SHADER_FILES})
     org_module_shader_files(CLod "include" ${CLOD_SHADER_INCLUDE_FILES})
+    org_module_shader_files(CLod "include/generated" ${CLOD_SHADER_GENERATED_INCLUDE_FILES})
     org_module_shader_files(CLod "CLod/RootConstants" ${CLOD_SHADER_ROOT_CONSTANT_HEADERS})
     org_module_shader_files(CLod "CLod" ${CLOD_SHADER_PAGE_FORMAT_HEADER})
 
     function(clod_stage_module_shaders target stage_dir)
         org_module_stage_shaders(CLod "${target}" "${stage_dir}")
     endfunction()
+endif()
+
+# The page format's generated files are checked in, so building CLod needs no generator. After editing format/clod_page.format.jsonc,
+# build CLodFormatRegenerate; the test CLodFormatGen fails while they do not match it.
+if(ORGCLUSTERLOD_BUILD_TOOLS OR ORGCLUSTERLOD_BUILD_TESTS)
+    add_executable(CLodFormatGen tools/CLodFormatGen/main.cpp)
+    target_compile_features(CLodFormatGen PRIVATE cxx_std_20)
+    target_link_libraries(CLodFormatGen PRIVATE nlohmann_json::nlohmann_json)
+    add_custom_target(CLodFormatRegenerate COMMAND CLodFormatGen "${CMAKE_CURRENT_SOURCE_DIR}" VERBATIM)
+endif()
+if(ORGCLUSTERLOD_BUILD_TESTS)
+    add_test(NAME CLodFormatGen COMMAND CLodFormatGen "${CMAKE_CURRENT_SOURCE_DIR}" --check)
 endif()
 
 # The boundary: every file the libraries and CLodEval compile, and every header they include from this tree, stays in this

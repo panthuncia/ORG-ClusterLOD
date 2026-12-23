@@ -1959,7 +1959,7 @@ void CLodAppendVoxelRasterClusterWork(
             CLodMeshletDescriptor boundsDescriptor = (CLodMeshletDescriptor)0;
             boundsDescriptor.bounds = clusterCullHeader.bounds;
             boundsDescriptor.boneListOffset = clusterCullHeader.boneListOffset;
-            boundsDescriptor.boneCount = clusterCullHeader.kindFlagsAndBoneCount;
+            boundsDescriptor.kindFlagsAndBoneCount = clusterCullHeader.kindFlagsAndBoneCount;
             CLodPageHeader boundsPageHeader = (CLodPageHeader)0;
             boundsPageHeader.boneIndexStreamOffset = voxelPageHeader.boneIndexStreamOffset;
             const ClodBoundingSphere liveBounds = CLodComputeSkinnedMeshletBounds(
@@ -5996,19 +5996,9 @@ bool WGReyesDiceHZBOccluded(
 
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pageSlabDescriptorIndex)];
     const uint3 sourceTriangle = DecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset, meshletDesc.triangleByteOffset, sourceTriangleIndex);
-    const uint positionBitstreamBase = pageSlabByteOffset + hdr.positionBitstreamOffset;
-    const float3 sourcePosition0OS = DecodeCompressedPosition(
-        sourceTriangle.x, positionBitstreamBase, meshletDesc.positionBitOffset,
-        CLodDescBitsX(meshletDesc), CLodDescBitsY(meshletDesc), CLodDescBitsZ(meshletDesc),
-        hdr.compressedPositionQuantExp, int3(meshletDesc.minQx, meshletDesc.minQy, meshletDesc.minQz), pageSlabDescriptorIndex);
-    const float3 sourcePosition1OS = DecodeCompressedPosition(
-        sourceTriangle.y, positionBitstreamBase, meshletDesc.positionBitOffset,
-        CLodDescBitsX(meshletDesc), CLodDescBitsY(meshletDesc), CLodDescBitsZ(meshletDesc),
-        hdr.compressedPositionQuantExp, int3(meshletDesc.minQx, meshletDesc.minQy, meshletDesc.minQz), pageSlabDescriptorIndex);
-    const float3 sourcePosition2OS = DecodeCompressedPosition(
-        sourceTriangle.z, positionBitstreamBase, meshletDesc.positionBitOffset,
-        CLodDescBitsX(meshletDesc), CLodDescBitsY(meshletDesc), CLodDescBitsZ(meshletDesc),
-        hdr.compressedPositionQuantExp, int3(meshletDesc.minQx, meshletDesc.minQy, meshletDesc.minQz), pageSlabDescriptorIndex);
+    const float3 sourcePosition0OS = DecodeMeshletPosition(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
+    const float3 sourcePosition1OS = DecodeMeshletPosition(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
+    const float3 sourcePosition2OS = DecodeMeshletPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
     const float3 bary0 = ReyesPatchDomainUVToBarycentrics(diceEntry.domainVertex0UV);
     const float3 bary1 = ReyesPatchDomainUVToBarycentrics(diceEntry.domainVertex1UV);
     const float3 bary2 = ReyesPatchDomainUVToBarycentrics(diceEntry.domainVertex2UV);
@@ -6129,19 +6119,9 @@ void WGReyesSplitCommon(
 
     if (valid) {
         const uint3 sourceTriangle = DecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset, meshletDesc.triangleByteOffset, sourceTriangleIndex);
-        const uint positionBitstreamBase = pageSlabByteOffset + hdr.positionBitstreamOffset;
-        const float3 sourcePosition0OS = DecodeCompressedPosition(
-            sourceTriangle.x, positionBitstreamBase, meshletDesc.positionBitOffset,
-            CLodDescBitsX(meshletDesc), CLodDescBitsY(meshletDesc), CLodDescBitsZ(meshletDesc),
-            hdr.compressedPositionQuantExp, int3(meshletDesc.minQx, meshletDesc.minQy, meshletDesc.minQz), pageSlabDescriptorIndex);
-        const float3 sourcePosition1OS = DecodeCompressedPosition(
-            sourceTriangle.y, positionBitstreamBase, meshletDesc.positionBitOffset,
-            CLodDescBitsX(meshletDesc), CLodDescBitsY(meshletDesc), CLodDescBitsZ(meshletDesc),
-            hdr.compressedPositionQuantExp, int3(meshletDesc.minQx, meshletDesc.minQy, meshletDesc.minQz), pageSlabDescriptorIndex);
-        const float3 sourcePosition2OS = DecodeCompressedPosition(
-            sourceTriangle.z, positionBitstreamBase, meshletDesc.positionBitOffset,
-            CLodDescBitsX(meshletDesc), CLodDescBitsY(meshletDesc), CLodDescBitsZ(meshletDesc),
-            hdr.compressedPositionQuantExp, int3(meshletDesc.minQx, meshletDesc.minQy, meshletDesc.minQz), pageSlabDescriptorIndex);
+        const float3 sourcePosition0OS = DecodeMeshletPosition(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
+        const float3 sourcePosition1OS = DecodeMeshletPosition(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
+        const float3 sourcePosition2OS = DecodeMeshletPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
         const float3 bary0 = ReyesPatchDomainUVToBarycentrics(splitEntry.domainVertex0UV);
         const float3 bary1 = ReyesPatchDomainUVToBarycentrics(splitEntry.domainVertex1UV);
         const float3 bary2 = ReyesPatchDomainUVToBarycentrics(splitEntry.domainVertex2UV);
@@ -6292,19 +6272,9 @@ void WG_ReyesSplit5(
 
     if (valid) {
         const uint3 sourceTriangle = DecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset, meshletDesc.triangleByteOffset, sourceTriangleIndex);
-        const uint positionBitstreamBase = pageSlabByteOffset + hdr.positionBitstreamOffset;
-        const float3 sourcePosition0OS = DecodeCompressedPosition(
-            sourceTriangle.x, positionBitstreamBase, meshletDesc.positionBitOffset,
-            CLodDescBitsX(meshletDesc), CLodDescBitsY(meshletDesc), CLodDescBitsZ(meshletDesc),
-            hdr.compressedPositionQuantExp, int3(meshletDesc.minQx, meshletDesc.minQy, meshletDesc.minQz), pageSlabDescriptorIndex);
-        const float3 sourcePosition1OS = DecodeCompressedPosition(
-            sourceTriangle.y, positionBitstreamBase, meshletDesc.positionBitOffset,
-            CLodDescBitsX(meshletDesc), CLodDescBitsY(meshletDesc), CLodDescBitsZ(meshletDesc),
-            hdr.compressedPositionQuantExp, int3(meshletDesc.minQx, meshletDesc.minQy, meshletDesc.minQz), pageSlabDescriptorIndex);
-        const float3 sourcePosition2OS = DecodeCompressedPosition(
-            sourceTriangle.z, positionBitstreamBase, meshletDesc.positionBitOffset,
-            CLodDescBitsX(meshletDesc), CLodDescBitsY(meshletDesc), CLodDescBitsZ(meshletDesc),
-            hdr.compressedPositionQuantExp, int3(meshletDesc.minQx, meshletDesc.minQy, meshletDesc.minQz), pageSlabDescriptorIndex);
+        const float3 sourcePosition0OS = DecodeMeshletPosition(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
+        const float3 sourcePosition1OS = DecodeMeshletPosition(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
+        const float3 sourcePosition2OS = DecodeMeshletPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
         const float3 bary0 = ReyesPatchDomainUVToBarycentrics(splitEntry.domainVertex0UV);
         const float3 bary1 = ReyesPatchDomainUVToBarycentrics(splitEntry.domainVertex1UV);
         const float3 bary2 = ReyesPatchDomainUVToBarycentrics(splitEntry.domainVertex2UV);

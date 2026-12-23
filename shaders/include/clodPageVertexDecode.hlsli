@@ -1,21 +1,19 @@
 #ifndef CLOD_PAGE_VERTEX_DECODE_HLSLI
 #define CLOD_PAGE_VERTEX_DECODE_HLSLI
 
-// Per-vertex decode helpers for cluster pages: compressed positions and packed
+// Per-vertex decode helpers for cluster pages: positions and packed
 // skinning joints/weights. Shared by the VSM block-expansion raster and the
 // dynamic-wind skin cache. Requires clodPageAccess.hlsli and skinningCommon.hlsli.
 
-float3 CLodPageDecodeCompressedPosition(
+float3 CLodPageDecodePosition(
     uint meshletLocalVertex,
-    uint positionBitstreamBase,
-    uint positionBitOffset,
-    uint bitsX, uint bitsY, uint bitsZ,
-    uint quantExp,
-    int3 minQ,
+    CLodPageHeader hdr,
+    CLodMeshletDescriptor desc,
+    uint pageByteOffset,
     uint pagePoolSlabDescriptorIndex)
 {
     ByteAddressBuffer slab = ResourceDescriptorHeap[pagePoolSlabDescriptorIndex];
-    return CLodLoadPagePosition(slab, quantExp, positionBitstreamBase, positionBitOffset, meshletLocalVertex);
+    return CLodLoadMeshletPosition(slab, pageByteOffset, hdr, desc, meshletLocalVertex);
 }
 
 SkinningInfluences CLodPageDecodePackedJointsScalar(
