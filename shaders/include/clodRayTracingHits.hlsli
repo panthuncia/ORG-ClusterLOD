@@ -24,6 +24,9 @@ struct CLodRtHit
     float2 barycentrics;
     float t;
     bool frontFace;
+    // What the light the surface itself sends along the ray counts for (CLodRtTakenWeight): 1, more where the ray could also
+    // have crossed the surface's covered share.
+    float surfaceWeight;
 };
 
 // The visible cluster record a CLAS slot stands for, as raster's culling would have written it.
@@ -200,6 +203,14 @@ bool CLodRtThroughPasses(CLodRtCandidateThrough through, float u, bool coverageO
     return u < pass;
 }
 
+// What a candidate CLodRtThroughPasses (without coverageOnly) did not pass counts for. It is taken with probability
+// opacity (1 - T), T the luminance of its transmission; its own light (reflected and emitted) counts by its opacity alone,
+// whatever it transmits, so a taken one weighs 1 / (1 - T).
+float CLodRtTakenWeight(CLodRtCandidateThrough through)
+{
+    return through.translucent ? 1.0f / max(1.0f - CLodRtLuminance(through.translucency.transmission), 1e-3f) : 1.0f;
+}
+
 uint CLodRtHashUint(uint value)
 {
     const uint state = value * 747796405u + 2891336453u;
@@ -217,10 +228,12 @@ float CLodRtCandidateRandom(float3 rayOrigin, float3 rayDirection, float t, uint
     return float(h >> 8u) * (1.0f / 16777216.0f);
 }
 
+// takenWeight: CLodRtTakenWeight, for a candidate that is not passed.
 bool CLodRtCandidateIsTransparent(StructuredBuffer<CLodRtClasInfo> clasInfo, uint instanceID, uint instanceIndex, uint slot, uint primitive, float2 barycentrics,
-    float3 rayOrigin, float3 rayDirection, float t, float coneSpread)
+    float3 rayOrigin, float3 rayDirection, float t, float coneSpread, out float takenWeight)
 {
     const CLodRtCandidateThrough through = CLodRtCandidateThroughOf(clasInfo, instanceID, instanceIndex, slot, primitive, barycentrics, rayDirection, t, coneSpread);
+    takenWeight = CLodRtTakenWeight(through);
     return CLodRtThroughPasses(through, through.translucent ? CLodRtCandidateRandom(rayOrigin, rayDirection, t, primitive) : 0.0f, false);
 }
 
@@ -228,10 +241,19 @@ CLodRtHit CLodRtTrace(RaytracingAccelerationStructure scene, StructuredBuffer<CL
 {
     RayQuery<RAY_FLAG_NONE, CLOD_RT_RAYQUERY_FLAGS> query;
     query.TraceRayInline(scene, rayFlags, instanceMask, ray);
+    // The last weighed candidate taken. Opaque hits commit without a candidate, so the weight holds only if the ray ends there.
+    float weighedT = -1.0f;
+    float weight = 1.0f;
     while (query.Proceed()) {
+        float takenWeight = 1.0f;
         if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE
             && !CLodRtCandidateIsTransparent(clasInfo, query.CandidateInstanceID(), query.CandidateInstanceIndex(), query.CandidateClusterID(),
-                query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(), ray.Origin, ray.Direction, query.CandidateTriangleRayT(), coneSpread)) {
+                query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(), ray.Origin, ray.Direction, query.CandidateTriangleRayT(), coneSpread,
+                takenWeight)) {
+            if (takenWeight != 1.0f) {
+                weighedT = query.CandidateTriangleRayT();
+                weight = takenWeight;
+            }
             query.CommitNonOpaqueTriangleHit();
         }
     }
@@ -246,6 +268,7 @@ CLodRtHit CLodRtTrace(RaytracingAccelerationStructure scene, StructuredBuffer<CL
         hit.barycentrics = query.CommittedTriangleBarycentrics();
         hit.t = query.CommittedRayT();
         hit.frontFace = query.CommittedTriangleFrontFace();
+        hit.surfaceWeight = hit.t == weighedT ? weight : 1.0f;
     }
     return hit;
 }

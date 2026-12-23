@@ -158,6 +158,7 @@ ClusterLODMergePartGeometry ExtractClusterLODMergePartGeometry(const org::clod::
 	}
 	const std::wstring containerPath = CLodCache::ResolveContainerPath(data.cacheSource);
 	std::unordered_map<uint32_t, std::vector<std::byte>> pages;
+	bool unreadablePage = false; // geometry missing a page would merge with a hole
 	auto pageBlob = [&](uint32_t meshPage) -> const std::vector<std::byte>* {
 		if (const auto it = pages.find(meshPage); it != pages.end()) return &it->second;
 		CLodCache::LoadedGroupPayload payload;
@@ -177,7 +178,10 @@ ClusterLODMergePartGeometry ExtractClusterLODMergePartGeometry(const org::clod::
 			if (!CLodCache::ResolveSegmentMeshPage(data, groupIndex, segment, meshPage)) continue;
 			const auto* blob = pageBlob(meshPage);
 			CLodCache::TrianglePage page;
-			if (!blob || !CLodCache::TrianglePage::Parse(*blob, page)) continue;
+			if (!blob || !CLodCache::TrianglePage::Parse(*blob, page)) {
+				unreadablePage = true;
+				continue;
+			}
 			for (uint32_t m = 0; m < segment.meshletCount; ++m) {
 				const uint32_t meshletIndex = segment.firstMeshletInPage + m;
 				if (meshletIndex >= page.MeshletCount()) break;
@@ -305,6 +309,10 @@ ClusterLODMergePartGeometry ExtractClusterLODMergePartGeometry(const org::clod::
 		} else {
 			result.voxelSource = {};
 		}
+	}
+	if (unreadablePage) {
+		result.reason = "a page could not be read";
+		return result;
 	}
 	if (g.indices.empty()) {
 		result.reason = "no coarse triangles";
