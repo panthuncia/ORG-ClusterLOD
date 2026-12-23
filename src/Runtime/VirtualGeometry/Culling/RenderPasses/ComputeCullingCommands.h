@@ -3,7 +3,8 @@
 // Command recording for pure-compute hierarchical culling. Traversal runs one
 // BVH level per step: each level expands the current node and leaf frontiers
 // into the next frontiers plus a cluster frontier, then culls that cluster
-// frontier. Phase 1 seeds the first node frontier from object culling; phase 2
+// frontier. Leaves of skinned voxels are set aside and culled by their clusters'
+// live bounds after the last level. Phase 1 seeds the first node frontier from object culling; phase 2
 // seeds node and cluster frontiers from what phase 1 rejected for occlusion.
 
 #include <array>
@@ -39,6 +40,7 @@ struct ComputeCullingPrograms {
     org::modules::ModulePipeline seedReplayClusters;
     org::modules::ModulePipeline traverseNodes;
     org::modules::ModulePipeline traverseLeaves;
+    org::modules::ModulePipeline skinnedVoxelLeaves; // Voxel output only.
     org::modules::ModulePipeline cullClusters;
     org::modules::ModuleCommandSignature dispatchSignature;
 };
@@ -49,6 +51,7 @@ struct ComputeCullingFrontiers {
     std::shared_ptr<org::Buffer> currentNodes, nextNodes, currentLeaves, nextLeaves, clusters;
     std::shared_ptr<org::Buffer> currentNodeCounter, nextNodeCounter, currentLeafCounter, nextLeafCounter, clusterCounter;
     std::shared_ptr<org::Buffer> nodeDispatchArgs, leafDispatchArgs, clusterDispatchArgs;
+    std::shared_ptr<org::Buffer> voxelLeaves, voxelLeafCounter; // Voxel output only: the leaves of skinned voxels.
 };
 
 // The frontiers as declared: unordered-access views. Stages that only read a
@@ -57,6 +60,7 @@ struct ComputeCullingFrontierViews {
     org::DeclaredViewToken currentNodes, nextNodes, currentLeaves, nextLeaves, clusters;
     org::DeclaredViewToken currentNodeCounter, nextNodeCounter, currentLeafCounter, nextLeafCounter, clusterCounter;
     org::DeclaredViewToken nodeDispatchArgs, leafDispatchArgs, clusterDispatchArgs;
+    org::DeclaredViewToken voxelLeaves, voxelLeafCounter; // Voxel output only.
 };
 
 // Per-meshlet bounds cached across frames for DynamicWind-animated shadow

@@ -10,6 +10,11 @@
 // Not slot 29: the traversal stages emit voxel clusters, which write through
 // CLOD_WG_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX in that slot.
 #define CLOD_PC_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX UintRootConstant42
+// The leaves of skinned voxels traversal defers to a kernel of their own (PureComputeSkinnedVoxelLeavesCS), and how many the
+// buffer holds. A leaf past that is drawn without its clusters' live bounds tests.
+#define CLOD_PC_VOXEL_LEAF_OUTPUT_DESCRIPTOR_INDEX UintRootConstant33
+#define CLOD_PC_VOXEL_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX UintRootConstant34
+#define CLOD_PC_VOXEL_LEAF_CAPACITY 65536u
 #define CLOD_PC_OBJECT_CULL_ACTIVE_DRAW_COUNT UintRootConstant20
 #define CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX UintRootConstant21
 #define CLOD_PC_OBJECT_CULL_ACTIVE_DRAW_SET_SRV_INDEX UintRootConstant24

@@ -266,6 +266,31 @@ bool ReyesTryRasterizeTinyProjectedMicroTriangle(
 }
 #endif
 
+// Both micro-triangles at a shared edge cover the pixels on it, often at equal depth, and patch indices, the visibility key's
+// next field, are allocated in no fixed order. So the lowest depth bit the key keeps says which one owns such a pixel. The two
+// walk the edge in opposite directions, so one of them owns it.
+static const float REYES_PATCH_RASTER_SHARED_EDGE_WIDTH = 1.0f / 1024.0f; // In barycentrics; covers the edge rounding.
+
+bool ReyesTriangleOwnsEdge(float2 edge)
+{
+    return edge.y > 0.0f || (edge.y == 0.0f && edge.x > 0.0f);
+}
+
+// edgesOwned: bit i for the edge opposite vertex i.
+float ReyesOrderSharedEdgeDepth(float depth, float b0, float b1, float b2, uint edgesOwned)
+{
+    const uint edgesNear =
+        (b0 < REYES_PATCH_RASTER_SHARED_EDGE_WIDTH ? 1u : 0u) |
+        (b1 < REYES_PATCH_RASTER_SHARED_EDGE_WIDTH ? 2u : 0u) |
+        (b2 < REYES_PATCH_RASTER_SHARED_EDGE_WIDTH ? 4u : 0u);
+    if (edgesNear == 0u)
+    {
+        return depth;
+    }
+    // PackVisKey drops bit 0.
+    return asfloat((asuint(depth) & ~2u) | ((edgesNear & ~edgesOwned) != 0u ? 2u : 0u));
+}
+
 void ReyesRasterizeProjectedMicroTriangle(
     RWTexture2D<uint64_t> visBuffer,
     uint2 visDims,
@@ -404,6 +429,10 @@ void ReyesRasterizeProjectedMicroTriangle(
     const float2 origin = float2(float(minPx.x) + 0.5f, float(minPx.y) + 0.5f);
     const float2 e12 = s2 - s1;
     const float2 e20 = s0 - s2;
+    const uint edgesOwned =
+        (ReyesTriangleOwnsEdge(e12) ? 1u : 0u) |
+        (ReyesTriangleOwnsEdge(e20) ? 2u : 0u) |
+        (ReyesTriangleOwnsEdge(e01) ? 4u : 0u);
     const float row_b0 = ((origin.x - s1.x) * e12.y - (origin.y - s1.y) * e12.x) * invTwiceArea;
     const float row_b1 = ((origin.x - s2.x) * e20.y - (origin.y - s2.y) * e20.x) * invTwiceArea;
     const float dx_b0 = e12.y * invTwiceArea;
@@ -429,7 +458,8 @@ void ReyesRasterizeProjectedMicroTriangle(
             // and accept all non-negative edge coordinates instead.
             if (b0 >= 0.0f && b1 >= 0.0f && b2 >= 0.0f)
             {
-                const float depth = b0 * depth0 + b1 * depth1 + b2 * depth2;
+                const float depth = ReyesOrderSharedEdgeDepth(
+                    b0 * depth0 + b1 * depth1 + b2 * depth2, b0, b1, b2, edgesOwned);
                 const uint64_t visKey = PackVisKey(depth, patchVisibilityIndex, microTriangleIndex);
                 InterlockedMin(visBuffer[uint2(px, py)], visKey);
             }
@@ -638,7 +668,7 @@ void ReyesPatchRasterCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float3 sourcePosition2 = DecodeSkinnedPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
     const bool displacementEnabled =
         ClodHostDisplacementEnabled(displacementMaterial) &&
-        displacementUvSet < hdr.attributeSetCount;
+        CLodPageHasDisplacementUvSet(displacementUvSet, hdr.attributeSetCount);
     float3 sourceNormal0 = float3(0.0f, 0.0f, 1.0f);
     float3 sourceNormal1 = float3(0.0f, 0.0f, 1.0f);
     float3 sourceNormal2 = float3(0.0f, 0.0f, 1.0f);

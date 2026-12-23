@@ -85,6 +85,15 @@ struct CLodAttributeStream
     float2 uvScale;
 };
 
+// What ClodHostDisplacementUvSet returns for a displacement that reads no UV set. Its patches are displaced on any page, with
+// zero UVs; other displacements need their UV set in the page. Not ~0, which hosts use for "not a point".
+static const uint CLOD_NO_UV_SET = 0xFFFFFFFEu;
+
+bool CLodPageHasDisplacementUvSet(uint displacementUvSet, uint attributeSetCount)
+{
+    return displacementUvSet == CLOD_NO_UV_SET || displacementUvSet < attributeSetCount;
+}
+
 // A UV set the page doesn't have yields a stream that decodes every vertex to zero.
 CLodAttributeStream CLodLoadAttributeStream(
     uint slabDescriptorIndex,

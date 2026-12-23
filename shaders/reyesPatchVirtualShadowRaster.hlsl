@@ -452,7 +452,7 @@ void ReyesPatchVirtualShadowRasterCS(uint3 dispatchThreadId : SV_DispatchThreadI
     const float3 sourcePosition2 = DecodeReyesVirtualShadowPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot);
     const bool displacementEnabled =
         ClodHostDisplacementEnabled(displacementMaterial) &&
-        displacementUvSet < hdr.attributeSetCount;
+        CLodPageHasDisplacementUvSet(displacementUvSet, hdr.attributeSetCount);
     float3 sourceNormal0 = float3(0.0f, 0.0f, 1.0f);
     float3 sourceNormal1 = float3(0.0f, 0.0f, 1.0f);
     float3 sourceNormal2 = float3(0.0f, 0.0f, 1.0f);

@@ -13,6 +13,7 @@
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include <ORGModuleServices/Modules/PassRevision.h>
 
+#include <ORGClusterLOD/RootConstants/clodPureComputeCullingRootConstants.h>
 #include <ORGClusterLOD/Runtime/CLodTelemetry.h>
 #include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
@@ -108,6 +109,11 @@ void ComputeCullingPass::CreateFrontiers()
     f.nodeDispatchArgs = scalar(sizeof(DispatchArguments), "CLod Pure Compute Node Dispatch Args");
     f.leafDispatchArgs = scalar(sizeof(DispatchArguments), "CLod Pure Compute Leaf Dispatch Args");
     f.clusterDispatchArgs = scalar(sizeof(DispatchArguments), "CLod Pure Compute Cluster Dispatch Args");
+    if (m_voxelQueueTable.Enabled()) {
+        f.voxelLeaves = CreateWorkingBuffer(CLOD_PC_VOXEL_LEAF_CAPACITY, CLodPureComputeNodeFrontierStrideBytes, true,
+            "CLod Pure Compute Skinned Voxel Leaves", frontierUsage);
+        f.voxelLeafCounter = scalar(sizeof(uint32_t), "CLod Pure Compute Skinned Voxel Leaf Counter");
+    }
 }
 
 ComputeCullingPrograms ComputeCullingPass::DeclarePrograms(org::PassBuilder& builder) const
@@ -149,6 +155,11 @@ ComputeCullingPrograms ComputeCullingPass::DeclarePrograms(org::PassBuilder& bui
     p.seedReplayClusters = culling(L"SeedPureComputeReplayClustersCS", defines, "CLod.PureCompute.SeedReplayClusters");
     p.traverseNodes = culling(L"PureComputeTraverseFrontierCS", defines, "CLod.PureCompute.Traverse");
     p.traverseLeaves = culling(L"PureComputeTraverseFrontierCS", leafDefines, "CLod.PureCompute.Leaf");
+    if (m_voxelQueueTable.Enabled()) {
+        auto voxelLeafDefines = defines;
+        voxelLeafDefines.push_back({ L"CLOD_PC_VOXEL_LEAF_ONLY", L"1" });
+        p.skinnedVoxelLeaves = culling(L"PureComputeSkinnedVoxelLeavesCS", voxelLeafDefines, "CLod.PureCompute.SkinnedVoxelLeaf");
+    }
     p.cullClusters = culling(L"PureComputeDenseClusterWorkCS", defines, "CLod.PureCompute.DenseClusterCull");
     return p;
 }
@@ -168,6 +179,7 @@ void ComputeCullingPass::ValidatePrograms(const ComputeCullingPrograms& p, org::
     m_voxelQueueTable.ValidateInterface(slots(p.objectCull), false, "object-cull");
     m_voxelQueueTable.ValidateInterface(slots(p.traverseNodes), voxels, "traverse");
     m_voxelQueueTable.ValidateInterface(slots(p.traverseLeaves), voxels, "leaf");
+    if (voxels) m_voxelQueueTable.ValidateInterface(slots(p.skinnedVoxelLeaves), true, "skinned-voxel-leaf");
     m_voxelQueueTable.ValidateInterface(slots(p.cullClusters), false, "dense-cluster");
     m_validatedPrograms.store(identity, std::memory_order_release);
 }
@@ -266,6 +278,10 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
     fv.nodeDispatchArgs = uav(f.nodeDispatchArgs);
     fv.leafDispatchArgs = uav(f.leafDispatchArgs);
     fv.clusterDispatchArgs = uav(f.clusterDispatchArgs);
+    if (f.voxelLeaves) {
+        fv.voxelLeaves = uav(f.voxelLeaves);
+        fv.voxelLeafCounter = uav(f.voxelLeafCounter);
+    }
     builder.UnorderedAccess(
         org::clod::res::StreamingLoadRequestKeys,
         org::clod::res::StreamingLoadRequests,
@@ -456,6 +472,7 @@ void ComputeCullingPass::Revision(std::vector<uint64_t>& out) const
              &m_programs.objectCull, &m_programs.seedReplayNodes, &m_programs.seedReplayClusters, &m_programs.traverseNodes,
              &m_programs.traverseLeaves, &m_programs.cullClusters})
         org::modules::AppendPipelineRevision(out, *pipeline);
+    if (m_voxelQueueTable.Enabled()) org::modules::AppendPipelineRevision(out, m_programs.skinnedVoxelLeaves);
     const auto& s = m_taken.settings;
     out.push_back((s.telemetry ? 1u : 0u) |(s.predictiveInvalidation ? 4u : 0u)
         | (s.frustumCulling ? 8u : 0u) | (uint64_t{s.softwareRasterThreshold} << 32));
@@ -532,6 +549,7 @@ void ComputeCullingPass::Update(const org::UpdateExecutionContext& executionCont
     for (const auto& counter : {f.currentNodeCounter, f.nextNodeCounter, f.currentLeafCounter, f.nextLeafCounter,
              f.clusterCounter})
         org::clod::ResetCullingCounter(counter, upload);
+    if (f.voxelLeafCounter) org::clod::ResetCullingCounter(f.voxelLeafCounter, upload);
 
     // Phase 2 continues from phase 1's replay state and telemetry.
     if (!m_config.isFirstPass) {

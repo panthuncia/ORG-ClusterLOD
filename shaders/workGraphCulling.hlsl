@@ -1842,6 +1842,18 @@ float ProjectedGeometricError(
 
 bool SphereOutsideFrustumViewSpace(float3 viewSpaceCenter, float radius, ClodCamera camera);
 
+// Whether CLodAppendVoxelRasterClusterWork computes the live bounds of skinned clusters; without them the clusters pass its
+// tests. A shadow traversal kernel with both this bone loop and CLodResolveAnimatedNodeCullSphere's hangs NVIDIA GPUs (driver
+// 621.14), even when no thread gets here (Materials_Cutover.md W308). Pure compute has a kernel for it (computeCulling.hlsl);
+// work graph shadows go without: the leaf's live bounds passed the same tests.
+#ifndef CLOD_VOXEL_CLUSTER_LIVE_BOUNDS
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+#define CLOD_VOXEL_CLUSTER_LIVE_BOUNDS 0
+#else
+#define CLOD_VOXEL_CLUSTER_LIVE_BOUNDS 1
+#endif
+#endif
+
 #if CLOD_WG_ENABLE_VOXEL_OUTPUT
 void CLodAppendVoxelRasterClusterWork(
     CLodMeshMetadata clodMeshMetadata,
@@ -1953,10 +1965,7 @@ void CLodAppendVoxelRasterClusterWork(
             (clusterCullFlags & CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW) != 0u;
         bool hasConservativeClusterBounds = !clusterUsesSkinnedCubes;
         ClodBoundingSphere evaluatedClusterBounds = { clusterCullHeader.bounds };
-#if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
-        // Shadows take skinned clusters untested: the leaf's live bounds passed the same tests. Do not compute the clusters'
-        // live bounds there: a traversal kernel with both this bone loop and CLodResolveAnimatedNodeCullSphere's hangs NVIDIA
-        // GPUs (driver 621.14), even when no thread gets here (Materials_Cutover.md W308).
+#if CLOD_VOXEL_CLUSTER_LIVE_BOUNDS
         if (clusterUsesSkinnedCubes && !clusterBoneOverflow && clusterBoneCount != 0u &&
             ClodHostIsValidSkinningSlot(voxelSkinningInstanceSlot))
         {
@@ -2012,8 +2021,10 @@ void CLodAppendVoxelRasterClusterWork(
         }
 
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+        // Skinned cubes draw into the dynamic layer, rigid ones into the static one.
         if (clusterDirtyPageCullingEnabled && hasConservativeClusterBounds &&
-            !CLodVirtualShadowBoundsTouchDirtyPages(clusterWorldCenter, clusterWorldRadius, viewId))
+            !CLodVirtualShadowBoundsTouchActivePages(
+                clusterWorldCenter, clusterWorldRadius, viewId, clusterUsesSkinnedCubes))
         {
             continue;
         }
@@ -6446,7 +6457,7 @@ void WG_ReyesRaster(
     const float3 sourcePosition2 = DecodeSkinnedPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
     const bool displacementEnabled =
         ClodHostDisplacementEnabled(displacementMaterial) &&
-        displacementUvSet < hdr.attributeSetCount;
+        CLodPageHasDisplacementUvSet(displacementUvSet, hdr.attributeSetCount);
     float3 sourceNormal0 = float3(0.0f, 0.0f, 1.0f);
     float3 sourceNormal1 = float3(0.0f, 0.0f, 1.0f);
     float3 sourceNormal2 = float3(0.0f, 0.0f, 1.0f);

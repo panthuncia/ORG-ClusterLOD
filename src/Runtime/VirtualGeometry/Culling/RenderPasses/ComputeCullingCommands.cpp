@@ -26,12 +26,14 @@ constexpr bool TraversalOutputsKeepSharedSlots()
 {
     constexpr uint32_t outputs[] = {CLOD_PC_FRONTIER_INPUT_DESCRIPTOR_INDEX, CLOD_PC_FRONTIER_INPUT_COUNT_DESCRIPTOR_INDEX,
         CLOD_PC_FRONTIER_OUTPUT_DESCRIPTOR_INDEX, CLOD_PC_FRONTIER_OUTPUT_COUNT_DESCRIPTOR_INDEX, CLOD_PC_CLUSTER_OUTPUT_DESCRIPTOR_INDEX,
-        CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX, CLOD_PC_LEAF_OUTPUT_DESCRIPTOR_INDEX, CLOD_PC_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX};
+        CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX, CLOD_PC_LEAF_OUTPUT_DESCRIPTOR_INDEX, CLOD_PC_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX,
+        CLOD_PC_VOXEL_LEAF_OUTPUT_DESCRIPTOR_INDEX, CLOD_PC_VOXEL_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX};
     constexpr uint32_t shared[] = {CLOD_WG_VISIBLE_CLUSTERS_BUFFER_DESCRIPTOR_INDEX, CLOD_WG_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX,
         CLOD_WG_VISIBLE_CLUSTERS_COUNTER_DESCRIPTOR_INDEX, CLOD_WG_HW_WRITE_BASE_COUNTER_DESCRIPTOR_INDEX,
         CLOD_WG_SW_WRITE_BASE_COUNTER_DESCRIPTOR_INDEX, CLOD_WG_OCCLUSION_REPLAY_STATE_DESCRIPTOR_INDEX, CLOD_WG_VISIBLE_CLUSTERS_CAPACITY,
         CLOD_WG_RT_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX, CLOD_WG_RT_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX,
-        CLOD_WG_RT_VISIBLE_CLUSTERS_COUNTER_DESCRIPTOR_INDEX, CLOD_WG_RT_VISIBLE_CLUSTERS_CAPACITY};
+        CLOD_WG_RT_VISIBLE_CLUSTERS_COUNTER_DESCRIPTOR_INDEX, CLOD_WG_RT_VISIBLE_CLUSTERS_CAPACITY,
+        CLOD_WG_VIRTUAL_SHADOW_DYNAMIC_ACTIVE_BLOCK_METADATA_DESCRIPTOR_INDEX, CLOD_WG_VIRTUAL_SHADOW_RECEIVER_MASK_DESCRIPTOR_INDEX};
     for (const uint32_t output : outputs) {
         for (const uint32_t slot : shared) {
             if (output == slot) return false;
@@ -87,6 +89,7 @@ public:
         if (m_bindings.isFirstPass) SeedFromObjectCull();
         else SeedFromOcclusionReplay();
         TraverseLevels();
+        CullSkinnedVoxelLeaves();
         CreateRasterBucketCommand();
     }
 
@@ -203,14 +206,14 @@ private:
         m_context.Commands().Dispatch((count + 63u) / 64u, 1u, 1u);
     }
 
-    void BuildDispatchArgs(const Token& counter, const Token& arguments, uint32_t itemsPerGroup)
+    void BuildDispatchArgs(const Token& counter, const Token& arguments, uint32_t itemsPerGroup, uint32_t countLimit)
     {
         Bind(m_programs.buildDispatchArgs);
         RootConstants constants = m_shared;
         constants[CLOD_PC_DISPATCH_COUNTER_DESCRIPTOR_INDEX] = Srv(counter);
         constants[CLOD_PC_DISPATCH_ARGS_DESCRIPTOR_INDEX] = Uav(arguments);
         constants[CLOD_PC_DISPATCH_THREADS_PER_GROUP] = itemsPerGroup;
-        constants[CLOD_PC_DISPATCH_COUNT_LIMIT] = m_bindings.maxVisibleClusters;
+        constants[CLOD_PC_DISPATCH_COUNT_LIMIT] = countLimit;
         Push(constants);
         Dispatch();
     }
@@ -322,6 +325,10 @@ private:
         ClearCounter(frontiers.clusterCounter);
         UavBarrier({frontiers.currentNodeCounter, frontiers.nextNodeCounter, frontiers.currentLeafCounter,
             frontiers.nextLeafCounter, frontiers.clusterCounter});
+        if (Declared(frontiers.voxelLeafCounter)) {
+            ClearCounter(frontiers.voxelLeafCounter);
+            UavBarrier({frontiers.voxelLeafCounter});
+        }
     }
 
     // Phase 1: object culling writes the root nodes of visible instances into
@@ -390,7 +397,8 @@ private:
     {
         const auto& frontiers = m_bindings.frontiers;
         ReclaimArgs(frontiers.clusterDispatchArgs, m_clusterArgsInUse);
-        BuildDispatchArgs(frontiers.clusterCounter, frontiers.clusterDispatchArgs, 64u / m_frame.expansionFactor);
+        BuildDispatchArgs(frontiers.clusterCounter, frontiers.clusterDispatchArgs, 64u / m_frame.expansionFactor,
+            m_bindings.maxVisibleClusters);
         UavToIndirect({frontiers.clusterDispatchArgs});
         Bind(m_programs.cullClusters);
         RootConstants constants = m_shared;
@@ -419,6 +427,8 @@ private:
         constants[CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(frontiers.clusterCounter);
         constants[CLOD_PC_LEAF_OUTPUT_DESCRIPTOR_INDEX] = Uav(m_nextLeaves);
         constants[CLOD_PC_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(m_nextLeafCounter);
+        constants[CLOD_PC_VOXEL_LEAF_OUTPUT_DESCRIPTOR_INDEX] = UavOrZero(frontiers.voxelLeaves);
+        constants[CLOD_PC_VOXEL_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX] = UavOrZero(frontiers.voxelLeafCounter);
         Push(constants);
         Mark(stage);
         ExecuteIndirect(arguments);
@@ -483,6 +493,29 @@ private:
         m_nextLeafCounter = frontiers.nextLeafCounter;
         const uint32_t levels = std::min(m_frame.traversalDepth, kComputeCullingMaxTraversalLevels);
         for (uint32_t level = 0; level < levels; ++level) TraverseLevel(level);
+    }
+
+    // Voxel raster work for the leaves of skinned voxels the levels set aside. They end in the raster queues, so one dispatch
+    // after the last level takes them all.
+    void CullSkinnedVoxelLeaves()
+    {
+        const auto& frontiers = m_bindings.frontiers;
+        if (!Declared(frontiers.voxelLeaves) || m_frame.traversalDepth == 0u) return;
+        UavToRead({frontiers.voxelLeaves, frontiers.voxelLeafCounter});
+        ReclaimArgs(frontiers.leafDispatchArgs, m_leafArgsInUse);
+        BuildDispatchArgs(frontiers.voxelLeafCounter, frontiers.leafDispatchArgs, kTraverseThreadsPerGroup,
+            CLOD_PC_VOXEL_LEAF_CAPACITY);
+        UavToIndirect({frontiers.leafDispatchArgs});
+        Bind(m_programs.skinnedVoxelLeaves);
+        RootConstants constants = m_shared;
+        constants[CLOD_PC_FRONTIER_INPUT_DESCRIPTOR_INDEX] = Srv(frontiers.voxelLeaves);
+        constants[CLOD_PC_FRONTIER_INPUT_COUNT_DESCRIPTOR_INDEX] = Srv(frontiers.voxelLeafCounter);
+        Push(constants);
+        Mark("cull skinned voxel leaves");
+        ExecuteIndirect(frontiers.leafDispatchArgs);
+        EndStage();
+        m_leafArgsInUse = true;
+        ReadToUav({frontiers.voxelLeaves, frontiers.voxelLeafCounter});
     }
 
     void CreateRasterBucketCommand()

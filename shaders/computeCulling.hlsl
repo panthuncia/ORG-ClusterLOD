@@ -1,4 +1,11 @@
 #define CLOD_COMPUTE_INCLUDE_ONLY 1
+
+// Only the kernel of the deferred voxel leaves computes voxel clusters' live bounds, so no kernel has two bone loops
+// (CLOD_VOXEL_CLUSTER_LIVE_BOUNDS, workGraphCulling.hlsl).
+#ifndef CLOD_PC_VOXEL_LEAF_ONLY
+#define CLOD_PC_VOXEL_LEAF_ONLY 0
+#endif
+#define CLOD_VOXEL_CLUSTER_LIVE_BOUNDS CLOD_PC_VOXEL_LEAF_ONLY
 #include "CLodShaders/workGraphCulling.hlsl"
 
 // Pure-compute frontiers are internal scratch data and do not have the work
@@ -916,6 +923,25 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             {
                 WGTelemetryAdd(WG_COUNTER_ASSEMBLY_PART_VOXEL_RASTER_WORK_RECORDS, 1);
             }
+            // Clusters that may deform are tested by their live bounds, in PureComputeSkinnedVoxelLeavesCS.
+            bool voxelsDeform = deformForTraversal;
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+            voxelsDeform = voxelsDeform || (isSkinned && objectInvalidatedThisFrame);
+#endif
+            if (voxelsDeform)
+            {
+                RWStructuredBuffer<uint> voxelLeafCounter =
+                    ResourceDescriptorHeap[CLOD_PC_VOXEL_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX];
+                uint voxelLeafIndex = 0u;
+                InterlockedAdd(voxelLeafCounter[0], 1u, voxelLeafIndex);
+                if (voxelLeafIndex < CLOD_PC_VOXEL_LEAF_CAPACITY)
+                {
+                    RWStructuredBuffer<PureComputeTraverseNodeRecord> voxelLeaves =
+                        ResourceDescriptorHeap[CLOD_PC_VOXEL_LEAF_OUTPUT_DESCRIPTOR_INDEX];
+                    voxelLeaves[voxelLeafIndex] = PackPureComputeTraverseNodeRecord(rec);
+                    return;
+                }
+            }
             CLodAppendVoxelRasterWorkForLeaf(
                 clodMeshMetadata,
                 rec.instanceIndex,
@@ -1160,6 +1186,53 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     WGTelemetryAdd(WG_COUNTER_TRAVERSE_CHILD_RECORDS_EMITTED, emittedChildCount);
 #endif
 }
+
+#if CLOD_PC_VOXEL_LEAF_ONLY && CLOD_WG_ENABLE_VOXEL_OUTPUT
+// Voxel raster work for the leaves traversal chose and deferred: their clusters are tested by their live bounds here.
+[numthreads(64, 1, 1)]
+void PureComputeSkinnedVoxelLeavesCS(const uint3 dispatchThreadID : SV_DispatchThreadID)
+{
+    StructuredBuffer<PureComputeTraverseNodeRecord> voxelLeaves = ResourceDescriptorHeap[CLOD_PC_FRONTIER_INPUT_DESCRIPTOR_INDEX];
+    StructuredBuffer<uint> voxelLeafCount = ResourceDescriptorHeap[CLOD_PC_FRONTIER_INPUT_COUNT_DESCRIPTOR_INDEX];
+    const uint index = dispatchThreadID.x;
+    if (index >= min(voxelLeafCount[0], CLOD_PC_VOXEL_LEAF_CAPACITY)) {
+        return;
+    }
+
+    const TraverseNodeRecord rec = UnpackPureComputeTraverseNodeRecord(voxelLeaves[index]);
+    const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(rec.instanceIndex);
+    StructuredBuffer<CLodMeshMetadata> clodMeshMetadataBuffer =
+        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
+    const CLodMeshMetadata clodMeshMetadata = clodMeshMetadataBuffer[ClodLoadMeshMetadataIndex(drawRecord)];
+    const row_major matrix objectModelMatrix =
+        ClodComposeAssemblyModel(drawRecord.instanceTransformIndex, rec.assemblyTransformIndex);
+    StructuredBuffer<ClodCamera> cameras = ClodHostCameras();
+    const ClodCamera cullCamera = cameras[rec.viewId];
+    StructuredBuffer<ClusterLODNode> lodNodes = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Nodes)];
+    const ClusterLODNode node = lodNodes[UnpackNodeId(rec.nodeIdPacked)];
+    StructuredBuffer<ClusterLODGroup> groups = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Groups)];
+    const ClusterLODGroup voxelGroup = CLodViewGroup(groups[node.range.ownerGroupId]);
+
+    bool dirtyPageCullingEnabled = false;
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+    // As in traversal: a leaf that is here only because its instance was invalidated draws into every page it covers.
+    dirtyPageCullingEnabled =
+        CLodWorkGraphShadowDirtyPageCullingEnabled() &&
+        CLodVirtualShadowViewUsesDynamicSkinnedCasters(rec.viewId);
+#endif
+    CLodAppendVoxelRasterWorkForLeaf(
+        clodMeshMetadata,
+        rec.instanceIndex,
+        rec.assemblyTransformIndex,
+        rec.viewId,
+        node,
+        voxelGroup,
+        objectModelMatrix,
+        MaxAxisScale_RowVector(objectModelMatrix),
+        cullCamera,
+        dirtyPageCullingEnabled);
+}
+#endif
 
 groupshared CLodClusterRunRecord gs_phase2Records[64];
 groupshared uint gs_phase2ActiveClusterCount;
