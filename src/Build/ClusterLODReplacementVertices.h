@@ -35,10 +35,10 @@ namespace clod_detail {
 		int normalAttribute = -1;          // first of the stream's 3 normal floats, or -1
 		int tangentAttribute = -1;         // first of the stream's 4 tangent floats, or -1
 		// UV streams solved by the update, 2 floats each from uvAttribute on: the record texcoord first when texcoordSolved,
-		// then the first uvSetsSolved UV sets. Others keep the replaced vertex's values.
+		// then the first attributeSetsSolved attribute sets. Others keep the replaced vertex's values.
 		uint32_t uvAttribute = 0;
 		bool texcoordSolved = false;
-		uint32_t uvSetsSolved = 0;
+		uint32_t attributeSetsSolved = 0;
 		// An unmoved vertex is replaced only when its fitted normal meets its current one below this cosine.
 		float refitCos = 0.99619470f; // 5 degrees
 		// Follow-up (simplifyUpdateUvTransfer): every candidate's moved vertices take each solved UV stream from the original at
@@ -57,7 +57,7 @@ namespace clod_detail {
 	struct ReplacementVertexStore
 	{
 		std::vector<std::byte> vertices;
-		std::vector<org::clod::UvSetData> uvSets;
+		std::vector<org::clod::AttributeSetData> attributeSets;
 		std::vector<float>* attributes = nullptr;          // the builder's simplification attribute stream, or null
 		std::vector<unsigned char>* vertexLock = nullptr;  // the builder's per-vertex lock flags, or null
 		std::vector<uint32_t>* charts = nullptr;           // follow-up: per-vertex UV chart (inherited from the replaced vertex), or null
@@ -72,8 +72,8 @@ namespace clod_detail {
 	public:
 		ReplacementVertexFitter(const SimplifyValidator& original, const ReplacementVertexLayout& layout, ReplacementVertexStore& store);
 
-		// Bytes per replacement vertex carried from Fit to Commit: the vertex record, every UV set's value, the attribute row.
-		size_t RecordSize() const { return m_layout.vertexStride + m_store.uvSets.size() * sizeof(float) * 2u + m_layout.attributeStride * sizeof(float); }
+		// Bytes per replacement vertex carried from Fit to Commit: the vertex record, every attribute set's value, the attribute row.
+		size_t RecordSize() const { return m_layout.vertexStride + m_store.attributeSets.size() * sizeof(float) * 2u + m_layout.attributeStride * sizeof(float); }
 
 		// clodFitReplacements. Thread-safe: reads the store and the original, writes only the candidate's outputs.
 		void Fit(const clodMesh& mesh, clodReplacementCandidate& candidate) const;

@@ -92,14 +92,14 @@ struct CLodPageHeader
 	uint32_t boneIndexStreamOffset = 0; // [3]
 	uint32_t positionFormat = CLOD_POSITION_FORMAT_FLOAT3; // [4]
 	uint32_t attributeMask = 0; // [5]
-	uint32_t uvSetCount = 0; // [6]
-	uint32_t uvDescriptorOffset = 0; // [7]
+	uint32_t attributeSetCount = 0; // [6]
+	uint32_t attributeDescriptorOffset = 0; // [7]
 	uint32_t positionArrayOffset = 0; // [8]
 	uint32_t normalArrayOffset = 0; // [9]
 	uint32_t colorArrayOffset = 0; // [10]
 	uint32_t jointArrayOffset = 0; // [11]
 	uint32_t weightArrayOffset = 0; // [12]
-	uint32_t uvBitstreamDirectoryOffset = 0; // [13]
+	uint32_t attributeBitstreamDirectoryOffset = 0; // [13]
 	uint32_t triangleStreamOffset = 0; // [14]
 	uint32_t tangentFrameArrayOffset = 0; // [15]
 };
@@ -110,14 +110,14 @@ static_assert(offsetof(CLodPageHeader, descriptorOffset) == 8u);
 static_assert(offsetof(CLodPageHeader, boneIndexStreamOffset) == 12u);
 static_assert(offsetof(CLodPageHeader, positionFormat) == 16u);
 static_assert(offsetof(CLodPageHeader, attributeMask) == 20u);
-static_assert(offsetof(CLodPageHeader, uvSetCount) == 24u);
-static_assert(offsetof(CLodPageHeader, uvDescriptorOffset) == 28u);
+static_assert(offsetof(CLodPageHeader, attributeSetCount) == 24u);
+static_assert(offsetof(CLodPageHeader, attributeDescriptorOffset) == 28u);
 static_assert(offsetof(CLodPageHeader, positionArrayOffset) == 32u);
 static_assert(offsetof(CLodPageHeader, normalArrayOffset) == 36u);
 static_assert(offsetof(CLodPageHeader, colorArrayOffset) == 40u);
 static_assert(offsetof(CLodPageHeader, jointArrayOffset) == 44u);
 static_assert(offsetof(CLodPageHeader, weightArrayOffset) == 48u);
-static_assert(offsetof(CLodPageHeader, uvBitstreamDirectoryOffset) == 52u);
+static_assert(offsetof(CLodPageHeader, attributeBitstreamDirectoryOffset) == 52u);
 static_assert(offsetof(CLodPageHeader, triangleStreamOffset) == 56u);
 static_assert(offsetof(CLodPageHeader, tangentFrameArrayOffset) == 60u);
 
@@ -168,36 +168,36 @@ constexpr uint32_t CLodPackVertexCount(uint32_t vertexCount)
 	return clod_format_detail::Pack(vertexCount, 24u, 8u, "CLod page format: CLodMeshletDescriptor.vertexCount does not fit in 8 bits");
 }
 
-// One UV set of one triangle cluster: uv = uvMin + encoded * uvScale.
-struct CLodMeshletUvDescriptor
+// One attribute set (a UV set, or a named set of one or two values per vertex) of one triangle cluster: value = min + encoded * scale.
+struct CLodMeshletAttributeDescriptor
 {
-	uint32_t uvBitOffset = 0; // [0] into this set's bitstream
-	float uvMinU = 0.0f; // [1]
-	float uvMinV = 0.0f; // [2]
-	float uvScaleU = 0.0f; // [3]
-	float uvScaleV = 0.0f; // [4]
-	uint32_t uvBits = 0; // [5] components: 0 means 2; a one-component set has bitsV 0
+	uint32_t bitOffset = 0; // [0] into this set's bitstream
+	float minX = 0.0f; // [1]
+	float minY = 0.0f; // [2]
+	float scaleX = 0.0f; // [3]
+	float scaleY = 0.0f; // [4]
+	uint32_t componentBits = 0; // [5] components: 0 means 2; a one-component set has bitsY 0
 	uint32_t uvRemapOffset = 0; // [6] set 0 only: page-relative byte offset of the cluster's UV remap block, 0 for none
 	uint32_t normalSpreadOffset = 0; // [7] set 0 only: page-relative byte offset of the cluster's normal spread block, 0 for none
 };
-static_assert(sizeof(CLodMeshletUvDescriptor) == 32u);
-static_assert(offsetof(CLodMeshletUvDescriptor, uvBitOffset) == 0u);
-static_assert(offsetof(CLodMeshletUvDescriptor, uvMinU) == 4u);
-static_assert(offsetof(CLodMeshletUvDescriptor, uvMinV) == 8u);
-static_assert(offsetof(CLodMeshletUvDescriptor, uvScaleU) == 12u);
-static_assert(offsetof(CLodMeshletUvDescriptor, uvScaleV) == 16u);
-static_assert(offsetof(CLodMeshletUvDescriptor, uvBits) == 20u);
-static_assert(offsetof(CLodMeshletUvDescriptor, uvRemapOffset) == 24u);
-static_assert(offsetof(CLodMeshletUvDescriptor, normalSpreadOffset) == 28u);
-constexpr uint32_t CLodUvDescBitsU(const CLodMeshletUvDescriptor& record) { return record.uvBits & 0xFFu; }
-constexpr uint32_t CLodUvDescBitsV(const CLodMeshletUvDescriptor& record) { return (record.uvBits >> 8u) & 0xFFu; }
-constexpr uint32_t CLodUvDescComponentsWord(const CLodMeshletUvDescriptor& record) { return (record.uvBits >> 16u) & 0xFFu; }
-// uvBits's word; throws std::out_of_range when a part does not fit.
-constexpr uint32_t CLodPackUvBits(uint32_t bitsU, uint32_t bitsV, uint32_t components)
+static_assert(sizeof(CLodMeshletAttributeDescriptor) == 32u);
+static_assert(offsetof(CLodMeshletAttributeDescriptor, bitOffset) == 0u);
+static_assert(offsetof(CLodMeshletAttributeDescriptor, minX) == 4u);
+static_assert(offsetof(CLodMeshletAttributeDescriptor, minY) == 8u);
+static_assert(offsetof(CLodMeshletAttributeDescriptor, scaleX) == 12u);
+static_assert(offsetof(CLodMeshletAttributeDescriptor, scaleY) == 16u);
+static_assert(offsetof(CLodMeshletAttributeDescriptor, componentBits) == 20u);
+static_assert(offsetof(CLodMeshletAttributeDescriptor, uvRemapOffset) == 24u);
+static_assert(offsetof(CLodMeshletAttributeDescriptor, normalSpreadOffset) == 28u);
+constexpr uint32_t CLodAttributeDescBitsX(const CLodMeshletAttributeDescriptor& record) { return record.componentBits & 0xFFu; }
+constexpr uint32_t CLodAttributeDescBitsY(const CLodMeshletAttributeDescriptor& record) { return (record.componentBits >> 8u) & 0xFFu; }
+constexpr uint32_t CLodAttributeDescComponentsWord(const CLodMeshletAttributeDescriptor& record) { return (record.componentBits >> 16u) & 0xFFu; }
+// componentBits's word; throws std::out_of_range when a part does not fit.
+constexpr uint32_t CLodPackComponentBits(uint32_t bitsX, uint32_t bitsY, uint32_t components)
 {
-	return clod_format_detail::Pack(bitsU, 0u, 8u, "CLod page format: CLodMeshletUvDescriptor.bitsU does not fit in 8 bits") |
-		clod_format_detail::Pack(bitsV, 8u, 8u, "CLod page format: CLodMeshletUvDescriptor.bitsV does not fit in 8 bits") |
-		clod_format_detail::Pack(components, 16u, 8u, "CLod page format: CLodMeshletUvDescriptor.components does not fit in 8 bits");
+	return clod_format_detail::Pack(bitsX, 0u, 8u, "CLod page format: CLodMeshletAttributeDescriptor.bitsX does not fit in 8 bits") |
+		clod_format_detail::Pack(bitsY, 8u, 8u, "CLod page format: CLodMeshletAttributeDescriptor.bitsY does not fit in 8 bits") |
+		clod_format_detail::Pack(components, 16u, 8u, "CLod page format: CLodMeshletAttributeDescriptor.components does not fit in 8 bits");
 }
 
 // A voxel page's header.
@@ -304,10 +304,10 @@ struct CLodTrianglePageCounts
 	uint32_t vertices = 0;
 	uint32_t triangles = 0;
 	uint32_t bones = 0;
-	uint32_t uvSets = 0;
+	uint32_t attributeSets = 0;
 	uint32_t uvRemapWords = 0; // 0: the page has no UV remap blocks
 	uint32_t normalSpreadWords = 0; // 0: the page has no normal spread blocks
-	std::span<const uint64_t> bitsPerSet; // one per uvSets
+	std::span<const uint64_t> bitsPerSet; // one per attributeSets
 };
 
 // Where the sections are, from the page's start. 0: the page does not have the section.
@@ -315,15 +315,15 @@ struct CLodTrianglePagePlan
 {
 	uint32_t descriptors = 0;
 	uint32_t hostWords = 0; // no offset in the header: right after the descriptors (CLodPageHostWordOffset)
-	uint32_t uvDescriptors = 0; // by cluster, then by set
+	uint32_t attributeDescriptors = 0; // by cluster, then by set
 	uint32_t positions = 0;
 	uint32_t normals = 0; // octahedral, snorm16 x 2
 	uint32_t tangentFrames = 0; // angle:16 | sign:1, about the normal's basis
 	uint32_t colors = 0; // RGBA8 unorm
 	uint32_t joints = 0; // u32 x 8
 	uint32_t weights = 0; // f32 x 8
-	uint32_t uvDirectory = 0; // page-relative byte offset of each set's bitstream
-	uint32_t uvBits = 0; // per set, padded to a word: by cluster and vertex, u in bitsU then v in bitsV bits
+	uint32_t attributeDirectory = 0; // page-relative byte offset of each set's bitstream
+	uint32_t attributeBits = 0; // per set, padded to a word: by cluster and vertex, x in bitsX then y in bitsY bits
 	uint32_t bones = 0; // the clusters' bone lists
 	uint32_t triangles = 0; // three cluster-local vertex indices, one byte each
 	uint32_t uvRemaps = 0;
@@ -344,9 +344,9 @@ inline CLodTrianglePagePlan CLodPlanTrianglePage(const CLodTrianglePageCounts& c
 		plan.hostWords = static_cast<uint32_t>(cursor);
 		cursor = align4(cursor + uint64_t{ 4 } * counts.meshlets);
 	}
-	if (counts.uvSets != 0u) {
-		plan.uvDescriptors = static_cast<uint32_t>(cursor);
-		cursor = align4(cursor + uint64_t{ 32 } * counts.meshlets * counts.uvSets);
+	if (counts.attributeSets != 0u) {
+		plan.attributeDescriptors = static_cast<uint32_t>(cursor);
+		cursor = align4(cursor + uint64_t{ 32 } * counts.meshlets * counts.attributeSets);
 	}
 	plan.positions = static_cast<uint32_t>(cursor);
 	cursor = align4(cursor + uint64_t{ 12 } * counts.vertices);
@@ -370,13 +370,13 @@ inline CLodTrianglePagePlan CLodPlanTrianglePage(const CLodTrianglePageCounts& c
 		plan.weights = static_cast<uint32_t>(cursor);
 		cursor = align4(cursor + uint64_t{ 32 } * counts.vertices);
 	}
-	if (counts.uvSets != 0u) {
-		plan.uvDirectory = static_cast<uint32_t>(cursor);
-		cursor = align4(cursor + uint64_t{ 4 } * counts.uvSets);
+	if (counts.attributeSets != 0u) {
+		plan.attributeDirectory = static_cast<uint32_t>(cursor);
+		cursor = align4(cursor + uint64_t{ 4 } * counts.attributeSets);
 	}
-	if (counts.uvSets != 0u) {
-		plan.uvBits = static_cast<uint32_t>(cursor);
-		for (uint32_t set = 0; set < counts.uvSets; ++set) {
+	if (counts.attributeSets != 0u) {
+		plan.attributeBits = static_cast<uint32_t>(cursor);
+		for (uint32_t set = 0; set < counts.attributeSets; ++set) {
 			if (set < setOffsets.size()) setOffsets[set] = static_cast<uint32_t>(cursor);
 			cursor += (set < counts.bitsPerSet.size() ? (counts.bitsPerSet[set] + 31u) / 32u : 0u) * 4u;
 		}
@@ -405,14 +405,14 @@ inline CLodPageHeader CLodMakeTrianglePageHeader(const CLodTrianglePageCounts& c
 	header.descriptorOffset = plan.descriptors;
 	header.boneIndexStreamOffset = plan.bones;
 	header.attributeMask = counts.attributeMask;
-	header.uvSetCount = counts.uvSets;
-	header.uvDescriptorOffset = plan.uvDescriptors;
+	header.attributeSetCount = counts.attributeSets;
+	header.attributeDescriptorOffset = plan.attributeDescriptors;
 	header.positionArrayOffset = plan.positions;
 	header.normalArrayOffset = plan.normals;
 	header.colorArrayOffset = plan.colors;
 	header.jointArrayOffset = plan.joints;
 	header.weightArrayOffset = plan.weights;
-	header.uvBitstreamDirectoryOffset = plan.uvDirectory;
+	header.attributeBitstreamDirectoryOffset = plan.attributeDirectory;
 	header.triangleStreamOffset = plan.triangles;
 	header.tangentFrameArrayOffset = plan.tangentFrames;
 	return header;

@@ -23,6 +23,11 @@ enum class PageKind {
 
 PageKind GetPageKind(std::span<const std::byte> page);
 
+// A word of a page's normal stream, decoded as the shaders do (OctDecodeNormal): the inverse of what the builder packs.
+DirectX::XMFLOAT3 DecodeOctNormalWord(uint32_t word);
+// The two axes a tangent's stored angle turns between, from the vertex's decoded normal: the shaders' CLodBuildTangentAngleBasis.
+void TangentAngleBasis(DirectX::XMFLOAT3 normal, DirectX::XMFLOAT3& tangent, DirectX::XMFLOAT3& bitangent);
+
 // One contiguous region of a page, named for memory accounting. Sizes include the alignment
 // padding that follows the stream, so the streams of a page add up to the page's size.
 struct PageStream {
@@ -51,13 +56,16 @@ public:
 	bool HasNormals() const { return (m_header.attributeMask & CLOD_PAGE_ATTRIBUTE_NORMAL) != 0u; }
 	DirectX::XMFLOAT3 Position(const TriangleMeshlet& meshlet, uint32_t vertexIndex) const;
 	DirectX::XMFLOAT3 Normal(const TriangleMeshlet& meshlet, uint32_t vertexIndex) const;
+	bool HasTangentFrames() const { return (m_header.attributeMask & CLOD_PAGE_ATTRIBUTE_TANGENT_FRAME) != 0u; }
+	// A vertex's tangent and, in w, the bitangent's sign (1, 0, 0, 0 when the page has none).
+	DirectX::XMFLOAT4 Tangent(const TriangleMeshlet& meshlet, uint32_t vertexIndex) const;
 	std::array<uint8_t, 3> Triangle(const TriangleMeshlet& meshlet, uint32_t triangleIndex) const;
-	uint32_t UvSetCount() const { return m_header.uvSetCount; }
+	uint32_t AttributeSetCount() const { return m_header.attributeSetCount; }
 	bool HasColors() const { return (m_header.attributeMask & CLOD_PAGE_ATTRIBUTE_COLOR) != 0u; }
-	// A meshlet vertex's UV in `uvSet` (0 when the page has fewer sets), as the resolve shaders decode it.
-	DirectX::XMFLOAT2 Uv(uint32_t meshletIndex, const TriangleMeshlet& meshlet, uint32_t uvSet, uint32_t vertexIndex) const;
-	// The component count of a meshlet's `uvSet` (org::clod::UvSetData::components: 1 or 2; 0 when the page has fewer sets).
-	uint32_t UvComponents(uint32_t meshletIndex, uint32_t uvSet) const;
+	// A meshlet vertex's value in `attributeSet` (a UV set usually; 0 when the page has fewer sets), as the resolve shaders decode it.
+	DirectX::XMFLOAT2 Attribute(uint32_t meshletIndex, const TriangleMeshlet& meshlet, uint32_t attributeSet, uint32_t vertexIndex) const;
+	// The component count of a meshlet's `attributeSet` (org::clod::AttributeSetData::components: 1 or 2; 0 when the page has fewer sets).
+	uint32_t AttributeComponents(uint32_t meshletIndex, uint32_t attributeSet) const;
 	DirectX::XMFLOAT3 Color(const TriangleMeshlet& meshlet, uint32_t vertexIndex) const;
 	// Stage 6 step 2: whether some cluster of the page has a UV remap block, and a cluster's block (ClusterLODUvRemap.h; empty
 	// when it has none). Parse validates every block against its cluster.
@@ -79,7 +87,7 @@ public:
 	std::vector<PageStream> Streams() const;
 
 private:
-	CLodMeshletUvDescriptor UvDescriptor(uint32_t meshletIndex, uint32_t uvSet) const;
+	CLodMeshletAttributeDescriptor AttributeDescriptor(uint32_t meshletIndex, uint32_t attributeSet) const;
 
 	std::span<const std::byte> m_page;
 	CLodPageHeader m_header{};

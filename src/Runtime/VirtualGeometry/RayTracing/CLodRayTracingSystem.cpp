@@ -1157,7 +1157,7 @@ void CLodRayTracingSystem::SubmitOmmOpen(uint32_t group, uint32_t identity, uint
                 }
                 if (!cached) {
                     std::string reason;
-                    file = CLodCache::OpacityMicromapFile::Open(path, identity, CLodCache::OpacityMicromapContainerBytes(containerPath), &reason);
+                    file = CLodCache::OpacityMicromapFile::Open(path, identity, CLodCache::ReadContainerContentHash(containerPath), &reason);
                     if (!file && reason != "no file") {
                         spdlog::warn("CLod RT: ignoring '{}': {}", std::filesystem::path(path).filename().string(), reason);
                     }

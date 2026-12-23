@@ -31,15 +31,15 @@ float CLodNormalSpreadVertex(ByteAddressBuffer slab, uint blockAddress, uint mes
 // v at barycentrics lambda of the triangle triIdx (meshlet-local vertices, in the order lambda weights them); 0 without a block.
 float CLodLoadNormalSpread(MeshletResolveData md, uint3 triIdx, float3 lambda)
 {
-    if ((md.pageAttributeMask & CLOD_PAGE_ATTRIBUTE_NORMAL_SPREAD) == 0u || md.uvSetCount == 0u)
+    if ((md.pageAttributeMask & CLOD_PAGE_ATTRIBUTE_NORMAL_SPREAD) == 0u || md.attributeSetCount == 0u)
     {
         return 0.0f;
     }
-    const CLodMeshletUvDescriptor desc = LoadMeshletUvDescriptor(
+    const CLodMeshletAttributeDescriptor desc = LoadMeshletAttributeDescriptor(
         md.pagePoolSlabDescriptorIndex,
         md.pageByteOffset,
-        md.uvDescriptorBase - md.pageByteOffset,
-        md.uvSetCount,
+        md.attributeDescriptorBase - md.pageByteOffset,
+        md.attributeSetCount,
         md.drawcallAndMeshlet.y,
         0u);
     if (desc.normalSpreadOffset == 0u)

@@ -14,40 +14,46 @@ ClusterLODPrebuildArtifacts MeshIngest::BuildClusterLODArtifacts(
 	TracyPlot("CLOD.Ingest.Vertices", static_cast<int64_t>(m_vertexSize != 0u ? m_vertices.size() / m_vertexSize : 0u));
 	TracyPlot("CLOD.Ingest.Triangles", static_cast<int64_t>(m_indices.size() / 3u));
 	const std::vector<std::byte>* skinningVertices = m_skinningVertices.empty() ? nullptr : &m_skinningVertices;
-	return BuildClusterLODArtifactsFromGeometry(
+	ClusterLODPrebuildArtifacts artifacts = BuildClusterLODArtifactsFromGeometry(
 		m_vertices,
 		m_vertexSize,
 		skinningVertices,
 		m_skinningVertexSize,
 		m_indices,
-		m_uvSets,
+		m_attributeSets,
 		m_flags,
 		m_clusterLODBuilderSettings,
 		coverageMaterialSampler,
 		m_materialAppearance.get());
+	RecordVertexFormat(artifacts.prebuiltData);
+	return artifacts;
 }
 
 ClusterLODPrebuildArtifacts MeshIngest::BuildVoxelOnlyClusterLODArtifacts(uint32_t maxCubesPerCluster) const {
 	ZoneScopedN("MeshIngestBuilder::BuildVoxelOnlyClusterLODArtifacts");
-	return BuildVoxelOnlyClusterLODArtifactsFromGeometry(
+	ClusterLODPrebuildArtifacts artifacts = BuildVoxelOnlyClusterLODArtifactsFromGeometry(
 		m_vertices,
 		m_vertexSize,
 		m_indices,
 		m_clusterLODBuilderSettings,
 		maxCubesPerCluster);
+	RecordVertexFormat(artifacts.prebuiltData);
+	return artifacts;
 }
 
 ClusterLODPrebuildArtifacts MeshIngest::BuildVoxelOnlyClusterLODArtifacts(
 	const ClusterLODVoxelGridOverride& grid,
 	uint32_t maxCubesPerCluster) const {
 	ZoneScopedN("MeshIngestBuilder::BuildVoxelOnlyClusterLODArtifacts::Grid");
-	return BuildVoxelOnlyClusterLODArtifactsFromGeometry(
+	ClusterLODPrebuildArtifacts artifacts = BuildVoxelOnlyClusterLODArtifactsFromGeometry(
 		m_vertices,
 		m_vertexSize,
 		m_indices,
 		m_clusterLODBuilderSettings,
 		grid,
 		maxCubesPerCluster);
+	RecordVertexFormat(artifacts.prebuiltData);
+	return artifacts;
 }
 
 VoxelGroupPayload MeshIngest::BuildVoxelOnlyPayload(const ClusterLODVoxelGridOverride& grid) const {

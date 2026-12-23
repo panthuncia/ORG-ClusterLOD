@@ -1,7 +1,7 @@
 #pragma once
 
 // The mesh-ingest interface: what an importer hands CLod's builder for one mesh. An importer appends interleaved vertices
-// (org::clod::VertexLayout for its flags), optional skinning vertices and triangle indices, sets the UV sets and the material's
+// (org::clod::VertexLayout for its flags), optional skinning vertices and triangle indices, sets the attribute sets and the material's
 // appearance, and asks for the build. CLod never knows the importer. BasicRenderer's importers fill a MeshIngestBuilder
 // (BasicRenderer/Assets/ClusterLODTypes.h), which is a MeshIngest that can also make the renderer's Mesh.
 
@@ -84,8 +84,8 @@ public:
 		m_indices.insert(m_indices.end(), data, data + count);
 	}
 
-	void SetUvSets(std::vector<UvSetData> uvSets) {
-		m_uvSets = std::move(uvSets);
+	void SetAttributeSets(std::vector<AttributeSetData> attributeSets) {
+		m_attributeSets = std::move(attributeSets);
 	}
 
 	// Stage 6: the material's base colour, for the colour-weighted texture term (only read when it is enabled).
@@ -97,8 +97,8 @@ public:
 		return m_materialAppearance;
 	}
 
-	const std::vector<UvSetData>& GetUvSets() const {
-		return m_uvSets;
+	const std::vector<AttributeSetData>& GetAttributeSets() const {
+		return m_attributeSets;
 	}
 
 	const std::vector<std::byte>& GetVertices() const {
@@ -162,6 +162,13 @@ public:
 		return m_clusterLODBuilderSettings;
 	}
 
+private:
+	void RecordVertexFormat(ClusterLODPrebuiltData& data) const {
+		data.vertexFlags = m_flags;
+		data.vertexByteSize = m_vertexSize;
+		data.skinningVertexByteSize = m_skinningVertexSize;
+	}
+
 protected:
 	// Protected for the host's ingest (BasicRenderer's MeshIngestBuilder::Build moves them into its Mesh).
 	unsigned int m_vertexSize = 0;
@@ -175,7 +182,7 @@ protected:
 	std::vector<float> m_skinningDebugPositions;
 	std::vector<float> m_skinningDebugNormals;
 	std::vector<uint32_t> m_indices;
-	std::vector<UvSetData> m_uvSets;
+	std::vector<AttributeSetData> m_attributeSets;
 	std::shared_ptr<const ClusterLODMaterialAppearance> m_materialAppearance;
 	ClusterLODBuilderSettings m_clusterLODBuilderSettings{};
 };

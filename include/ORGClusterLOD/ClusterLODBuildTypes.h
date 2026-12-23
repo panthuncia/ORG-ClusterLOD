@@ -290,6 +290,11 @@ struct ClusterLODPrebuiltData
 	uint64_t uvRemapBytes = 0;
 	uint32_t normalSpreadClusters = 0;
 	uint64_t normalSpreadBytes = 0;
+	// The interleaved vertices the mesh was built from (CLodVertexFormat.h): kVertex* bits and byte sizes. Stored, so a mesh made
+	// from its cache entry alone has the format a fresh build has. Zero when the builder was not told (merged and assembled meshes).
+	uint32_t vertexFlags = 0;
+	uint32_t vertexByteSize = 0;
+	uint32_t skinningVertexByteSize = 0;
 };
 
 struct ClusterLODCacheBuildPayload

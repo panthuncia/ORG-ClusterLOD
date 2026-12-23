@@ -46,12 +46,12 @@ namespace org::clod::clod_detail {
 	struct TrianglePageTotals
 	{
 		CLodTrianglePageCounts counts;
-		std::vector<uint64_t> uvBitsPerSet;
+		std::vector<uint64_t> attributeBitsPerSet;
 
 		CLodTrianglePageCounts Counts() const
 		{
 			CLodTrianglePageCounts result = counts;
-			result.bitsPerSet = uvBitsPerSet;
+			result.bitsPerSet = attributeBitsPerSet;
 			return result;
 		}
 	};

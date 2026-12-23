@@ -87,14 +87,14 @@
         { "name": "boneIndexStreamOffset", "type": "u32", "offsetOf": "bones" },
         { "name": "positionFormat", "type": "u32", "default": "CLOD_POSITION_FORMAT_FLOAT3" },
         { "name": "attributeMask", "type": "u32", "countOf": "attributeMask" },
-        { "name": "uvSetCount", "type": "u32", "countOf": "uvSets" },
-        { "name": "uvDescriptorOffset", "type": "u32", "offsetOf": "uvDescriptors" },
+        { "name": "attributeSetCount", "type": "u32", "countOf": "attributeSets" },
+        { "name": "attributeDescriptorOffset", "type": "u32", "offsetOf": "attributeDescriptors" },
         { "name": "positionArrayOffset", "type": "u32", "offsetOf": "positions" },
         { "name": "normalArrayOffset", "type": "u32", "offsetOf": "normals" },
         { "name": "colorArrayOffset", "type": "u32", "offsetOf": "colors" },
         { "name": "jointArrayOffset", "type": "u32", "offsetOf": "joints" },
         { "name": "weightArrayOffset", "type": "u32", "offsetOf": "weights" },
-        { "name": "uvBitstreamDirectoryOffset", "type": "u32", "offsetOf": "uvDirectory" },
+        { "name": "attributeBitstreamDirectoryOffset", "type": "u32", "offsetOf": "attributeDirectory" },
         { "name": "triangleStreamOffset", "type": "u32", "offsetOf": "triangles" },
         { "name": "tangentFrameArrayOffset", "type": "u32", "offsetOf": "tangentFrames" }
       ]
@@ -126,19 +126,19 @@
       ]
     },
     {
-      "name": "CLodMeshletUvDescriptor", "size": 32, "stride": "CLOD_MESHLET_UV_DESCRIPTOR_STRIDE",
-      "doc": "One UV set of one triangle cluster: uv = uvMin + encoded * uvScale.",
+      "name": "CLodMeshletAttributeDescriptor", "size": 32, "stride": "CLOD_MESHLET_ATTRIBUTE_DESCRIPTOR_STRIDE",
+      "doc": "One attribute set (a UV set, or a named set of one or two values per vertex) of one triangle cluster: value = min + encoded * scale.",
       "fields": [
-        { "name": "uvBitOffset", "type": "u32", "doc": "into this set's bitstream" },
-        { "name": "uvMinU", "type": "f32" },
-        { "name": "uvMinV", "type": "f32" },
-        { "name": "uvScaleU", "type": "f32" },
-        { "name": "uvScaleV", "type": "f32" },
-        { "name": "uvBits", "type": "u32", "pack": "CLodPackUvBits", "bits": [
-          { "name": "bitsU", "shift": 0, "width": 8, "get": "CLodUvDescBitsU" },
-          { "name": "bitsV", "shift": 8, "width": 8, "get": "CLodUvDescBitsV" },
-          { "name": "components", "shift": 16, "width": 8, "get": "CLodUvDescComponentsWord" }
-        ], "doc": "components: 0 means 2; a one-component set has bitsV 0" },
+        { "name": "bitOffset", "type": "u32", "doc": "into this set's bitstream" },
+        { "name": "minX", "type": "f32" },
+        { "name": "minY", "type": "f32" },
+        { "name": "scaleX", "type": "f32" },
+        { "name": "scaleY", "type": "f32" },
+        { "name": "componentBits", "type": "u32", "pack": "CLodPackComponentBits", "bits": [
+          { "name": "bitsX", "shift": 0, "width": 8, "get": "CLodAttributeDescBitsX" },
+          { "name": "bitsY", "shift": 8, "width": 8, "get": "CLodAttributeDescBitsY" },
+          { "name": "components", "shift": 16, "width": 8, "get": "CLodAttributeDescComponentsWord" }
+        ], "doc": "components: 0 means 2; a one-component set has bitsY 0" },
         { "name": "uvRemapOffset", "type": "u32", "doc": "set 0 only: page-relative byte offset of the cluster's UV remap block, 0 for none" },
         { "name": "normalSpreadOffset", "type": "u32", "doc": "set 0 only: page-relative byte offset of the cluster's normal spread block, 0 for none" }
       ]
@@ -213,22 +213,22 @@
     {
       "name": "TrianglePage", "header": "CLodPageHeader",
       "counts": [
-        { "name": "meshlets" }, { "name": "vertices" }, { "name": "triangles" }, { "name": "bones" }, { "name": "uvSets" },
+        { "name": "meshlets" }, { "name": "vertices" }, { "name": "triangles" }, { "name": "bones" }, { "name": "attributeSets" },
         { "name": "uvRemapWords", "doc": "0: the page has no UV remap blocks" },
         { "name": "normalSpreadWords", "doc": "0: the page has no normal spread blocks" }
       ],
       "sections": [
         { "name": "descriptors", "stride": "CLodMeshletDescriptor", "count": [ "meshlets" ] },
         { "name": "hostWords", "stride": 4, "count": [ "meshlets" ], "when": "CLOD_PAGE_ATTRIBUTE_HOST_WORDS", "doc": "no offset in the header: right after the descriptors (CLodPageHostWordOffset)" },
-        { "name": "uvDescriptors", "stride": "CLodMeshletUvDescriptor", "count": [ "meshlets", "uvSets" ], "when": "uvSets", "doc": "by cluster, then by set" },
+        { "name": "attributeDescriptors", "stride": "CLodMeshletAttributeDescriptor", "count": [ "meshlets", "attributeSets" ], "when": "attributeSets", "doc": "by cluster, then by set" },
         { "name": "positions", "stride": 12, "count": [ "vertices" ] },
         { "name": "normals", "stride": 4, "count": [ "vertices" ], "when": "CLOD_PAGE_ATTRIBUTE_NORMAL", "doc": "octahedral, snorm16 x 2" },
         { "name": "tangentFrames", "stride": 4, "count": [ "vertices" ], "when": "CLOD_PAGE_ATTRIBUTE_TANGENT_FRAME", "doc": "angle:16 | sign:1, about the normal's basis" },
         { "name": "colors", "stride": 4, "count": [ "vertices" ], "when": "CLOD_PAGE_ATTRIBUTE_COLOR", "doc": "RGBA8 unorm" },
         { "name": "joints", "stride": 32, "count": [ "vertices" ], "when": "CLOD_PAGE_ATTRIBUTE_JOINTS", "doc": "u32 x 8" },
         { "name": "weights", "stride": 32, "count": [ "vertices" ], "when": "CLOD_PAGE_ATTRIBUTE_WEIGHTS", "doc": "f32 x 8" },
-        { "name": "uvDirectory", "stride": 4, "count": [ "uvSets" ], "when": "uvSets", "doc": "page-relative byte offset of each set's bitstream" },
-        { "name": "uvBits", "bitsPer": "uvSets", "when": "uvSets", "doc": "per set, padded to a word: by cluster and vertex, u in bitsU then v in bitsV bits" },
+        { "name": "attributeDirectory", "stride": 4, "count": [ "attributeSets" ], "when": "attributeSets", "doc": "page-relative byte offset of each set's bitstream" },
+        { "name": "attributeBits", "bitsPer": "attributeSets", "when": "attributeSets", "doc": "per set, padded to a word: by cluster and vertex, x in bitsX then y in bitsY bits" },
         { "name": "bones", "stride": 4, "count": [ "bones" ], "doc": "the clusters' bone lists" },
         { "name": "triangles", "stride": 3, "count": [ "triangles" ], "doc": "three cluster-local vertex indices, one byte each" },
         { "name": "uvRemaps", "stride": 4, "count": [ "uvRemapWords" ], "when": "uvRemapWords" },

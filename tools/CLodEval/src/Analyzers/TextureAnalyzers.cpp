@@ -162,8 +162,8 @@ namespace {
 					CLodCache::TrianglePage page;
 					const bool parsed = stored.meshletCount != 0u && CLodCache::ResolveSegmentMeshPage(prebuilt, groupIndex, stored, meshPage) &&
 						CLodCache::TrianglePage::Parse(mesh.Page(meshPage), page);
-					missingUvs = missingUvs || (parsed && page.UvSetCount() <= material->texCoord);
-					if (parsed && page.UvSetCount() > material->texCoord &&
+					missingUvs = missingUvs || (parsed && page.AttributeSetCount() <= material->texCoord);
+					if (parsed && page.AttributeSetCount() > material->texCoord &&
 						static_cast<uint64_t>(stored.firstMeshletInPage) + stored.meshletCount <= page.MeshletCount()) {
 						for (uint32_t index = 0; index < stored.meshletCount; ++index) {
 							const uint32_t meshletIndex = stored.firstMeshletInPage + index;
@@ -176,7 +176,7 @@ namespace {
 								triangle.remapTriangle = triangleIndex;
 								for (int corner = 0; corner < 3; ++corner) {
 									triangle.position[corner] = ToVec(page.Position(meshlet, corners[corner]));
-									triangle.uv[corner] = page.Uv(meshletIndex, meshlet, material->texCoord, corners[corner]);
+									triangle.uv[corner] = page.Attribute(meshletIndex, meshlet, material->texCoord, corners[corner]);
 								}
 								const Vec cross = Cross(triangle.position[1] - triangle.position[0], triangle.position[2] - triangle.position[0]);
 								segment.area += 0.5 * std::sqrt(Dot(cross, cross));

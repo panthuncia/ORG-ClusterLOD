@@ -14,6 +14,8 @@ struct MeshCacheIdentity {
 	// damage by (ClusterLODMaterialAppearance::contentHash). Importers set it only when that is enabled
 	// (ClusterLODMaterialAppearanceWanted); 0 leaves the cache key as it always was.
 	std::uint64_t appearanceHash = 0;
+	// CLodCache::BuilderSettingsCacheKey of the settings the mesh is built with. 0: GetDefaultBuilderSettings' for the source.
+	std::uint64_t builderSettings = 0;
 };
 
 }

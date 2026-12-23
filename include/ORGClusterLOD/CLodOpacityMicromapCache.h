@@ -23,7 +23,8 @@ namespace org::clod::CLodCache {
 
 // 2: the exact bilinear range over each micro-triangle, and a level per triangle by its texel area.
 // 3: baked from the host's coverage (OpacityMicromapCoverageKey): any channel of each read, a UV set, an affine transform.
-inline constexpr uint32_t kOpacityMicromapCacheVersion = 3;
+// 4: names its container by the hash of its pages, not by its size.
+inline constexpr uint32_t kOpacityMicromapCacheVersion = 4;
 // Bytes of indices per cluster: 128 triangles of int32. The BVH's index pool unit (CLOD_RT_OMM_INDEX_UNIT_BYTES).
 inline constexpr uint32_t kOpacityMicromapIndexUnitBytes = 512;
 inline constexpr uint32_t kOpacityMicromapMaxTrianglesPerCluster = kOpacityMicromapIndexUnitBytes / 4u;
@@ -69,14 +70,12 @@ uint32_t OpacityMicromapIdentity(const OpacityMicromapCoverageKey& key);
 
 // <container stem>.<identity, 8 hex digits>.clodomm, beside the container.
 std::wstring OpacityMicromapPath(const std::wstring& containerPath, uint32_t identity);
-// The container's size as a reader would see it: its cache pack entry, else the loose file. 0 when there's neither.
-uint64_t OpacityMicromapContainerBytes(const std::wstring& containerPath);
 
 struct OpacityMicromapFileInfo {
 	uint32_t identity = 0;
 	uint32_t subdivisionLevel = 0;
 	uint16_t format = kOpacityMicromapFormat4State;
-	uint64_t containerBytes = 0; // The .clodbin's size when baked: a rebuilt container makes the file stale.
+	uint64_t containerHash = 0;  // ReadContainerContentHash of the .clodbin baked from: a rebuilt container makes the file stale.
 	uint32_t groupCount = 0;     // The mesh's groups; those without micromaps have no blob.
 };
 
@@ -117,8 +116,8 @@ public:
 	OpacityMicromapFile(const OpacityMicromapFile&) = delete;
 	OpacityMicromapFile& operator=(const OpacityMicromapFile&) = delete;
 
-	// Null with a reason when there is no such file, it's stale (another identity or container size) or malformed.
-	static std::shared_ptr<const OpacityMicromapFile> Open(const std::wstring& path, uint32_t expectedIdentity, uint64_t expectedContainerBytes,
+	// Null with a reason when there is no such file, it's stale (another identity or container) or malformed.
+	static std::shared_ptr<const OpacityMicromapFile> Open(const std::wstring& path, uint32_t expectedIdentity, uint64_t expectedContainerHash,
 		std::string* error = nullptr);
 
 	const OpacityMicromapFileInfo& Info() const { return m_info; }

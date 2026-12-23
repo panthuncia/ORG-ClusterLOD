@@ -47,7 +47,7 @@ const Type& TypeOf(const std::string& name)
 std::string Text(const Json& node, const char* key) { return node.contains(key) ? node.at(key).get<std::string>() : std::string{}; }
 std::string Comment(const Json& node) { const auto doc = Text(node, "doc"); return doc.empty() ? "" : " // " + doc; }
 
-// CLodMeshletUvDescriptor -> CLOD_MESHLET_UV_DESCRIPTOR
+// CLodMeshletAttributeDescriptor -> CLOD_MESHLET_UV_DESCRIPTOR
 std::string UpperSnake(std::string_view name)
 {
 	std::string out;

@@ -562,10 +562,10 @@ void ReyesSplitCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     md.vertexAttributeOffset = meshletDesc.vertexAttributeOffset;
     md.triangleByteOffset = meshletDesc.triangleByteOffset;
     md.pageAttributeMask = hdr.attributeMask;
-    md.uvSetCount = hdr.uvSetCount;
+    md.attributeSetCount = hdr.attributeSetCount;
     md.pageByteOffset = pageSlabByteOffset;
-    md.uvDescriptorBase = pageSlabByteOffset + hdr.uvDescriptorOffset;
-    md.uvBitstreamDirectoryBase = pageSlabByteOffset + hdr.uvBitstreamDirectoryOffset;
+    md.attributeDescriptorBase = pageSlabByteOffset + hdr.attributeDescriptorOffset;
+    md.attributeBitstreamDirectoryBase = pageSlabByteOffset + hdr.attributeBitstreamDirectoryOffset;
     md.positionArrayBase = pageSlabByteOffset + hdr.positionArrayOffset;
     md.normalArrayBase = pageSlabByteOffset + hdr.normalArrayOffset;
     md.tangentFrameArrayBase = pageSlabByteOffset + hdr.tangentFrameArrayOffset;

@@ -43,7 +43,7 @@ link time. It is made of:
   fills a `ClodGeometrySample` (`shaders/include/clodFetch.hlsli`), and the host reads it through its surface fields and CLod's
   functions only: `ClodFetchSurfaceCorners` and `ClodFetchSurface` (the corners a surface interpolates from, then barycentrics,
   surface and motion), `ClodFetchReyesDisplacementCorners` (a Reyes micro-triangle's corners, normals and UVs, for the host's
-  displacement), `ClodFetchUvSet` (a UV set with derivatives, remap included), `ClodFetchNormalSpread` (a coarse cluster's normal
+  displacement), `ClodFetchAttributeSet` (a UV set with derivatives, remap included), `ClodFetchNormalSpread` (a coarse cluster's normal
   spread, for the host's roughness widening; `shaders/include/clodNormalSpread.hlsli`) and `ClodFetchStableSceneId`. The sample's
   decode state (the meshlet, its triangle, the Reyes domains) is CLod's to change. CLod's own shading passes fetch, then call
   the host's `ClodHostEvaluateSurface` (clod.material.resolve, `CLodHost/clod_material_resolve.hlsli`) through
@@ -113,8 +113,30 @@ generator's parallel loops and a check of cached skeleton references, both optio
 fails if anything here includes a host header, or if a public header names a host's surface kinds or its material bins:
 what a material palette entry holds is the host's (`CLodMaterialPaletteEntry::hostWords`).
 
-`ORGClusterLOD/clodPageFormat.h` holds the meshlet and page sizes as plain macros, so C++ and HLSL read the same text; shaders read it
-as `CLodShaders/CLod/clodPageFormat.h`.
+### The page format
+
+`format/clod_page.format.jsonc` (JSON with comments) describes the pages of a `.clodbin`: records, bit fields, constants, and the order and
+size of every section. `CLodFormatGen` writes three files from it, all checked in, so building CLod needs no generator:
+
+| File | Holds |
+| --- | --- |
+| `include/ORGClusterLOD/clodPageFormat.h` | the sizes and the layout's hash as plain macros, for C++ and HLSL alike (shaders: `CLodShaders/CLod/clodPageFormat.h`) |
+| `include/ORGClusterLOD/Generated/CLodPageLayout.h` | the records, their bit fields, and `CLodPlanTrianglePage` and `CLodPlanVoxelPage`, which place a page's sections; the generator, the packer and the reader all use them |
+| `shaders/include/generated/clodPageLayout.hlsli` | the records, bit fields and constants, and a load function per record |
+
+To change the format, edit the schema, build the target `CLodFormatRegenerate` and commit its outputs. The test `CLodFormatGen` fails while
+they do not match. The layout's hash is part of every cache entry's key and of each container's header, so caches in another layout are
+rebuilt, never misread; comments and documentation in the schema do not change it. A change of what the builder writes *into* the same
+layout needs a new `kBuilderRevision` (`CLodCache::ComputeBuildConfigHash`).
+
+To read pages in C++, use `CLodCache::TrianglePage` and `VoxelPage` (`CLodPageDecoder.h`): parsing checks a page against its own plan.
+
+### What names a cache entry
+
+`CLodCacheLoader::MeshCacheIdentity` names the mesh. The key also covers the builder's revision, the page layout and the settings
+`GetDefaultBuilderSettings` gives the asset (defaults, asset settings document, `ORGCLOD_*` variables). A host that builds with other
+settings puts `CLodCache::BuilderSettingsCacheKey(settings, sourceIdentifier)` in `MeshCacheIdentity::builderSettings`, for the load and
+the save alike; without it, entries built with different settings share a name.
 
 ## Building
 

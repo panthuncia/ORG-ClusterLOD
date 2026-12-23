@@ -74,9 +74,9 @@ struct CLodRasterCluster
     uint colorArrayOffset;
     uint jointArrayOffset;
     uint weightArrayOffset;
-    uint uvSetCount;
-    uint uvDescriptorOffset;
-    uint uvBitstreamDirectoryOffset;
+    uint attributeSetCount;
+    uint attributeDescriptorOffset;
+    uint attributeBitstreamDirectoryOffset;
 
     uint rasterMaterial; // The host's raster material for the slot (CLodHost/clod_material_raster.hlsli), opaque to CLod.
     uint vertexFlags;
@@ -184,9 +184,9 @@ uint CLodLoadRasterCluster(CLodRasterClusterSource source, out CLodRasterCluster
     cluster.colorArrayOffset = pageHeader.colorArrayOffset;
     cluster.jointArrayOffset = pageHeader.jointArrayOffset;
     cluster.weightArrayOffset = pageHeader.weightArrayOffset;
-    cluster.uvSetCount = pageHeader.uvSetCount;
-    cluster.uvDescriptorOffset = pageHeader.uvDescriptorOffset;
-    cluster.uvBitstreamDirectoryOffset = pageHeader.uvBitstreamDirectoryOffset;
+    cluster.attributeSetCount = pageHeader.attributeSetCount;
+    cluster.attributeDescriptorOffset = pageHeader.attributeDescriptorOffset;
+    cluster.attributeBitstreamDirectoryOffset = pageHeader.attributeBitstreamDirectoryOffset;
 
     // Mesh and skinning.
     const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(cluster.drawRecordIndex);
@@ -376,16 +376,16 @@ uint CLodRasterTriangleStreamAddress(CLodRasterCluster cluster)
     return cluster.pageByteOffset + cluster.triangleStreamBase + cluster.triangleByteOffset;
 }
 
-CLodUvStream CLodRasterLoadUvStream(CLodRasterCluster cluster, uint uvSetIndex)
+CLodAttributeStream CLodRasterLoadAttributeStream(CLodRasterCluster cluster, uint attributeSetIndex)
 {
-    return CLodLoadUvStream(
+    return CLodLoadAttributeStream(
         cluster.slabDescriptorIndex,
         cluster.pageByteOffset,
-        cluster.uvSetCount,
-        cluster.uvDescriptorOffset,
-        cluster.uvBitstreamDirectoryOffset,
+        cluster.attributeSetCount,
+        cluster.attributeDescriptorOffset,
+        cluster.attributeBitstreamDirectoryOffset,
         cluster.meshletIndex,
-        uvSetIndex);
+        attributeSetIndex);
 }
 
 #endif // CLOD_RASTER_CLUSTER_HLSLI

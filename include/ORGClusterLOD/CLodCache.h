@@ -49,7 +49,8 @@ bool AcquireMappedContainer(
 // 85: meshlet descriptor word 15 is always the material slot (0 for a mesh without slots), and host words
 // (ClusterLODBuilderSettings::clusterHostWord) moved to a per-page array after the core descriptors (CLOD_PAGE_ATTRIBUTE_HOST_WORDS),
 // which shifts every later stream of such a page. This binary reads only this version: older caches are rejected and rebuilt.
-inline constexpr uint32_t kSchemaVersion = 85;
+// 86: the metadata stores the vertex format the mesh was built from (ClusterLODPrebuiltData::vertexFlags).
+inline constexpr uint32_t kSchemaVersion = 86;
 
 struct CacheKey {
 	std::string sourceIdentifier;
@@ -97,7 +98,12 @@ using GroupPayloadLayoutMetadata = PagePayloadLayoutMetadata;
 
 std::wstring ResolveContainerPath(const ClusterLODCacheSource& cacheSource);
 
+// What a cache entry's validity depends on besides its key: the builder, the page layout and the settings an asset builds with when
+// its host passes GetDefaultBuilderSettings(assetIdentifier).
 uint64_t ComputeBuildConfigHash(std::string_view assetIdentifier = {});
+// For a host that builds an asset with other settings: a hash of them for MeshCacheIdentity::builderSettings (0 when they build what
+// the defaults do), so entries built with different settings are different entries. The host word callback cannot be hashed.
+uint64_t BuilderSettingsCacheKey(ClusterLODBuilderSettings settings, std::string_view assetIdentifier);
 CacheLookup BuildCacheLookup(const CacheKey& key, uint64_t buildConfigHash);
 std::wstring BuildCacheFileName(const CacheKey& key, uint64_t buildConfigHash);
 std::wstring GetCacheFilePathForSource(const std::wstring& fileName, const std::string& sourceIdentifier);
@@ -177,6 +183,8 @@ bool GetMeshPagePayloadLayout(std::span<const ClusterLODGroupDiskLocator> pageLo
 // The container's page count from its header, read from the cache pack when it holds the container. OpenContainerFile
 // reads only the loose file: once the pack build deletes loose files, use this or the mapped readers instead.
 bool ReadContainerPageCount(const ClusterLODCacheSource& cacheSource, uint32_t& outPageCount);
+// The hash of a container's pages, from the cache pack or the loose file. 0 when it is missing or another build's.
+uint64_t ReadContainerContentHash(const std::filesystem::path& containerPath);
 bool OpenContainerFile(const ClusterLODCacheSource& cacheSource,
 	std::ifstream& outFile,
 	uint32_t& outPageCount);

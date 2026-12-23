@@ -84,7 +84,7 @@ namespace org::clod::clod_detail {
 		, m_layout(layout)
 		, m_store(store)
 	{
-		const uint32_t streams = (m_layout.texcoordSolved ? 1u : 0u) + m_layout.uvSetsSolved;
+		const uint32_t streams = (m_layout.texcoordSolved ? 1u : 0u) + m_layout.attributeSetsSolved;
 		assert(streams <= kMaxUvStreams);
 		assert(streams == 0u || m_layout.uvAttribute + streams * 2u <= m_layout.attributeStride);
 		(void)streams;
@@ -113,7 +113,7 @@ namespace org::clod::clod_detail {
 		const size_t attributeStride = m_layout.attributeStride;
 		const size_t recordSize = RecordSize();
 		const std::byte* records = m_store.vertices.data();
-		const uint32_t uvStreams = std::min((m_layout.texcoordSolved ? 1u : 0u) + m_layout.uvSetsSolved, kMaxUvStreams);
+		const uint32_t uvStreams = std::min((m_layout.texcoordSolved ? 1u : 0u) + m_layout.attributeSetsSolved, kMaxUvStreams);
 		const bool solvedAttributes = c.attributes != nullptr && mesh.vertex_attributes != nullptr && attributeStride > 0u;
 
 		// The triangle corners at each private vertex. Not thread_local: the vertex tasks below read them while this thread waits.
@@ -536,19 +536,19 @@ namespace org::clod::clod_detail {
 					std::memcpy(record + m_layout.texcoordOffset, uvs[0].data(), sizeof(float) * 2u);
 				}
 				std::byte* sets = record + stride;
-				for (size_t set = 0; set < m_store.uvSets.size(); ++set)
+				for (size_t set = 0; set < m_store.attributeSets.size(); ++set)
 				{
 					float value[2] = { 0.0f, 0.0f };
 					const uint32_t stream = (m_layout.texcoordSolved ? 1u : 0u) + static_cast<uint32_t>(set);
-					if (set < m_layout.uvSetsSolved && stream < uvStreams)
+					if (set < m_layout.attributeSetsSolved && stream < uvStreams)
 					{
 						value[0] = uvs[stream][0];
 						value[1] = uvs[stream][1];
 					}
-					else if (c.vertex_ids[k] < m_store.uvSets[set].values.size())
+					else if (c.vertex_ids[k] < m_store.attributeSets[set].values.size())
 					{
-						value[0] = m_store.uvSets[set].values[c.vertex_ids[k]].x;
-						value[1] = m_store.uvSets[set].values[c.vertex_ids[k]].y;
+						value[0] = m_store.attributeSets[set].values[c.vertex_ids[k]].x;
+						value[1] = m_store.attributeSets[set].values[c.vertex_ids[k]].y;
 					}
 					std::memcpy(sets + set * sizeof(float) * 2u, value, sizeof(value));
 				}
@@ -570,7 +570,7 @@ namespace org::clod::clod_detail {
 						attributeRow[m_layout.uvAttribute + stream * 2u + 0u] = uvs[stream][0];
 						attributeRow[m_layout.uvAttribute + stream * 2u + 1u] = uvs[stream][1];
 					}
-					std::memcpy(sets + m_store.uvSets.size() * sizeof(float) * 2u, attributeRow.data(), sizeof(float) * attributeStride);
+					std::memcpy(sets + m_store.attributeSets.size() * sizeof(float) * 2u, attributeRow.data(), sizeof(float) * attributeStride);
 				}
 			}
 			m_fitVertices.fetch_add(fitted, std::memory_order_relaxed);
@@ -707,22 +707,22 @@ namespace org::clod::clod_detail {
 			const size_t count = m_store.vertices.size() / stride;
 			m_store.vertices.insert(m_store.vertices.end(), record, record + stride);
 			const std::byte* sets = record + stride;
-			for (size_t set = 0; set < m_store.uvSets.size(); ++set)
+			for (size_t set = 0; set < m_store.attributeSets.size(); ++set)
 			{
 				// A set that never matched the vertex count is ignored by the output; leave it so.
-				if (m_store.uvSets[set].values.size() != count)
+				if (m_store.attributeSets[set].values.size() != count)
 				{
 					continue;
 				}
 				DirectX::XMFLOAT2 value;
 				std::memcpy(&value, sets + set * sizeof(float) * 2u, sizeof(value));
-				m_store.uvSets[set].values.push_back(value);
+				m_store.attributeSets[set].values.push_back(value);
 			}
 			if (m_store.attributes != nullptr && attributeStride > 0u)
 			{
 				const size_t offset = m_store.attributes->size();
 				m_store.attributes->resize(offset + attributeStride);
-				std::memcpy(m_store.attributes->data() + offset, sets + m_store.uvSets.size() * sizeof(float) * 2u, sizeof(float) * attributeStride);
+				std::memcpy(m_store.attributes->data() + offset, sets + m_store.attributeSets.size() * sizeof(float) * 2u, sizeof(float) * attributeStride);
 			}
 			if (locks)
 			{

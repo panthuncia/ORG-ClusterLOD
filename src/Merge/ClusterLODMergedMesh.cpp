@@ -186,7 +186,7 @@ ClusterLODMergePartGeometry ExtractClusterLODMergePartGeometry(const org::clod::
 				for (uint32_t v = 0; v < meshlet.vertexCount; ++v) {
 					g.positions.push_back(page.Position(meshlet, v));
 					g.normals.push_back(page.HasNormals() ? page.Normal(meshlet, v) : DirectX::XMFLOAT3(0, 0, 1));
-					g.uvs.push_back(page.Uv(meshletIndex, meshlet, 0u, v));
+					g.uvs.push_back(page.Attribute(meshletIndex, meshlet, 0u, v));
 					g.colors.push_back(page.Color(meshlet, v));
 				}
 				// Every cluster names its palette slot in descriptor word 15 (ClusterLODClustering; 0 for a mesh without slots): its

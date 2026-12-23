@@ -379,7 +379,7 @@ struct SWRasterOutput
 #if CLOD_SW_RASTER_MAY_ALPHA_TEST
     bool alphaTestEnabled;
     ClodHostAlphaMaterial alphaMaterial; // Loaded once per cluster (CLodHost/clod_material_raster.hlsli).
-    CLodUvStream uvStream;
+    CLodAttributeStream uvStream;
     uint rasterMaterial;
     // What the host's bucket defines ask the raster sample for (clodRasterSample.hlsli).
 #if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_INSTANCE)
@@ -387,7 +387,7 @@ struct SWRasterOutput
     uint assemblyTransformIndex;
 #endif
 #if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SETS)
-    CLodUvStream sampleUvStreams[CLOD_RASTER_SAMPLE_MAX_UV_SETS];
+    CLodAttributeStream sampleUvStreams[CLOD_RASTER_SAMPLE_MAX_UV_SETS];
 #endif
 #if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_COLOR)
     CLodRasterCluster cluster; // the colour stream's page addresses (CLodRasterLoadColor)
@@ -581,7 +581,7 @@ void SWRasterTriangles(SWClusterWork work, CLodRasterCluster cluster, SWClusterF
 #if CLOD_SW_RASTER_MAY_ALPHA_TEST
     output.alphaTestEnabled = flags.alphaTestEnabled != 0u;
     output.alphaMaterial = (ClodHostAlphaMaterial)0;
-    output.uvStream = (CLodUvStream)0;
+    output.uvStream = (CLodAttributeStream)0;
     output.rasterMaterial = cluster.rasterMaterial;
 #if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_INSTANCE)
     output.drawRecordIndex = cluster.drawRecordIndex;
@@ -594,20 +594,20 @@ void SWRasterTriangles(SWClusterWork work, CLodRasterCluster cluster, SWClusterF
     [unroll]
     for (uint unusedSet = 0u; unusedSet < CLOD_RASTER_SAMPLE_MAX_UV_SETS; ++unusedSet)
     {
-        output.sampleUvStreams[unusedSet] = (CLodUvStream)0;
+        output.sampleUvStreams[unusedSet] = (CLodAttributeStream)0;
     }
 #endif
     if (output.alphaTestEnabled)
     {
         output.alphaMaterial = ClodHostLoadAlphaMaterial(cluster.rasterMaterial);
-        output.uvStream = CLodRasterLoadUvStream(cluster, ClodHostCoverageUvSet(cluster.rasterMaterial));
+        output.uvStream = CLodRasterLoadAttributeStream(cluster, ClodHostCoverageUvSet(cluster.rasterMaterial));
 #if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SETS)
         [unroll]
         for (uint set = 0u; set < CLOD_RASTER_SAMPLE_MAX_UV_SETS; ++set)
         {
             if ((CLOD_HOST_RASTER_SAMPLE_REQUIREMENTS & CLOD_RASTER_SAMPLE_UV_SET(set)) != 0u)
             {
-                output.sampleUvStreams[set] = CLodRasterLoadUvStream(cluster, set);
+                output.sampleUvStreams[set] = CLodRasterLoadAttributeStream(cluster, set);
             }
         }
 #endif

@@ -33,7 +33,7 @@ struct FileHeader {
 	uint16_t format;
 	uint16_t padding0;
 	uint32_t groupCount;
-	uint64_t containerBytes;
+	uint64_t containerHash;
 	uint64_t groupTableOffset;
 	uint8_t reserved[24];
 };
@@ -119,18 +119,9 @@ std::wstring OpacityMicromapPath(const std::wstring& containerPath, uint32_t ide
 	return path.wstring();
 }
 
-uint64_t OpacityMicromapContainerBytes(const std::wstring& containerPath)
-{
-	CachePack::Entry entry{};
-	if (CachePack::Find(std::filesystem::path(containerPath), entry)) return entry.size;
-	std::error_code ec;
-	const uint64_t bytes = std::filesystem::file_size(std::filesystem::path(containerPath), ec);
-	return ec ? 0u : bytes;
-}
-
 bool SaveOpacityMicromaps(const std::wstring& path, const OpacityMicromapFileInfo& info, std::span<const OpacityMicromapGroupInput> groups, std::string* error)
 {
-	if (info.identity == 0u || info.subdivisionLevel > kMaxLevel) return Fail(error, "bad identity or level");
+	if (info.identity == 0u || info.containerHash == 0u || info.subdivisionLevel > kMaxLevel) return Fail(error, "bad identity, container or level");
 	std::vector<GroupEntry> entries(info.groupCount, GroupEntry{});
 	uint64_t offset = AlignUp(sizeof(FileHeader) + sizeof(GroupEntry) * uint64_t(info.groupCount), kBlobAlignment);
 	for (const OpacityMicromapGroupInput& group : groups) {
@@ -164,7 +155,7 @@ bool SaveOpacityMicromaps(const std::wstring& path, const OpacityMicromapFileInf
 		header.subdivisionLevel = info.subdivisionLevel;
 		header.format = info.format;
 		header.groupCount = info.groupCount;
-		header.containerBytes = info.containerBytes;
+		header.containerHash = info.containerHash;
 		header.groupTableOffset = sizeof(FileHeader);
 		file.write(reinterpret_cast<const char*>(&header), sizeof(header));
 		file.write(reinterpret_cast<const char*>(entries.data()), static_cast<std::streamsize>(entries.size() * sizeof(GroupEntry)));
@@ -210,7 +201,7 @@ struct OpacityMicromapFile::Mapping {
 
 OpacityMicromapFile::~OpacityMicromapFile() = default;
 
-std::shared_ptr<const OpacityMicromapFile> OpacityMicromapFile::Open(const std::wstring& path, uint32_t expectedIdentity, uint64_t expectedContainerBytes, std::string* error)
+std::shared_ptr<const OpacityMicromapFile> OpacityMicromapFile::Open(const std::wstring& path, uint32_t expectedIdentity, uint64_t expectedContainerHash, std::string* error)
 {
 	auto mapping = std::make_unique<Mapping>();
 	CachePack::Entry packed{};
@@ -256,7 +247,7 @@ std::shared_ptr<const OpacityMicromapFile> OpacityMicromapFile::Open(const std::
 		Fail(error, "another format or version");
 		return nullptr;
 	}
-	if (header.identity != expectedIdentity || header.containerBytes != expectedContainerBytes) {
+	if (header.identity != expectedIdentity || header.containerHash != expectedContainerHash) {
 		Fail(error, "stale: baked for another material or container");
 		return nullptr;
 	}
@@ -270,7 +261,7 @@ std::shared_ptr<const OpacityMicromapFile> OpacityMicromapFile::Open(const std::
 	result->m_info.identity = header.identity;
 	result->m_info.subdivisionLevel = header.subdivisionLevel;
 	result->m_info.format = header.format;
-	result->m_info.containerBytes = header.containerBytes;
+	result->m_info.containerHash = header.containerHash;
 	result->m_info.groupCount = header.groupCount;
 	result->m_groups.resize(header.groupCount);
 	const std::byte* table = mapping->view + header.groupTableOffset;

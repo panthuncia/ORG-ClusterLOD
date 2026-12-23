@@ -286,8 +286,8 @@ void CLodOmmLoadTriangleUvs(uint slabDescriptor, uint pageByteOffset, CLodPageHe
     const uint shift = (triangleAddress & 3u) * 8u;
     const uint packedIndices = shift == 0u ? word : ((word >> shift) | (nextWord << (32u - shift)));
     const uint3 vertexIndices = uint3(packedIndices & 0xFFu, (packedIndices >> 8u) & 0xFFu, (packedIndices >> 16u) & 0xFFu);
-    const CLodUvStream uvStream = CLodLoadUvStream(slabDescriptor, pageByteOffset, header.uvSetCount,
-        header.uvDescriptorOffset, header.uvBitstreamDirectoryOffset, localMeshlet, uvSet);
+    const CLodAttributeStream uvStream = CLodLoadAttributeStream(slabDescriptor, pageByteOffset, header.attributeSetCount,
+        header.attributeDescriptorOffset, header.attributeBitstreamDirectoryOffset, localMeshlet, uvSet);
     uv0 = CLodDecodeUv(slab, uvStream, vertexIndices.x);
     uv1 = CLodDecodeUv(slab, uvStream, vertexIndices.y);
     uv2 = CLodDecodeUv(slab, uvStream, vertexIndices.z);

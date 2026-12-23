@@ -345,6 +345,9 @@ void CLodMeshAsset::ApplyPrebuiltData(const ClusterLODPrebuiltData& data)
 	m_nodeSkinningInfos = data.nodeSkinningInfos;
 	m_nodeBoneIndices = data.nodeBoneIndices;
 	m_nodeBoneLimit = data.nodeBoneLimit;
+	m_vertexFlags = data.vertexFlags;
+	m_vertexByteSize = data.vertexByteSize;
+	m_skinningVertexByteSize = data.skinningVertexByteSize;
 	m_lodNodeRanges = data.lodNodeRanges;
 	m_lodLevelRoots = data.lodLevelRoots;
 	m_assemblyTransforms = data.assemblyTransforms;
@@ -502,6 +505,9 @@ ClusterLODPrebuiltData CLodMeshAsset::GetPrebuiltData() const
 	if (!m_nodeSkinningInfos.empty()) out.nodeSkinningInfos = m_nodeSkinningInfos;
 	if (!m_nodeBoneIndices.empty()) out.nodeBoneIndices = m_nodeBoneIndices;
 	out.nodeBoneLimit = m_nodeBoneLimit;
+	out.vertexFlags = m_vertexFlags;
+	out.vertexByteSize = m_vertexByteSize;
+	out.skinningVertexByteSize = m_skinningVertexByteSize;
 	if (!m_lodNodeRanges.empty()) {
 		out.lodNodeRanges = m_lodNodeRanges;
 	}

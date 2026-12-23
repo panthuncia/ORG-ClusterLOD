@@ -83,14 +83,14 @@ uint CLodClusterCullBoneCount(CLodClusterCullHeader record) { return record.kind
 #define CLOD_PAGE_HEADER_BONE_INDEX_STREAM_OFFSET_BYTE_OFFSET 12u
 #define CLOD_PAGE_HEADER_POSITION_FORMAT_BYTE_OFFSET 16u
 #define CLOD_PAGE_HEADER_ATTRIBUTE_MASK_BYTE_OFFSET 20u
-#define CLOD_PAGE_HEADER_UV_SET_COUNT_BYTE_OFFSET 24u
-#define CLOD_PAGE_HEADER_UV_DESCRIPTOR_OFFSET_BYTE_OFFSET 28u
+#define CLOD_PAGE_HEADER_ATTRIBUTE_SET_COUNT_BYTE_OFFSET 24u
+#define CLOD_PAGE_HEADER_ATTRIBUTE_DESCRIPTOR_OFFSET_BYTE_OFFSET 28u
 #define CLOD_PAGE_HEADER_POSITION_ARRAY_OFFSET_BYTE_OFFSET 32u
 #define CLOD_PAGE_HEADER_NORMAL_ARRAY_OFFSET_BYTE_OFFSET 36u
 #define CLOD_PAGE_HEADER_COLOR_ARRAY_OFFSET_BYTE_OFFSET 40u
 #define CLOD_PAGE_HEADER_JOINT_ARRAY_OFFSET_BYTE_OFFSET 44u
 #define CLOD_PAGE_HEADER_WEIGHT_ARRAY_OFFSET_BYTE_OFFSET 48u
-#define CLOD_PAGE_HEADER_UV_BITSTREAM_DIRECTORY_OFFSET_BYTE_OFFSET 52u
+#define CLOD_PAGE_HEADER_ATTRIBUTE_BITSTREAM_DIRECTORY_OFFSET_BYTE_OFFSET 52u
 #define CLOD_PAGE_HEADER_TRIANGLE_STREAM_OFFSET_BYTE_OFFSET 56u
 #define CLOD_PAGE_HEADER_TANGENT_FRAME_ARRAY_OFFSET_BYTE_OFFSET 60u
 struct CLodPageHeader
@@ -101,14 +101,14 @@ struct CLodPageHeader
     uint boneIndexStreamOffset;
     uint positionFormat;
     uint attributeMask;
-    uint uvSetCount;
-    uint uvDescriptorOffset;
+    uint attributeSetCount;
+    uint attributeDescriptorOffset;
     uint positionArrayOffset;
     uint normalArrayOffset;
     uint colorArrayOffset;
     uint jointArrayOffset;
     uint weightArrayOffset;
-    uint uvBitstreamDirectoryOffset;
+    uint attributeBitstreamDirectoryOffset;
     uint triangleStreamOffset;
     uint tangentFrameArrayOffset;
 };
@@ -125,14 +125,14 @@ CLodPageHeader CLodPageHeader_Load(ByteAddressBuffer slab, uint address)
     record.boneIndexStreamOffset = d0.w;
     record.positionFormat = d1.x;
     record.attributeMask = d1.y;
-    record.uvSetCount = d1.z;
-    record.uvDescriptorOffset = d1.w;
+    record.attributeSetCount = d1.z;
+    record.attributeDescriptorOffset = d1.w;
     record.positionArrayOffset = d2.x;
     record.normalArrayOffset = d2.y;
     record.colorArrayOffset = d2.z;
     record.jointArrayOffset = d2.w;
     record.weightArrayOffset = d3.x;
-    record.uvBitstreamDirectoryOffset = d3.y;
+    record.attributeBitstreamDirectoryOffset = d3.y;
     record.triangleStreamOffset = d3.z;
     record.tangentFrameArrayOffset = d3.w;
     return record;
@@ -196,45 +196,45 @@ int CLodDescRefinedGroupId(CLodMeshletDescriptor record) { return (int)(record.t
 uint CLodDescBoneCount(CLodMeshletDescriptor record) { return record.kindFlagsAndBoneCount >> 16u; }
 uint CLodDescVertexCount(CLodMeshletDescriptor record) { return record.packedVertexCount >> 24u; }
 
-// One UV set of one triangle cluster: uv = uvMin + encoded * uvScale.
-#define CLOD_MESHLET_UV_DESCRIPTOR_UV_BIT_OFFSET_BYTE_OFFSET 0u
-#define CLOD_MESHLET_UV_DESCRIPTOR_UV_MIN_U_BYTE_OFFSET 4u
-#define CLOD_MESHLET_UV_DESCRIPTOR_UV_MIN_V_BYTE_OFFSET 8u
-#define CLOD_MESHLET_UV_DESCRIPTOR_UV_SCALE_U_BYTE_OFFSET 12u
-#define CLOD_MESHLET_UV_DESCRIPTOR_UV_SCALE_V_BYTE_OFFSET 16u
-#define CLOD_MESHLET_UV_DESCRIPTOR_UV_BITS_BYTE_OFFSET 20u
-#define CLOD_MESHLET_UV_DESCRIPTOR_UV_REMAP_OFFSET_BYTE_OFFSET 24u
-#define CLOD_MESHLET_UV_DESCRIPTOR_NORMAL_SPREAD_OFFSET_BYTE_OFFSET 28u
-static const uint CLOD_MESHLET_UV_DESCRIPTOR_STRIDE = 32u;
-struct CLodMeshletUvDescriptor
+// One attribute set (a UV set, or a named set of one or two values per vertex) of one triangle cluster: value = min + encoded * scale.
+#define CLOD_MESHLET_ATTRIBUTE_DESCRIPTOR_BIT_OFFSET_BYTE_OFFSET 0u
+#define CLOD_MESHLET_ATTRIBUTE_DESCRIPTOR_MIN_X_BYTE_OFFSET 4u
+#define CLOD_MESHLET_ATTRIBUTE_DESCRIPTOR_MIN_Y_BYTE_OFFSET 8u
+#define CLOD_MESHLET_ATTRIBUTE_DESCRIPTOR_SCALE_X_BYTE_OFFSET 12u
+#define CLOD_MESHLET_ATTRIBUTE_DESCRIPTOR_SCALE_Y_BYTE_OFFSET 16u
+#define CLOD_MESHLET_ATTRIBUTE_DESCRIPTOR_COMPONENT_BITS_BYTE_OFFSET 20u
+#define CLOD_MESHLET_ATTRIBUTE_DESCRIPTOR_UV_REMAP_OFFSET_BYTE_OFFSET 24u
+#define CLOD_MESHLET_ATTRIBUTE_DESCRIPTOR_NORMAL_SPREAD_OFFSET_BYTE_OFFSET 28u
+static const uint CLOD_MESHLET_ATTRIBUTE_DESCRIPTOR_STRIDE = 32u;
+struct CLodMeshletAttributeDescriptor
 {
-    uint uvBitOffset; // into this set's bitstream
-    float uvMinU;
-    float uvMinV;
-    float uvScaleU;
-    float uvScaleV;
-    uint uvBits; // components: 0 means 2; a one-component set has bitsV 0
+    uint bitOffset; // into this set's bitstream
+    float minX;
+    float minY;
+    float scaleX;
+    float scaleY;
+    uint componentBits; // components: 0 means 2; a one-component set has bitsY 0
     uint uvRemapOffset; // set 0 only: page-relative byte offset of the cluster's UV remap block, 0 for none
     uint normalSpreadOffset; // set 0 only: page-relative byte offset of the cluster's normal spread block, 0 for none
 };
-CLodMeshletUvDescriptor CLodMeshletUvDescriptor_Load(ByteAddressBuffer slab, uint address)
+CLodMeshletAttributeDescriptor CLodMeshletAttributeDescriptor_Load(ByteAddressBuffer slab, uint address)
 {
     const uint4 d0 = slab.Load4(address + 0u);
     const uint4 d1 = slab.Load4(address + 16u);
-    CLodMeshletUvDescriptor record;
-    record.uvBitOffset = d0.x;
-    record.uvMinU = asfloat(d0.y);
-    record.uvMinV = asfloat(d0.z);
-    record.uvScaleU = asfloat(d0.w);
-    record.uvScaleV = asfloat(d1.x);
-    record.uvBits = d1.y;
+    CLodMeshletAttributeDescriptor record;
+    record.bitOffset = d0.x;
+    record.minX = asfloat(d0.y);
+    record.minY = asfloat(d0.z);
+    record.scaleX = asfloat(d0.w);
+    record.scaleY = asfloat(d1.x);
+    record.componentBits = d1.y;
     record.uvRemapOffset = d1.z;
     record.normalSpreadOffset = d1.w;
     return record;
 }
-uint CLodUvDescBitsU(CLodMeshletUvDescriptor record) { return record.uvBits & 0xFFu; }
-uint CLodUvDescBitsV(CLodMeshletUvDescriptor record) { return (record.uvBits >> 8u) & 0xFFu; }
-uint CLodUvDescComponentsWord(CLodMeshletUvDescriptor record) { return (record.uvBits >> 16u) & 0xFFu; }
+uint CLodAttributeDescBitsX(CLodMeshletAttributeDescriptor record) { return record.componentBits & 0xFFu; }
+uint CLodAttributeDescBitsY(CLodMeshletAttributeDescriptor record) { return (record.componentBits >> 8u) & 0xFFu; }
+uint CLodAttributeDescComponentsWord(CLodMeshletAttributeDescriptor record) { return (record.componentBits >> 16u) & 0xFFu; }
 
 // A voxel page's header.
 #define CLOD_VOXEL_PAGE_HEADER_FORMAT_AND_KIND_BYTE_OFFSET 0u

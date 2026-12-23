@@ -17,9 +17,16 @@ bool CLodMeshAssemblyTraceable(CLodMeshMetadata clodMeshMetadata)
     return true;
 }
 
+// The BVH holds stored positions: right for a rigid mesh, near enough for one that only sways about them, and wrong for any other
+// skinned mesh.
+bool CLodMeshPoseTraceable(CLodMeshMetadata clodMeshMetadata)
+{
+    return (clodMeshMetadata.vertexFlags & (VERTEX_SKINNED)) == 0u || (clodMeshMetadata.vertexFlags & VERTEX_TRACED_AT_REST) != 0u;
+}
+
 bool CLodDrawIsRayTracingCovered(ClodMeshTemplate meshTemplate, CLodMeshMetadata clodMeshMetadata)
 {
-    if ((clodMeshMetadata.vertexFlags & VERTEX_SKINNED) != 0u || !CLodMeshAssemblyTraceable(clodMeshMetadata))
+    if (!CLodMeshPoseTraceable(clodMeshMetadata) || !CLodMeshAssemblyTraceable(clodMeshMetadata))
     {
         return false;
     }
@@ -29,7 +36,7 @@ bool CLodDrawIsRayTracingCovered(ClodMeshTemplate meshTemplate, CLodMeshMetadata
 // Path tracing has no raster to agree with: displaced materials trace their base mesh rather than disappear.
 bool CLodDrawIsPathTraced(CLodMeshMetadata clodMeshMetadata)
 {
-    return (clodMeshMetadata.vertexFlags & VERTEX_SKINNED) == 0u && CLodMeshAssemblyTraceable(clodMeshMetadata);
+    return CLodMeshPoseTraceable(clodMeshMetadata) && CLodMeshAssemblyTraceable(clodMeshMetadata);
 }
 
 #endif // CLOD_RAY_TRACING_COVERAGE_HLSLI

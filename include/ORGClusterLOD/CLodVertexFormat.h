@@ -13,6 +13,9 @@ inline constexpr std::uint32_t kVertexNormals = 1u << 1;
 inline constexpr std::uint32_t kVertexTexcoords = 1u << 2;
 inline constexpr std::uint32_t kVertexSkinned = 1u << 3;
 inline constexpr std::uint32_t kVertexTangents = 1u << 4;
+// Not an attribute: a host sets it when it registers a skinned mesh whose drawn pose stays near its stored positions (foliage in
+// the wind). Ray tracing holds stored positions, so it takes such a mesh at them; it leaves other skinned meshes out.
+inline constexpr std::uint32_t kVertexTracedAtRest = 1u << 5;
 
 // Position (float3) and normal (float3) always, then the tangent (float4), texcoord (float2) and colour (float3) the flags
 // name, in that order.

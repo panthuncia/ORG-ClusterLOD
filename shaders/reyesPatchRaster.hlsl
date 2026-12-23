@@ -172,21 +172,21 @@ float3 DecodeSkinnedNormal(
 
 float2 DecodeCompressedUV(
     uint meshletLocalVertex,
-    uint uvSetIndex,
+    uint attributeSetIndex,
     CLodPageHeader hdr,
     CLodMeshletDescriptor desc,
     uint localMeshletIndex,
     uint pageByteOffset,
     uint pagePoolSlabDescriptorIndex)
 {
-    const CLodUvStream stream = CLodLoadUvStream(
+    const CLodAttributeStream stream = CLodLoadAttributeStream(
         pagePoolSlabDescriptorIndex,
         pageByteOffset,
-        hdr.uvSetCount,
-        hdr.uvDescriptorOffset,
-        hdr.uvBitstreamDirectoryOffset,
+        hdr.attributeSetCount,
+        hdr.attributeDescriptorOffset,
+        hdr.attributeBitstreamDirectoryOffset,
         localMeshletIndex,
-        uvSetIndex);
+        attributeSetIndex);
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pagePoolSlabDescriptorIndex)];
     return CLodDecodeUv(slab, stream, meshletLocalVertex);
 }
@@ -638,7 +638,7 @@ void ReyesPatchRasterCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float3 sourcePosition2 = DecodeSkinnedPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
     const bool displacementEnabled =
         ClodHostDisplacementEnabled(displacementMaterial) &&
-        displacementUvSet < hdr.uvSetCount;
+        displacementUvSet < hdr.attributeSetCount;
     float3 sourceNormal0 = float3(0.0f, 0.0f, 1.0f);
     float3 sourceNormal1 = float3(0.0f, 0.0f, 1.0f);
     float3 sourceNormal2 = float3(0.0f, 0.0f, 1.0f);
@@ -650,7 +650,7 @@ void ReyesPatchRasterCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         sourceNormal0 = DecodeSkinnedNormal(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
         sourceNormal1 = DecodeSkinnedNormal(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
         sourceNormal2 = DecodeSkinnedNormal(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
-        if (displacementUvSet < hdr.uvSetCount)
+        if (displacementUvSet < hdr.attributeSetCount)
         {
             sourceUv0 = DecodeCompressedUV(sourceTriangle.x, displacementUvSet, hdr, meshletDesc, localMeshletIndex, pageSlabByteOffset, pageSlabDescriptorIndex);
             sourceUv1 = DecodeCompressedUV(sourceTriangle.y, displacementUvSet, hdr, meshletDesc, localMeshletIndex, pageSlabByteOffset, pageSlabDescriptorIndex);

@@ -89,7 +89,7 @@ namespace {
 						uint32_t meshPage = 0;
 						CLodCache::TrianglePage page;
 						if (!CLodCache::ResolveSegmentMeshPage(prebuilt, groupIndex, segment, meshPage) || !CLodCache::TrianglePage::Parse(mesh.Page(meshPage), page) ||
-							page.UvSetCount() == 0u || static_cast<uint64_t>(segment.firstMeshletInPage) + segment.meshletCount > page.MeshletCount()) {
+							page.AttributeSetCount() == 0u || static_cast<uint64_t>(segment.firstMeshletInPage) + segment.meshletCount > page.MeshletCount()) {
 							continue;
 						}
 						for (uint32_t index = 0; index < segment.meshletCount; ++index) {
@@ -100,7 +100,7 @@ namespace {
 								UvTriangle triangle;
 								for (int corner = 0; corner < 3; ++corner) {
 									triangle.position[corner] = ToVec(page.Position(meshlet, corners[corner]));
-									triangle.uv[corner] = page.Uv(meshletIndex, meshlet, 0u, corners[corner]);
+									triangle.uv[corner] = page.Attribute(meshletIndex, meshlet, 0u, corners[corner]);
 								}
 								visit(groupIndex, segment.refinedGroup, triangle);
 							}

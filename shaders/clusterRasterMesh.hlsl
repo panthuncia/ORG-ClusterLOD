@@ -122,8 +122,8 @@ struct MSVertexContext
     // rectangle of its slice's 16K canvas (VsmLocalMipPageOrigin).
     float2 viewportOffset;
 #if defined(PSO_ALPHA_TEST)
-    CLodUvStream coverageUvStream; // the UV set the host's coverage hook samples (ClodHostCoverageUvSet)
-    CLodUvStream sampleUvStreams[CLOD_RASTER_SAMPLE_MAX_UV_SETS]; // the raster sample's UV sets on demand (clodRasterSample.hlsli)
+    CLodAttributeStream coverageUvStream; // the UV set the host's coverage hook samples (ClodHostCoverageUvSet)
+    CLodAttributeStream sampleUvStreams[CLOD_RASTER_SAMPLE_MAX_UV_SETS]; // the raster sample's UV sets on demand (clodRasterSample.hlsli)
 #endif
 };
 
@@ -216,13 +216,13 @@ MSVertexContext MSLoadVertexContext(
     }
 #endif
 #if defined(PSO_ALPHA_TEST)
-    context.coverageUvStream = CLodRasterLoadUvStream(cluster, ClodHostCoverageUvSet(cluster.rasterMaterial));
+    context.coverageUvStream = CLodRasterLoadAttributeStream(cluster, ClodHostCoverageUvSet(cluster.rasterMaterial));
     [unroll]
     for (uint set = 0u; set < CLOD_RASTER_SAMPLE_MAX_UV_SETS; ++set)
     {
         if (CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_UV_SET(set)))
         {
-            context.sampleUvStreams[set] = CLodRasterLoadUvStream(cluster, set);
+            context.sampleUvStreams[set] = CLodRasterLoadAttributeStream(cluster, set);
         }
     }
 #endif

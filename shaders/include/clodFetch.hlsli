@@ -86,7 +86,7 @@ struct ClodGeometrySample
     // host reads its material through CLodHost/clod_material.hlsli; CLod does not.
     uint materialSlot;
 
-    // CLod's decode state, for what is read after the fetch: UV sets (ClodFetchUvSet), the normal spread
+    // CLod's decode state, for what is read after the fetch: UV sets (ClodFetchAttributeSet), the normal spread
     // (ClodFetchNormalSpread), the corners a surface interpolates from (ClodFetchSurfaceCorners,
     // ClodFetchReyesDisplacementCorners). A host reads none of it directly: its layout is CLod's to change.
     MeshletResolveData md;
@@ -393,31 +393,31 @@ void ClodInterpolateSurface(
 // The decode parameters of one UV set of the sample's cluster. Invalid past the page's UV sets.
 struct MeshletUvDecodeInfo
 {
-    CLodMeshletUvDescriptor uvDesc;
-    uint uvBitstreamBase;
+    CLodMeshletAttributeDescriptor uvDesc;
+    uint attributeBitstreamBase;
     bool isValid;
 };
 
-MeshletUvDecodeInfo LoadMeshletUvDecodeInfo(uint uvSetIndex, MeshletResolveData d)
+MeshletUvDecodeInfo LoadMeshletUvDecodeInfo(uint attributeSetIndex, MeshletResolveData d)
 {
     MeshletUvDecodeInfo uvInfo = (MeshletUvDecodeInfo)0;
-    if (uvSetIndex >= d.uvSetCount)
+    if (attributeSetIndex >= d.attributeSetCount)
     {
         return uvInfo;
     }
 
-    uvInfo.uvDesc = LoadMeshletUvDescriptor(
+    uvInfo.uvDesc = LoadMeshletAttributeDescriptor(
         d.pagePoolSlabDescriptorIndex,
         d.pageByteOffset,
-        d.uvDescriptorBase - d.pageByteOffset,
-        d.uvSetCount,
+        d.attributeDescriptorBase - d.pageByteOffset,
+        d.attributeSetCount,
         d.drawcallAndMeshlet.y,
-        uvSetIndex);
-    uvInfo.uvBitstreamBase = d.pageByteOffset + LoadPageUvBitstreamOffset(
+        attributeSetIndex);
+    uvInfo.attributeBitstreamBase = d.pageByteOffset + LoadPageAttributeBitstreamOffset(
         d.pagePoolSlabDescriptorIndex,
         d.pageByteOffset,
-        d.uvBitstreamDirectoryBase - d.pageByteOffset,
-        uvSetIndex);
+        d.attributeBitstreamDirectoryBase - d.pageByteOffset,
+        attributeSetIndex);
     uvInfo.isValid = true;
     return uvInfo;
 }
@@ -429,11 +429,11 @@ float2 DecodeCompressedUV(uint meshletLocalVertex, MeshletUvDecodeInfo uvInfo, M
         return float2(0.0f, 0.0f);
     }
 
-    const uint uvBitsU = CLodUvDescBitsU(uvInfo.uvDesc);
-    const uint uvBitsV = CLodUvDescBitsV(uvInfo.uvDesc);
+    const uint uvBitsU = CLodAttributeDescBitsX(uvInfo.uvDesc);
+    const uint uvBitsV = CLodAttributeDescBitsY(uvInfo.uvDesc);
 
     uint bitsPerVertex = uvBitsU + uvBitsV;
-    uint bitCursor = uvInfo.uvBitstreamBase * 8u + uvInfo.uvDesc.uvBitOffset + meshletLocalVertex * bitsPerVertex;
+    uint bitCursor = uvInfo.attributeBitstreamBase * 8u + uvInfo.uvDesc.bitOffset + meshletLocalVertex * bitsPerVertex;
 
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(d.pagePoolSlabDescriptorIndex)];
     const uint2 encoded = ReadPackedBitPair32_BA(slab, bitCursor, uvBitsU, uvBitsV);
@@ -441,18 +441,18 @@ float2 DecodeCompressedUV(uint meshletLocalVertex, MeshletUvDecodeInfo uvInfo, M
     const uint encodedV = encoded.y;
 
     return float2(
-        uvInfo.uvDesc.uvMinU + float(encodedU) * uvInfo.uvDesc.uvScaleU,
-        uvInfo.uvDesc.uvMinV + float(encodedV) * uvInfo.uvDesc.uvScaleV);
+        uvInfo.uvDesc.minX + float(encodedU) * uvInfo.uvDesc.scaleX,
+        uvInfo.uvDesc.minY + float(encodedV) * uvInfo.uvDesc.scaleY);
 }
 
-float2 DecodeCompressedUV(uint meshletLocalVertex, uint uvSetIndex, MeshletResolveData d)
+float2 DecodeCompressedUV(uint meshletLocalVertex, uint attributeSetIndex, MeshletResolveData d)
 {
-    return DecodeCompressedUV(meshletLocalVertex, LoadMeshletUvDecodeInfo(uvSetIndex, d), d);
+    return DecodeCompressedUV(meshletLocalVertex, LoadMeshletUvDecodeInfo(attributeSetIndex, d), d);
 }
 
-// UV set uvSetIndex at bary on the triangle triIdx, with derivatives. A remapped cluster's UV set 0 comes from its remap
+// UV set attributeSetIndex at bary on the triangle triIdx, with derivatives. A remapped cluster's UV set 0 comes from its remap
 // block for the triangle g_clodUvRemapTriangle names (the fetch sets it).
-ClodUvSample ClodInterpolateUvSet(MeshletResolveData md, uint3 triIdx, BarycentricDeriv bary, uint uvSetIndex, MeshletUvDecodeInfo uvInfo)
+ClodUvSample ClodInterpolateAttributeSet(MeshletResolveData md, uint3 triIdx, BarycentricDeriv bary, uint attributeSetIndex, MeshletUvDecodeInfo uvInfo)
 {
     float2 uv0 = DecodeCompressedUV(triIdx.x, uvInfo, md);
     float2 uv1 = DecodeCompressedUV(triIdx.y, uvInfo, md);
@@ -467,7 +467,7 @@ ClodUvSample ClodInterpolateUvSet(MeshletResolveData md, uint3 triIdx, Barycentr
     sample.dUVdy = float2(interpU.z, interpV.z);
 #if CLOD_UV_REMAP
     // Stage 6 step 2: a remapped cluster's UV set 0 comes from its remap block (clodUvRemap.hlsli), derivatives through the remap.
-    if (uvSetIndex == 0u && uvInfo.uvDesc.uvRemapOffset != 0u && g_clodUvRemapTriangle != CLOD_UV_REMAP_UNKNOWN_TRIANGLE)
+    if (attributeSetIndex == 0u && uvInfo.uvDesc.uvRemapOffset != 0u && g_clodUvRemapTriangle != CLOD_UV_REMAP_UNKNOWN_TRIANGLE)
     {
         const bool swapped = (g_clodUvRemapTriangle & CLOD_UV_REMAP_SWAPPED_CORNERS) != 0u;
         const float3 lambda = swapped ? bary.m_lambda.xzy : bary.m_lambda;
@@ -489,9 +489,9 @@ ClodUvSample ClodInterpolateUvSet(MeshletResolveData md, uint3 triIdx, Barycentr
 
 // One UV set of a triangle sample, decoded on demand: a material reads only the sets its textures use. Voxel samples carry
 // their single set in voxelUv instead.
-ClodUvSample ClodFetchUvSet(ClodGeometrySample geo, uint uvSetIndex)
+ClodUvSample ClodFetchAttributeSet(ClodGeometrySample geo, uint attributeSetIndex)
 {
-    return ClodInterpolateUvSet(geo.md, geo.triIdx, geo.bary, uvSetIndex, LoadMeshletUvDecodeInfo(uvSetIndex, geo.md));
+    return ClodInterpolateAttributeSet(geo.md, geo.triIdx, geo.bary, attributeSetIndex, LoadMeshletUvDecodeInfo(attributeSetIndex, geo.md));
 }
 
 // The sample's normal spread v (clodNormalSpread.hlsli): the second moment of the original surface's normals about this
@@ -542,9 +542,9 @@ struct ClodReyesDisplacementCorners
     float sourceViewDepth;                         // The source triangle's mean distance in front of the view.
 };
 
-// A Reyes patch sample's corners for displacement, with uvSetIndex's UVs (unremapped) and view (row-vector, world to view)
+// A Reyes patch sample's corners for displacement, with attributeSetIndex's UVs (unremapped) and view (row-vector, world to view)
 // for the source triangle's depth.
-ClodReyesDisplacementCorners ClodFetchReyesDisplacementCorners(ClodGeometrySample geo, float4x4 view, uint uvSetIndex)
+ClodReyesDisplacementCorners ClodFetchReyesDisplacementCorners(ClodGeometrySample geo, float4x4 view, uint attributeSetIndex)
 {
     ClodReyesDisplacementCorners corners;
     const ClodResolvedTriangle tri = geo.tri;
@@ -558,7 +558,7 @@ ClodReyesDisplacementCorners ClodFetchReyesDisplacementCorners(ClodGeometrySampl
         + -mul(float4(tri.p1, 1.0f), objectToView).z
         + -mul(float4(tri.p2, 1.0f), objectToView).z) / 3.0f;
 
-    const MeshletUvDecodeInfo uvInfo = LoadMeshletUvDecodeInfo(uvSetIndex, geo.md);
+    const MeshletUvDecodeInfo uvInfo = LoadMeshletUvDecodeInfo(attributeSetIndex, geo.md);
     const float2 vertexUv0 = DecodeCompressedUV(geo.triIdx.x, uvInfo, geo.md);
     const float2 vertexUv1 = DecodeCompressedUV(geo.triIdx.y, uvInfo, geo.md);
     const float2 vertexUv2 = DecodeCompressedUV(geo.triIdx.z, uvInfo, geo.md);

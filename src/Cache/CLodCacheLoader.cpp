@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <format>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -42,16 +43,14 @@ namespace {
 		}
 	}
 
-	// Stage 6: the appearance a build weighed texture damage by names the entry, like the double-sided suffix, so the subset
-	// stored in its metadata carries it and every reader of the key agrees. Empty (the key as before) when there is none.
-	std::string AppearanceSuffix(const MeshCacheIdentity& identity)
+	// What names an entry besides its source: stored in the metadata's subset, so every reader of the key agrees. Empty for a build
+	// with the defaults and no appearance (stage 6: what the build weighed texture damage by).
+	std::string IdentitySuffix(const MeshCacheIdentity& identity)
 	{
-		if (identity.appearanceHash == 0u) {
-			return {};
-		}
-		char text[32];
-		std::snprintf(text, sizeof(text), "|appearance=%016llx", static_cast<unsigned long long>(identity.appearanceHash));
-		return text;
+		std::string suffix = identity.doubleSidedVoxelSourceNormals ? "|double-sided-voxel-normals" : "";
+		if (identity.appearanceHash != 0u) suffix += std::format("|appearance={:016x}", identity.appearanceHash);
+		if (identity.builderSettings != 0u) suffix += std::format("|settings={:016x}", identity.builderSettings);
+		return suffix;
 	}
 
 		std::mutex& GetCacheSaveMutexForIdentity(const MeshCacheIdentity& identity)
@@ -59,8 +58,7 @@ namespace {
 			static std::mutex cacheMutexTableGuard;
 			static std::unordered_map<std::string, std::unique_ptr<std::mutex>> cacheMutexTable;
 
-			const std::string key = identity.sourceIdentifier + "|" + identity.primPath + "|" + identity.subsetName +
-				(identity.doubleSidedVoxelSourceNormals ? "|double-sided-voxel-normals" : "") + AppearanceSuffix(identity);
+			const std::string key = identity.sourceIdentifier + "|" + identity.primPath + "|" + identity.subsetName + IdentitySuffix(identity);
 
 			std::lock_guard<std::mutex> lock(cacheMutexTableGuard);
 			auto& mutexPtr = cacheMutexTable[key];
@@ -81,10 +79,7 @@ namespace {
 		key.sourceIdentifier = identity.sourceIdentifier;
 		key.primPath = identity.primPath;
 		key.subsetName = NormalizeSubsetName(identity.subsetName);
-		if (identity.doubleSidedVoxelSourceNormals) {
-			key.subsetName += "|double-sided-voxel-normals";
-		}
-		key.subsetName += AppearanceSuffix(identity);
+		key.subsetName += IdentitySuffix(identity);
 		return key;
 	}
 

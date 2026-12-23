@@ -17,9 +17,9 @@ struct MeshletResolveData {
     uint vertexAttributeOffset;
     uint triangleByteOffset;
     uint pageAttributeMask;
-    uint uvSetCount;
-    uint uvDescriptorBase;
-    uint uvBitstreamDirectoryBase;
+    uint attributeSetCount;
+    uint attributeDescriptorBase;
+    uint attributeBitstreamDirectoryBase;
     uint pageByteOffset;
     uint positionArrayBase;
     uint normalArrayBase;
@@ -292,11 +292,11 @@ MeshletResolveData LoadMeshletResolveData(uint clusterIndex)
     d.vertexAttributeOffset = desc.vertexAttributeOffset;
     d.triangleByteOffset = desc.triangleByteOffset;
     d.pageAttributeMask = hdr.attributeMask;
-    d.uvSetCount = hdr.uvSetCount;
+    d.attributeSetCount = hdr.attributeSetCount;
 
     d.pageByteOffset = pageSlabOff;
-    d.uvDescriptorBase = pageSlabOff + hdr.uvDescriptorOffset;
-    d.uvBitstreamDirectoryBase = pageSlabOff + hdr.uvBitstreamDirectoryOffset;
+    d.attributeDescriptorBase = pageSlabOff + hdr.attributeDescriptorOffset;
+    d.attributeBitstreamDirectoryBase = pageSlabOff + hdr.attributeBitstreamDirectoryOffset;
     d.positionArrayBase = pageSlabOff + hdr.positionArrayOffset;
     d.normalArrayBase = pageSlabOff + hdr.normalArrayOffset;
     d.tangentFrameArrayBase = pageSlabOff + hdr.tangentFrameArrayOffset;

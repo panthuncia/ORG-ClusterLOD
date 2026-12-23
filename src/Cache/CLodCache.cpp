@@ -574,6 +574,9 @@ namespace CLodCache {
 			WritePod(out, prebuiltData.uvRemapBytes);
 			WritePod(out, prebuiltData.normalSpreadClusters);
 			WritePod(out, prebuiltData.normalSpreadBytes);
+			WritePod(out, prebuiltData.vertexFlags);
+			WritePod(out, prebuiltData.vertexByteSize);
+			WritePod(out, prebuiltData.skinningVertexByteSize);
 			// Optional trailing section: material slots. Absent for single-material meshes.
 			if (prebuiltData.materialSlotCount > 1u || !prebuiltData.assemblyTransformMaterialBases.empty()) {
 				WritePod(out, kMaterialSlotSectionTag);
@@ -644,6 +647,9 @@ namespace CLodCache {
 			if (!ReadPod(blob, offset, out.prebuiltData.uvRemapBytes)) return false;
 			if (!ReadPod(blob, offset, out.prebuiltData.normalSpreadClusters)) return false;
 			if (!ReadPod(blob, offset, out.prebuiltData.normalSpreadBytes)) return false;
+			if (!ReadPod(blob, offset, out.prebuiltData.vertexFlags)) return false;
+			if (!ReadPod(blob, offset, out.prebuiltData.vertexByteSize)) return false;
+			if (!ReadPod(blob, offset, out.prebuiltData.skinningVertexByteSize)) return false;
 			// Blocks and their bytes come together.
 			if ((out.prebuiltData.uvRemapClusters == 0u) != (out.prebuiltData.uvRemapBytes == 0u)) return false;
 			if ((out.prebuiltData.normalSpreadClusters == 0u) != (out.prebuiltData.normalSpreadBytes == 0u)) return false;
@@ -676,12 +682,44 @@ namespace CLodCache {
 		static constexpr uint32_t kMetadataMagic = 0x4D4C4F43u; // COLM
 		static constexpr uint32_t kMetadataVersion = 1u;
 
+		static constexpr uint32_t kContainerVersion = 5u; // 5: contentHash and pageLayoutHash
+
 		struct ContainerHeader {
 			uint32_t magic = kContainerMagic;
-			uint32_t version = 4;
+			uint32_t version = kContainerVersion;
 			uint32_t reserved = 0;
 			uint32_t pageCount = 0;
+			uint64_t contentHash = 0; // of the pages' bytes and sizes, never 0: what a sidecar (opacity micromaps) was made from
+			uint64_t pageLayoutHash = CLOD_PAGE_LAYOUT_HASH; // format/clod_page.format.jsonc
 		};
+		static_assert(sizeof(ContainerHeader) == 32);
+
+		// Whether this build can read the container's pages.
+		bool IsReadableContainer(const ContainerHeader& header)
+		{
+			return header.magic == kContainerMagic && header.version == kContainerVersion && header.pageLayoutHash == CLOD_PAGE_LAYOUT_HASH;
+		}
+
+		// Eight bytes at a time: every page of every container goes through it when it is written.
+		uint64_t HashPageBytes(uint64_t hash, std::span<const std::byte> bytes)
+		{
+			const auto mix = [&hash](uint64_t word) {
+				hash = std::rotl(hash ^ (word * 0x9E3779B97F4A7C15ull), 29) * 0xBF58476D1CE4E5B9ull;
+			};
+			mix(bytes.size());
+			size_t at = 0;
+			for (; at + sizeof(uint64_t) <= bytes.size(); at += sizeof(uint64_t)) {
+				uint64_t word;
+				std::memcpy(&word, bytes.data() + at, sizeof(word));
+				mix(word);
+			}
+			if (at < bytes.size()) {
+				uint64_t word = 0;
+				std::memcpy(&word, bytes.data() + at, bytes.size() - at);
+				mix(word);
+			}
+			return hash ^ (hash >> 32u);
+		}
 
 #ifdef _WIN32
 		class MappedContainerFile
@@ -710,7 +748,7 @@ namespace CLodCache {
 						return false;
 					}
 					std::memcpy(&header, packed.data, sizeof(header));
-					if (header.magic != kContainerMagic || header.version != 4u) {
+					if (!IsReadableContainer(header)) {
 						return false;
 					}
 					data = packed.data;
@@ -755,7 +793,7 @@ namespace CLodCache {
 
 				ContainerHeader header{};
 				std::memcpy(&header, data, sizeof(header));
-				if (header.magic != kContainerMagic || header.version != 4u) {
+				if (!IsReadableContainer(header)) {
 					Close();
 					return false;
 				}
@@ -1047,6 +1085,9 @@ namespace CLodCache {
 
 			ContainerHeader header{};
 			header.pageCount = pageCount;
+			header.contentHash = 0x434C4F4450414745ull; // "CLODPAGE"
+			for (const std::vector<std::byte>& pageBlob : pageBlobs) header.contentHash = HashPageBytes(header.contentHash, pageBlob);
+			if (header.contentHash == 0u) header.contentHash = 1u;
 			file.write(reinterpret_cast<const char*>(&header), sizeof(header));
 			if (!file.good()) {
 				return false;
@@ -1207,40 +1248,11 @@ namespace CLodCache {
 	}
 
 	namespace {
-		// The variables ApplyClusterLODBuilderEnvironmentOverrides reads for the settings HashSimplificationSettings covers.
-		constexpr const char* kSimplificationEnvironmentVariables[] = {
-			"ORGCLOD_DISABLE_SLOPPY_FALLBACK", "ORGCLOD_SLOPPY_ERROR_FACTOR", "ORGCLOD_SLOPPY_LAST_RESORT", "ORGCLOD_SLOPPY_LAST_RESORT_REJECTED",
-			"ORGCLOD_SLOPPY_LAST_RESORT_FIT", "ORGCLOD_SLOPPY_LAST_RESORT_ERROR_FACTOR",
-			"ORGCLOD_SIMPLIFY_PERMISSIVE", "ORGCLOD_NORMAL_WEIGHT",
-			"ORGCLOD_SIMPLIFY_VALIDATION", "ORGCLOD_SIMPLIFY_VALIDATION_RETRIES",
-			"ORGCLOD_SIMPLIFY_VALIDATION_FOLD_ANGLE", "ORGCLOD_SIMPLIFY_VALIDATION_FOLD_AREA",
-			"ORGCLOD_SIMPLIFY_VALIDATION_SHADING_ANGLE", "ORGCLOD_SIMPLIFY_VALIDATION_SHADING_AREA",
-			"ORGCLOD_SIMPLIFY_VALIDATION_RADIUS_SCALE", "ORGCLOD_SIMPLIFY_VALIDATION_COVERAGE_AREA",
-			"ORGCLOD_SIMPLIFY_UPDATE", "ORGCLOD_SIMPLIFY_UPDATE_POSITIONS",
-			"ORGCLOD_SIMPLIFY_UPDATE_REFIT_ANGLE", "ORGCLOD_SIMPLIFY_UPDATE_MEASURED_ERROR",
-			"ORGCLOD_SIMPLIFY_UPDATE_UV_TRANSFER", "ORGCLOD_SIMPLIFY_MATCH_REACH", "ORGCLOD_SIMPLIFY_MATCH_CANDIDATES",
-			"ORGCLOD_SIMPLIFY_UPDATE_FIT_SAMPLES", "ORGCLOD_SIMPLIFY_UPDATE_REFIT_CHECK", "ORGCLOD_SIMPLIFY_MATCH_FACING_BINS", "ORGCLOD_ERROR_CHANNELS_SAMPLES", "ORGCLOD_SIMPLIFY_VALIDATION_SAMPLES",
-			"ORGCLOD_SIMPLIFY_OPTIMAL", "ORGCLOD_SIMPLIFY_OPTIMAL_SHEET_ANGLE",
-			"ORGCLOD_SIMPLIFY_OPTIMAL_FLIP_ANGLE", "ORGCLOD_SIMPLIFY_OPTIMAL_PRESERVE_FOLDS",
-			"ORGCLOD_SIMPLIFY_OPTIMAL_MOVES",
-			"ORGCLOD_ERROR_CHANNELS", "ORGCLOD_ERROR_CHANNELS_TEXTURE",
-			"ORGCLOD_ERROR_CHANNELS_TEXTURE_SLIDE", "ORGCLOD_ERROR_CHANNELS_TEXTURE_COLOR",
-			"ORGCLOD_ERROR_CHANNELS_TEXTURE_COLOR_FOOTPRINT", "ORGCLOD_ERROR_CHANNELS_TEXTURE_COLOR_ALL",
-			"ORGCLOD_ERROR_CHANNELS_TEXTURE_REMAP", "ORGCLOD_ERROR_CHANNELS_TEXTURE_REMAP_TEXEL",
-			"ORGCLOD_ERROR_CHANNELS_TEXTURE_REMAP_MAX_NODES", "ORGCLOD_ERROR_CHANNELS_TEXTURE_REMAP_LAYOUT",
-			"ORGCLOD_ERROR_CHANNELS_TEXTURE_REMAP_CELL_MISS", "ORGCLOD_ERROR_CHANNELS_TEXTURE_REMAP_RESERVE",
-			"ORGCLOD_NORMAL_SPREAD", "ORGCLOD_NORMAL_SPREAD_FOOTPRINT", "ORGCLOD_NORMAL_SPREAD_SAMPLE_CAP",
-			"ORGCLOD_SIMPLIFY_TOPOLOGY", "ORGCLOD_SIMPLIFY_TOPOLOGY_RETRIES",
-			"ORGCLOD_SIMPLIFY_TOPOLOGY_RELAX_UV", "ORGCLOD_SIMPLIFY_TOPOLOGY_UPDATE_FALLBACK",
-			"ORGCLOD_SIMPLIFY_TOPOLOGY_TEXTURE_AREA", "ORGCLOD_SIMPLIFY_TOPOLOGY_TEXTURE_SLIDE",
-			"ORGCLOD_SIMPLIFY_TOPOLOGY_TEXTURE_CHARTS", "ORGCLOD_SIMPLIFY_TOPOLOGY_TEXTURE_TEXELS",
-			"ORGCLOD_SIMPLIFY_TOPOLOGY_TEXTURE_RESOLUTION", "ORGCLOD_SIMPLIFY_TOPOLOGY_TEXTURE_COLOR",
-		};
-
-		// Every output-affecting simplification and appearance setting, by value (floats by their bits).
-		size_t HashSimplificationSettings(const ClusterLODBuilderSettings& settings)
+		// Every output-affecting setting but the host word, by value (floats by their bits). A new field of ClusterLODBuilderSettings
+		// that changes what is built goes here.
+		uint64_t HashBuilderSettings(const ClusterLODBuilderSettings& settings)
 		{
-			size_t seed = 0x5349'4D50u; // "SIMP"
+			size_t seed = 0x5345'5454u; // "SETT"
 			const auto add = [&seed](auto value) {
 				if constexpr (std::is_same_v<decltype(value), float>) {
 					boost::hash_combine(seed, std::bit_cast<uint32_t>(value));
@@ -1255,8 +1267,16 @@ namespace CLodCache {
 			add(settings.disableSloppyFallback && settings.sloppyLastResort && settings.sloppyLastResortFit);
 			add(settings.disableSloppyFallback && settings.sloppyLastResort ? settings.sloppyLastResortErrorFactor : 0.0f);
 			add(settings.sloppyFallbackErrorFactor);
+			add(settings.lodErrorMergePrevious);
+			add(settings.lodErrorMergeAdditive);
+			add(settings.partitionSizeFloor);
+			add(std::clamp(settings.nodeBoneLimit, 1u, CLOD_NODE_BONE_LIMIT_HARD_MAX));
+			add(settings.preserveImportedNormals);
+			add(settings.enableNormalAttributeSimplification);
 			add(settings.simplifyPermissive);
 			add(settings.normalAttributeWeight);
+			add(settings.simplifyTangentWeight);
+			add(settings.simplifyTangentSignWeight);
 			add(settings.simplifyValidation);
 			add(settings.simplifyValidationRetries);
 			add(settings.simplifyValidationFoldAngle);
@@ -1313,109 +1333,60 @@ namespace CLodCache {
 			{
 				add(std::min(settings.simplifyUpdateRefitCheck, 180.0f));
 			}
+			add(settings.coveragePreservationMode);
+			add(settings.voxelGridBaseResolution);
+			add(settings.voxelMinResolution);
+			add(settings.voxelRaysPerCell);
+			add(settings.voxelFallbackScalingFactor);
+			add(settings.voxelFallbackMaxRetryCount);
+			add(settings.voxelFallbackGrowthFactor);
+			add(settings.voxelFallbackAcceptanceBias);
+			add(settings.voxelFallbackOpacityThreshold);
+			add(settings.voxelTailMaxLevels);
+			add(settings.voxelTailGrowthFactor);
+			add(settings.voxelSurfaceLossLimit);
+			add(settings.doubleSidedVoxelSourceNormals);
+			add(settings.voxelFork);
+			add(settings.voxelForkStallRatio);
+			add(settings.voxelForkMinTriangles);
+			add(settings.voxelForkDoubleSidedOnly);
+			add(settings.voxelForkSurfaceLoss);
 			return seed;
 		}
 	}
 
 	uint64_t ComputeBuildConfigHash(std::string_view assetIdentifier)
 	{
-		// This runs for every mesh of every cached asset, and reading the environment takes
-		// the CRT's process-wide lock. The settings are fixed before the renderer starts, so
-		// each worker reads them once.
-		const auto environmentVariable = [](const char* name) -> const std::string&
-		{
-			thread_local std::unordered_map<std::string_view, std::string> values;
-			const auto [value, inserted] = values.try_emplace(name);
-			if (inserted) value->second = GetClusterLODEnvironmentVariable(name);
-			return value->second;
-		};
-		size_t seed = 0;
-		// Bump when the builder's output changes for the same settings and format (a cache built by an older builder is then
+		// Bump when the builder's output changes for the same settings and page layout (a cache built by an older builder is then
 		// rebuilt instead of reused). 1: binned SAH split in the simplification BVH (SimplifyTriangleBvh::BuildNode). 2: facing bins
-		// and one error-channel area sample per triangle by default, and unused update candidates left unfitted.
-		constexpr uint32_t kBuilderRevision = 2u;
-		boost::hash_combine(seed, kBuilderRevision);
-		auto hashEnvironmentString = [&seed, &environmentVariable](const char* name)
-		{
-			boost::hash_combine(seed, environmentVariable(name));
-		};
-		auto hashEffectiveNodeBoneLimit = [&seed, &environmentVariable]()
-		{
-			const std::string& text = environmentVariable("ORGCLOD_NODE_BONE_LIMIT");
-			char* end = nullptr;
-			const unsigned long parsed = text.empty() ? 0ul : std::strtoul(text.c_str(), &end, 10);
-			const bool hasValidOverride = !text.empty() && end != text.c_str();
-			boost::hash_combine(seed, hasValidOverride);
-			if (hasValidOverride)
-			{
-				const uint32_t effective = std::clamp(
-					static_cast<uint32_t>(parsed), 1u, CLOD_NODE_BONE_LIMIT_HARD_MAX);
-				boost::hash_combine(seed, effective);
-			}
-		};
+		// and one error-channel area sample per triangle by default, and unused update candidates left unfitted. 3: tangent angles
+		// against the stored normal; the page layout's hash and every effective setting took the place of hand-kept numbers here.
+		constexpr uint32_t kBuilderRevision = 3u;
 
-		boost::hash_combine(seed, static_cast<uint32_t>(kSchemaVersion));
-		boost::hash_combine(seed, static_cast<uint32_t>(MS_MESHLET_SIZE));
-		boost::hash_combine(seed, static_cast<uint32_t>(32)); // target bucket clusters
-		boost::hash_combine(seed, static_cast<uint32_t>(4));  // max group children
-		boost::hash_combine(seed, static_cast<uint32_t>(4));  // traversal node fanout
-		boost::hash_combine(seed, static_cast<uint32_t>(1));  // compressed group position bitstream enabled
-		boost::hash_combine(seed, static_cast<uint32_t>(1));  // compressed group normal stream enabled
-		boost::hash_combine(seed, static_cast<uint32_t>(8));  // page-header-authoritative native float3 position stream + tangent-frame stream
-		boost::hash_combine(seed, static_cast<uint32_t>(1));  // meshoptimizer tangent generation replaces MikkTSpace
-		boost::hash_combine(seed, static_cast<uint32_t>(1));  // coverage preservation mode + exterior-edge priority flags
-		boost::hash_combine(seed, static_cast<uint32_t>(1));  // compressed meshlet vertex index bitstream enabled
-		boost::hash_combine(seed, static_cast<uint32_t>(1));  // mesh quantization heuristic version
-		boost::hash_combine(seed, static_cast<uint32_t>(2));  // UV quantization heuristic version; atlas height UVs use absolute quantization
-		boost::hash_combine(seed, static_cast<uint32_t>(12));  // USD compliance layout + inherited primvar card isolation + mixed Reyes boundary output cleanup + atlas-baked Object Reyes UV stream
-		boost::hash_combine(seed, static_cast<uint32_t>(32));  // assembly voxel traversal boundaries derive from parent representation errors
-		boost::hash_combine(seed, static_cast<uint32_t>(9));  // voxel propagation derives traversal boundaries from active parent payload errors
-		boost::hash_combine(seed, static_cast<uint32_t>(1));  // skinned CLod builds run serially for deterministic group/page ordering
-		boost::hash_combine(seed, static_cast<uint32_t>(9));  // page-less root instance portals force traversal instead of duplicating root pages + part voxel tail groups
-		boost::hash_combine(seed, static_cast<uint32_t>(4));  // voxel coverage/SGGX estimator version
-		boost::hash_combine(seed, static_cast<uint32_t>(2));  // automatic voxel fork decision (double-sided + seed + stall + size + surface)
-		// Asset-local settings must only invalidate caches built for the matching
-		// asset. Including the whole settings document here invalidates unrelated
-		// assets (notably every large world) whenever one model is tuned.
-		boost::hash_combine(seed, GetCLodAssetSettingsHash(assetIdentifier));
-		hashEnvironmentString("ORGCLOD_COVERAGE_PRESERVATION_MODE");
-		hashEnvironmentString("ORGCLOD_VOXEL_GRID");
-		hashEnvironmentString("ORGCLOD_VOXEL_MIN_RES");
-		hashEnvironmentString("ORGCLOD_VOXEL_RAYS");
-		hashEnvironmentString("ORGCLOD_VOXEL_SCALE");
-		hashEnvironmentString("ORGCLOD_VOXEL_RETRIES");
-		hashEnvironmentString("ORGCLOD_VOXEL_GROWTH");
-		hashEnvironmentString("ORGCLOD_VOXEL_ACCEPTANCE_BIAS");
-		hashEnvironmentString("ORGCLOD_VOXEL_OPACITY_THRESHOLD");
-		hashEnvironmentString("ORGCLOD_VOXEL_TAIL_LEVELS");
-		hashEnvironmentString("ORGCLOD_VOXEL_TAIL_GROWTH");
-		// Only when set, so that adding this test does not invalidate every cache already built without it.
-		if (!GetClusterLODEnvironmentVariable("ORGCLOD_VOXEL_SURFACE_LOSS").empty()) {
-			hashEnvironmentString("ORGCLOD_VOXEL_SURFACE_LOSS");
-		}
-		hashEnvironmentString("ORGCLOD_VOXEL_FORK");
-		hashEnvironmentString("ORGCLOD_VOXEL_FORK_STALL");
-		hashEnvironmentString("ORGCLOD_VOXEL_FORK_MIN_TRIANGLES");
-		hashEnvironmentString("ORGCLOD_VOXEL_FORK_DOUBLE_SIDED_ONLY");
-		hashEnvironmentString("ORGCLOD_VOXEL_FORK_SURFACE_LOSS");
-		hashEffectiveNodeBoneLimit();
-		// Simplification and appearance (docs/clod-simplification-validation.md, docs/clod-appearance-stage6.md): the effective
-		// values, so a variable set to its default value keys the same caches as leaving it unset, and changing a default
-		// invalidates the caches built under the old one. Builders take these from GetDefaultBuilderSettings, whose base is the
-		// settings struct's defaults, and nothing in code changes them afterwards, so the struct defaults under the environment
-		// are what every build uses. An asset settings rule may set them too: its document is hashed above, and for such an asset
-		// every variable set also enters by its text, since there a variable equal to the struct default can differ from unset.
-		thread_local const size_t effectiveSettingsHash = HashSimplificationSettings(ApplyClusterLODBuilderEnvironmentOverrides({}));
-		boost::hash_combine(seed, effectiveSettingsHash);
-		if (GetCLodAssetSettingsHash(assetIdentifier) != 0u) {
-			for (const char* name : kSimplificationEnvironmentVariables) {
-				if (!environmentVariable(name).empty()) {
-					boost::hash_combine(seed, std::string_view(name));
-					hashEnvironmentString(name);
-				}
-			}
-		}
+		// The effective settings: the defaults, the asset's rule in the settings document, then the environment. So a variable or a
+		// rule that sets a default keys the same caches as leaving it unset, and tuning one asset invalidates only its own. They
+		// depend on the asset only through its rule (and on there being one), and this runs for every mesh of every cached asset,
+		// while reading the environment takes the CRT's process-wide lock: each worker works them out once per rule. The environment
+		// is fixed before the renderer starts.
+		thread_local std::unordered_map<uint64_t, uint64_t> settingsHashes;
+		const uint64_t rule = assetIdentifier.empty() ? 1u : GetCLodAssetSettingsHash(assetIdentifier);
+		const auto [settingsHash, inserted] = settingsHashes.try_emplace(rule);
+		if (inserted) settingsHash->second = HashBuilderSettings(GetDefaultBuilderSettings(assetIdentifier));
+
+		size_t seed = 0;
+		boost::hash_combine(seed, kBuilderRevision);
+		boost::hash_combine(seed, kSchemaVersion);
+		boost::hash_combine(seed, CLOD_PAGE_LAYOUT_HASH);
+		boost::hash_combine(seed, settingsHash->second);
 		return static_cast<uint64_t>(seed);
+	}
+
+	uint64_t BuilderSettingsCacheKey(ClusterLODBuilderSettings settings, std::string_view assetIdentifier)
+	{
+		ClusterLODBuilderSettings defaults = GetDefaultBuilderSettings(assetIdentifier);
+		settings.doubleSidedVoxelSourceNormals = defaults.doubleSidedVoxelSourceNormals = false; // MeshCacheIdentity has its own field for it
+		const uint64_t hash = HashBuilderSettings(settings);
+		return hash == HashBuilderSettings(defaults) ? 0u : std::max<uint64_t>(hash, 1u);
 	}
 
 	std::wstring BuildCacheFileName(const CacheKey& key, uint64_t buildConfigHash)
@@ -1892,7 +1863,7 @@ namespace CLodCache {
 				return false;
 			}
 			std::memcpy(&header, packed.data, sizeof(header));
-			if (header.magic != kContainerMagic || header.version != 4u) {
+			if (!IsReadableContainer(header)) {
 				return false;
 			}
 			outPageCount = header.pageCount;
@@ -1900,6 +1871,20 @@ namespace CLodCache {
 		}
 		std::ifstream file;
 		return OpenContainerFile(std::filesystem::path(containerPath), file, outPageCount);
+	}
+
+	uint64_t ReadContainerContentHash(const std::filesystem::path& containerPath)
+	{
+		ContainerHeader header{};
+		if (CachePack::Entry packed{}; CachePack::Find(containerPath, packed)) {
+			if (packed.size < sizeof(header)) return 0u;
+			std::memcpy(&header, packed.data, sizeof(header));
+		}
+		else {
+			std::ifstream file(containerPath, std::ios::binary);
+			if (!file.read(reinterpret_cast<char*>(&header), sizeof(header))) return 0u;
+		}
+		return IsReadableContainer(header) ? header.contentHash : 0u;
 	}
 
 	bool OpenContainerFile(const std::filesystem::path& containerPath,
@@ -1914,7 +1899,7 @@ namespace CLodCache {
 
 		ContainerHeader header{};
 		outFile.read(reinterpret_cast<char*>(&header), sizeof(header));
-		if (!outFile.good() || header.magic != kContainerMagic || header.version != 4u) {
+		if (!outFile.good() || !IsReadableContainer(header)) {
 			outFile.close();
 			return false;
 		}

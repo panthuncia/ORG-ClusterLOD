@@ -104,6 +104,9 @@ namespace org::clod {
 		std::vector<ClusterLODNode> m_nodes;
 		std::vector<ClusterLODNodeSkinningInfo> m_nodeSkinningInfos;
 		std::vector<uint32_t> m_nodeBoneIndices;
+		uint32_t m_vertexFlags = 0; // ClusterLODPrebuiltData::vertexFlags
+		uint32_t m_vertexByteSize = 0;
+		uint32_t m_skinningVertexByteSize = 0;
 		uint32_t m_nodeBoneLimit = CLOD_NODE_BONE_LIMIT_DEFAULT;
 		std::vector<ClusterLODNodeRangeAlloc> m_lodNodeRanges;  // per depth
 		std::vector<uint32_t> m_lodLevelRoots;                  // node index per depth (== 1+depth)

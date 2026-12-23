@@ -72,7 +72,7 @@ bool CLodRtLoadHitSample(CLodRtClasInfo info, uint drawRecord, uint transformInd
     const uint packedIndices = shift == 0u ? word : ((word >> shift) | (nextWord << (32u - shift)));
     const uint3 indices = uint3(packedIndices & 0xFFu, (packedIndices >> 8u) & 0xFFu, (packedIndices >> 16u) & 0xFFu);
 
-    const CLodUvStream uvStream = CLodRasterLoadUvStream(cluster, ClodHostCoverageUvSet(cluster.rasterMaterial));
+    const CLodAttributeStream uvStream = CLodRasterLoadAttributeStream(cluster, ClodHostCoverageUvSet(cluster.rasterMaterial));
     const float2 uv0 = CLodDecodeUv(slab, uvStream, indices.x);
     const float2 uv1 = CLodDecodeUv(slab, uvStream, indices.y);
     const float2 uv2 = CLodDecodeUv(slab, uvStream, indices.z);
@@ -115,7 +115,7 @@ bool CLodRtLoadHitSample(CLodRtClasInfo info, uint drawRecord, uint transformInd
     [unroll]
     for (uint set = 0u; set < CLOD_RASTER_SAMPLE_MAX_UV_SETS; ++set) {
         if ((wants & CLOD_RASTER_SAMPLE_UV_SET(set)) != 0u) {
-            const CLodUvStream stream = CLodRasterLoadUvStream(cluster, set);
+            const CLodAttributeStream stream = CLodRasterLoadAttributeStream(cluster, set);
             const float2 a = CLodDecodeUv(slab, stream, indices.x);
             const float2 b = CLodDecodeUv(slab, stream, indices.y);
             const float2 c = CLodDecodeUv(slab, stream, indices.z);

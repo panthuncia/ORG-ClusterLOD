@@ -1,4 +1,5 @@
 #include <ORGClusterLOD/CLodCache.h>
+#include <ORGClusterLOD/CLodPageDecoder.h>
 #include <ORGClusterLOD/ClusterLODUtilities.h>
 #include "Build/ClusterLODVoxelPacking.h"
 #include "Build/ClusterLODPagePackingTelemetry.h"
@@ -228,17 +229,8 @@ namespace
 	DirectX::XMFLOAT3 NormalizeOrFallback(DirectX::XMFLOAT3 value, DirectX::XMFLOAT3 fallback);
 	DirectX::XMFLOAT3 BuildFallbackTangentFromNormal(DirectX::XMFLOAT3 normal);
 
-	void BuildTangentAngleBasis(DirectX::XMFLOAT3 normal, DirectX::XMFLOAT3& tangent, DirectX::XMFLOAT3& bitangent)
-	{
-		normal = NormalizeOrFallback(normal, DirectX::XMFLOAT3(0.0f, 0.0f, 1.0f));
-		tangent = BuildFallbackTangentFromNormal(normal);
-		bitangent = DirectX::XMFLOAT3(
-			tangent.y * normal.z - tangent.z * normal.y,
-			tangent.z * normal.x - tangent.x * normal.z,
-			tangent.x * normal.y - tangent.y * normal.x);
-		bitangent = NormalizeOrFallback(bitangent, DirectX::XMFLOAT3(0.0f, 1.0f, 0.0f));
-	}
-
+	// `normal` is the one the page stores, decoded: the readers build the angle's basis from that (CLodCache::TangentAngleBasis), and
+	// near its switch of axis a basis from the exact normal can be another one.
 	uint32_t PackTangentFrameAngle(DirectX::XMFLOAT3 normal, DirectX::XMFLOAT4 tangent)
 	{
 		normal = NormalizeOrFallback(normal, DirectX::XMFLOAT3(0.0f, 0.0f, 1.0f));
@@ -251,7 +243,7 @@ namespace
 
 		DirectX::XMFLOAT3 basisT;
 		DirectX::XMFLOAT3 basisB;
-		BuildTangentAngleBasis(normal, basisT, basisB);
+		CLodCache::TangentAngleBasis(normal, basisT, basisB);
 
 		const float x = tangent3.x * basisT.x + tangent3.y * basisT.y + tangent3.z * basisT.z;
 		const float y = tangent3.x * basisB.x + tangent3.y * basisB.y + tangent3.z * basisB.z;
@@ -715,7 +707,7 @@ namespace
 		const CapturedClusterLODGroup& capturedGroup,
 		uint32_t sourceGroupLocalIndex,
 		const std::vector<std::byte>& vertices,
-		const std::vector<org::clod::UvSetData>& uvSets,
+		const std::vector<org::clod::AttributeSetData>& attributeSets,
 		unsigned int vertexFlags,
 		size_t vertexStrideBytes,
 		const std::vector<std::byte>* skinningVertices,
@@ -986,35 +978,35 @@ namespace
 			}
 		}
 
-		std::vector<org::clod::UvSetData> groupUvSets;
-		groupUvSets.reserve(uvSets.size());
+		std::vector<org::clod::AttributeSetData> groupAttributeSets;
+		groupAttributeSets.reserve(attributeSets.size());
 		const size_t sourceVertexCount = vertexStrideBytes > 0 ? (vertices.size() / vertexStrideBytes) : 0u;
 		{
-			ZoneScopedN("ClusterLODUtilities::Build::GroupOutput::BuildUvSets");
-			for (const org::clod::UvSetData& sourceUvSet : uvSets)
+			ZoneScopedN("ClusterLODUtilities::Build::GroupOutput::BuildAttributeSets");
+			for (const org::clod::AttributeSetData& sourceAttributeSet : attributeSets)
 			{
-				org::clod::UvSetData groupUvSet;
-				groupUvSet.name = sourceUvSet.name;
-				groupUvSet.components = sourceUvSet.components;
-				groupUvSet.weight = sourceUvSet.weight;
-				groupUvSet.values.resize(groupLocalToGlobal.size(), DirectX::XMFLOAT2(0.0f, 0.0f));
+				org::clod::AttributeSetData groupAttributeSet;
+				groupAttributeSet.name = sourceAttributeSet.name;
+				groupAttributeSet.components = sourceAttributeSet.components;
+				groupAttributeSet.weight = sourceAttributeSet.weight;
+				groupAttributeSet.values.resize(groupLocalToGlobal.size(), DirectX::XMFLOAT2(0.0f, 0.0f));
 
-				if (sourceUvSet.values.size() == sourceVertexCount)
+				if (sourceAttributeSet.values.size() == sourceVertexCount)
 				{
 					for (size_t groupVertexIndex = 0; groupVertexIndex < groupLocalToGlobal.size(); ++groupVertexIndex)
 					{
-						groupUvSet.values[groupVertexIndex] = sourceUvSet.values[groupLocalToGlobal[groupVertexIndex]];
+						groupAttributeSet.values[groupVertexIndex] = sourceAttributeSet.values[groupLocalToGlobal[groupVertexIndex]];
 					}
 				}
 
-				groupUvSets.push_back(std::move(groupUvSet));
+				groupAttributeSets.push_back(std::move(groupAttributeSet));
 			}
 		}
 
-		if (groupUvSets.empty() && hasTexcoordStream)
+		if (groupAttributeSets.empty() && hasTexcoordStream)
 		{
 			ZoneScopedN("ClusterLODUtilities::Build::GroupOutput::BuildLegacyUvSet");
-			org::clod::UvSetData legacyUvSet;
+			org::clod::AttributeSetData legacyUvSet;
 			legacyUvSet.name = "UV0";
 			legacyUvSet.values.resize(groupLocalToGlobal.size());
 			for (size_t groupVertexIndex = 0; groupVertexIndex < groupLocalToGlobal.size(); ++groupVertexIndex)
@@ -1022,7 +1014,7 @@ namespace
 				const size_t offset = groupVertexIndex * vertexStrideBytes + org::clod::VertexLayout::TexcoordOffset(vertexFlags);
 				std::memcpy(&legacyUvSet.values[groupVertexIndex], output.vertexChunk.data() + offset, sizeof(DirectX::XMFLOAT2));
 			}
-			groupUvSets.push_back(std::move(legacyUvSet));
+			groupAttributeSets.push_back(std::move(legacyUvSet));
 		}
 
 		std::vector<uint32_t> compressedColorWords;
@@ -1113,13 +1105,13 @@ namespace
 		}
 
 		std::vector<uint32_t> compressedTangentFrameWords;
-		if (hasTangentStream && !groupNormals.empty())
+		if (hasTangentStream && !compressedNormalWords.empty())
 		{
 			ZoneScopedN("ClusterLODUtilities::Build::GroupOutput::CompressTangentFrames");
 			compressedTangentFrameWords.reserve(groupTangents.size());
 			for (size_t groupVertexIndex = 0; groupVertexIndex < groupTangents.size(); ++groupVertexIndex)
 			{
-				compressedTangentFrameWords.push_back(PackTangentFrameAngle(groupNormals[groupVertexIndex], groupTangents[groupVertexIndex]));
+				compressedTangentFrameWords.push_back(PackTangentFrameAngle(CLodCache::DecodeOctNormalWord(compressedNormalWords[groupVertexIndex]), groupTangents[groupVertexIndex]));
 			}
 		}
 
@@ -1141,15 +1133,15 @@ namespace
 			const bool hasColors = !compressedColorWords.empty();
 
 			// === Per-meshlet compression parameters ===
-			struct PerUvSetCompression {
-				float uvMinU = 0.0f;
-				float uvMinV = 0.0f;
-				float uvScaleU = 0.0f;
-				float uvScaleV = 0.0f;
+			struct PerAttributeSetCompression {
+				float minX = 0.0f;
+				float minY = 0.0f;
+				float scaleX = 0.0f;
+				float scaleY = 0.0f;
 				uint32_t uvBitsU = 0;
 				uint32_t uvBitsV = 0;
-				uint32_t components = 2; // an attribute set's (org::clod::UvSetData::components)
-				uint64_t totalUvBits = 0;
+				uint32_t components = 2; // an attribute set's (org::clod::AttributeSetData::components)
+				uint64_t totalAttributeBits = 0;
 			};
 
 			struct PerMeshletCompression {
@@ -1157,7 +1149,7 @@ namespace
 				uint32_t bitsX, bitsY, bitsZ;
 				uint32_t attributeMask = 0;
 				std::vector<uint32_t> boneList;
-				std::vector<PerUvSetCompression> uvSets;
+				std::vector<PerAttributeSetCompression> attributeSets;
 				// What ClusterLODBuilderSettings::clusterHostWord returned for the cluster. A value sets CLOD_PAGE_ATTRIBUTE_HOST_WORDS,
 				// so its page carries the host-word array.
 				std::optional<uint32_t> hostWord;
@@ -1269,10 +1261,10 @@ namespace
 						comp.boneList.assign(uniqueBones.begin(), uniqueBones.begin() + uniqueBoneCount);
 						std::sort(comp.boneList.begin(), comp.boneList.end());
 					}
-					if (!groupUvSets.empty())
+					if (!groupAttributeSets.empty())
 					{
-						comp.uvSets.resize(groupUvSets.size());
-						for (size_t uvSetIndex = 0; uvSetIndex < groupUvSets.size(); ++uvSetIndex)
+						comp.attributeSets.resize(groupAttributeSets.size());
+						for (size_t attributeSetIndex = 0; attributeSetIndex < groupAttributeSets.size(); ++attributeSetIndex)
 						{
 							float minU = std::numeric_limits<float>::max();
 							float minV = std::numeric_limits<float>::max();
@@ -1282,7 +1274,7 @@ namespace
 							for (uint32_t vi = 0; vi < meshlet.vertex_count; ++vi)
 							{
 								const uint32_t groupLocalVertex = output.meshletVertices[meshlet.vertex_offset + vi];
-								const DirectX::XMFLOAT2 uv = groupUvSets[uvSetIndex].values[groupLocalVertex];
+								const DirectX::XMFLOAT2 uv = groupAttributeSets[attributeSetIndex].values[groupLocalVertex];
 								minU = std::min(minU, uv.x);
 								minV = std::min(minV, uv.y);
 								maxU = std::max(maxU, uv.x);
@@ -1294,7 +1286,7 @@ namespace
 								minU = minV = maxU = maxV = 0.0f;
 							}
 
-							const bool useAbsoluteAtlasUvQuantization = groupUvSets[uvSetIndex].name == OBJECT_REYES_ATLAS_HEIGHT_UV_SET_NAME;
+							const bool useAbsoluteAtlasUvQuantization = groupAttributeSets[attributeSetIndex].name == OBJECT_REYES_ATLAS_HEIGHT_UV_SET_NAME;
 							if (useAbsoluteAtlasUvQuantization)
 							{
 								minU = 0.0f;
@@ -1307,51 +1299,51 @@ namespace
 							const float rangeV = std::max(0.0f, maxV - minV);
 							const uint32_t maxEncodedU = QuantizeUvOffset(rangeU);
 							const uint32_t maxEncodedV = QuantizeUvOffset(rangeV);
-							PerUvSetCompression& uvComp = comp.uvSets[uvSetIndex];
-							uvComp.uvMinU = minU;
-							uvComp.uvMinV = minV;
-							uvComp.uvScaleU = CLOD_UV_QUANTIZATION_INV_SCALE;
-							uvComp.uvScaleV = CLOD_UV_QUANTIZATION_INV_SCALE;
+							PerAttributeSetCompression& uvComp = comp.attributeSets[attributeSetIndex];
+							uvComp.minX = minU;
+							uvComp.minY = minV;
+							uvComp.scaleX = CLOD_UV_QUANTIZATION_INV_SCALE;
+							uvComp.scaleY = CLOD_UV_QUANTIZATION_INV_SCALE;
 							uvComp.uvBitsU = BitsNeededForRange(maxEncodedU);
 							uvComp.uvBitsV = BitsNeededForRange(maxEncodedV);
 							// A one-component attribute set stores no second component: it decodes to 0.
-							uvComp.components = groupUvSets[uvSetIndex].components == 1u ? 1u : 2u;
+							uvComp.components = groupAttributeSets[attributeSetIndex].components == 1u ? 1u : 2u;
 							if (uvComp.components == 1u)
 							{
-								uvComp.uvMinV = 0.0f;
-								uvComp.uvScaleV = 0.0f;
+								uvComp.minY = 0.0f;
+								uvComp.scaleY = 0.0f;
 								uvComp.uvBitsV = 0u;
 							}
-							uvComp.totalUvBits = static_cast<uint64_t>(meshlet.vertex_count) * (uvComp.uvBitsU + uvComp.uvBitsV);
+							uvComp.totalAttributeBits = static_cast<uint64_t>(meshlet.vertex_count) * (uvComp.uvBitsU + uvComp.uvBitsV);
 						}
 					}
 				}
 			}
 
-			auto GetMeshletUvBits = [&](uint32_t pageUvSetIndex, const meshopt_Meshlet& meshlet, const PerMeshletCompression& comp) -> uint64_t
+			auto GetMeshletAttributeBits = [&](uint32_t pageAttributeSetIndex, const meshopt_Meshlet& meshlet, const PerMeshletCompression& comp) -> uint64_t
 			{
-				if (pageUvSetIndex < comp.uvSets.size())
+				if (pageAttributeSetIndex < comp.attributeSets.size())
 				{
-					return comp.uvSets[pageUvSetIndex].totalUvBits;
+					return comp.attributeSets[pageAttributeSetIndex].totalAttributeBits;
 				}
 
-				// Future mixed-format pages backfill missing UV sets with a constant zero stream.
+				// Future mixed-format pages backfill missing attribute sets with a constant zero stream.
 				return static_cast<uint64_t>(meshlet.vertex_count) * 2ull;
 			};
 
-			auto AddMeshletToPageTotals = [&](TrianglePageTotals totals, uint32_t candidateMask, uint32_t candidateUvSetCount, uint32_t meshletIndex) -> TrianglePageTotals
+			auto AddMeshletToPageTotals = [&](TrianglePageTotals totals, uint32_t candidateMask, uint32_t candidateAttributeSetCount, uint32_t meshletIndex) -> TrianglePageTotals
 			{
 				const auto& meshlet = output.meshlets[meshletIndex];
 				const auto& comp = perMeshletComp[meshletIndex];
 				CLodTrianglePageCounts& counts = totals.counts;
-				// A UV set new to the page backfills its earlier vertices with one-bit zeros.
-				totals.uvBitsPerSet.resize(candidateUvSetCount, static_cast<uint64_t>(counts.vertices) * 2ull);
-				for (uint32_t uvSetIndex = 0; uvSetIndex < candidateUvSetCount; ++uvSetIndex)
+				// An attribute set new to the page backfills its earlier vertices with one-bit zeros.
+				totals.attributeBitsPerSet.resize(candidateAttributeSetCount, static_cast<uint64_t>(counts.vertices) * 2ull);
+				for (uint32_t attributeSetIndex = 0; attributeSetIndex < candidateAttributeSetCount; ++attributeSetIndex)
 				{
-					totals.uvBitsPerSet[uvSetIndex] += GetMeshletUvBits(uvSetIndex, meshlet, comp);
+					totals.attributeBitsPerSet[attributeSetIndex] += GetMeshletAttributeBits(attributeSetIndex, meshlet, comp);
 				}
 				counts.attributeMask = candidateMask;
-				counts.uvSets = candidateUvSetCount;
+				counts.attributeSets = candidateAttributeSetCount;
 				++counts.meshlets;
 				counts.vertices += meshlet.vertex_count;
 				counts.triangles += meshlet.triangle_count;
@@ -1365,7 +1357,7 @@ namespace
 				std::vector<uint32_t> meshletIndices;
 				TrianglePageTotals totals;
 				uint32_t attributeMask = 0;
-				uint32_t uvSetCount = 0;
+				uint32_t attributeSetCount = 0;
 				size_t spreadReserve = 0; // stage 6 step 3
 			};
 
@@ -1380,8 +1372,8 @@ namespace
 					const auto& comp = perMeshletComp[mi];
 					PageBin& currentPage = pageBins.back();
 					uint32_t candidateMask = currentPage.attributeMask | comp.attributeMask;
-					uint32_t candidateUvSetCount = std::max(currentPage.uvSetCount, static_cast<uint32_t>(comp.uvSets.size()));
-					TrianglePageTotals candidateTotals = AddMeshletToPageTotals(currentPage.totals, candidateMask, candidateUvSetCount, mi);
+					uint32_t candidateAttributeSetCount = std::max(currentPage.attributeSetCount, static_cast<uint32_t>(comp.attributeSets.size()));
+					TrianglePageTotals candidateTotals = AddMeshletToPageTotals(currentPage.totals, candidateMask, candidateAttributeSetCount, mi);
 					const size_t candidateSize = static_cast<size_t>(CLodPlanTrianglePage(candidateTotals.Counts()).totalBytes);
 
 					// Stage 6 step 3: leave room for the simplified clusters' normal spread blocks, which the mesh-wide pages append
@@ -1404,8 +1396,8 @@ namespace
 						pageBins.emplace_back();
 						PageBin& newPage = pageBins.back();
 						newPage.attributeMask = comp.attributeMask;
-						newPage.uvSetCount = static_cast<uint32_t>(comp.uvSets.size());
-						newPage.totals = AddMeshletToPageTotals(TrianglePageTotals{}, newPage.attributeMask, newPage.uvSetCount, mi);
+						newPage.attributeSetCount = static_cast<uint32_t>(comp.attributeSets.size());
+						newPage.totals = AddMeshletToPageTotals(TrianglePageTotals{}, newPage.attributeMask, newPage.attributeSetCount, mi);
 						newPage.meshletIndices.push_back(mi);
 						if (reserveNormalSpread && mi < meshletBucketTag.size() && meshletBucketTag[mi] >= 0)
 						{
@@ -1416,7 +1408,7 @@ namespace
 					}
 
 					currentPage.attributeMask = candidateMask;
-					currentPage.uvSetCount = candidateUvSetCount;
+					currentPage.attributeSetCount = candidateAttributeSetCount;
 					currentPage.totals = std::move(candidateTotals);
 					currentPage.meshletIndices.push_back(mi);
 				}
@@ -1530,11 +1522,11 @@ namespace
 				const bool pageHasColors = (page.attributeMask & CLOD_PAGE_ATTRIBUTE_COLOR) != 0u;
 				const bool pageHasJoints = (page.attributeMask & CLOD_PAGE_ATTRIBUTE_JOINTS) != 0u;
 				const bool pageHasWeights = (page.attributeMask & CLOD_PAGE_ATTRIBUTE_WEIGHTS) != 0u;
-				const bool pageHasUvSets = page.uvSetCount > 0u;
+				const bool pageHasAttributeSets = page.attributeSetCount > 0u;
 				const bool pageHasHostWords = (page.attributeMask & CLOD_PAGE_ATTRIBUTE_HOST_WORDS) != 0u;
 
-				std::vector<uint32_t> uvBitstreamOffsets(page.uvSetCount, 0u);
-				const CLodTrianglePagePlan plan = CLodPlanTrianglePage(pageCounts, uvBitstreamOffsets);
+				std::vector<uint32_t> attributeBitstreamOffsets(page.attributeSetCount, 0u);
+				const CLodTrianglePagePlan plan = CLodPlanTrianglePage(pageCounts, attributeBitstreamOffsets);
 				if (plan.totalBytes > CLOD_PAGE_SIZE)
 				{
 					throw std::runtime_error(std::format("ClusterLOD: a page of {} clusters takes {} bytes, more than a page holds", pageMeshletCount, plan.totalBytes));
@@ -1544,13 +1536,13 @@ namespace
 				blob.assign(totalBlobSize, std::byte{0});
 
 				// Build streams + descriptors in one pass
-				std::vector<std::vector<uint32_t>> pageUvWordsPerSet(page.uvSetCount);
-				for (uint32_t uvSetIndex = 0; uvSetIndex < page.uvSetCount; ++uvSetIndex)
+				std::vector<std::vector<uint32_t>> pageUvWordsPerSet(page.attributeSetCount);
+				for (uint32_t attributeSetIndex = 0; attributeSetIndex < page.attributeSetCount; ++attributeSetIndex)
 				{
-					pageUvWordsPerSet[uvSetIndex].assign(static_cast<size_t>((pageCounts.bitsPerSet[uvSetIndex] + 31ull) / 32ull), 0u);
+					pageUvWordsPerSet[attributeSetIndex].assign(static_cast<size_t>((pageCounts.bitsPerSet[attributeSetIndex] + 31ull) / 32ull), 0u);
 				}
 				uint32_t pagePositionByteCursor = 0;
-				std::vector<uint64_t> pageUvBitCursors(page.uvSetCount, 0ull);
+				std::vector<uint64_t> pageUvBitCursors(page.attributeSetCount, 0ull);
 				uint32_t vertexAttributeCursor = 0;
 				uint32_t boneIndexCursor = 0;
 				uint32_t triangleByteCursor = 0;
@@ -1593,34 +1585,34 @@ namespace
 						const uint32_t hostWord = comp.hostWord.value_or(0u);
 						std::memcpy(blob.data() + plan.hostWords + static_cast<size_t>(li) * sizeof(uint32_t), &hostWord, sizeof(uint32_t));
 					}
-					if (pageHasUvSets)
+					if (pageHasAttributeSets)
 					{
-						for (uint32_t uvSetIndex = 0; uvSetIndex < page.uvSetCount; ++uvSetIndex)
+						for (uint32_t attributeSetIndex = 0; attributeSetIndex < page.attributeSetCount; ++attributeSetIndex)
 						{
-							CLodMeshletUvDescriptor uvDesc{};
-							uvDesc.uvBitOffset = static_cast<uint32_t>(pageUvBitCursors[uvSetIndex]);
-							if (uvSetIndex < comp.uvSets.size())
+							CLodMeshletAttributeDescriptor uvDesc{};
+							uvDesc.bitOffset = static_cast<uint32_t>(pageUvBitCursors[attributeSetIndex]);
+							if (attributeSetIndex < comp.attributeSets.size())
 							{
-								const PerUvSetCompression& uvComp = comp.uvSets[uvSetIndex];
-								uvDesc.uvMinU = uvComp.uvMinU;
-								uvDesc.uvMinV = uvComp.uvMinV;
-								uvDesc.uvScaleU = uvComp.uvScaleU;
-								uvDesc.uvScaleV = uvComp.uvScaleV;
+								const PerAttributeSetCompression& uvComp = comp.attributeSets[attributeSetIndex];
+								uvDesc.minX = uvComp.minX;
+								uvDesc.minY = uvComp.minY;
+								uvDesc.scaleX = uvComp.scaleX;
+								uvDesc.scaleY = uvComp.scaleY;
 								// The component count, 0 meaning 2.
-								uvDesc.uvBits = CLodPackUvBits(uvComp.uvBitsU, uvComp.uvBitsV, uvComp.components != 2u ? uvComp.components : 0u);
+								uvDesc.componentBits = CLodPackComponentBits(uvComp.uvBitsU, uvComp.uvBitsV, uvComp.components != 2u ? uvComp.components : 0u);
 							}
 							else
 							{
-								uvDesc.uvMinU = 0.0f;
-								uvDesc.uvMinV = 0.0f;
-								uvDesc.uvScaleU = 0.0f;
-								uvDesc.uvScaleV = 0.0f;
-								uvDesc.uvBits = CLodPackUvBits(1u, 1u, 0u);
+								uvDesc.minX = 0.0f;
+								uvDesc.minY = 0.0f;
+								uvDesc.scaleX = 0.0f;
+								uvDesc.scaleY = 0.0f;
+								uvDesc.componentBits = CLodPackComponentBits(1u, 1u, 0u);
 							}
 							std::memcpy(
-								blob.data() + plan.uvDescriptors + (static_cast<size_t>(li) * static_cast<size_t>(page.uvSetCount) + uvSetIndex) * sizeof(CLodMeshletUvDescriptor),
+								blob.data() + plan.attributeDescriptors + (static_cast<size_t>(li) * static_cast<size_t>(page.attributeSetCount) + attributeSetIndex) * sizeof(CLodMeshletAttributeDescriptor),
 								&uvDesc,
-								sizeof(CLodMeshletUvDescriptor));
+								sizeof(CLodMeshletAttributeDescriptor));
 						}
 					}
 					std::memcpy(
@@ -1719,13 +1711,13 @@ namespace
 					}
 					vertexAttributeCursor += meshlet.vertex_count;
 
-					if (pageHasUvSets)
+					if (pageHasAttributeSets)
 					{
-						for (uint32_t uvSetIndex = 0; uvSetIndex < page.uvSetCount; ++uvSetIndex)
+						for (uint32_t attributeSetIndex = 0; attributeSetIndex < page.attributeSetCount; ++attributeSetIndex)
 						{
-							const bool meshletHasUv = uvSetIndex < comp.uvSets.size();
-							const uint32_t uvBitsU = meshletHasUv ? comp.uvSets[uvSetIndex].uvBitsU : 1u;
-							const uint32_t uvBitsV = meshletHasUv ? comp.uvSets[uvSetIndex].uvBitsV : 1u;
+							const bool meshletHasUv = attributeSetIndex < comp.attributeSets.size();
+							const uint32_t uvBitsU = meshletHasUv ? comp.attributeSets[attributeSetIndex].uvBitsU : 1u;
+							const uint32_t uvBitsV = meshletHasUv ? comp.attributeSets[attributeSetIndex].uvBitsV : 1u;
 							for (uint32_t vi = 0; vi < meshlet.vertex_count; ++vi)
 							{
 								uint32_t encodedU = 0u;
@@ -1733,18 +1725,18 @@ namespace
 								if (meshletHasUv)
 								{
 									const uint32_t gv = output.meshletVertices[meshlet.vertex_offset + vi];
-									const DirectX::XMFLOAT2 uv = groupUvSets[uvSetIndex].values[gv];
-									const PerUvSetCompression& uvComp = comp.uvSets[uvSetIndex];
-									const float offsetU = std::max(0.0f, uv.x - uvComp.uvMinU);
-									const float offsetV = std::max(0.0f, uv.y - uvComp.uvMinV);
+									const DirectX::XMFLOAT2 uv = groupAttributeSets[attributeSetIndex].values[gv];
+									const PerAttributeSetCompression& uvComp = comp.attributeSets[attributeSetIndex];
+									const float offsetU = std::max(0.0f, uv.x - uvComp.minX);
+									const float offsetV = std::max(0.0f, uv.y - uvComp.minY);
 									const uint32_t maxEncodedU = (uvBitsU >= 32u) ? 0xFFFFFFFFu : ((1u << uvBitsU) - 1u);
 									const uint32_t maxEncodedV = (uvBitsV >= 32u) ? 0xFFFFFFFFu : ((1u << uvBitsV) - 1u);
 									encodedU = std::min(maxEncodedU, QuantizeUvOffset(offsetU));
 									encodedV = std::min(maxEncodedV, QuantizeUvOffset(offsetV));
 								}
 
-								AppendBitsPreSized(pageUvWordsPerSet[uvSetIndex], pageUvBitCursors[uvSetIndex], encodedU, uvBitsU);
-								AppendBitsPreSized(pageUvWordsPerSet[uvSetIndex], pageUvBitCursors[uvSetIndex], encodedV, uvBitsV);
+								AppendBitsPreSized(pageUvWordsPerSet[attributeSetIndex], pageUvBitCursors[attributeSetIndex], encodedU, uvBitsU);
+								AppendBitsPreSized(pageUvWordsPerSet[attributeSetIndex], pageUvBitCursors[attributeSetIndex], encodedV, uvBitsV);
 							}
 						}
 					}
@@ -1757,18 +1749,18 @@ namespace
 					triangleByteCursor += triBytes;
 				}
 
-				if (pageHasUvSets)
+				if (pageHasAttributeSets)
 				{
-					std::memcpy(blob.data() + plan.uvDirectory,
-						uvBitstreamOffsets.data(),
-						static_cast<size_t>(page.uvSetCount) * sizeof(uint32_t));
-					for (uint32_t uvSetIndex = 0; uvSetIndex < page.uvSetCount; ++uvSetIndex)
+					std::memcpy(blob.data() + plan.attributeDirectory,
+						attributeBitstreamOffsets.data(),
+						static_cast<size_t>(page.attributeSetCount) * sizeof(uint32_t));
+					for (uint32_t attributeSetIndex = 0; attributeSetIndex < page.attributeSetCount; ++attributeSetIndex)
 					{
-						if (!pageUvWordsPerSet[uvSetIndex].empty())
+						if (!pageUvWordsPerSet[attributeSetIndex].empty())
 						{
-							std::memcpy(blob.data() + uvBitstreamOffsets[uvSetIndex],
-								pageUvWordsPerSet[uvSetIndex].data(),
-								pageUvWordsPerSet[uvSetIndex].size() * sizeof(uint32_t));
+							std::memcpy(blob.data() + attributeBitstreamOffsets[attributeSetIndex],
+								pageUvWordsPerSet[attributeSetIndex].data(),
+								pageUvWordsPerSet[attributeSetIndex].size() * sizeof(uint32_t));
 						}
 					}
 				}
@@ -1795,7 +1787,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 	const std::vector<std::byte>* skinningVertices,
 	unsigned int skinningVertexSize,
 	const std::vector<uint32_t>& indices,
-	const std::vector<org::clod::UvSetData>& uvSets,
+	const std::vector<org::clod::AttributeSetData>& attributeSets,
 	unsigned int flags,
 	const ClusterLODBuilderSettings& settings,
 	const VoxelCoverageMaterialSampler* coverageMaterialSampler,
@@ -1885,7 +1877,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 	// attributes allow.
 	constexpr float kUpdateUvWeight = 0.01f;
 	bool updateTexcoordSolved = false;
-	uint32_t updateUvSetsSolved = 0u;
+	uint32_t updateAttributeSetsSolved = 0u;
 	std::vector<float> updateAttributeWeights;
 	if (simplifyUpdate && settings.simplifyUpdatePositions)
 	{
@@ -1895,19 +1887,19 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 			updateTexcoordSolved = true;
 			--budget;
 		}
-		while (updateUvSetsSolved < uvSets.size() && updateUvSetsSolved < budget && uvSets[updateUvSetsSolved].values.size() == globalVertexCount)
+		while (updateAttributeSetsSolved < attributeSets.size() && updateAttributeSetsSolved < budget && attributeSets[updateAttributeSetsSolved].values.size() == globalVertexCount)
 		{
-			++updateUvSetsSolved;
+			++updateAttributeSetsSolved;
 		}
-		updateAttributeWeights.assign(((updateTexcoordSolved ? 1u : 0u) + updateUvSetsSolved) * 2u, kUpdateUvWeight);
-		// An attribute set's own simplification weight (org::clod::UvSetData::weight; 0 the default); a one-component set's second
+		updateAttributeWeights.assign(((updateTexcoordSolved ? 1u : 0u) + updateAttributeSetsSolved) * 2u, kUpdateUvWeight);
+		// An attribute set's own simplification weight (org::clod::AttributeSetData::weight; 0 the default); a one-component set's second
 		// float is 0 throughout and weighs nothing.
-		for (uint32_t set = 0; set < updateUvSetsSolved; ++set)
+		for (uint32_t set = 0; set < updateAttributeSetsSolved; ++set)
 		{
 			const size_t first = (updateTexcoordSolved ? 2u : 0u) + static_cast<size_t>(set) * 2u;
-			const float weight = uvSets[set].weight > 0.0f ? uvSets[set].weight : kUpdateUvWeight;
+			const float weight = attributeSets[set].weight > 0.0f ? attributeSets[set].weight : kUpdateUvWeight;
 			updateAttributeWeights[first] = weight;
-			updateAttributeWeights[first + 1u] = uvSets[set].components == 1u ? 0.0f : weight;
+			updateAttributeWeights[first + 1u] = attributeSets[set].components == 1u ? 0.0f : weight;
 		}
 	}
 	const uint32_t simplifyAttributeStride = simplifyAttributeCount + static_cast<uint32_t>(updateAttributeWeights.size());
@@ -1944,10 +1936,10 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 				destinationFloatOffset += 2ull;
 			}
 
-			for (uint32_t set = 0; set < updateUvSetsSolved; ++set)
+			for (uint32_t set = 0; set < updateAttributeSetsSolved; ++set)
 			{
-				simplifyAttributeStream[destinationFloatOffset + 0ull] = uvSets[set].values[vertexIndex].x;
-				simplifyAttributeStream[destinationFloatOffset + 1ull] = uvSets[set].values[vertexIndex].y;
+				simplifyAttributeStream[destinationFloatOffset + 0ull] = attributeSets[set].values[vertexIndex].x;
+				simplifyAttributeStream[destinationFloatOffset + 1ull] = attributeSets[set].values[vertexIndex].y;
 				destinationFloatOffset += 2ull;
 			}
 		}
@@ -1983,7 +1975,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 		ZoneScopedN("ClusterLODUtilities::Build::CopyReplacementStore");
 		replacementStore.vertices.reserve(vertices.size() + vertices.size() / 2u);
 		replacementStore.vertices = vertices;
-		replacementStore.uvSets = uvSets;
+		replacementStore.attributeSets = attributeSets;
 		replacementStore.attributes = simplifyAttributeStream.empty() ? nullptr : &simplifyAttributeStream;
 		replacementStore.vertexLock = coveragePriorityFlags.empty() ? nullptr : &coveragePriorityFlags;
 		replacementStore.sourceVertexCount = globalVertexCount;
@@ -1997,7 +1989,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 		}
 	}
 	const std::vector<std::byte>& buildVertices = replacementsActive ? replacementStore.vertices : vertices;
-	const std::vector<org::clod::UvSetData>& buildUvSets = replacementsActive ? replacementStore.uvSets : uvSets;
+	const std::vector<org::clod::AttributeSetData>& buildAttributeSets = replacementsActive ? replacementStore.attributeSets : attributeSets;
 	const std::vector<std::byte>* buildSkinning = replacementStore.skinning != nullptr ? replacementStore.skinning : skinningVertices;
 
 	clodConfig config = clodDefaultConfig(/*max_triangles=*/MS_MESHLET_SIZE);
@@ -2302,7 +2294,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 		layout.tangentAttribute = enableNormalAttributeSimplification && !tangentAttributeStream.empty() ? (layout.normalAttribute >= 0 ? 3 : 0) : -1;
 		layout.uvAttribute = simplifyAttributeCount;
 		layout.texcoordSolved = updateTexcoordSolved;
-		layout.uvSetsSolved = updateUvSetsSolved;
+		layout.attributeSetsSolved = updateAttributeSetsSolved;
 		constexpr float kDegreesToRadians = 3.14159265358979f / 180.0f;
 		layout.refitCos = std::cos(std::clamp(settings.simplifyUpdateRefitAngle, 0.0f, 180.0f) * kDegreesToRadians);
 		layout.transferUvs = settings.simplifyUpdateUvTransfer;
@@ -2458,12 +2450,12 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 	// vertex's chart, grown by replacement commits like the chart test's, and each group vertex's build vertex id. Neither changes
 	// what is built: charts only label vertices, and the ids are kept beside the group streams.
 	const bool textureChannel = settings.lodErrorChannels && settings.lodErrorChannelsTexture > 0.0f && hasTexcoordStreamInSource;
-	const bool textureChannelUsesSets = !uvSets.empty() && uvSets[0].values.size() == globalVertexCount;
+	const bool textureChannelUsesSets = !attributeSets.empty() && attributeSets[0].values.size() == globalVertexCount;
 	const float* textureChannelSourceUvs = nullptr;
 	size_t textureChannelSourceUvStride = 0;
 	if (textureChannel)
 	{
-		textureChannelSourceUvs = textureChannelUsesSets ? reinterpret_cast<const float*>(uvSets[0].values.data())
+		textureChannelSourceUvs = textureChannelUsesSets ? reinterpret_cast<const float*>(attributeSets[0].values.data())
 			: reinterpret_cast<const float*>(vertices.data() + org::clod::VertexLayout::TexcoordOffset(flags));
 		textureChannelSourceUvStride = textureChannelUsesSets ? sizeof(DirectX::XMFLOAT2) : vertexStrideBytes;
 		if (textureCharts.empty())
@@ -2491,7 +2483,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 		struct CaptureOutputContext
 		{
 			const std::vector<std::byte>* vertices = nullptr;
-			const std::vector<org::clod::UvSetData>* uvSets = nullptr;
+			const std::vector<org::clod::AttributeSetData>* attributeSets = nullptr;
 			unsigned int vertexFlags = 0;
 			size_t vertexStrideBytes = 0;
 			const std::vector<std::byte>* skinningVertices = nullptr;
@@ -2597,7 +2589,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 							pendingOutput.captured,
 							groupId,
 							*context->vertices,
-							*context->uvSets,
+							*context->attributeSets,
 							context->vertexFlags,
 							context->vertexStrideBytes,
 							context->skinningVertices,
@@ -2703,7 +2695,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 
 		CaptureOutputContext captureContext{};
 		captureContext.vertices = &buildVertices;
-		captureContext.uvSets = &buildUvSets;
+		captureContext.attributeSets = &buildAttributeSets;
 		captureContext.vertexFlags = flags;
 		captureContext.vertexStrideBytes = vertexStrideBytes;
 		captureContext.skinningVertices = buildSkinning;
@@ -2968,9 +2960,9 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 			textureInputs.source.charts = textureCharts.data();
 			if (textureChannelUsesSets)
 			{
-				textureInputs.buildUvs = reinterpret_cast<const float*>(buildUvSets[0].values.data());
+				textureInputs.buildUvs = reinterpret_cast<const float*>(buildAttributeSets[0].values.data());
 				textureInputs.buildUvStride = sizeof(DirectX::XMFLOAT2);
-				textureInputs.buildVertexCount = buildUvSets[0].values.size();
+				textureInputs.buildVertexCount = buildAttributeSets[0].values.size();
 			}
 			else
 			{
@@ -3073,7 +3065,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 			{
 				normalSpreadSource = "none (no normals)";
 			}
-			else if (buildUvSets.empty() && !hasTexcoordStreamInSource)
+			else if (buildAttributeSets.empty() && !hasTexcoordStreamInSource)
 			{
 				normalSpreadSource = "none (no UV set to address the blocks)";
 			}

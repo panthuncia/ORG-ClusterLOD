@@ -152,7 +152,7 @@ void CLodOmmUvsOfflineCS(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 
     RWByteAddressBuffer output = ResourceDescriptorHeap[g_bake.output];
     const CLodPageHeader header = LoadPageHeader(g_bake.input, cluster.pageByteOffset);
-    const bool pageOk = header.formatAndKind == CLOD_TRIANGLE_PAGE_MAGIC && cluster.localMeshlet < header.meshletCount && header.uvSetCount != 0u;
+    const bool pageOk = header.formatAndKind == CLOD_TRIANGLE_PAGE_MAGIC && cluster.localMeshlet < header.meshletCount && header.attributeSetCount != 0u;
     // The CPU asks for exactly the cluster's triangles; one the page doesn't have is marked so it never gets a micromap.
     float2 uv0 = CLOD_OMM_OFFLINE_INVALID_UV.xx, uv1 = uv0, uv2 = uv0;
     if (pageOk) {

@@ -63,23 +63,23 @@ uint CLodLoadMeshletHostWord(
     return slab.Load(pageByteOffset + descriptorOffset + meshletCount * CLOD_MESHLET_DESCRIPTOR_STRIDE + meshletIndex * 4u);
 }
 
-CLodMeshletUvDescriptor LoadMeshletUvDescriptor(
+CLodMeshletAttributeDescriptor LoadMeshletAttributeDescriptor(
     uint slabDescriptorIndex,
     uint pageByteOffset,
-    uint uvDescriptorOffset,
-    uint pageUvSetCount,
+    uint attributeDescriptorOffset,
+    uint pageAttributeSetCount,
     uint meshletIndex,
-    uint uvSetIndex)
+    uint attributeSetIndex)
 {
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(slabDescriptorIndex)];
-    uint descriptorIndex = meshletIndex * pageUvSetCount + uvSetIndex;
-    return CLodMeshletUvDescriptor_Load(slab, pageByteOffset + uvDescriptorOffset + descriptorIndex * CLOD_MESHLET_UV_DESCRIPTOR_STRIDE);
+    uint descriptorIndex = meshletIndex * pageAttributeSetCount + attributeSetIndex;
+    return CLodMeshletAttributeDescriptor_Load(slab, pageByteOffset + attributeDescriptorOffset + descriptorIndex * CLOD_MESHLET_ATTRIBUTE_DESCRIPTOR_STRIDE);
 }
 
-uint LoadPageUvBitstreamOffset(uint slabDescriptorIndex, uint pageByteOffset, uint uvBitstreamDirectoryOffset, uint uvSetIndex)
+uint LoadPageAttributeBitstreamOffset(uint slabDescriptorIndex, uint pageByteOffset, uint attributeBitstreamDirectoryOffset, uint attributeSetIndex)
 {
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(slabDescriptorIndex)];
-    return slab.Load(pageByteOffset + uvBitstreamDirectoryOffset + uvSetIndex * 4u);
+    return slab.Load(pageByteOffset + attributeBitstreamDirectoryOffset + attributeSetIndex * 4u);
 }
 
 // Load only the meshletCount from the common page prefix (second uint32).
