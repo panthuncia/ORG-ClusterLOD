@@ -1953,6 +1953,10 @@ void CLodAppendVoxelRasterClusterWork(
             (clusterCullFlags & CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW) != 0u;
         bool hasConservativeClusterBounds = !clusterUsesSkinnedCubes;
         ClodBoundingSphere evaluatedClusterBounds = { clusterCullHeader.bounds };
+#if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+        // Shadows take skinned clusters untested: the leaf's live bounds passed the same tests. Do not compute the clusters'
+        // live bounds there: a traversal kernel with both this bone loop and CLodResolveAnimatedNodeCullSphere's hangs NVIDIA
+        // GPUs (driver 621.14), even when no thread gets here (Materials_Cutover.md W308).
         if (clusterUsesSkinnedCubes && !clusterBoneOverflow && clusterBoneCount != 0u &&
             ClodHostIsValidSkinningSlot(voxelSkinningInstanceSlot))
         {
@@ -1987,6 +1991,7 @@ void CLodAppendVoxelRasterClusterWork(
                 }
             }
         }
+#endif
         float3 clusterWorldCenter = 0.0f.xxx;
         float clusterWorldRadius = 0.0f;
         bool clusterOutside = false;
@@ -2007,7 +2012,7 @@ void CLodAppendVoxelRasterClusterWork(
         }
 
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
-        if (clusterDirtyPageCullingEnabled &&
+        if (clusterDirtyPageCullingEnabled && hasConservativeClusterBounds &&
             !CLodVirtualShadowBoundsTouchDirtyPages(clusterWorldCenter, clusterWorldRadius, viewId))
         {
             continue;
