@@ -8,6 +8,7 @@
 #include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGClusterLOD/Runtime/CLodFrame.h>
 #include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodRasterPipelines.h>
 #include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
@@ -68,10 +69,7 @@ ReyesPatchRasterBindings ReyesPatchRasterizationPass::Declare(org::PassBuilder& 
     org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialDisplacement });
     builder.ConstantBuffer(org::clod::res::Frame);
     ReyesPatchRasterBindings bindings{
-        org::clod::CLodDisplacingPipeline::Declare(org::modules::ComputePipeline(L"CLodShaders/reyesPatchRaster.hlsl",
-            L"ReyesPatchRasterCS", "CLod.ReyesPatchRaster.PSO",
-            // The telemetry blocks sit behind defines that default to 0, so they cost nothing in a normal run.
-            org::clod::CLodHostPipelineDebugDefines("CLod.ReyesPatchRaster.PSO"))),
+        org::clod::CLodDisplacingPipeline::Declare(org::clod::CLodReyesPatchRasterPipelineDesc()),
         org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
         builder.ShaderResource(m_visibleClustersBuffer).View(), builder.ShaderResource(m_visibleClusterTransformIndicesBuffer).View(),
         builder.ShaderResource(m_diceQueueBuffer).View(), builder.ShaderResource(m_diceQueueCounterBuffer).View(),

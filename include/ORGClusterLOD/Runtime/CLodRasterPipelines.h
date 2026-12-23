@@ -24,6 +24,11 @@ namespace org::clod {
 	org::modules::ComputePipelineDesc CLodSoftwareRasterPipelineDesc(uint32_t flags, CLodRasterOutputKind outputKind);
 	// The deep visibility resolve, with the host's shading defines for hostPipelineFlags.
 	org::modules::ComputePipelineDesc CLodDeepVisibilityResolvePipelineDesc(uint32_t hostPipelineFlags);
+	// The Reyes patch rasters, into the visibility buffer and into the virtual shadow map, without the host's displacement
+	// variant: a pass declares them as CLodDisplacingPipelines, and an offline compile adds the variant's defines
+	// (CLodWithDisplacementVariant).
+	org::modules::ComputePipelineDesc CLodReyesPatchRasterPipelineDesc();
+	org::modules::ComputePipelineDesc CLodReyesPatchVirtualShadowRasterPipelineDesc();
 
 	// The service's RequestPipeline (built on demand, bound once Ready), cached process-wide per variant so a frame's lookups do
 	// not hash descriptions. A service without on-demand builds gets the declared pipeline instead. Any thread.

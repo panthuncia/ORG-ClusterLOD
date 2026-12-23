@@ -213,6 +213,19 @@ namespace org::clod {
 			"CLod.DeepVisibilityResolve.PSO", org::clod::CLodHostShadingDefines(hostPipelineFlags));
 	}
 
+	org::modules::ComputePipelineDesc CLodReyesPatchRasterPipelineDesc() {
+		// The telemetry blocks sit behind defines that default to 0, so they cost nothing in a normal run.
+		return org::modules::ComputePipeline(L"CLodShaders/reyesPatchRaster.hlsl", L"ReyesPatchRasterCS", "CLod.ReyesPatchRaster.PSO",
+			org::clod::CLodHostPipelineDebugDefines("CLod.ReyesPatchRaster.PSO"));
+	}
+
+	org::modules::ComputePipelineDesc CLodReyesPatchVirtualShadowRasterPipelineDesc() {
+		auto defines = org::clod::CLodHostPipelineDebugDefines("CLod.ReyesPatchVirtualShadowRaster.PSO");
+		defines.push_back({ L"CLOD_VSM_TWO_LAYER_REYES_VERSION", L"2" });
+		return org::modules::ComputePipeline(L"CLodShaders/reyesPatchVirtualShadowRaster.hlsl", L"ReyesPatchVirtualShadowRasterCS",
+			"CLod.ReyesPatchVirtualShadowRaster.PSO", std::move(defines));
+	}
+
 	org::modules::ModulePipeline CLodRequestHardwareRasterPipeline(CLodRasterOutputKind outputKind, uint32_t flags,
 		bool wireframe, bool singleView, uint32_t hostPipelineFlags) {
 		// Normalized as the description reads them, so equal descriptions share an entry.

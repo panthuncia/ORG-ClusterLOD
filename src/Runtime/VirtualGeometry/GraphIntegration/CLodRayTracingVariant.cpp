@@ -2,6 +2,8 @@
 #include "VirtualGeometry/RayTracing/CLodRayTracingPasses.h"
 #include "Render/RenderGraph/RenderGraph.h"
 #include <ORGClusterLOD/Runtime/CLodAnchors.h>
+#include <ORGClusterLOD/Runtime/CLodRayTracing.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 
 #include <memory>
 #include <string>
@@ -89,8 +91,11 @@ CLodRayTracingPassInputs CLodRayTracingVariant::MakePassInputs() const
 
 void CLodRayTracingVariant::PrepareForBuild(org::RenderGraph& rg)
 {
-    (void)rg;
     if (m_pipeline) {
+        // The ray traced visibility pass reads the scene by CLod's names, which this extension's bindings translate: the scene is
+        // registered under those host names too. The host registers it under CLod's own names, for its passes that trace.
+        if (m_options.scheduleRayTracedVisibility && m_options.rayTracingSystem && !rg.RequestResourcePtr(org::clod::rt::Tlas, true))
+            m_options.rayTracingSystem->RegisterGraphResources(rg);
         return;
     }
     // Over the core extension's culling: core's PrepareForBuild ran first and exported its ray tracing cluster list. The

@@ -7,6 +7,7 @@
 #include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGClusterLOD/Runtime/CLodFrame.h>
 #include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodRasterPipelines.h>
 #include "Render/MemoryIntrospectionAPI.h"
 #include "Render/Runtime/UploadTypes.h"
 #include <ORGClusterLOD/Runtime/CLodResourceNames.h>
@@ -80,14 +81,11 @@ ReyesVirtualShadowRasterBindings ReyesVirtualShadowRasterizationPass::Declare(or
     if (m_slabResourceGroup) {
         builder->ShaderResource(org::modules::ResourceGroupResolver(m_slabResourceGroup));
     }
-    auto defines = org::clod::CLodHostPipelineDebugDefines("CLod.ReyesPatchVirtualShadowRaster.PSO");
-    defines.push_back({ L"CLOD_VSM_TWO_LAYER_REYES_VERSION", L"2" });
     org::modules::CommandSignatureDesc signature;
     signature.args = {{.kind = rhi::IndirectArgKind::Dispatch}};
     signature.byteStride = sizeof(CLodReyesDispatchIndirectCommand);
     signature.name = "CLod.ReyesPatchVirtualShadowRaster.Signature";
-    return {org::clod::CLodDisplacingPipeline::Declare(org::modules::ComputePipeline(L"CLodShaders/reyesPatchVirtualShadowRaster.hlsl",
-                L"ReyesPatchVirtualShadowRasterCS", "CLod.ReyesPatchVirtualShadowRaster.PSO", std::move(defines))),
+    return {org::clod::CLodDisplacingPipeline::Declare(org::clod::CLodReyesPatchVirtualShadowRasterPipelineDesc()),
         org::clod::CLodPipelineService().DeclareCommandSignature(signature), builder->ShaderResource(m_visibleClustersBuffer).View(), builder->ShaderResource(m_visibleClusterTransformIndicesBuffer).View(),
         builder->ShaderResource(m_diceQueueBuffer).View(), builder->ShaderResource(m_diceQueueCounterBuffer).View(),
         builder->ShaderResource(m_rasterWorkBuffer).View(), builder->ShaderResource(m_rasterWorkCounterBuffer).View(),
