@@ -67,6 +67,8 @@ void CLodVirtualShadowInvalidatePagesCSMain(uint3 dispatchThreadId : SV_Dispatch
     const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(input.perMeshInstanceBufferIndex);
     const float baseRadius = instanceData.boundingSphere.sphere.w;
     const uint clipmapCount = min(VSM_INVALIDATE_CLIPMAP_COUNT, kVsmClipmapCount);
+    // CasterMobility::Rigid (VsmTypes.h) for every caster: the input does not say which are skinned, and rigid always invalidates.
+    const uint kCLodInvalidationMobility = 0u;
 
     if ((input.flags & kVsmInvalidationFlagUseCurrentBounds) != 0u)
     {
@@ -75,6 +77,7 @@ void CLodVirtualShadowInvalidatePagesCSMain(uint3 dispatchThreadId : SV_Dispatch
         VsmInvalidateVirtualShadowSphere(
             currentCenter,
             baseRadius * currentScale,
+            kCLodInvalidationMobility,
             clipmapCount,
             input.clipmapMask,
             perFrameBuffer.frameIndex,
@@ -94,6 +97,7 @@ void CLodVirtualShadowInvalidatePagesCSMain(uint3 dispatchThreadId : SV_Dispatch
         VsmInvalidateVirtualShadowSphere(
             previousCenter,
             baseRadius * previousScale,
+            kCLodInvalidationMobility,
             clipmapCount,
             input.clipmapMask,
             perFrameBuffer.frameIndex,
