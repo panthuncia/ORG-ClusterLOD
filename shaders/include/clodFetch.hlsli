@@ -909,13 +909,13 @@ bool ClodFetchVisKey(uint64_t vis, uint2 pixel, bool isBackface, ClodCamera cam,
     g_clodUvRemapTriangle = meshletTriangleIndex | (isBackface ? CLOD_UV_REMAP_SWAPPED_CORNERS : 0u);
 #endif
 
-    const ClodResolvedTriangle tri = CLodResolveLoadTriangle(triIdx, md, assemblyTransformIndex);
-
     // Only the model up front: the normal matrix's inverse is composed just before the surface, the previous model at the
     // motion vector, and the scene IDs are read at the end (ClodComposeAssemblyModel).
     const uint instanceTransformIndex = ClodHostLoadDrawRecord(md.objAndMesh.x).instanceTransformIndex;
     ClodInstanceTransform obj = (ClodInstanceTransform)0;
     obj.model = ClodComposeAssemblyModel(instanceTransformIndex, assemblyTransformIndex);
+    // After the model: composing it takes two matrices, which would sit on top of the triangle's 18 floats.
+    const ClodResolvedTriangle tri = CLodResolveLoadTriangle(triIdx, md, assemblyTransformIndex);
 
     geo.linearDepth = depth;
     geo.pixel = pixel;
@@ -1042,23 +1042,26 @@ void ClodFetchSurface(
     // Before the material, so that what they read (the camera's matrices, the object's previous transform, the previous
     // position) isn't held across the texture sampling. After it, they cost material evaluation ~65 registers on Zorah.
     // The matrices are read here, not through the Camera copied at the top: loaded there, all four stayed live through the
-    // triangle fetch and the barycentrics.
+    // triangle fetch and the barycentrics. Each is applied before the next is read, so one at a time is live
+    // (ComputeClodMotionVectorFromPrevWorld's result).
     {
         StructuredBuffer<ClodCamera> motionCameras = ClodHostCameras();
         const uint motionCameraIndex = perFrame.mainCameraIndex;
-        const float4x4 cameraView = motionCameras[motionCameraIndex].view;
-        // Loaded here rather than with the model: from there its 12 floats stayed live through the triangle fetch, the
-        // barycentrics and the surface, and took the common textured variant from 96 to 128 registers (five warps a
-        // scheduler to four).
-        const ClusterLODAssemblyTransform motionAssembly = LoadAssemblyTransformOrIdentity(geo.assemblyTransformIndex);
-        geo.motionVector = ComputeClodMotionVectorFromPrevWorld(
-            ClodAssemblyPrevWorldPosition(geo.instanceTransformIndex, motionAssembly, geo.previousPosOS),
-            geo.positionWS,
-            cameraView,
-            motionCameras[motionCameraIndex].unjitteredProjection,
-            motionCameras[motionCameraIndex].prevView,
-            motionCameras[motionCameraIndex].prevUnjitteredProjection);
-        geo.positionVS = mul(float4(geo.positionWS, 1.0f), cameraView).xyz;
+        float3 previousPosition;
+        {
+            // Loaded here rather than with the model: from there its 12 floats stayed live through the triangle fetch, the
+            // barycentrics and the surface, and took the common textured variant from 96 to 128 registers (five warps a
+            // scheduler to four).
+            const ClusterLODAssemblyTransform motionAssembly = LoadAssemblyTransformOrIdentity(geo.assemblyTransformIndex);
+            previousPosition = ClodAssemblyPrevWorldPosition(geo.instanceTransformIndex, motionAssembly, geo.previousPosOS);
+        }
+        const float4 previousView = mul(float4(previousPosition, 1.0f), motionCameras[motionCameraIndex].prevView);
+        const float4 previousClip = mul(previousView, motionCameras[motionCameraIndex].prevUnjitteredProjection);
+        const float2 previousNdc = previousClip.xy / previousClip.w;
+        const float4 currentView = mul(float4(geo.positionWS, 1.0f), motionCameras[motionCameraIndex].view);
+        const float4 currentClip = mul(currentView, motionCameras[motionCameraIndex].unjitteredProjection);
+        geo.motionVector = currentClip.xy / currentClip.w - previousNdc;
+        geo.positionVS = currentView.xyz;
     }
 }
 
