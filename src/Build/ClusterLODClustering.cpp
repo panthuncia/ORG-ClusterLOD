@@ -259,7 +259,7 @@ namespace
 		return angleBits | signBit;
 	}
 
-	uint32_t PackColorUnorm8(DirectX::XMFLOAT3 color)
+	uint32_t PackColorUnorm8(DirectX::XMFLOAT4 color)
 	{
 		auto quantize = [](float value) -> uint32_t {
 			const float clamped = std::clamp(value, 0.0f, 1.0f);
@@ -269,7 +269,7 @@ namespace
 		const uint32_t r = quantize(color.x);
 		const uint32_t g = quantize(color.y);
 		const uint32_t b = quantize(color.z);
-		return r | (g << 8u) | (b << 16u) | (0xFFu << 24u);
+		return r | (g << 8u) | (b << 16u) | (quantize(color.w) << 24u);
 	}
 
 	uint32_t QuantizeUvOffset(float value)
@@ -926,7 +926,7 @@ namespace
 		const bool hasTexcoordStream = (vertexFlags & org::clod::kVertexTexcoords) != 0u &&
 			vertexStrideBytes >= org::clod::VertexLayout::TexcoordOffset(vertexFlags) + sizeof(float) * 2;
 		const bool hasColorStream = (vertexFlags & org::clod::kVertexColors) != 0u &&
-			vertexStrideBytes >= org::clod::VertexLayout::ColorOffset(vertexFlags) + sizeof(float) * 3;
+			vertexStrideBytes >= org::clod::VertexLayout::ColorOffset(vertexFlags) + org::clod::VertexLayout::ColorSize;
 		const bool hasTangentStream = (vertexFlags & org::clod::kVertexTangents) != 0u &&
 			vertexStrideBytes >= org::clod::VertexLayout::TangentOffset(vertexFlags) + sizeof(float) * 4;
 		std::vector<DirectX::XMFLOAT3> groupNormals;
@@ -1024,9 +1024,9 @@ namespace
 			compressedColorWords.reserve(groupLocalToGlobal.size());
 			for (size_t groupVertexIndex = 0; groupVertexIndex < groupLocalToGlobal.size(); ++groupVertexIndex)
 			{
-				DirectX::XMFLOAT3 color{};
+				DirectX::XMFLOAT4 color{};
 				const size_t offset = groupVertexIndex * vertexStrideBytes + org::clod::VertexLayout::ColorOffset(vertexFlags);
-				std::memcpy(&color, output.vertexChunk.data() + offset, sizeof(DirectX::XMFLOAT3));
+				std::memcpy(&color, output.vertexChunk.data() + offset, sizeof(color));
 				compressedColorWords.push_back(PackColorUnorm8(color));
 			}
 		}

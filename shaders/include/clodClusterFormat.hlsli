@@ -146,9 +146,9 @@ float3 CLodDecodeNormal(uint packed)
     return normalize(normal);
 }
 
-float3 CLodDecodeColor(uint packed)
+float4 CLodDecodeColor(uint packed)
 {
-    return float3(packed & 0xffu, (packed >> 8u) & 0xffu, (packed >> 16u) & 0xffu) / 255.0f;
+    return float4(packed & 0xffu, (packed >> 8u) & 0xffu, (packed >> 16u) & 0xffu, packed >> 24u) / 255.0f;
 }
 
 #endif // CLOD_CLUSTER_FORMAT_HLSLI

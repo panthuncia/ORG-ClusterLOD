@@ -336,7 +336,8 @@ namespace
 			std::memcpy(dst + org::clod::VertexLayout::PositionOffset, &v.position, sizeof(XMFLOAT3));
 			std::memcpy(dst + org::clod::VertexLayout::NormalOffset, &v.normal, sizeof(XMFLOAT3));
 			std::memcpy(dst + org::clod::VertexLayout::TexcoordOffset(kVertexFlags), &v.uv, sizeof(XMFLOAT2));
-			std::memcpy(dst + org::clod::VertexLayout::ColorOffset(kVertexFlags), &v.color, sizeof(XMFLOAT3));
+			const XMFLOAT4 color(v.color.x, v.color.y, v.color.z, 1.0f);
+			std::memcpy(dst + org::clod::VertexLayout::ColorOffset(kVertexFlags), &color, sizeof(color));
 		}
 		(void)indices;
 		return bytes;
@@ -985,7 +986,8 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 					std::memcpy(dst + org::clod::VertexLayout::PositionOffset, &v.position, sizeof(XMFLOAT3));
 					std::memcpy(dst + org::clod::VertexLayout::NormalOffset, &v.normal, sizeof(XMFLOAT3));
 					std::memcpy(dst + org::clod::VertexLayout::TexcoordOffset(kVertexFlags), &v.uv, sizeof(XMFLOAT2));
-					std::memcpy(dst + org::clod::VertexLayout::ColorOffset(kVertexFlags), &v.color, sizeof(XMFLOAT3));
+					const XMFLOAT4 color(v.color.x, v.color.y, v.color.z, 1.0f);
+					std::memcpy(dst + org::clod::VertexLayout::ColorOffset(kVertexFlags), &color, sizeof(color));
 				}
 
 				clod_detail::MergeCapturedGroup captured{};

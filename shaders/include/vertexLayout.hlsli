@@ -10,7 +10,7 @@ static const uint VERTEX_LAYOUT_NORMAL_SIZE = 12u;
 static const uint VERTEX_LAYOUT_BASE_VERTEX_SIZE = VERTEX_LAYOUT_NORMAL_OFFSET + VERTEX_LAYOUT_NORMAL_SIZE;
 static const uint VERTEX_LAYOUT_TANGENT_SIZE = 16u;
 static const uint VERTEX_LAYOUT_TEXCOORD_SIZE = 8u;
-static const uint VERTEX_LAYOUT_COLOR_SIZE = 12u;
+static const uint VERTEX_LAYOUT_COLOR_SIZE = 16u;
 
 bool VertexLayoutHasTexcoords(uint flags)
 {

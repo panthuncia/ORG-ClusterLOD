@@ -323,14 +323,14 @@ float3 CLodRasterSkinPosition(CLodRasterCluster cluster, ByteAddressBuffer slab,
 }
 
 // The raster sample's vertex colour (clodRasterSample.hlsli): white where the page has no colour stream, as the shading fetch.
-float3 CLodRasterLoadColor(CLodRasterCluster cluster, ByteAddressBuffer slab, uint vertexIndex)
+float4 CLodRasterLoadColor(CLodRasterCluster cluster, ByteAddressBuffer slab, uint vertexIndex)
 {
     if ((cluster.attributeMask & CLOD_PAGE_ATTRIBUTE_COLOR) == 0u)
     {
-        return 1.0f.xxx;
+        return 1.0f.xxxx;
     }
     const uint packed = slab.Load(cluster.pageByteOffset + cluster.colorArrayOffset + (cluster.vertexAttributeOffset + vertexIndex) * 4u);
-    return float3(float(packed & 0xFFu), float((packed >> 8u) & 0xFFu), float((packed >> 16u) & 0xFFu)) / 255.0f;
+    return float4(float(packed & 0xFFu), float((packed >> 8u) & 0xFFu), float((packed >> 16u) & 0xFFu), float(packed >> 24u)) / 255.0f;
 }
 
 // The raster sample's vertex normal in local space, skinned as the position is (CLodRasterSkinPosition). The page's normal is

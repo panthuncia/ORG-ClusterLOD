@@ -139,15 +139,16 @@ float4 DecodeCompressedTangentFrame(uint meshletLocalVertex, float3 normalOS, Me
     return float4(normalize(basisT * c + basisB * s), handedness);
 }
 
-float3 DecodeCompressedColor(uint meshletLocalVertex, MeshletResolveData d)
+float4 DecodeCompressedColor(uint meshletLocalVertex, MeshletResolveData d)
 {
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(d.pagePoolSlabDescriptorIndex)];
     uint addr = d.colorArrayBase + (d.vertexAttributeOffset + meshletLocalVertex) * 4u;
     uint packed = slab.Load(addr);
-    return float3(
+    return float4(
         float(packed & 0xFFu) / 255.0f,
         float((packed >> 8u) & 0xFFu) / 255.0f,
-        float((packed >> 16u) & 0xFFu) / 255.0f);
+        float((packed >> 16u) & 0xFFu) / 255.0f,
+        float(packed >> 24u) / 255.0f);
 }
 
 SkinningInfluences DecodePackedJoints(uint meshletLocalVertex, MeshletResolveData d)

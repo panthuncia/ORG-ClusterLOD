@@ -48,7 +48,7 @@ struct CLodRasterSample
     uint drawRecordIndex;      // CLOD_RASTER_SAMPLE_INSTANCE, else 0
     uint assemblyTransformIndex;
     float2 uvSets[CLOD_RASTER_SAMPLE_MAX_UV_SETS]; // CLOD_RASTER_SAMPLE_UV_SET(n), else 0
-    float3 color;              // CLOD_RASTER_SAMPLE_COLOR, else 0 (no gradients: the host reads its screen derivatives as 0)
+    float4 color;              // CLOD_RASTER_SAMPLE_COLOR, else 0 (no gradients: the host reads its screen derivatives as 0)
     float3 normal;             // CLOD_RASTER_SAMPLE_NORMAL, else 0; unit length, turned toward the rasterized side
     // The screen gradients of the fields above, when gradients is 1 (software raster); 0: the host takes ddx and ddy.
     uint gradients;

@@ -58,7 +58,7 @@ struct VisBufferPSInput
     float2 sampleUv3 : TEXCOORD11;
 #endif
 #if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_COLOR)
-    float3 sampleColor : TEXCOORD12;
+    float4 sampleColor : TEXCOORD12;
 #endif
 #if CLOD_RASTER_SAMPLE_WANTS(CLOD_RASTER_SAMPLE_NORMAL)
     float3 sampleNormal : TEXCOORD13;

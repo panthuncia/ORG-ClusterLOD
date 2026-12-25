@@ -59,7 +59,7 @@ Vertex LoadVertex(uint byteOffset, ByteAddressBuffer buffer, uint flags) {
 
     vertex.color = float3(1.0, 1.0, 1.0);
     if (flags & VERTEX_COLORS) {
-        vertex.color = LoadFloat3(byteOffset, buffer);
+        vertex.color = LoadFloat4(byteOffset, buffer).rgb;
     }
 
     return vertex;

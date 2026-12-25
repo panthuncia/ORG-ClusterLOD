@@ -60,7 +60,7 @@ struct ClodResolvedTriangle
     float3 previousP0, previousP1, previousP2;
     float3 n0, n1, n2;
     float4 t0, t1, t2;
-    float3 c0, c1, c2;
+    float4 c0, c1, c2;
     bool hasVertexColor;
 };
 
@@ -120,7 +120,7 @@ struct ClodGeometrySample
     float3 geometricNormalWS;     // The triangle's winding normal, on the same side as normalWS.
     float3x3 normalMatrix;        // Object to world for normals.
     float4 tangentWS;             // w: bitangent sign. (1, 0, 0, 0) without a tangent frame.
-    float3 vertexColor;
+    float4 vertexColor;
     float2 motionVector;          // NDC, current minus previous. Path hits: ClodFetchPathHitMotionVector.
 
     // Voxels: the voxel's single UV set, its UV density, and its coverage.
@@ -220,9 +220,9 @@ ClodResolvedTriangle CLodResolveLoadTriangle(uint3 triIdx, MeshletResolveData md
     tri.t0 = DecodeCompressedTangentFrame(triIdx.x, tri.n0, md);
     tri.t1 = DecodeCompressedTangentFrame(triIdx.y, tri.n1, md);
     tri.t2 = DecodeCompressedTangentFrame(triIdx.z, tri.n2, md);
-    tri.c0 = 1.0f.xxx;
-    tri.c1 = 1.0f.xxx;
-    tri.c2 = 1.0f.xxx;
+    tri.c0 = 1.0f.xxxx;
+    tri.c1 = 1.0f.xxxx;
+    tri.c2 = 1.0f.xxxx;
 #if defined(PSO_CLOD_VERTEX_COLOR)
     tri.hasVertexColor = true;
     tri.c0 = DecodeCompressedColor(triIdx.x, md);
@@ -341,13 +341,14 @@ void ClodInterpolateSurface(
     float interpNY = InterpolateWithDeriv(bary, tri.n0.y, tri.n1.y, tri.n2.y).x;
     float interpNZ = InterpolateWithDeriv(bary, tri.n0.z, tri.n1.z, tri.n2.z).x;
     float3 normalOS = normalize(float3(interpNX, interpNY, interpNZ));
-    float3 vertexColor = 1.0f.xxx;
+    float4 vertexColor = 1.0f.xxxx;
     if (tri.hasVertexColor)
     {
-        vertexColor = float3(
+        vertexColor = float4(
             InterpolateWithDeriv(bary, tri.c0.x, tri.c1.x, tri.c2.x).x,
             InterpolateWithDeriv(bary, tri.c0.y, tri.c1.y, tri.c2.y).x,
-            InterpolateWithDeriv(bary, tri.c0.z, tri.c1.z, tri.c2.z).x);
+            InterpolateWithDeriv(bary, tri.c0.z, tri.c1.z, tri.c2.z).x,
+            InterpolateWithDeriv(bary, tri.c0.w, tri.c1.w, tri.c2.w).x);
     }
     // The inverse transpose of the model's 3x3, as its cofactors over the determinant: from obj.model, already live, rather
     // than obj.modelInverse, which cost a load of the instance's inverse, a second load of the assembly transform, its
@@ -776,7 +777,7 @@ bool ClodFetchVoxel(
     geo.geometricNormalWS = normalWS;
     geo.normalMatrix = normalMatrix;
     geo.tangentWS = float4(1.0f, 0.0f, 0.0f, 0.0f);
-    geo.vertexColor = 1.0f.xxx;
+    geo.vertexColor = 1.0f.xxxx;
     geo.motionVector = ComputeClodMotionVector(
         previousSkinnedObjectPosition,
         worldPosition,
