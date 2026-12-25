@@ -28,10 +28,12 @@ namespace org::clod {
 		CLodInstanceSettled = 1u << 2,
 	};
 
-	// The instances of one host object whose transform changed, or that settled, with the flags they share.
+	// The instances of one host object whose transform or drawn shape changed, or that settled, with the flags they share.
 	struct CLodInstanceChange {
 		std::span<const CLodInstanceHandle> instances;
 		uint32_t flags = 0;  // CLodInstanceFlags
+		// How far, in object units, the drawn surface can reach outside the mesh's bounds: its material's displacement bound.
+		float boundsPadding = 0.0f;
 	};
 
 	// Per-frame instance changes CLod's caches react to (virtual shadow page invalidation).
@@ -46,6 +48,8 @@ namespace org::clod {
 		// under the bounds they give. A host whose bound transforms trail its writes keeps reporting a caster moved until the
 		// frame binds its final transform (with the previous transform equal to it), and only then settled; reported settled
 		// earlier, the pages under the new bounds are never invalidated and the static layer keeps them without the caster.
+		// A caster whose drawn shape changes where it stands (a cutout or a displacement that follows time or a value) is reported the
+		// same way: moved in every frame its shape differs from the last one's, then settled.
 		// Called on the thread the host syncs its scene on, after that sync and before the host clears its change marks.
 		virtual void ForEachMovedShadowCaster(const std::function<void(const CLodInstanceChange&)>& visit) const = 0;
 	};

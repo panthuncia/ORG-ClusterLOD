@@ -11,7 +11,7 @@ struct CLodMovedInstanceInvalidationInput
     uint perMeshInstanceBufferIndex;
     uint flags;
     uint clipmapMask;
-    uint pad1;
+    float boundsPadding; // object units: how far displacement can take the surface out of the mesh's bounds
 };
 
 // The CLod writer's part of the above: no culling queue or buffer dropped a record and no Reyes queue overflowed. Runs once,
@@ -65,7 +65,7 @@ void CLodVirtualShadowInvalidatePagesCSMain(uint3 dispatchThreadId : SV_Dispatch
     const CLodMovedInstanceInvalidationInput input = invalidationInputs[inputIndex];
     const ClodMeshTemplate instanceData = ClodLoadMeshTemplateForDraw(input.perMeshInstanceBufferIndex);
     const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(input.perMeshInstanceBufferIndex);
-    const float baseRadius = instanceData.boundingSphere.sphere.w;
+    const float baseRadius = instanceData.boundingSphere.sphere.w + input.boundsPadding;
     const uint clipmapCount = min(VSM_INVALIDATE_CLIPMAP_COUNT, kVsmClipmapCount);
     // CasterMobility::Rigid (VsmTypes.h) for every caster: the input does not say which are skinned, and rigid always invalidates.
     const uint kCLodInvalidationMobility = 0u;

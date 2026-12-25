@@ -950,7 +950,9 @@ bool ClodFetchVisKey(uint64_t vis, uint2 pixel, bool isBackface, ClodCamera cam,
 
 // The second half of a vis key fetch (not for voxels): barycentrics at the pixel, the interpolated surface, the motion vector
 // and the view-space position. evalPos0..2 are the corners to interpolate positions from: ClodFetchSurfaceCorners', displaced
-// as the host likes. cam is ClodFetchVisKey's.
+// as the host likes. cam is ClodFetchVisKey's. With hasPreviousCorners, previousPos0..2 are where those corners were last frame in
+// object space, for a surface whose displacement changes; without, a displaced patch had the shape it has now. A skinned patch keeps
+// its source triangle's previous palette either way.
 void ClodFetchSurface(
     inout ClodGeometrySample geo,
     ClodCamera cam,
@@ -958,7 +960,11 @@ void ClodFetchSurface(
     float3 evalPos1,
     float3 evalPos2,
     bool computeWorldDerivatives,
-    bool useReyesGeometricNormal)
+    bool useReyesGeometricNormal,
+    bool hasPreviousCorners,
+    float3 previousPos0,
+    float3 previousPos1,
+    float3 previousPos2)
 {
 #if defined(PSO_CLOD_REYES_PATCH)
     const bool isReyesPatch = true;
@@ -1017,6 +1023,12 @@ void ClodFetchSurface(
         computeWorldDerivatives,
         isReyesPatch,
         useReyesGeometricNormal);
+#if !defined(PSO_CLOD_SKINNING)
+    if (hasPreviousCorners)
+    {
+        geo.previousPosOS = previousPos0 * positionBary.m_lambda.x + previousPos1 * positionBary.m_lambda.y + previousPos2 * positionBary.m_lambda.z;
+    }
+#endif
 
     {
         const float3 geometricNormalRawWS = cross(
@@ -1047,6 +1059,18 @@ void ClodFetchSurface(
             motionCameras[motionCameraIndex].prevUnjitteredProjection);
         geo.positionVS = mul(float4(geo.positionWS, 1.0f), cameraView).xyz;
     }
+}
+
+void ClodFetchSurface(
+    inout ClodGeometrySample geo,
+    ClodCamera cam,
+    float3 evalPos0,
+    float3 evalPos1,
+    float3 evalPos2,
+    bool computeWorldDerivatives,
+    bool useReyesGeometricNormal)
+{
+    ClodFetchSurface(geo, cam, evalPos0, evalPos1, evalPos2, computeWorldDerivatives, useReyesGeometricNormal, false, 0.0f.xxx, 0.0f.xxx, 0.0f.xxx);
 }
 
 // The whole vis key fetch, for a host whose material changes nothing about the geometry: world derivatives always, Reyes

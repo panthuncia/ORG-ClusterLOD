@@ -3202,6 +3202,12 @@ bool CLodPrepareRenderableLeaf(
         {
             WGTelemetryAdd(WG_COUNTER_SEGMENT_EVALUATE_NON_RESIDENT_REFINED_CHILD_THREADS, 1);
         }
+        // A coarser group stands in for any other missing group. For a root nothing does (a small mesh is often one group), and
+        // the caster is missing from the pages this frame renders.
+        if (leaf.group.parentGroupId < 0 || groups[uint(leaf.group.parentGroupId)].pageCount == 0u)
+        {
+            CLodNoteVirtualShadowWorkDropped(1u);
+        }
     }
 
     leaf.valid = true;

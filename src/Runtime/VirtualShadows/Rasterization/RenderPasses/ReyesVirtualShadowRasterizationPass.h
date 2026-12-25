@@ -29,7 +29,7 @@ struct ReyesVirtualShadowRasterBindings {
     uint32_t phase = 0;
 };
 struct ReyesVirtualShadowRasterFrame {
-    uint32_t pageTableResolution = 0, virtualResolution = 0;
+    uint32_t virtualResolution = 0;
     org::modules::ModulePipeline pipeline; // the active displacement variant's, taken in Prepare
 };
 

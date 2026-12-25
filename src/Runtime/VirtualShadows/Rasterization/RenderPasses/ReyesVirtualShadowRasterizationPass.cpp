@@ -15,7 +15,6 @@
 #include "Resources/Buffers/Buffer.h"
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
-#include <ORGClusterLOD/RootConstants/clodRasterizationRootConstants.h>
 #include <ORGClusterLOD/RootConstants/clodReyesPatchRasterRootConstants.h>
 
 namespace org::clod {
@@ -145,7 +144,7 @@ bool ReyesVirtualShadowRasterizationPass::DeclaredResourcesChanged() const
 ReyesVirtualShadowRasterFrame ReyesVirtualShadowRasterizationPass::Prepare(
     const ReyesVirtualShadowRasterBindings& bindings, const org::PassPrepareContext&) const
 {
-    return {m_shadowConfig.pageTableResolution, m_shadowConfig.virtualResolution, bindings.pipeline.Active()};
+    return {m_shadowConfig.virtualResolution, bindings.pipeline.Active()};
 }
 
 void ReyesVirtualShadowRasterizationPass::Record(const ReyesVirtualShadowRasterBindings& bindings,
@@ -166,12 +165,10 @@ void ReyesVirtualShadowRasterizationPass::Record(const ReyesVirtualShadowRasterB
     constants[CLOD_REYES_PATCH_RASTER_TESS_TABLE_VERTICES_DESCRIPTOR_INDEX] = index(bindings.tessVertices);
     constants[CLOD_REYES_PATCH_RASTER_TESS_TABLE_TRIANGLES_DESCRIPTOR_INDEX] = index(bindings.tessTriangles);
 
-    constants[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_DESCRIPTOR_INDEX] = index(bindings.pageTable);
-    constants[CLOD_RASTER_VIRTUAL_SHADOW_PHYSICAL_PAGES_DESCRIPTOR_INDEX] = index(bindings.physicalPages);
-    constants[CLOD_RASTER_VIRTUAL_SHADOW_DYNAMIC_PAGES_DESCRIPTOR_INDEX] = index(bindings.dynamicPages);
-    constants[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_RESOLUTION] = frame.pageTableResolution;
-    constants[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_COUNT] = org::vsm::VsmMaxSupportedClipmapCount;
-    constants[CLOD_RASTER_VIRTUAL_SHADOW_VIRTUAL_RESOLUTION] = frame.virtualResolution;
+    constants[CLOD_REYES_PATCH_RASTER_VSM_PAGE_TABLE_DESCRIPTOR_INDEX] = index(bindings.pageTable);
+    constants[CLOD_REYES_PATCH_RASTER_VSM_PHYSICAL_PAGES_DESCRIPTOR_INDEX] = index(bindings.physicalPages);
+    constants[CLOD_REYES_PATCH_RASTER_VSM_DYNAMIC_PAGES_DESCRIPTOR_INDEX] = index(bindings.dynamicPages);
+    constants[CLOD_REYES_PATCH_RASTER_VSM_VIRTUAL_RESOLUTION] = frame.virtualResolution;
     org::modules::record::DispatchComputeIndirect(recording, frame.pipeline, constants, bindings.commandSignature, bindings.indirectArgs);
 }
 

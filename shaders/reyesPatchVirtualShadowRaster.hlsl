@@ -1,5 +1,4 @@
 #include "VsmShaders/vsmClipmap.hlsli"
-#include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 #include "CLodShaders/include/clodDrawMesh.hlsli"
 
 #define ReyesPatchRasterCS ReyesPatchRasterOpaqueUnusedCS
@@ -72,7 +71,7 @@ void ReyesTryWriteVirtualShadowTexel(
         return;
     }
 
-    const float virtualResolution = max((float)CLOD_RASTER_VIRTUAL_SHADOW_VIRTUAL_RESOLUTION, 1.0f);
+    const float virtualResolution = max((float)CLOD_REYES_PATCH_RASTER_VSM_VIRTUAL_RESOLUTION, 1.0f);
     const float2 shadowUv = saturate((float2(pixel) + 0.5f) / virtualResolution);
     const uint2 virtualPageCoords = VsmVirtualPageCoordsFromUv(shadowUv, clipmapInfo);
 
@@ -492,12 +491,12 @@ void ReyesPatchVirtualShadowRasterCS(uint3 dispatchThreadId : SV_DispatchThreadI
         + -dot(float4(sourcePosition1, 1.0f), modelViewZ)
         + -dot(float4(sourcePosition2, 1.0f), modelViewZ)) / 3.0f,
         max(camera.zNear, 1.0e-3f));
-    RWTexture2DArray<uint> pageTable = ResourceDescriptorHeap[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_DESCRIPTOR_INDEX];
+    RWTexture2DArray<uint> pageTable = ResourceDescriptorHeap[CLOD_REYES_PATCH_RASTER_VSM_PAGE_TABLE_DESCRIPTOR_INDEX];
     const bool dynamicLayer = CLodVisibleClusterUsesDynamicShadowLayer(packedCluster);
     RWTexture2D<uint> physicalPages = ResourceDescriptorHeap[
         dynamicLayer
-            ? CLOD_RASTER_VIRTUAL_SHADOW_DYNAMIC_PAGES_DESCRIPTOR_INDEX
-            : CLOD_RASTER_VIRTUAL_SHADOW_PHYSICAL_PAGES_DESCRIPTOR_INDEX];
+            ? CLOD_REYES_PATCH_RASTER_VSM_DYNAMIC_PAGES_DESCRIPTOR_INDEX
+            : CLOD_REYES_PATCH_RASTER_VSM_PHYSICAL_PAGES_DESCRIPTOR_INDEX];
 
     const uint rasterMicroTriangleEnd = min(rasterWorkEntry.microTriangleOffset + rasterWorkEntry.microTriangleCount, microTriangleCount);
     [loop]

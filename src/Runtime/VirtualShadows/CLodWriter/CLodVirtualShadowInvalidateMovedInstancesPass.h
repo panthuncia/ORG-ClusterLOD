@@ -20,7 +20,7 @@ struct CLodMovedInstanceInvalidationInput
     uint32_t perMeshInstanceBufferIndex = 0u;
     uint32_t flags = 0u;
     uint32_t clipmapMask = 0xFFFFFFFFu;
-    uint32_t pad1 = 0u;
+    float boundsPadding = 0.0f; // object units, CLodInstanceChange::boundsPadding
 };
 static_assert(sizeof(CLodMovedInstanceInvalidationInput) == 16u, "CLodMovedInstanceInvalidationInput size must match HLSL");
 
