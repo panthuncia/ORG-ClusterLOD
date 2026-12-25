@@ -1056,6 +1056,9 @@ void CLodStreamingSystem::AttachGraph(std::shared_ptr<CLodStreamingGraphBinding>
     }
     StopStreamingService();
     ClearVirtualShadowUpgradeState();
+    // The shadow pages outlive a graph, and a page reports the finer geometry it waits for only when it is drawn: what the old
+    // graph's pages reported is lost here, so the cached pages are drawn once more.
+    if (m_binding) m_virtualShadowFeedbackLossPending = true;
     ICLodGeometryStorage* meshManager = m_geometryStorage;
     if (meshManager != nullptr) {
         ClearStreamingUploadFunction(meshManager);
@@ -1092,7 +1095,8 @@ void CLodStreamingSystem::AttachGraph(std::shared_ptr<CLodStreamingGraphBinding>
     m_streamingServicePublishedGeneration = 0;
 
     // Readbacks reference graph queue timelines/backings and cannot cross a
-    // rebuild. Their decoded requests are advisory and will be regenerated.
+    // rebuild. Their streaming requests are advisory and will be regenerated;
+    // their shadow page dependencies are not (the feedback loss above).
     DiscardGraphReadbacks();
 
     if (!m_uploadStream) {
@@ -1747,8 +1751,8 @@ CLodStreamingTailWork CLodStreamingSystem::GatherStructuralTailPasses(
                     true,
                     std::memory_order_release);
 #endif
-                spdlog::warn(
-                    "CLOD VSM streaming feedback recovered after a dropped readback frame; scheduling a conservative cached-page refresh.");
+                spdlog::info(
+                    "CLOD VSM streaming feedback was lost (a new graph, or no free readback slot); the cached pages are drawn again.");
             }
 
             m_readbackStagingCursor =
