@@ -1238,6 +1238,94 @@ namespace CLodCache {
 			MetadataMemoryCache().erase(cachePath);
 		}
 
+		// The entries readers found damaged, by metadata file name: a line "+name" when one is found, "-name" when it was replaced.
+		// Lines are only appended, so a reader and a writer never rewrite each other's.
+		class DamagedEntries
+		{
+		public:
+			static DamagedEntries& Get()
+			{
+				static DamagedEntries entries;
+				return entries;
+			}
+
+			// Without a mark, which is nearly always, this costs one atomic load.
+			bool Any() const
+			{
+				return m_any.load(std::memory_order_acquire);
+			}
+
+			bool Contains(const std::wstring& metadataFileName)
+			{
+				if (!Any()) {
+					return false;
+				}
+				std::lock_guard lock(m_mutex);
+				return m_marked.contains(ws2s(metadataFileName));
+			}
+
+			// Counts from the next process on. False when this process already noted the entry.
+			bool Note(const std::wstring& metadataFileName)
+			{
+				const std::string name = ws2s(metadataFileName);
+				std::lock_guard lock(m_mutex);
+				return !m_marked.contains(name) && m_found.insert(name).second && Append('+', name);
+			}
+
+			void Replaced(const std::wstring& metadataFileName)
+			{
+				const std::string name = ws2s(metadataFileName);
+				std::lock_guard lock(m_mutex);
+				const bool marked = m_marked.erase(name) != 0u;
+				const bool found = m_found.erase(name) != 0u;
+				if (marked || found) {
+					(void)Append('-', name);
+				}
+				m_any.store(!m_marked.empty(), std::memory_order_release);
+			}
+
+		private:
+			DamagedEntries()
+			{
+				std::ifstream file(Path());
+				std::string line;
+				while (std::getline(file, line)) {
+					if (line.size() < 2u) {
+						continue;
+					}
+					if (line[0] == '+') {
+						m_marked.insert(line.substr(1u));
+					}
+					else if (line[0] == '-') {
+						m_marked.erase(line.substr(1u));
+					}
+				}
+				m_any.store(!m_marked.empty(), std::memory_order_release);
+			}
+
+			static std::filesystem::path Path()
+			{
+				return GetCacheRootPath() / L"clod" / L"damaged_entries.txt";
+			}
+
+			static bool Append(char sign, const std::string& name)
+			{
+				std::ofstream file(Path(), std::ios::app);
+				file << sign << name << '\n';
+				file.flush();
+				if (!file.good()) {
+					spdlog::warn("Could not note a damaged or replaced CLod cache entry in '{}'", ws2s(Path().wstring()));
+					return false;
+				}
+				return true;
+			}
+
+			std::mutex m_mutex;
+			std::unordered_set<std::string> m_marked; // by earlier processes, and not replaced since
+			std::unordered_set<std::string> m_found;  // by this one
+			std::atomic<bool> m_any{ false };
+		};
+
 	}
 
 	namespace {
@@ -1290,6 +1378,7 @@ namespace CLodCache {
 					return false;
 				}
 			}
+			DamagedEntries::Get().Replaced(lookup.metadataFileName);
 
 			CacheData savedData{};
 			savedData.schemaVersion = kSchemaVersion;
@@ -1485,6 +1574,10 @@ namespace CLodCache {
 	{
 		ZoneScopedN("CLodCache::TryLoad");
 		const CacheLookup lookup = BuildCacheLookup(key, expectedBuildConfigHash);
+		if (key.primPath != kMergedMeshPrimPath && !IsCacheOnlyMode() && DamagedEntries::Get().Contains(lookup.metadataFileName)) {
+			spdlog::info("CLod cache entry '{}' '{}' has a damaged page: it is built again", key.sourceIdentifier, key.primPath);
+			return std::nullopt;
+		}
 		if (auto memoryCached = TryLoadMetadataFromMemoryCache(lookup.metadataPath)) {
 			if (memoryCached->buildConfigHash == expectedBuildConfigHash &&
 				memoryCached->schemaVersion == kSchemaVersion) {
@@ -1704,6 +1797,35 @@ namespace CLodCache {
 			spdlog::warn("Could not delete the pages of CLod cache entry '{}' '{}': '{}': {}", key.sourceIdentifier, key.primPath, ws2s(lookup.containerPath), ec.message());
 		}
 		return true;
+	}
+
+	void MarkDamaged(const ClusterLODCacheSource& cacheSource, uint32_t meshPageIndex, const ClusterLODGroupDiskLocator& locator)
+	{
+		if (IsCacheOnlyMode()) {
+			return;
+		}
+		const CacheLookup lookup = BuildCacheLookup({ cacheSource.sourceIdentifier, cacheSource.primPath, cacheSource.subsetName }, cacheSource.buildConfigHash);
+		// Metadata that does not load is replaced anyway, but a host cache may hold a copy that does: that one needs the mark.
+		std::vector<std::byte> bytes;
+		CacheData data;
+		if (ReadMetadataBlob(lookup.metadataPath, bytes) && DeserializeMetadata(bytes, data)) {
+			const std::vector<ClusterLODGroupDiskLocator>& locators = data.prebuiltData.pageDiskLocators;
+			if (meshPageIndex >= locators.size() || locators[meshPageIndex].blobOffset != locator.blobOffset ||
+				locators[meshPageIndex].blobSizeBytes != locator.blobSizeBytes || locators[meshPageIndex].checksum != locator.checksum) {
+				return;
+			}
+		}
+		if (DamagedEntries::Get().Note(lookup.metadataFileName)) {
+			spdlog::warn("CLod cache entry '{}' '{}' ({}) has a damaged page: it is built again the next time another run {} it",
+				cacheSource.sourceIdentifier, cacheSource.primPath, ws2s(lookup.metadataFileName),
+				cacheSource.primPath == kMergedMeshPrimPath ? "preprocesses" : "imports");
+		}
+	}
+
+	bool IsMarkedDamaged(const ClusterLODCacheSource& cacheSource)
+	{
+		return !IsCacheOnlyMode() && DamagedEntries::Get().Any() &&
+			DamagedEntries::Get().Contains(BuildCacheFileName({ cacheSource.sourceIdentifier, cacheSource.primPath, cacheSource.subsetName }, cacheSource.buildConfigHash));
 	}
 
 	bool RemoveMergedMesh(std::string_view assetKey)

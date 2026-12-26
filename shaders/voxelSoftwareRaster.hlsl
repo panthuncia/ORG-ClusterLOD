@@ -1937,6 +1937,9 @@ void VoxelRasterQueueBatchPixels(
             VoxelRasterQueueAdvanceTaskPixel(taskPixelStepCube, taskPixelStepRemainder, batchMaxPixelCount, cubeSlot, pixelLinear);
         }
     }
+    // A push returns the new count only to the lanes that take part in it, and the last one is partial unless the task count is a
+    // multiple of the wave size. Every lane traces its own slots up to this count, so all of them need the final one.
+    queuedPixelCount = WaveActiveMax(queuedPixelCount);
 #if CLOD_VOXEL_RASTER_DEFER_TRACE_BASIS_ACTIVE
     queuedCubeMask = WaveActiveBitOr(laneQueuedCubeMask);
 #endif

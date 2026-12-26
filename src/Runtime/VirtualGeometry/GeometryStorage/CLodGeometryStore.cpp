@@ -69,6 +69,33 @@ uint32_t TotalPageMapEntries(const CLodMeshAsset& asset) {
 	return totalPageMapEntries;
 }
 
+// A registration's table ranges. They go back to their tables unless the registration completes, so a refused mesh keeps
+// nothing and trying it again costs no space.
+class RegistrationAllocations {
+public:
+	RegistrationAllocations() = default;
+	RegistrationAllocations(const RegistrationAllocations&) = delete;
+	RegistrationAllocations& operator=(const RegistrationAllocations&) = delete;
+	~RegistrationAllocations() {
+		for (const Range& range : m_ranges) range.buffer->DeallocateRange(range.offset, range.size);
+	}
+
+	std::unique_ptr<org::BufferView> Add(org::DynamicBuffer& buffer, const void* data, size_t size, size_t elementSize) {
+		auto view = buffer.AddData(data, size, elementSize);
+		if (view) m_ranges.push_back({ &buffer, static_cast<size_t>(view->GetOffset()), static_cast<size_t>(view->GetSize()) });
+		return view;
+	}
+	void Commit() { m_ranges.clear(); }
+
+private:
+	struct Range {
+		org::DynamicBuffer* buffer;
+		size_t offset;
+		size_t size;
+	};
+	std::vector<Range> m_ranges;
+};
+
 }
 
 void CLodMeshTableBytes::Add(const CLodMeshAsset& asset, bool skinned) {
@@ -254,14 +281,10 @@ CLodMeshCheck CLodGeometryStore::CheckMesh(const CLodMeshAsset& asset, bool skin
 			meshIdentity, asset.Nodes().size(), nodeSkinningInfos.size(), nodeBoneLimit);
 		return CLodMeshCheck::Invalid;
 	}
-	constexpr uint16_t validNodeSkinningFlags =
-		CLOD_NODE_SKINNING_FLAG_OVERFLOW | CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
 	for (size_t nodeIndex = 0; requiresNodeSkinningSidecar && nodeIndex < nodeSkinningInfos.size(); ++nodeIndex) {
 		const ClusterLODNodeSkinningInfo& info = nodeSkinningInfos[nodeIndex];
 		const uint64_t boneEnd = static_cast<uint64_t>(info.boneListOffset) + info.boneCount;
-		if ((info.flags & ~validNodeSkinningFlags) != 0u || info.flags == validNodeSkinningFlags ||
-			(info.flags != 0u && info.boneCount != 0u) ||
-			info.boneCount > nodeBoneLimit || boneEnd > nodeBoneIndices.size()) {
+		if (!ClusterLODNodeSkinningInfoIsConsistent(info) || info.boneCount > nodeBoneLimit || boneEnd > nodeBoneIndices.size()) {
 			spdlog::error("MeshManager::AddMesh: invalid CLOD node skinning entry for mesh globalID={} node={} offset={} count={} flags=0x{:X}",
 				meshIdentity, nodeIndex, info.boneListOffset, info.boneCount, info.flags);
 			return CLodMeshCheck::Invalid;
@@ -425,14 +448,23 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 
 	std::vector<CLodMeshTemplate> templateRows;
 	std::vector<std::shared_ptr<CLodSharedStreamingState>> sharedStates;
+	std::vector<size_t> rowDescs; // each row's index in descs
 	templateRows.reserve(descs.size());
 	sharedStates.reserve(descs.size());
-	for (const CLodStaticTemplateDesc& desc : descs) {
-		CLodMeshTemplate row = desc.row;
-		std::shared_ptr<CLodSharedStreamingState> sharedState = FindSharedState(desc.asset);
-		row.clodMeshMetadataIndex = sharedState ? sharedState->clodMeshMetadataIndex : 0u;
+	rowDescs.reserve(descs.size());
+	for (size_t descIndex = 0; descIndex < descs.size(); ++descIndex) {
+		std::shared_ptr<CLodSharedStreamingState> sharedState = FindSharedState(descs[descIndex].asset);
+		if (!sharedState) {
+			continue; // Stays invalid: there is no metadata row to name, and any other row is another mesh's.
+		}
+		CLodMeshTemplate row = descs[descIndex].row;
+		row.clodMeshMetadataIndex = sharedState->clodMeshMetadataIndex;
 		templateRows.push_back(row);
 		sharedStates.push_back(std::move(sharedState));
+		rowDescs.push_back(descIndex);
+	}
+	if (templateRows.empty()) {
+		return registrations;
 	}
 
 	const auto templateBytes = templateRows.size() * sizeof(CLodMeshTemplate);
@@ -442,8 +474,8 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 		TracyPlot("MeshManager.StaticTemplate.AsyncCapacityReady", capacityReady ? int64_t{ 1 } : int64_t{ 0 });
 		if (!capacityReady) {
 			m_meshTemplates->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(templateBytes, 256ull * 1024ull));
-			for (auto& registration : registrations) {
-				registration.pendingResources = true;
+			for (const size_t descIndex : rowDescs) {
+				registrations[descIndex].pendingResources = true;
 			}
 			return registrations;
 		}
@@ -460,35 +492,34 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 
 	{
 		ZoneScopedN("MeshManager::AddStaticMeshTemplatesBulk::BuildRegistrations");
-		for (size_t rowIndex = 0; rowIndex < descs.size(); ++rowIndex) {
+		for (size_t rowIndex = 0; rowIndex < templateRows.size(); ++rowIndex) {
 			const auto meshTemplateIndex = static_cast<uint32_t>(
 				(templateRange.first + rowIndex * sizeof(CLodMeshTemplate)) / sizeof(CLodMeshTemplate));
+			const size_t descIndex = rowDescs[rowIndex];
 
-			registrations[rowIndex].meshTemplateIndex = meshTemplateIndex;
-			registrations[rowIndex].valid = true;
+			registrations[descIndex].meshTemplateIndex = meshTemplateIndex;
+			registrations[descIndex].valid = true;
 
-			auto& sharedState = sharedStates[rowIndex];
-			if (sharedState) {
-				const bool wasInactive = sharedState->activeInstanceCount == 0u;
-				sharedState->activeInstanceCount++;
+			const auto& sharedState = sharedStates[rowIndex];
+			const bool wasInactive = sharedState->activeInstanceCount == 0u;
+			sharedState->activeInstanceCount++;
+			if (wasInactive) {
+				RaiseActiveMaxTraversalDepth(sharedState->maxTraversalDepth);
+			}
+
+			if (sharedState->groupCount > 0u) {
+				CLodStreamingInstanceState state{};
+				state.meshInstanceIndex = meshTemplateIndex;
+				state.groupsBase = sharedState->groupsBase;
+				state.groupCount = sharedState->groupCount;
+				state.sharedMeshState = sharedState;
+				m_clodStreamingStateByInstanceIndex[state.meshInstanceIndex] = std::move(state);
 				if (wasInactive) {
-					RaiseActiveMaxTraversalDepth(sharedState->maxTraversalDepth);
-				}
-
-				if (sharedState->groupCount > 0u) {
-					CLodStreamingInstanceState state{};
-					state.meshInstanceIndex = meshTemplateIndex;
-					state.groupsBase = sharedState->groupsBase;
-					state.groupCount = sharedState->groupCount;
-					state.sharedMeshState = sharedState;
-					m_clodStreamingStateByInstanceIndex[state.meshInstanceIndex] = std::move(state);
-					if (wasInactive) {
-						PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeAdded, sharedState);
-					}
+					PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeAdded, sharedState);
 				}
 			}
 			// A hierarchy root's parts are only ever reached through it: its template keeps them streaming.
-			for (const CLodMeshAsset* part : descs[rowIndex].portalParts) {
+			for (const CLodMeshAsset* part : descs[descIndex].portalParts) {
 				const auto partState = part ? FindSharedState(part) : nullptr;
 				if (!partState) continue;
 				if (partState->activeInstanceCount++ == 0u && partState->groupCount > 0u) {
@@ -587,30 +618,28 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 	const auto& nodeSkinningInfos = asset.NodeSkinningInfos();
 	const auto& nodeBoneIndices = asset.NodeBoneIndices();
 	const bool requiresNodeSkinningSidecar = registration.skinned;
+	RegistrationAllocations allocations;
 
 	// Cluster LOD hierarchy data is shared per mesh; per-instance state stores only indirection/instance IDs.
-	auto clusterLODGroupsView = m_clusterLODGroups->AddData(asset.Groups().data(), asset.Groups().size() * sizeof(ClusterLODGroup), sizeof(ClusterLODGroup));
-	auto clusterLODSegmentsView = m_clusterLODSegments->AddData(asset.Segments().data(), asset.Segments().size() * sizeof(ClusterLODGroupSegment), sizeof(ClusterLODGroupSegment));
+	auto clusterLODGroupsView = allocations.Add(*m_clusterLODGroups, asset.Groups().data(), asset.Groups().size() * sizeof(ClusterLODGroup), sizeof(ClusterLODGroup));
+	auto clusterLODSegmentsView = allocations.Add(*m_clusterLODSegments, asset.Segments().data(), asset.Segments().size() * sizeof(ClusterLODGroupSegment), sizeof(ClusterLODGroupSegment));
 	
-	auto clusterLODNodesView = m_clusterLODNodes->AddData(asset.Nodes().data(), asset.Nodes().size() * sizeof(ClusterLODNode), sizeof(ClusterLODNode));
+	auto clusterLODNodesView = allocations.Add(*m_clusterLODNodes, asset.Nodes().data(), asset.Nodes().size() * sizeof(ClusterLODNode), sizeof(ClusterLODNode));
 	std::unique_ptr<org::BufferView> clusterLODNodeSkinningInfosView = nullptr;
 	std::unique_ptr<org::BufferView> clusterLODNodeBoneIndicesView = nullptr;
 	if (requiresNodeSkinningSidecar) {
-		clusterLODNodeSkinningInfosView = m_clusterLODNodeSkinningInfos->AddData(
-			nodeSkinningInfos.data(),
+		clusterLODNodeSkinningInfosView = allocations.Add(*m_clusterLODNodeSkinningInfos, nodeSkinningInfos.data(),
 			nodeSkinningInfos.size() * sizeof(ClusterLODNodeSkinningInfo),
 			sizeof(ClusterLODNodeSkinningInfo));
 		const uint32_t emptyNodeBoneIndex = 0u;
 		const bool hasNodeBoneIndices = !nodeBoneIndices.empty();
-		clusterLODNodeBoneIndicesView = m_clusterLODNodeBoneIndices->AddData(
-			hasNodeBoneIndices ? nodeBoneIndices.data() : &emptyNodeBoneIndex,
+		clusterLODNodeBoneIndicesView = allocations.Add(*m_clusterLODNodeBoneIndices, hasNodeBoneIndices ? nodeBoneIndices.data() : &emptyNodeBoneIndex,
 			(hasNodeBoneIndices ? nodeBoneIndices.size() : 1u) * sizeof(uint32_t),
 			sizeof(uint32_t));
 	}
 	std::unique_ptr<org::BufferView> clusterLODAssemblyTransformsView = nullptr;
 	if (!asset.AssemblyTransforms().empty()) {
-		clusterLODAssemblyTransformsView = m_clusterLODAssemblyTransforms->AddData(
-			asset.AssemblyTransforms().data(),
+		clusterLODAssemblyTransformsView = allocations.Add(*m_clusterLODAssemblyTransforms, asset.AssemblyTransforms().data(),
 			asset.AssemblyTransforms().size() * sizeof(ClusterLODAssemblyTransform),
 			sizeof(ClusterLODAssemblyTransform));
 	}
@@ -619,20 +648,17 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		// One per assembly transform: the palette offset of the portal occurrence that transform places.
 		std::vector<uint32_t> materialBases = asset.AssemblyTransformMaterialBases();
 		materialBases.resize(asset.AssemblyTransforms().size(), 0u);
-		clusterLODAssemblyMaterialBasesView = m_clodAssemblyMaterialBases->AddData(
-			materialBases.data(), materialBases.size() * sizeof(uint32_t), sizeof(uint32_t));
+		clusterLODAssemblyMaterialBasesView = allocations.Add(*m_clodAssemblyMaterialBases, materialBases.data(), materialBases.size() * sizeof(uint32_t), sizeof(uint32_t));
 	}
 	std::unique_ptr<org::BufferView> clusterLODAssemblyInstancesView = nullptr;
 	if (!asset.AssemblyInstances().empty()) {
-		clusterLODAssemblyInstancesView = m_clusterLODAssemblyInstances->AddData(
-			asset.AssemblyInstances().data(),
+		clusterLODAssemblyInstancesView = allocations.Add(*m_clusterLODAssemblyInstances, asset.AssemblyInstances().data(),
 			asset.AssemblyInstances().size() * sizeof(ClusterLODAssemblyInstance),
 			sizeof(ClusterLODAssemblyInstance));
 	}
 	std::unique_ptr<org::BufferView> clusterLODAssemblyBoneRemapIndicesView = nullptr;
 	if (!asset.AssemblyBoneRemapIndices().empty()) {
-		clusterLODAssemblyBoneRemapIndicesView = m_clusterLODAssemblyBoneRemapIndices->AddData(
-			asset.AssemblyBoneRemapIndices().data(),
+		clusterLODAssemblyBoneRemapIndicesView = allocations.Add(*m_clusterLODAssemblyBoneRemapIndices, asset.AssemblyBoneRemapIndices().data(),
 			asset.AssemblyBoneRemapIndices().size() * sizeof(uint32_t),
 			sizeof(uint32_t));
 	}
@@ -660,8 +686,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 			// upload so every shader consumer can use the stored index directly.
 			remap.remapIndexBase = static_cast<uint32_t>(rebasedIndex);
 		}
-		clusterLODAssemblyBoneRemapsView = m_clusterLODAssemblyBoneRemaps->AddData(
-			gpuBoneRemaps.data(),
+		clusterLODAssemblyBoneRemapsView = allocations.Add(*m_clusterLODAssemblyBoneRemaps, gpuBoneRemaps.data(),
 			gpuBoneRemaps.size() * sizeof(ClusterLODAssemblyBoneRemap),
 			sizeof(ClusterLODAssemblyBoneRemap));
 	}
@@ -716,8 +741,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		std::unique_ptr<org::BufferView> sharedGroupChunksView = nullptr;
 		if (!materializedGroupChunks.empty())
 		{
-			sharedGroupChunksView = m_clodSharedGroupChunks->AddData(
-				materializedGroupChunks.data(),
+			sharedGroupChunksView = allocations.Add(*m_clodSharedGroupChunks, materializedGroupChunks.data(),
 				materializedGroupChunks.size() * sizeof(ClusterLODGroupChunk),
 				sizeof(ClusterLODGroupChunk));
 			if (!sharedGroupChunksView) {
@@ -831,8 +855,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 					static_cast<uint32_t>(clusterLODNodesView->GetOffset() / sizeof(ClusterLODNode));
 				levelInfos[levelIndex].nodeRangeCount = range.count;
 			}
-			hierarchyLevelInfoView = m_clodHierarchyLevelInfos->AddData(
-				levelInfos.data(),
+			hierarchyLevelInfoView = allocations.Add(*m_clodHierarchyLevelInfos, levelInfos.data(),
 				levelInfos.size() * sizeof(CLodHierarchyLevelInfo),
 				sizeof(CLodHierarchyLevelInfo));
 			if (!hierarchyLevelInfoView) {
@@ -850,8 +873,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		if (totalPageMapEntries > 0) {
 			ZoneScopedN("CLodGeometryStore::RegisterMesh::InitializePageMap");
 			std::vector<GroupPageMapEntry> initialPageMapEntries(totalPageMapEntries); // zero-init
-			pageMapView = m_clodGroupPageMap->AddData(
-				initialPageMapEntries.data(),
+			pageMapView = allocations.Add(*m_clodGroupPageMap, initialPageMapEntries.data(),
 				totalPageMapEntries * sizeof(GroupPageMapEntry),
 				sizeof(GroupPageMapEntry));
 			if (!pageMapView) {
@@ -1080,7 +1102,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		clodMeshMetadata.meshIdentityLo = static_cast<uint32_t>(meshIdentity);
 		clodMeshMetadata.meshIdentityHi = static_cast<uint32_t>(meshIdentity >> 32u);
 		clodMeshMetadata.materialSlotCount = asset.MaterialSlotCount();
-		sharedState->ownedMeshMetadataView = m_clodMeshMetadata->AddData(&clodMeshMetadata, sizeof(CLodMeshMetadata), sizeof(CLodMeshMetadata));
+		sharedState->ownedMeshMetadataView = allocations.Add(*m_clodMeshMetadata, &clodMeshMetadata, sizeof(CLodMeshMetadata), sizeof(CLodMeshMetadata));
 		if (!sharedState->ownedMeshMetadataView) {
 			spdlog::error("CLodGeometryStore::RegisterMesh: failed to allocate logical mesh metadata view for mesh globalID={}", registration.meshIdentity);
 			return false;
@@ -1174,6 +1196,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		registered.assemblyBoneRemapIndicesView = std::move(clusterLODAssemblyBoneRemapIndicesView);
 		registered.hasPortalParts = !registration.portalParts.empty();
 	}
+	allocations.Commit();
 	{
 		ZoneScopedN("MeshManager::AddMesh::ReleaseCpuData");
 		asset.ReleaseChunkUploadData();

@@ -4,7 +4,10 @@
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <limits>
+#include <string>
+#include <system_error>
 
 #include <ORGClusterLOD/ClusterLODTextureDecode.h>
 #include <nlohmann/json.hpp>
@@ -35,6 +38,67 @@ namespace {
 		};
 		return number(name.substr(0, split), mesh) && number(name.substr(split + primTag.size()), primitive);
 	}
+
+	bool IsDataUri(std::string_view uri) { return uri.starts_with("data:"); }
+
+	// The path a relative glTF URI names: percent-encoded UTF-8 (glTF 2.0, 2.8). A '%' that starts no escape stands for itself.
+	std::filesystem::path UriPath(std::string_view uri)
+	{
+		const auto hex = [](char c) {
+			return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+		};
+		std::u8string decoded;
+		for (size_t index = 0; index < uri.size(); ++index) {
+			if (uri[index] == '%' && index + 2u < uri.size() && hex(uri[index + 1u]) >= 0 && hex(uri[index + 2u]) >= 0) {
+				decoded.push_back(static_cast<char8_t>(hex(uri[index + 1u]) * 16 + hex(uri[index + 2u])));
+				index += 2u;
+			}
+			else {
+				decoded.push_back(static_cast<char8_t>(uri[index]));
+			}
+		}
+		return std::filesystem::path(decoded);
+	}
+}
+
+std::vector<std::filesystem::path> GltfReferencedFiles(const std::filesystem::path& path)
+{
+	std::vector<std::filesystem::path> files;
+	std::ifstream file(path, std::ios::binary);
+	uint32_t header[5]{};  // a .glb's header and its JSON chunk's length and type
+	file.read(reinterpret_cast<char*>(header), sizeof(header));
+	std::string text;
+	if (file && header[0] == 0x46546C67u) {
+		std::error_code error;
+		const uintmax_t size = std::filesystem::file_size(path, error);
+		if (error || header[4] != 0x4E4F534Au || header[3] > size) {
+			return files;
+		}
+		text.resize(header[3]);
+		file.read(text.data(), static_cast<std::streamsize>(text.size()));
+	}
+	else {
+		file.clear();
+		file.seekg(0);
+		text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+	}
+	const nlohmann::json json = nlohmann::json::parse(text, nullptr, false);
+	if (!json.is_object()) {
+		return files;
+	}
+	for (const char* list : { "buffers", "images" }) {
+		const auto entries = json.find(list);
+		if (entries == json.end() || !entries->is_array()) {
+			continue;
+		}
+		for (const nlohmann::json& entry : *entries) {
+			const auto uri = entry.find("uri");
+			if (uri != entry.end() && uri->is_string() && !IsDataUri(uri->get_ref<const std::string&>())) {
+				files.push_back(path.parent_path() / UriPath(uri->get_ref<const std::string&>()));
+			}
+		}
+	}
+	return files;
 }
 
 std::shared_ptr<SourceMaterials> SourceMaterials::Open(const std::filesystem::path& path, std::string& outError)
@@ -134,7 +198,6 @@ std::shared_ptr<SourceMaterials> SourceMaterials::Open(const std::filesystem::pa
 			result->m_primitiveMaterials.push_back(std::move(primitives));
 		}
 		const std::filesystem::path directory = path.parent_path();
-		const auto isDataUri = [](const std::string& uri) { return uri.rfind("data:", 0) == 0; };
 		result->m_imageSources.resize(images.size());
 		for (size_t image = 0; image < images.size(); ++image) {
 			if (!usedImages[image]) {
@@ -144,7 +207,7 @@ std::shared_ptr<SourceMaterials> SourceMaterials::Open(const std::filesystem::pa
 			if (images[image].contains("uri")) {
 				// A file beside the asset (data URIs are not read).
 				const std::string uri = images[image]["uri"].get<std::string>();
-				if (!isDataUri(uri)) source.file = directory / std::filesystem::path(uri);
+				if (!IsDataUri(uri)) source.file = directory / UriPath(uri);
 				continue;
 			}
 			if (!images[image].contains("bufferView")) continue;
@@ -155,8 +218,8 @@ std::shared_ptr<SourceMaterials> SourceMaterials::Open(const std::filesystem::pa
 			const size_t length = views[viewIndex].value("byteLength", size_t{ 0 });
 			if (bufferIndex < buffers.size() && buffers[bufferIndex].contains("uri")) {
 				const std::string uri = buffers[bufferIndex]["uri"].get<std::string>();
-				if (!isDataUri(uri) && length > 0u) {
-					source.file = directory / std::filesystem::path(uri);
+				if (!IsDataUri(uri) && length > 0u) {
+					source.file = directory / UriPath(uri);
 					source.offset = offset;
 					source.length = length;
 				}

@@ -521,7 +521,8 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
     if (CLodWorkGraphShadowDirtyPageCullingEnabled() &&
         !CLodVirtualShadowBoundsTouchActivePages(
             worldCenter,
-            worldRadius,
+            worldRadius + CLodVirtualShadowDisplacementReach(
+                instanceData, CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX, MaxAxisScale_RowVector(objectModelMatrix)),
             CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX,
             objectUsesDynamicShadowLayer))
     {
@@ -773,6 +774,9 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     dirtyPageCullingEnabled =
         CLodWorkGraphShadowDirtyPageCullingEnabled() &&
         (deformForTraversal || !objectInvalidatedThisFrame);
+    const float shadowDisplacementReach = dirtyPageCullingEnabled && !nodeCulled
+        ? CLodVirtualShadowDisplacementReach(instanceData, cullViewId, cullUniformScale)
+        : 0.0f;
 #endif
 
     if (nodeCulled) {
@@ -851,7 +855,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         if (dirtyPageCullingEnabled) {
             const float3 nodeCullCenterWorld = mul(float4(nodeCullCenterObjectSpace, 1.0f), objectModelMatrix).xyz;
             nodeTouchesDirtyPages = CLodVirtualShadowBoundsTouchActivePagesInClip(
-                nodeCullCenterWorld, nodeRadiusWorld, shadowClipmapIndex, deformForTraversal);
+                nodeCullCenterWorld, nodeRadiusWorld + shadowDisplacementReach, shadowClipmapIndex, deformForTraversal);
         }
 #endif
 
@@ -1046,7 +1050,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     if (dirtyPageCullingEnabled) {
         const float3 nodeCullCenterWorld = mul(float4(nodeCullCenterObjectSpace, 1.0f), objectModelMatrix).xyz;
         if (!CLodVirtualShadowBoundsTouchActivePagesInClip(
-                nodeCullCenterWorld, nodeRadiusWorld, shadowClipmapIndex, deformForTraversal)) {
+                nodeCullCenterWorld, nodeRadiusWorld + shadowDisplacementReach, shadowClipmapIndex, deformForTraversal)) {
             WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_CLEAN_PAGES, 1);
             return;
         }
@@ -1147,7 +1151,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             if (dirtyPageCullingEnabled) {
                 const float3 childCullCenterWorld = mul(float4(childCullCenterOS, 1.0f), objectModelMatrix).xyz;
                 if (!CLodVirtualShadowBoundsTouchActivePagesInClip(
-                        childCullCenterWorld, childRadiusWorld, shadowClipmapIndex, deformForTraversal)) {
+                        childCullCenterWorld, childRadiusWorld + shadowDisplacementReach, shadowClipmapIndex, deformForTraversal)) {
                     WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_CLEAN_PAGES, 1);
                     continue;
                 }

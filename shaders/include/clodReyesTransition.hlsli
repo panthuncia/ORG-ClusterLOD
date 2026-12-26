@@ -21,6 +21,23 @@ bool CLodReyesDisplacementFadeEnabled(float fadeStartDistance, float fadeEndDist
     return CLodReyesFadeEndDistance(fadeEndDistance) > CLodReyesFadeStartDistance(fadeStartDistance);
 }
 
+// The distance displacement fades by. A perspective view: the point's distance from the eye. An orthographic view (a sun's
+// shadow clip) has no such distance: its eye stands far outside the clip, wherever the light puts it. The clip has one
+// distance for all its points, that of the surfaces looked up in it, so they cast the shape they are seen with. It depends on
+// the clip's size alone: following the main camera would leave cached pages with the fade they were drawn with.
+// Receivers read a clip of half extent h from h / 2^(1 + b) to h / 2^b away (VsmContinuousClipmapLevel, b the directional LOD
+// bias); the factor is the middle of that, 2^-(0.5 + b), at the default bias of 1.2.
+static const float CLOD_REYES_ORTHO_VIEW_DISTANCE_PER_HALF_EXTENT = 0.308f;
+
+float CLodReyesFadeDistance(ClodCullingCamera camera, float3 positionWorld)
+{
+    if (camera.isOrtho != 0u)
+    {
+        return CLOD_REYES_ORTHO_VIEW_DISTANCE_PER_HALF_EXTENT / max(abs(camera.projX), 1.0e-12f);
+    }
+    return distance(positionWorld, camera.positionWorldSpace.xyz);
+}
+
 float CLodReyesDisplacementFade(float fadeStartDistance, float fadeEndDistance, ClodCullingCamera camera, float3 positionWorld)
 {
     const float fadeStart = CLodReyesFadeStartDistance(fadeStartDistance);
@@ -30,8 +47,7 @@ float CLodReyesDisplacementFade(float fadeStartDistance, float fadeEndDistance, 
         return 1.0f;
     }
 
-    const float distanceToCamera = distance(positionWorld, camera.positionWorldSpace.xyz);
-    const float t = saturate((distanceToCamera - fadeStart) / max(fadeEnd - fadeStart, 1.0e-6f));
+    const float t = saturate((CLodReyesFadeDistance(camera, positionWorld) - fadeStart) / max(fadeEnd - fadeStart, 1.0e-6f));
     return 1.0f - (t * t * (3.0f - 2.0f * t));
 }
 
@@ -47,7 +63,9 @@ bool CLodReyesSphereFullyBeyondCutoff(
         return false;
     }
 
-    return distance(centerWorld, camera.positionWorldSpace.xyz) - max(radiusWorld, 0.0f) >= CLodReyesFadeEndDistance(fadeEndDistance);
+    // Every point of an orthographic view has the same fade distance, so the radius brings none nearer.
+    const float nearestDistance = CLodReyesFadeDistance(camera, centerWorld) - (camera.isOrtho != 0u ? 0.0f : max(radiusWorld, 0.0f));
+    return nearestDistance >= CLodReyesFadeEndDistance(fadeEndDistance);
 }
 
 float VsmMaxAxisScale_RowVector(row_major matrix m)
@@ -105,7 +123,8 @@ ClodBoundingSphere CLodComputeSkinnedMeshletBoundsForPose(
     // A skinned cluster has one current-pose sphere: the union of its valid
     // palette transforms. Fall back to bind pose only when no palette entry can
     // be evaluated; do not permanently inflate every animated bound with bind
-    // pose geometry.
+    // pose geometry. A cluster with vertices or cubes that follow no bone says
+    // so, and only its sphere takes in the bind pose too.
     float3 mergedCenter = 0.0f.xxx;
     float mergedRadius = 0.0f;
     bool hasValidBone = false;
@@ -149,6 +168,10 @@ ClodBoundingSphere CLodComputeSkinnedMeshletBoundsForPose(
     if (!hasValidBone)
     {
         return staticBounds;
+    }
+    if ((((desc.kindFlagsAndBoneCount >> 8u) & 0xFFu) & CLOD_CLUSTER_CULL_FLAG_RIGID_COMPONENT) != 0u)
+    {
+        CLodMergeBoundingSphere(mergedCenter, mergedRadius, staticBounds.sphere.xyz, staticBounds.sphere.w);
     }
 
     ClodBoundingSphere result = { float4(mergedCenter, mergedRadius * (1.0f + 1.0e-5f)) };

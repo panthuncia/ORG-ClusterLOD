@@ -18,6 +18,7 @@
 #include "CLodShaders/include/clodReyesSourceTriangle.hlsli"
 #include "CLodShaders/include/clodReyesTransition.hlsli"
 #include "CLodHost/clod_material_displacement.hlsli"
+#include "CLodShaders/include/clodDrawMesh.hlsli"
 
 #ifndef CLOD_WG_VOXEL_RASTER_QUEUE_DESCRIPTOR_BUFFER_ID
 #define CLOD_WG_VOXEL_RASTER_QUEUE_DESCRIPTOR_BUFFER_ID "CLod::VoxelRasterQueueDescriptors"
@@ -1042,6 +1043,26 @@ bool CLodVirtualShadowBoundsTouchDirtyPages(float3 worldCenter, float radiusWorl
     return CLodVirtualShadowBoundsTouchActivePages(worldCenter, radiusWorld, viewId, false);
 }
 
+// How far a draw's surface can reach past its bounds in a shadow view, in world units. The bounds are the undisplaced mesh's, but
+// the Reyes shadow raster writes displaced patches, and only into the pages the draw's records name. 0 where the view draws no
+// displacement: a local light's faces, and the sun clips past the fade.
+float CLodVirtualShadowDisplacementReach(ClodMeshTemplate meshTemplate, uint viewId, float uniformScale)
+{
+    const float magnitude =
+        ClodHostDisplacementMagnitude(ClodHostLoadDisplacementMaterial(CLodTemplateMeshRasterMaterial(meshTemplate)));
+    if (!(magnitude > 0.0f))
+    {
+        return 0.0f;
+    }
+    const ClodCullingCamera camera = ClodLoadCullingCamera(viewId);
+    if (camera.isOrtho == 0u ||
+        CLodReyesSphereFullyBeyondCutoff(ClodHostDisplacementFadeStart(), ClodHostDisplacementFadeEnd(), camera, 0.0f.xxx, 0.0f))
+    {
+        return 0.0f;
+    }
+    return magnitude * uniformScale;
+}
+
 bool CLodVirtualShadowMeshletTouchesDirtyPages(float3 worldCenter, float radiusWorld, uint viewId)
 {
     return CLodVirtualShadowBoundsTouchDirtyPages(worldCenter, radiusWorld, viewId);
@@ -1992,17 +2013,6 @@ void CLodAppendVoxelRasterClusterWork(
             {
                 evaluatedClusterBounds = liveBounds;
                 hasConservativeClusterBounds = true;
-                if ((clusterCullFlags & CLOD_CLUSTER_CULL_FLAG_RIGID_COMPONENT) != 0u)
-                {
-                    float3 mergedCenter = evaluatedClusterBounds.sphere.xyz;
-                    float mergedRadius = evaluatedClusterBounds.sphere.w;
-                    CLodMergeBoundingSphere(
-                        mergedCenter,
-                        mergedRadius,
-                        clusterCullHeader.bounds.xyz,
-                        clusterCullHeader.bounds.w);
-                    evaluatedClusterBounds.sphere = float4(mergedCenter, mergedRadius * (1.0f + 1.0e-5f));
-                }
             }
         }
 #endif
@@ -3577,9 +3587,11 @@ void WG_ObjectCull(
             CLodWorkGraphShadowDirtyPageCullingEnabled())
         {
             const float3 worldCenter = mul(float4(objectSpaceCenter, 1.0f), objectModelMatrix).xyz;
+            const float pageRadius = worldRadius + CLodVirtualShadowDisplacementReach(
+                instanceData, hdr.viewDataIndex, MaxAxisScale_RowVector(objectModelMatrix));
             if (!CLodVirtualShadowBoundsTouchDirtyPages(
                     worldCenter,
-                    worldRadius,
+                    pageRadius,
                     hdr.viewDataIndex))
             {
                 WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_CLEAN_PAGES, 1u);
@@ -3810,6 +3822,9 @@ void WG_TraverseNodes(
         const bool objectInvalidatedThisFrame = CLodVirtualShadowInstanceInvalidatedThisFrame(rec.instanceIndex);
         const bool dirtyPageCullingEnabled =
             !isSkinned && CLodWorkGraphShadowDirtyPageCullingEnabled() && !objectInvalidatedThisFrame;
+        const float shadowDisplacementReach = dirtyPageCullingEnabled
+            ? CLodVirtualShadowDisplacementReach(instanceData, rec.viewId, cullUniformScale)
+            : 0.0f;
     #else
         const bool dirtyPageCullingEnabled = false;
     #endif
@@ -3963,7 +3978,8 @@ void WG_TraverseNodes(
                 if (dirtyPageCullingEnabled)
                 {
                     const float3 nodeCullCenterWorld = mul(float4(nodeCullCenterObjectSpace, 1.0f), objectModelMatrix).xyz;
-                    nodeTouchesDirtyPages = CLodVirtualShadowBoundsTouchDirtyPages(nodeCullCenterWorld, nodeRadiusWorld, rec.viewId);
+                    nodeTouchesDirtyPages = CLodVirtualShadowBoundsTouchDirtyPages(
+                        nodeCullCenterWorld, nodeRadiusWorld + shadowDisplacementReach, rec.viewId);
                 }
 #endif
 
@@ -4018,7 +4034,8 @@ void WG_TraverseNodes(
                     if (dirtyPageCullingEnabled)
                     {
                         const float3 nodeCullCenterWorld = mul(float4(nodeCullCenterObjectSpace, 1.0f), objectModelMatrix).xyz;
-                        nodeTouchesDirtyPages = CLodVirtualShadowBoundsTouchDirtyPages(nodeCullCenterWorld, nodeRadiusWorld, rec.viewId);
+                        nodeTouchesDirtyPages = CLodVirtualShadowBoundsTouchDirtyPages(
+                            nodeCullCenterWorld, nodeRadiusWorld + shadowDisplacementReach, rec.viewId);
                     }
 #endif
 
@@ -4129,7 +4146,8 @@ void WG_TraverseNodes(
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
                                     if (dirtyPageCullingEnabled) {
                                         const float3 childCullCenterWorld = mul(float4(childCullCenterOS, 1.0f), objectModelMatrix).xyz;
-                                        if (!CLodVirtualShadowBoundsTouchDirtyPages(childCullCenterWorld, childRadiusWorld, rec.viewId)) {
+                                        if (!CLodVirtualShadowBoundsTouchDirtyPages(
+                                                childCullCenterWorld, childRadiusWorld + shadowDisplacementReach, rec.viewId)) {
                                             WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_CLEAN_PAGES, 1);
                                             continue;
                                         }
@@ -4363,6 +4381,9 @@ void WG_LeafNodes(
         const bool objectInvalidatedThisFrame = CLodVirtualShadowInstanceInvalidatedThisFrame(rec.instanceIndex);
         const bool dirtyPageCullingEnabled =
             !isSkinned && CLodWorkGraphShadowDirtyPageCullingEnabled() && !objectInvalidatedThisFrame;
+        const float shadowDisplacementReach = dirtyPageCullingEnabled
+            ? CLodVirtualShadowDisplacementReach(instanceData, rec.viewId, cullUniformScale)
+            : 0.0f;
 #else
         const bool dirtyPageCullingEnabled = false;
 #endif
@@ -4378,7 +4399,8 @@ void WG_LeafNodes(
             if (dirtyPageCullingEnabled)
             {
                 const float3 nodeCullCenterWorld = mul(float4(nodeCullCenterObjectSpace, 1.0f), objectModelMatrix).xyz;
-                nodeTouchesDirtyPages = CLodVirtualShadowBoundsTouchDirtyPages(nodeCullCenterWorld, nodeRadiusWorld, rec.viewId);
+                nodeTouchesDirtyPages = CLodVirtualShadowBoundsTouchDirtyPages(
+                    nodeCullCenterWorld, nodeRadiusWorld + shadowDisplacementReach, rec.viewId);
             }
 #endif
 
@@ -4635,6 +4657,7 @@ void ClusterCullBody(
 	bool shadowClipmapAllowsSkinnedDeformation = true;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
     bool objectInvalidatedThisFrame = false;
+    float shadowDisplacementReach = 0.0f;
     // The run's view is one clip: found once for its meshlets' page tests and visible-cluster records.
     const uint bucketShadowClipmapIndex =
         hasBucket ? CLodVirtualShadowClipmapIndexForView(b.viewId) : kVsmInvalidSlice;
@@ -4733,6 +4756,9 @@ void ClusterCullBody(
         }
 #endif
         reyesDisplacementCandidate = ClodHostHasMeaningfulDisplacement(CLodTemplateMeshRasterMaterial(instanceData));
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+        shadowDisplacementReach = CLodVirtualShadowDisplacementReach(instanceData, b.viewId, cullUniformScale);
+#endif
         cullCam = ClodLoadCullingCamera(b.viewId);
         lodCam = ClodLoadCullingCamera(lodViewId);
 
@@ -5002,7 +5028,7 @@ void ClusterCullBody(
                     {
                         touchesActivePages = CLodVirtualShadowBoundsTouchActivePagesInClip(
                             meshletCenterWorld,
-                            meshletRadiusWorld,
+                            meshletRadiusWorld + shadowDisplacementReach,
                             bucketShadowClipmapIndex,
                             dynamicShadowLayer,
                             meshletFinestLocalMip);
@@ -5161,7 +5187,7 @@ void ClusterCullBody(
             shadowClipmapIndex != CLOD_PACKED_VISIBLE_CLUSTER_INVALID_SHADOW_CLIPMAP_INDEX &&
             CLodVirtualShadowComputeMeshletBlockCoverage(
                 meshletCenterWorld,
-                meshletRadiusWorld,
+                meshletRadiusWorld + shadowDisplacementReach,
                 shadowClipmapIndex,
                 shadowClipmapInfo,
                 hwMinPageCoord,
@@ -5276,7 +5302,7 @@ void ClusterCullBody(
                 shadowClipmapIndex != CLOD_PACKED_VISIBLE_CLUSTER_INVALID_SHADOW_CLIPMAP_INDEX &&
                 CLodVirtualShadowComputeMeshletBlockCoverage(
                     meshletCenterWorld,
-                    meshletRadiusWorld,
+                    meshletRadiusWorld + shadowDisplacementReach,
                     shadowClipmapIndex,
                     shadowClipmapInfo,
                     hwMinPageCoord,
@@ -5474,7 +5500,7 @@ void ClusterCullBody(
                 shadowClipmapIndex != CLOD_PACKED_VISIBLE_CLUSTER_INVALID_SHADOW_CLIPMAP_INDEX &&
                 CLodVirtualShadowComputeMeshletBlockCoverage(
                     meshletCenterWorld,
-                    meshletRadiusWorld,
+                    meshletRadiusWorld + shadowDisplacementReach,
                     shadowClipmapIndex,
                     shadowClipmapInfo,
                     hwMinPageCoord,

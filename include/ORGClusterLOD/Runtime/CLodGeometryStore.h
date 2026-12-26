@@ -95,7 +95,7 @@ namespace org::clod {
 
 	struct CLodTemplateRegistration {
 		uint32_t meshTemplateIndex = 0;
-		bool valid = false;
+		bool valid = false;             // neither valid nor pending: the asset is not registered, and has no template
 		bool pendingResources = false;  // the tables are growing: retry later
 	};
 
@@ -125,6 +125,8 @@ namespace org::clod {
 
 		// Mesh assets. The caller holds AuthoringMutex().
 		CLodMeshCheck CheckMesh(const CLodMeshAsset& asset, bool skinned, bool hasHostGeometry, uint64_t meshIdentity) const;
+		// False when the store refuses the asset (a portal part that isn't registered, exhausted index space). It then keeps
+		// nothing of it, and the asset keeps its CPU hierarchy.
 		bool RegisterMesh(const CLodMeshRegistration& registration);
 		bool IsMeshRegistered(const CLodMeshAsset* asset) const;
 		// The sum of the asset's meshlets, 0 when it is not registered.

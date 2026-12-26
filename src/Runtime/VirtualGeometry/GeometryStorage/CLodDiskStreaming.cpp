@@ -130,6 +130,31 @@ bool MappedPagesAreIntact(
 	return true;
 }
 
+// For a group no path could read: when that is because of a damaged page, its cache entry is marked, so that a later run builds it again.
+void MarkDamagedPage(
+	const CLodMeshDiskSource& source,
+	const std::wstring& containerPath,
+	std::span<const uint32_t> meshPageIndices,
+	const std::vector<bool>& segmentNeedsFetch) {
+	std::shared_ptr<const CLodCache::MappedContainerLease> container = source.mappedContainerLease;
+	if (container == nullptr &&
+		!CLodCache::AcquireMappedContainer(containerPath, static_cast<uint32_t>(source.pageDiskLocators.size()), container)) {
+		return;
+	}
+	for (size_t pageOffset = 0u; pageOffset < meshPageIndices.size(); ++pageOffset) {
+		const uint32_t meshPageIndex = meshPageIndices[pageOffset];
+		if ((pageOffset < segmentNeedsFetch.size() && !segmentNeedsFetch[pageOffset]) || meshPageIndex >= source.pageDiskLocators.size()) {
+			continue;
+		}
+		const ClusterLODGroupDiskLocator& locator = source.pageDiskLocators[meshPageIndex];
+		std::span<const std::byte> page;
+		if (!container->GetBlob(locator.blobOffset, locator.blobSizeBytes, page) || !CLodCache::PageIsIntact(locator, page)) {
+			CLodCache::MarkDamaged(source.cacheSource, meshPageIndex, locator);
+			return;
+		}
+	}
+}
+
 // A group's pages read into memory through the file-read service (BasicRenderer: DirectStorage's system-memory queue), when
 // the memory-mapped reads failed. None when it was not attempted (there is no service, it cannot read into memory, or there is
 // no container path); otherwise whether it loaded, with the reason in outMessage when it did not. Pages are read one after
@@ -631,6 +656,9 @@ void CLodDiskStreamingPipeline::DispatchBatch() {
 			else {
 				result.success = false;
 				tls.file.clear();
+				if (!containerPath.empty()) {
+					MarkDamagedPage(*sharedState, containerPath, request.meshPageIndices, request.segmentNeedsFetch);
+				}
 			}
 
 			{

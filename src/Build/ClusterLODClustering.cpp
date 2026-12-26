@@ -1150,6 +1150,7 @@ namespace
 				uint32_t bitsX, bitsY, bitsZ;
 				uint32_t attributeMask = 0;
 				std::vector<uint32_t> boneList;
+				bool hasUnweightedVertices = false; // of a skinned mesh: they keep the bind pose
 				std::vector<PerAttributeSetCompression> attributeSets;
 				// What ClusterLODBuilderSettings::clusterHostWord returned for the cluster. A value sets CLOD_PAGE_ATTRIBUTE_HOST_WORDS,
 				// so its page carries the host-word array.
@@ -1238,10 +1239,12 @@ namespace
 								skinning.weights0.x, skinning.weights0.y, skinning.weights0.z, skinning.weights0.w,
 								skinning.weights1.x, skinning.weights1.y, skinning.weights1.z, skinning.weights1.w
 							};
+							bool weighted = false;
 							for (uint32_t influence = 0; influence < kMaxSkinInfluences; ++influence)
 							{
 								if (weightValues[influence] > 0.0f)
 								{
+									weighted = true;
 									bool seen = false;
 									for (uint32_t boneIndex = 0; boneIndex < uniqueBoneCount; ++boneIndex)
 									{
@@ -1257,6 +1260,7 @@ namespace
 									}
 								}
 							}
+							comp.hasUnweightedVertices = comp.hasUnweightedVertices || !weighted;
 						}
 
 						comp.boneList.assign(uniqueBones.begin(), uniqueBones.begin() + uniqueBoneCount);
@@ -1567,7 +1571,8 @@ namespace
 					const uint32_t cullFlags = comp.boneList.empty()
 						? 0u
 						: CLOD_CLUSTER_CULL_FLAG_ANIMATED |
-							(boneOverflow ? CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW : 0u);
+							(boneOverflow ? CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW : 0u) |
+							(comp.hasUnweightedVertices ? CLOD_CLUSTER_CULL_FLAG_RIGID_COMPONENT : 0u);
 					desc.kindFlagsAndBoneCount = CLodPackClusterCullMetadata(
 						CLOD_CLUSTER_KIND_TRIANGLE,
 						cullFlags,

@@ -132,6 +132,17 @@ std::optional<CacheData> TryLoad(const CacheKey& key, uint64_t expectedBuildConf
 // kept, when its metadata could not be deleted.
 bool Remove(const CacheKey& key, uint64_t buildConfigHash);
 
+// An entry with a page that does not match its checksum is built again instead of being refused for good. Whoever finds the page calls
+// MarkDamaged with the locator it read by, which notes the entry in cache/clod/damaged_entries.txt. From the next process on TryLoad
+// misses it, loose or packed, until Save has replaced it: the process that found it goes on with the entry's other pages, whose
+// container it has mapped. Merged meshes are the exception: TryLoad still gives them, because only the preprocessor can build them,
+// and it asks IsMarkedDamaged. Does nothing in cache-only mode, nor when the entry on disk has another locator for the page (the
+// caller holds an older build's).
+void MarkDamaged(const ClusterLODCacheSource& cacheSource, uint32_t meshPageIndex, const ClusterLODGroupDiskLocator& locator);
+// Whether an earlier process marked the entry and nothing replaced it since. For a host cache that keeps an entry's metadata itself,
+// and so does not ask TryLoad. Always false in cache-only mode.
+bool IsMarkedDamaged(const ClusterLODCacheSource& cacheSource);
+
 // Merged meshes (docs/merge_hierarchies.md): CLod meshes whose part portals open parts other meshes hold, named by a
 // host asset key and kept together in cache/clod/merged. Their metadata carries the parts (externalParts) and palette.
 inline constexpr std::string_view kMergedMeshPrimPath = "/MergedMesh";

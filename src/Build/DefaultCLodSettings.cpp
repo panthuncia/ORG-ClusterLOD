@@ -32,6 +32,7 @@ namespace
     {
         std::vector<OverrideRule> rules;
         uint64_t hash = 0u;
+        std::string error; // why the file did not load
     };
 
     // Constant-initialized, so a host may install from a static initializer in any translation unit.
@@ -117,6 +118,7 @@ namespace
             } catch (const std::exception& error) {
                 spdlog::error("CLod asset settings: failed to load '{}': {}", path->string(), error.what());
                 result = {};
+                result.error = "'" + path->string() + "': " + error.what();
             }
             return result;
         }();
@@ -349,6 +351,25 @@ uint64_t GetCLodAssetSettingsHash(std::string_view assetIdentifier)
         }
     }
     return 0u;
+}
+
+bool ValidateCLodAssetSettings(std::string& outError)
+{
+    const OverrideConfig& config = GetOverrideConfig();
+    if (!config.error.empty()) {
+        outError = config.error;
+        return false;
+    }
+    for (const auto& rule : config.rules) {
+        try {
+            ClusterLODBuilderSettings settings;
+            ApplySettings(rule.settings, settings);
+        } catch (const std::exception& error) {
+            outError = "entry '" + rule.object + "': " + error.what();
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace org::clod

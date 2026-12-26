@@ -37,6 +37,10 @@ struct SourceMaterial {
 	bool doubleSided = false;
 };
 
+// The files a .gltf or .glb names in its buffers and images, beside the asset file itself (data URIs left out). Empty if the asset
+// does not read. A .glb's binary chunk is not read for this.
+std::vector<std::filesystem::path> GltfReferencedFiles(const std::filesystem::path& path);
+
 class SourceMaterials {
 public:
 	// Returns nullptr and sets outError for anything but a readable .glb or .gltf.

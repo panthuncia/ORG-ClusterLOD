@@ -23,6 +23,7 @@
 #include "Core/CachedMesh.h"
 #include "Core/HostPaths.h"
 #include "Core/Process.h"
+#include "Core/SourceTextures.h"
 
 
 namespace org::clod::eval {
@@ -53,7 +54,8 @@ namespace {
 	// Identifies a file by name, size and time. Reading whole assets and binaries each run would be slow.
 	uint64_t HashFileIdentity(uint64_t hash, const fs::path& path)
 	{
-		hash = HashBytes(hash, path.string());
+		const std::u8string name = path.u8string();
+		hash = HashBytes(hash, std::string_view(reinterpret_cast<const char*>(name.data()), name.size()));
 		std::error_code error;
 		const auto size = fs::file_size(path, error);
 		hash = HashBytes(hash, error ? std::string("missing") : std::to_string(size));
@@ -62,8 +64,45 @@ namespace {
 		return hash;
 	}
 
+	// Every file a suite's assets are built from: the asset files, the buffers and images a glTF names, and for a USD layer
+	// everything in its folder. Which layers and textures a stage reads takes USD to tell, which CLodEval does without, so an
+	// unrelated change there builds again too, and a layer outside the folder is not seen.
+	std::vector<fs::path> AssetFiles(const Suite& suite)
+	{
+		std::vector<fs::path> files;
+		for (const SuiteAsset& asset : suite.assets) {
+			files.push_back(asset.path);
+			std::string extension = asset.path.extension().string();
+			std::ranges::transform(extension, extension.begin(), [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
+			if (extension == ".gltf" || extension == ".glb") {
+				const std::vector<fs::path> referenced = GltfReferencedFiles(asset.path);
+				files.insert(files.end(), referenced.begin(), referenced.end());
+			}
+			else if (extension == ".usd" || extension == ".usda" || extension == ".usdc") {
+				std::vector<fs::path> beside;
+				std::error_code error;
+				auto entry = fs::recursive_directory_iterator(asset.path.parent_path(), fs::directory_options::skip_permission_denied, error);
+				for (; !error && entry != fs::recursive_directory_iterator(); entry.increment(error)) {
+					std::error_code ignored;
+					if (entry->is_directory(ignored)) {
+						// The builds themselves are no input.
+						if (fs::equivalent(entry->path(), suite.workspace, ignored)) {
+							entry.disable_recursion_pending();
+						}
+					}
+					else {
+						beside.push_back(entry->path());
+					}
+				}
+				std::ranges::sort(beside);
+				files.insert(files.end(), beside.begin(), beside.end());
+			}
+		}
+		return files;
+	}
+
 	// Without the tool, the key says only what was asked for: --reuse-builds matches on that.
-	std::string BuildKey(const Suite& suite, const SuiteVariant& variant, const fs::path* cacheTool)
+	std::string BuildKey(const Suite& suite, const std::vector<fs::path>& assetFiles, const SuiteVariant& variant, const fs::path* cacheTool)
 	{
 		uint64_t hash = 1469598103934665603ull;
 		if (cacheTool != nullptr) {
@@ -74,8 +113,8 @@ namespace {
 				hash = HashBytes(hash, std::format("mesh{}", mesh));
 			}
 		}
-		for (const SuiteAsset& asset : suite.assets) {
-			hash = HashFileIdentity(hash, asset.path);
+		for (const fs::path& file : assetFiles) {
+			hash = HashFileIdentity(hash, file);
 		}
 		if (!suite.textures) {
 			hash = HashBytes(hash, "no-textures");
@@ -391,8 +430,9 @@ BuildOutcome BuildVariant(const Suite& suite, const SuiteVariant& variant, const
 		outError = std::format("cache tool not found at '{}'", options.cacheTool.string());
 		return BuildOutcome::Failed;
 	}
-	const std::string key = BuildKey(suite, variant, &options.cacheTool);
-	const std::string requestKey = BuildKey(suite, variant, nullptr);
+	const std::vector<fs::path> assetFiles = AssetFiles(suite);
+	const std::string key = BuildKey(suite, assetFiles, variant, &options.cacheTool);
+	const std::string requestKey = BuildKey(suite, assetFiles, variant, nullptr);
 
 	std::error_code error;
 	if (fs::exists(paths.buildRecord, error)) {
