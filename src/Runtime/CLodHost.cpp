@@ -183,6 +183,8 @@ namespace org::clod {
 		modules::RegisterModuleShaderRoot(*installed->pipelines, kShaderPrefix, services.shaderDirectory, { "CLod::", "CLodIn::", "CLodRt::" });
 		installed->services = std::move(services);
 
+		// What the replaced host's pipeline service built belongs to its device.
+		ReleaseCLodPipelines();
 		std::lock_guard lock(g_installMutex);
 		g_installed.store(installed.get(), std::memory_order_release);
 		Retained().push_back(std::move(installed));

@@ -114,6 +114,10 @@ namespace org::clod {
 	// CLod runs; a later install (a host replacing another) must happen while CLod is idle, and the services it replaces stay
 	// readable until exit.
 	void InstallCLodHostServices(CLodHostServices services);
+	// Lets go of the raster pipelines and work graphs CLod keeps for the process: they were built on the host's device. A host
+	// calls it before it destroys the device it gave CLod, with CLod idle, also when its services stay installed for the next
+	// device. InstallCLodHostServices calls it too.
+	void ReleaseCLodPipelines();
 	bool CLodHostServicesInstalled();
 	// The installed services. Throws std::logic_error when none are installed.
 	const CLodHostServices& InstalledCLodHostServices();

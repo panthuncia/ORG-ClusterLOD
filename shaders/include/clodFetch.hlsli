@@ -80,7 +80,7 @@ struct ClodGeometrySample
     uint assemblyTransformIndex;  // The part portal occurrence's assembly transform, or CLOD_ASSEMBLY_TRANSFORM_SENTINEL.
     uint featureFlags;            // CLOD_GEOMETRY_FEATURE_*.
     bool isBackface;              // The key was resolved as a back face: triangle corners 1 and 2 are swapped.
-    bool derivativesBackFacing;   // The barycentric derivatives wind clockwise (double-sided resolve).
+    bool derivativesBackFacing;   // The barycentric derivatives see the triangle's back (double-sided resolve).
 
     // The material the surface draws with, as an opaque slot (clod/clodMaterialSlot.hlsli, CLodResolveMaterialSlot). The
     // host reads its material through CLodHost/clod_material.hlsli; CLod does not.
@@ -1010,7 +1010,8 @@ void ClodFetchSurface(
     geo.winSize = winSize;
     geo.bary = bary;
     geo.positionBary = positionBary;
-    geo.derivativesBackFacing = ClodBarycentricDerivativesAreBackFacing(bary);
+    // A model that mirrors (the instance's or its assembly part's) turns the triangle's winding on the screen, not its front.
+    geo.derivativesBackFacing = ClodBarycentricDerivativesAreBackFacing(bary) != (determinant((float3x3)geo.obj.model) < 0.0f);
 
     ClodInterpolateSurface(
         geo,

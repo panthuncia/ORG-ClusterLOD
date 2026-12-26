@@ -41,7 +41,7 @@ std::mutex g_liveWorkGraphCullingPassesMutex;
 std::vector<WorkGraphCullingPass*> g_liveWorkGraphCullingPasses;
 
 // Built work graphs by description, so a new frame graph's pass takes the graph an earlier one built instead of building it again
-// (a graph build may run on the render thread). A reload empties it. Few distinct descriptions exist in a run (the software
+// (a graph build may run on the render thread). A reload empties it, and the end of the device they were built on. Few distinct descriptions exist in a run (the software
 // raster mode, the shadow and Reyes switches, the displacement variant), so it is not bounded.
 std::mutex g_workGraphCacheMutex;
 std::unordered_map<std::string, org::modules::ModuleWorkGraph> g_workGraphCache;
@@ -105,13 +105,16 @@ WorkGraphCullingPass::~WorkGraphCullingPass()
     std::erase(g_liveWorkGraphCullingPasses, this);
 }
 
+void WorkGraphCullingPass::ReleaseWorkGraphs()
+{
+    std::lock_guard lock(g_workGraphCacheMutex);
+    g_workGraphCache.clear();
+}
+
 size_t WorkGraphCullingPass::ReloadAllWorkGraphs()
 {
     // The cache holds graphs of the sources before the reload.
-    {
-        std::lock_guard lock(g_workGraphCacheMutex);
-        g_workGraphCache.clear();
-    }
+    ReleaseWorkGraphs();
     // Taken before any pass's variant mutex: the variant tick holds the registry's mutex while it asks the passes.
     const auto active = org::clod::CLodActiveDisplacementVariant();
     std::lock_guard lock(g_liveWorkGraphCullingPassesMutex);

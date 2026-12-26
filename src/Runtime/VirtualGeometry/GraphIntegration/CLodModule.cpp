@@ -1,4 +1,6 @@
 #include <ORGClusterLOD/Runtime/CLodModule.h>
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodRasterPipelines.h>
 
 #include <stdexcept>
 
@@ -80,6 +82,11 @@ namespace org::clod {
     }
 
     std::size_t ReloadCLodWorkGraphs() { return WorkGraphCullingPass::ReloadAllWorkGraphs(); }
+
+    void ReleaseCLodPipelines() {
+        ReleaseCLodRasterPipelines();
+        WorkGraphCullingPass::ReleaseWorkGraphs();
+    }
 
     std::shared_ptr<CLodStreamingSystem> CreateCLodStreamingSystem(ICLodGeometryStorage* storage) {
         auto streaming = std::make_shared<CLodStreamingSystem>();

@@ -11,6 +11,7 @@
 #include <spdlog/spdlog.h>
 #include <BasicTelemetry/Tracy.h>
 
+#include "ORGClusterLOD/CachePaths.h"
 #include "ORGClusterLOD/CLodOpacityMicromapCache.h"
 #include <ORGClusterLOD/Runtime/CLodPagePool.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
@@ -1159,10 +1160,10 @@ void CLodRayTracingSystem::SubmitOmmOpen(uint32_t group, uint32_t identity, uint
                     std::string reason;
                     file = CLodCache::OpacityMicromapFile::Open(path, identity, CLodCache::ReadContainerContentHash(containerPath), &reason);
                     if (!file && reason != "no file") {
-                        spdlog::warn("CLod RT: ignoring '{}': {}", std::filesystem::path(path).filename().string(), reason);
+                        spdlog::warn("CLod RT: ignoring '{}': {}", org::clod::ws2s(std::filesystem::path(path).filename().native()), reason);
                     }
                     else if (!file && std::getenv("ORGCLOD_RT_OMM_LOG_MISSING") != nullptr) {
-                        spdlog::info("CLod RT: no micromaps baked: '{}'", std::filesystem::path(path).string());
+                        spdlog::info("CLod RT: no micromaps baked: '{}'", org::clod::ws2s(path));
                     }
                     std::scoped_lock lock(m_ommMutex);
                     m_ommFiles.try_emplace(path, OmmFile{ file, 0u, 0u });

@@ -73,8 +73,8 @@ namespace org::clod {
 			return service.DeclarePipeline(desc);
 		}
 
-		// Variants by (service, kind, flags, wireframe, single view, host flags). The service is part of the key: a host set later
-		// builds its own.
+		// Variants by (service, kind, flags, wireframe, single view, host flags). The service's address does not tell two hosts, or
+		// two devices of one host, apart: ReleaseCLodRasterPipelines empties the map between them.
 		using VariantKey = std::tuple<const void*, uint32_t, uint32_t, bool, bool, uint32_t>;
 		std::mutex g_variantsMutex;
 		std::map<VariantKey, org::modules::ModulePipeline> g_variants;
@@ -93,6 +93,12 @@ namespace org::clod {
 		}
 
 	} // namespace
+
+	void ReleaseCLodRasterPipelines() {
+		std::map<VariantKey, org::modules::ModulePipeline> released;
+		std::lock_guard lock(g_variantsMutex);
+		released.swap(g_variants);
+	}
 
 	std::vector<PipelineShaderDefine> CLodRasterShaderDefines(uint32_t rasterFlags) {
 		std::vector<PipelineShaderDefine> defines;

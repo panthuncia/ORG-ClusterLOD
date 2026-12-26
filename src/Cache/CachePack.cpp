@@ -124,7 +124,7 @@ namespace CachePack {
 				HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
 					FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
 				if (file == INVALID_HANDLE_VALUE) {
-					spdlog::info("Cache pack: none at '{}'; using loose cache files", PackPath().string());
+					spdlog::info("Cache pack: none at '{}'; using loose cache files", ws2s(PackPath().native()));
 					return;
 				}
 				LARGE_INTEGER size{};
@@ -135,7 +135,7 @@ namespace CachePack {
 				HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
 				const void* mapped = mapping != nullptr ? MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0) : nullptr;
 				if (mapped == nullptr) {
-					spdlog::warn("Cache pack: failed to map '{}'; using loose cache files", PackPath().string());
+					spdlog::warn("Cache pack: failed to map '{}'; using loose cache files", ws2s(PackPath().native()));
 					if (mapping != nullptr) {
 						CloseHandle(mapping);
 					}
@@ -149,7 +149,7 @@ namespace CachePack {
 				const std::uint64_t indexBytes = header.entryCount * sizeof(IndexEntry);
 				if (header.magic != kMagic || header.version != kVersion || header.indexOffset > fileBytes ||
 					header.entryCount > fileBytes / sizeof(IndexEntry) || indexBytes > fileBytes - header.indexOffset) {
-					spdlog::warn("Cache pack: rejecting '{}': wrong format or truncated. Run the preprocessor to rebuild it.", PackPath().string());
+					spdlog::warn("Cache pack: rejecting '{}': wrong format or truncated. Run the preprocessor to rebuild it.", ws2s(PackPath().native()));
 					UnmapViewOfFile(mapped);
 					CloseHandle(mapping);
 					CloseHandle(file);
@@ -170,7 +170,7 @@ namespace CachePack {
 					}
 				}
 				anyChanges.store(!changes.empty(), std::memory_order_release);
-				spdlog::info("Cache pack: '{}' holds {} files, {} rewritten since it was built", PackPath().string(), index.size(), changes.size());
+				spdlog::info("Cache pack: '{}' holds {} files, {} rewritten since it was built", ws2s(PackPath().native()), index.size(), changes.size());
 			}
 		};
 
@@ -273,7 +273,7 @@ namespace CachePack {
 		std::ofstream changesFile(ChangesPath(), std::ios::app);
 		changesFile << std::hex << key << '\n';
 		if (!changesFile.good()) {
-			spdlog::warn("Cache pack: failed to record a rewritten cache file in '{}'", ChangesPath().string());
+			spdlog::warn("Cache pack: failed to record a rewritten cache file in '{}'", ws2s(ChangesPath().native()));
 		}
 	}
 
@@ -551,13 +551,13 @@ namespace CachePack {
 				HANDLE pack = CreateFileW(packPath.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
 					FILE_ATTRIBUTE_NORMAL, nullptr);
 				if (pack == INVALID_HANDLE_VALUE) {
-					outError = "cannot open '" + packPath.string() + "' for writing";
+					outError = "cannot open '" + ws2s(packPath.native()) + "' for writing";
 					return false;
 				}
 				HandleCloser closer{ pack };
 				LARGE_INTEGER size{};
 				if (!GetFileSizeEx(pack, &size) || (static_cast<std::uint64_t>(size.QuadPart) < end && !SetSize(pack, end))) {
-					outError = "cannot size '" + packPath.string() + "'";
+					outError = "cannot size '" + ws2s(packPath.native()) + "'";
 					return false;
 				}
 			}
@@ -595,28 +595,28 @@ namespace CachePack {
 						if (current == INVALID_HANDLE_VALUE) {
 							current = CreateFileW(PackPath().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
 								FILE_ATTRIBUTE_NORMAL, nullptr);
-							if (current == INVALID_HANDLE_VALUE) return fail("cannot read '" + PackPath().string() + "'");
+							if (current == INVALID_HANDLE_VALUE) return fail("cannot read '" + ws2s(PackPath().native()) + "'");
 							currentCloser.handle = current;
 						}
 						if (!ReadAt(current, source.packOffset + (from - placement.offset), bytes + (from - blockBegin), to - from)) {
-							return fail("short read of '" + source.path.string() + "' from the current pack");
+							return fail("short read of '" + ws2s(source.path.native()) + "' from the current pack");
 						}
 						continue;
 					}
 					HANDLE in = CreateFileW(source.path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
 						FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-					if (in == INVALID_HANDLE_VALUE) return fail("cannot read '" + source.path.string() + "'");
+					if (in == INVALID_HANDLE_VALUE) return fail("cannot read '" + ws2s(source.path.native()) + "'");
 					HandleCloser inCloser{ in };
 					if (!ReadAt(in, from - placement.offset, bytes + (from - blockBegin), to - from)) {
-						return fail("short read from '" + source.path.string() + "'");
+						return fail("short read from '" + ws2s(source.path.native()) + "'");
 					}
 				}
 				// A handle per block: one synchronous handle serializes every write made through it.
 				HANDLE out = CreateFileW(packPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
 					FILE_ATTRIBUTE_NORMAL | FILE_FLAG_NO_BUFFERING, nullptr);
-				if (out == INVALID_HANDLE_VALUE) return fail("cannot open '" + packPath.string() + "' for writing");
+				if (out == INVALID_HANDLE_VALUE) return fail("cannot open '" + ws2s(packPath.native()) + "' for writing");
 				HandleCloser outCloser{ out };
-				if (!WriteAt(out, blockBegin, bytes, blockEnd - blockBegin)) return fail("failed writing a block of '" + packPath.string() + "'");
+				if (!WriteAt(out, blockBegin, bytes, blockEnd - blockBegin)) return fail("failed writing a block of '" + ws2s(packPath.native()) + "'");
 				return true;
 			});
 		}
@@ -641,7 +641,7 @@ namespace CachePack {
 			if (file == INVALID_HANDLE_VALUE) {
 				const DWORD error = GetLastError();
 				if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION || error == ERROR_ACCESS_DENIED) {
-					outSummary = "cannot update '" + PackPath().string() + "': it is open elsewhere (is the renderer running?)";
+					outSummary = "cannot update '" + ws2s(PackPath().native()) + "': it is open elsewhere (is the renderer running?)";
 					return Update::Failed;
 				}
 				return Update::Rebuild;
@@ -681,7 +681,7 @@ namespace CachePack {
 				liveBytes += source.size;
 			}
 			if (appended.empty() && rows.size() == old.size() && changes.empty()) {
-				outSummary = std::to_string(rows.size()) + " files, " + std::to_string(fileBytes >> 20u) + " MiB, already up to date at '" + PackPath().string() + "'";
+				outSummary = std::to_string(rows.size()) + " files, " + std::to_string(fileBytes >> 20u) + " MiB, already up to date at '" + ws2s(PackPath().native()) + "'";
 				return Update::Done;
 			}
 			// Sector-aligned, so the copy's first block starts past every byte the pack holds.
@@ -725,7 +725,7 @@ namespace CachePack {
 			std::filesystem::remove(ChangesPath(), ec);
 			std::ostringstream summary;
 			const std::size_t kept = table.index.size() - appended.size();
-			summary << table.index.size() << " files, " << (finalBytes >> 20u) << " MiB, updated in place at '" << PackPath().string() << "': " << appended.size()
+			summary << table.index.size() << " files, " << (finalBytes >> 20u) << " MiB, updated in place at '" << ws2s(PackPath().native()) << "': " << appended.size()
 					<< " appended (" << replaced << " of them rewritten, " << (appendBytes >> 20u) << " MiB), " << (old.size() - kept - replaced) << " removed, "
 					<< (unindexed >> 20u) << " MiB unused";
 			outSummary = summary.str();
@@ -793,13 +793,13 @@ namespace CachePack {
 			source.size = it->file_size(ec);
 			if (!ec) source.writeTime = static_cast<std::int64_t>(it->last_write_time(ec).time_since_epoch().count());
 			if (ec || !KeyForPath(source.path, source.key)) {
-				outSummary = "cannot index '" + source.path.string() + "'";
+				outSummary = "cannot index '" + ws2s(source.path.native()) + "'";
 				return false;
 			}
 			candidates.push_back(std::move(source));
 		}
 		if (ec) {
-			outSummary = "cannot walk '" + root.string() + "': " + ec.message();
+			outSummary = "cannot walk '" + ws2s(root.native()) + "': " + ec.message();
 			return false;
 		}
 		std::vector<std::filesystem::path> looseFiles;
@@ -957,29 +957,29 @@ namespace CachePack {
 		{
 			// Sized up front, so the parallel copies write into place without extending the file.
 			HANDLE out = CreateFileW(tempPath.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-			if (out == INVALID_HANDLE_VALUE) return fail("cannot create '" + tempPath.string() + "'");
+			if (out == INVALID_HANDLE_VALUE) return fail("cannot create '" + ws2s(tempPath.native()) + "'");
 			HandleCloser closer{ out };
-			if (!SetSize(out, totalBytes)) return fail("cannot size '" + tempPath.string() + "'");
+			if (!SetSize(out, totalBytes)) return fail("cannot size '" + ws2s(tempPath.native()) + "'");
 		}
 		std::string copyError;
 		if (!CopyIntoPack(tempPath, placements, copyError)) return fail(copyError);
 		{
 			HANDLE out = CreateFileW(tempPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-			if (out == INVALID_HANDLE_VALUE) return fail("cannot reopen '" + tempPath.string() + "'");
+			if (out == INVALID_HANDLE_VALUE) return fail("cannot reopen '" + ws2s(tempPath.native()) + "'");
 			HandleCloser closer{ out };
 			// The trim drops any zeros the copy wrote past the index's start.
 			if (!WriteTable(out, header, table) || !SetSize(out, totalBytes) || !FlushFileBuffers(out)) {
-				return fail("failed writing '" + tempPath.string() + "'");
+				return fail("failed writing '" + ws2s(tempPath.native()) + "'");
 			}
 		}
 		// Forget the changes only once the new pack is in place: a failed replace leaves the old pack, still stale.
 		std::filesystem::rename(tempPath, PackPath(), ec);
 		if (ec) {
-			return fail("cannot replace '" + PackPath().string() + "': " + ec.message() + " (is the renderer running?)");
+			return fail("cannot replace '" + ws2s(PackPath().native()) + "': " + ec.message() + " (is the renderer running?)");
 		}
 		std::filesystem::remove(ChangesPath(), ec);
 		std::ostringstream summary;
-		summary << table.index.size() << " files, " << (totalBytes >> 20u) << " MiB, rewritten at '" << PackPath().string() << "'";
+		summary << table.index.size() << " files, " << (totalBytes >> 20u) << " MiB, rewritten at '" << ws2s(PackPath().native()) << "'";
 		return finish(summary.str());
 	}
 }

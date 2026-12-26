@@ -102,6 +102,8 @@ public:
     // Rebuilds every live pass's work graph (shader hot reload) in the background; each pass keeps its graph until the new one
     // is built (Update installs it).
     static size_t ReloadAllWorkGraphs();
+    // Lets go of the work graphs kept for later passes (org::clod::ReleaseCLodPipelines).
+    static void ReleaseWorkGraphs();
 
     // With Reyes, the graph's patch raster node displaces through the host (clod.material.displacement), so the graph is built per
     // host displacement variant (CLodDisplacementVariants.h): in the background, installed by Update once the variant is active.

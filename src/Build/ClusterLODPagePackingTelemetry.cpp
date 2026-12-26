@@ -263,7 +263,7 @@ namespace
 			{
 				spdlog::warn(
 					"ClusterLOD page telemetry could not initialize '{}'",
-					telemetryPath.string());
+					telemetryPathText);
 				return;
 			}
 			reset
@@ -282,7 +282,7 @@ namespace
 		{
 			spdlog::warn(
 				"ClusterLOD page telemetry could not append '{}'",
-				telemetryPath.string());
+				telemetryPathText);
 			return;
 		}
 

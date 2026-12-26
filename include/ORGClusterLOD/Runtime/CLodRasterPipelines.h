@@ -35,5 +35,7 @@ namespace org::clod {
 	org::modules::ModulePipeline CLodRequestHardwareRasterPipeline(CLodRasterOutputKind outputKind, uint32_t flags,
 		bool wireframe, bool singleView = false, uint32_t hostPipelineFlags = 0);
 	org::modules::ModulePipeline CLodRequestSoftwareRasterPipeline(uint32_t flags, CLodRasterOutputKind outputKind);
+	// Empties that cache (ReleaseCLodPipelines, CLodHost.h).
+	void ReleaseCLodRasterPipelines();
 
 } // namespace org::clod

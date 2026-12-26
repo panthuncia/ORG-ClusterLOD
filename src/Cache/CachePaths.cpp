@@ -157,8 +157,8 @@ bool SetCacheRootPath(const std::filesystem::path& root)
 	if (std::filesystem::equivalent(GetCacheRootPath(), root, error)) {
 		return true;
 	}
-	return std::filesystem::weakly_canonical(GetCacheRootPath(), error).generic_string() ==
-		std::filesystem::weakly_canonical(root, error).generic_string();
+	return std::filesystem::weakly_canonical(GetCacheRootPath(), error) ==
+		std::filesystem::weakly_canonical(root, error);
 }
 
 std::wstring BuildCacheFilePath(const std::wstring& fileName, const std::wstring& directory) {
