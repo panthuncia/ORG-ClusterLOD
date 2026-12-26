@@ -791,11 +791,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 			{
 				const ClusterLODNodeSkinningInfo& info = part.nodeSkinningInfos[localNodeIndex];
 				const uint64_t boneEnd = static_cast<uint64_t>(info.boneListOffset) + info.boneCount;
-				constexpr uint16_t validFlags =
-					CLOD_NODE_SKINNING_FLAG_OVERFLOW | CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
-				if (boneEnd > part.nodeBoneIndices.size() ||
-					(info.flags & ~validFlags) != 0u || info.flags == validFlags ||
-					(info.flags != 0u && info.boneCount != 0u))
+				if (boneEnd > part.nodeBoneIndices.size() || !ClusterLODNodeSkinningInfoIsConsistent(info))
 				{
 					preservedSet.flags = CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
 				}
@@ -1404,13 +1400,11 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 		++assemblyDepth;
 	}
 
-	if (synthesizeVoxelParents && currentLayer.size() == 1u)
+	// Nothing coarser stands in for the last layer, a voxel root or the instances themselves, so no distance may reject it: the
+	// nodes above it take their error from it.
+	for (uint32_t rootGroupIndex : currentLayer)
 	{
-		ClusterLODGroup& rootGroup = state.groups[currentLayer.front()];
-		if ((rootGroup.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL) != 0u)
-		{
-			rootGroup.bounds.error = std::numeric_limits<float>::max();
-		}
+		state.groups[rootGroupIndex].bounds.error = std::numeric_limits<float>::max();
 	}
 
 	uint32_t assemblyChildBoundaryRewrites = 0u;

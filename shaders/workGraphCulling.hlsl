@@ -153,8 +153,9 @@ uint CLodResolveAnimatedNodeCullSphereForPose(
     const ClusterLODNodeSkinningInfo nodeInfo = nodeInfos[metadata.nodeSkinningInfoBase + nodeLocalId];
     const uint boneCount = CLodNodeBoneCount(nodeInfo);
     const uint flags = CLodNodeSkinningFlags(nodeInfo);
-	const uint validFlags = CLOD_NODE_SKINNING_FLAG_OVERFLOW | CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
-	if ((flags & ~validFlags) != 0u || flags == validFlags || (flags != 0u && boneCount != 0u))
+	const uint fallbackFlags = CLOD_NODE_SKINNING_FLAG_OVERFLOW | CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
+	const bool hasStaticParts = flags == CLOD_NODE_SKINNING_FLAG_STATIC_PARTS;
+	if (!hasStaticParts && ((flags & ~fallbackFlags) != 0u || flags == fallbackFlags || (flags != 0u && boneCount != 0u)))
 		return CLOD_NODE_CULL_INVALID_FALLBACK;
     if ((flags & CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK) != 0u)
         return CLOD_NODE_CULL_ASSEMBLY_FALLBACK;
@@ -255,6 +256,8 @@ uint CLodResolveAnimatedNodeCullSphereForPose(
         }
     }
     if (!hasValidBone) return CLOD_NODE_CULL_INVALID_FALLBACK;
+    if (hasStaticParts)
+        CLodMergeBoundingSphere(mergedCenter, mergedRadius, bindSphere.xyz, bindSphere.w);
     resolvedBounds.sphere = float4(mergedCenter, mergedRadius * (1.0f + 1.0e-5f));
     return CLOD_NODE_CULL_EXPLICIT_LIVE_BOUNDS;
 }
@@ -1890,9 +1893,10 @@ void CLodAppendVoxelRasterClusterWork(
     const ClodMeshTemplate voxelInstanceData = ClodLoadMeshTemplateForDraw(instanceIndex);
     bool voxelUsesDynamicSkinnedRaster = true;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+    const bool instanceInvalidatedThisFrame = CLodVirtualShadowInstanceInvalidatedThisFrame(instanceIndex);
     voxelUsesDynamicSkinnedRaster =
         CLodVirtualShadowViewUsesDynamicSkinnedCasters(viewId) ||
-        CLodVirtualShadowInstanceInvalidatedThisFrame(instanceIndex);
+        instanceInvalidatedThisFrame;
 #endif
     const uint voxelSkinningInstanceSlot = voxelUsesDynamicSkinnedRaster
         ? ClodHostResolveAssemblySkinningSlot(
@@ -2021,11 +2025,13 @@ void CLodAppendVoxelRasterClusterWork(
             continue;
         }
 
+        bool clusterUsesDynamicShadowLayer = voxelUsesDynamicSkinnedRaster;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
-        // Skinned cubes draw into the dynamic layer, rigid ones into the static one.
+        // Skinned cubes and those of a moving instance draw into the dynamic layer, the others into the static one.
+        clusterUsesDynamicShadowLayer = clusterUsesSkinnedCubes || instanceInvalidatedThisFrame;
         if (clusterDirtyPageCullingEnabled && hasConservativeClusterBounds &&
             !CLodVirtualShadowBoundsTouchActivePages(
-                clusterWorldCenter, clusterWorldRadius, viewId, clusterUsesSkinnedCubes))
+                clusterWorldCenter, clusterWorldRadius, viewId, clusterUsesDynamicShadowLayer))
         {
             continue;
         }
@@ -2071,7 +2077,7 @@ void CLodAppendVoxelRasterClusterWork(
         uint voxelVsmPayload = CLodVisibleClusterMarkVoxelPayload(
             CLodBuildVisibleClusterVsmPayloadFromClipmapIndex(
                 CLOD_PACKED_VISIBLE_CLUSTER_INVALID_SHADOW_CLIPMAP_INDEX));
-        if (voxelUsesDynamicSkinnedRaster)
+        if (clusterUsesDynamicShadowLayer)
         {
             voxelVsmPayload = CLodVisibleClusterMarkDynamicShadowPayload(voxelVsmPayload);
         }
@@ -3535,6 +3541,9 @@ void WG_ObjectCull(
             MaxAxisScale_RowVector(objectModelMatrix);
 
         bool culled = false;
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+        culled = (instanceTransform.flags & CLOD_INSTANCE_FLAG_NO_SHADOW) != 0u;
+#endif
         if (any(isnan(viewSpaceCenter)) || any(isinf(viewSpaceCenter)) || isnan(worldRadius) || isinf(worldRadius)) {
             WGTelemetryAdd(WG_COUNTER_OBJECT_CULL_INVALID_BOUNDS, 1);
             culled = true;

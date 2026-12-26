@@ -1023,6 +1023,9 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 				}
 				if (!isCoarsest(group)) refineError = (std::max)(refineError, group.bounds.error);
 				else if (group.pageCount != 0u) coarsestMinError = (std::min)(coarsestMinError, group.bounds.error);
+				// A portal places its part's clusters under its own transform, not the draw's, so another draw cannot take them
+				// over as its coarsest level: 0 makes every instance traverse.
+				else if ((group.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY) != 0u) coarsestMinError = 0.0f;
 			}
 			const float center[3] = { (minimum[0] + maximum[0]) * 0.5f, (minimum[1] + maximum[1]) * 0.5f, (minimum[2] + maximum[2]) * 0.5f };
 			float radius = 0.0f;

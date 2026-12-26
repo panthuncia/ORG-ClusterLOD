@@ -38,10 +38,16 @@ private:
 		std::shared_ptr<const MappedContainerLease>&);
 };
 
+// The lease gives the file's bytes as they are: who draws or decodes a page checks it with PageIsIntact.
 bool AcquireMappedContainer(
 	const std::wstring& containerPath,
 	uint32_t expectedPageCount,
 	std::shared_ptr<const MappedContainerLease>& outLease);
+
+// The hash of a page's bytes and size that its locator stores.
+uint32_t PageChecksum(std::span<const std::byte> page);
+// Whether the bytes read at a page's locator are the ones the cache wrote. The LoadMeshPagesSelective functions check their pages.
+bool PageIsIntact(const ClusterLODGroupDiskLocator& locator, std::span<const std::byte> page);
 
 // 84: one metadata layout for every mesh. The appearance block counts (UV remap and normal spread blocks in the triangle pages,
 // ClusterLODPrebuiltData::uvRemapClusters/normalSpreadClusters) are always written, zero for a mesh without them, and the remap
@@ -50,7 +56,9 @@ bool AcquireMappedContainer(
 // (ClusterLODBuilderSettings::clusterHostWord) moved to a per-page array after the core descriptors (CLOD_PAGE_ATTRIBUTE_HOST_WORDS),
 // which shifts every later stream of such a page. This binary reads only this version: older caches are rejected and rebuilt.
 // 86: the metadata stores the vertex format the mesh was built from (ClusterLODPrebuiltData::vertexFlags).
-inline constexpr uint32_t kSchemaVersion = 86;
+// 87: page locators carry their page's checksum, and node skinning infos say when a node has static parts beside its bones
+// (CLOD_NODE_SKINNING_FLAG_STATIC_PARTS). An assembly's instances without a coarser stand-in have the largest error, as any root.
+inline constexpr uint32_t kSchemaVersion = 87;
 
 // Bump when the builder's output changes for the same settings and page layout, and say in OutdatedByBuilder (CLodCache.cpp) which
 // older entries that concerns: those are rebuilt, the others stay in use. Not part of an entry's key.

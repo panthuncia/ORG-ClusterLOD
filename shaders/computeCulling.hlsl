@@ -380,6 +380,11 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
     const ClodMeshTemplate instanceData = ClodLoadMeshTemplate(drawRecord);
     const ClodInstanceTransform instanceTransform =
         ClodLoadAssemblyInstanceTransform(drawRecord, CLOD_ASSEMBLY_TRANSFORM_SENTINEL);
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+    if ((instanceTransform.flags & CLOD_INSTANCE_FLAG_NO_SHADOW) != 0u) {
+        return;
+    }
+#endif
     const row_major matrix objectModelMatrix = instanceTransform.model;
     StructuredBuffer<CLodMeshMetadata> clodMeshMetadataBuffer =
         ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
@@ -518,7 +523,7 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
             worldCenter,
             worldRadius,
             CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX,
-            objectIsSkinned))
+            objectUsesDynamicShadowLayer))
     {
         WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_CLEAN_PAGES, 1u);
         return;

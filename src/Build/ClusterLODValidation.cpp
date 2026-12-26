@@ -68,14 +68,10 @@ bool ValidateClusterLODPageRepresentations(
 		return fail(std::format("node skinning info count {} does not match node count {}",
 			prebuiltData.nodeSkinningInfos.size(), prebuiltData.nodes.size()));
 	}
-	constexpr uint16_t validSkinningFlags =
-		CLOD_NODE_SKINNING_FLAG_OVERFLOW | CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
 	for (size_t nodeIndex = 0; nodeIndex < prebuiltData.nodeSkinningInfos.size(); ++nodeIndex)
 	{
 		const ClusterLODNodeSkinningInfo& info = prebuiltData.nodeSkinningInfos[nodeIndex];
-		if ((info.flags & ~validSkinningFlags) != 0u || info.flags == validSkinningFlags ||
-			(info.flags != 0u && info.boneCount != 0u) ||
-			info.boneCount > prebuiltData.nodeBoneLimit)
+		if (!ClusterLODNodeSkinningInfoIsConsistent(info) || info.boneCount > prebuiltData.nodeBoneLimit)
 		{
 			return fail(std::format("node {} has invalid skinning metadata (count={}, flags=0x{:X}, limit={})",
 				nodeIndex, info.boneCount, info.flags, prebuiltData.nodeBoneLimit));
@@ -104,6 +100,7 @@ bool ValidateClusterLODPageRepresentations(
 			return fail(std::format("internal node {} has invalid child range", nodeIndex));
 		}
 		const ClusterLODNodeSkinningInfo& parentInfo = prebuiltData.nodeSkinningInfos[nodeIndex];
+		const bool parentListsBones = (parentInfo.flags & CLOD_NODE_SKINNING_FALLBACK_FLAGS) == 0u;
 		std::vector<uint32_t> expectedUnion;
 		for (uint32_t childOffset = 0u; childOffset < childCount; ++childOffset)
 		{
@@ -114,11 +111,16 @@ bool ValidateClusterLODPageRepresentations(
 			{
 				return fail(std::format("internal node {} does not propagate child coarse fallback", nodeIndex));
 			}
-			if ((childInfo.flags & CLOD_NODE_SKINNING_FLAG_OVERFLOW) != 0u && parentInfo.flags == 0u)
+			if ((childInfo.flags & CLOD_NODE_SKINNING_FLAG_OVERFLOW) != 0u && parentListsBones)
 			{
 				return fail(std::format("internal node {} does not propagate child bone overflow", nodeIndex));
 			}
-			if (parentInfo.flags == 0u)
+			if (parentInfo.boneCount != 0u && (parentInfo.flags & CLOD_NODE_SKINNING_FLAG_STATIC_PARTS) == 0u &&
+				(childInfo.boneCount == 0u || (childInfo.flags & CLOD_NODE_SKINNING_FLAG_STATIC_PARTS) != 0u))
+			{
+				return fail(std::format("internal node {} does not propagate a child's static parts", nodeIndex));
+			}
+			if (parentListsBones)
 			{
 				expectedUnion.insert(
 					expectedUnion.end(),
@@ -126,7 +128,7 @@ bool ValidateClusterLODPageRepresentations(
 					prebuiltData.nodeBoneIndices.begin() + childInfo.boneListOffset + childInfo.boneCount);
 			}
 		}
-		if (parentInfo.flags == 0u)
+		if (parentListsBones)
 		{
 			std::ranges::sort(expectedUnion);
 			expectedUnion.erase(std::unique(expectedUnion.begin(), expectedUnion.end()), expectedUnion.end());
@@ -332,7 +334,7 @@ bool ValidateClusterLODPageRepresentations(
 					ownerGroup.firstSegment,
 					ownerSegmentEnd));
 			}
-			if (meshPageBlobs == nullptr || prebuiltData.nodeSkinningInfos[nodeIndex].flags != 0u)
+			if (meshPageBlobs == nullptr || (prebuiltData.nodeSkinningInfos[nodeIndex].flags & CLOD_NODE_SKINNING_FALLBACK_FLAGS) != 0u)
 			{
 				continue;
 			}

@@ -95,6 +95,41 @@ uint32_t CLodIoTaskBatchSize() {
 	return batchSize;
 }
 
+// Whether the pages that need a fetch are as the cache wrote them. Groups share pages, so a page is hashed once per mesh.
+bool MappedPagesAreIntact(
+	const CLodMeshDiskSource& source,
+	const CLodCache::MappedContainerLease& container,
+	std::span<const uint32_t> meshPageIndices,
+	const std::vector<bool>& segmentNeedsFetch,
+	uint32_t groupGlobalIndex) {
+	ZoneScopedN("CLodDiskStreaming::MappedPagesAreIntact");
+	for (size_t pageOffset = 0u; pageOffset < meshPageIndices.size(); ++pageOffset) {
+		if (pageOffset < segmentNeedsFetch.size() && !segmentNeedsFetch[pageOffset]) {
+			continue;
+		}
+		const uint32_t meshPageIndex = meshPageIndices[pageOffset];
+		std::atomic<uint8_t>* const state =
+			source.mappedPageWarmStates != nullptr && meshPageIndex < source.mappedPageWarmStateCount
+				? &source.mappedPageWarmStates[meshPageIndex]
+				: nullptr;
+		if (state != nullptr && state->load(std::memory_order_acquire) == 2u) {
+			continue;
+		}
+		const ClusterLODGroupDiskLocator& locator = source.pageDiskLocators[meshPageIndex];
+		std::span<const std::byte> page;
+		if (!container.GetBlob(locator.blobOffset, locator.blobSizeBytes, page) || !CLodCache::PageIsIntact(locator, page)) {
+			spdlog::warn(
+				"CLod streaming: page {} of group {} is damaged in the cache of '{}' '{}'",
+				meshPageIndex, groupGlobalIndex, source.cacheSource.sourceIdentifier, source.cacheSource.primPath);
+			return false;
+		}
+		if (state != nullptr) {
+			state->store(2u, std::memory_order_release);
+		}
+	}
+	return true;
+}
+
 // A group's pages read into memory through the file-read service (BasicRenderer: DirectStorage's system-memory queue), when
 // the memory-mapped reads failed. None when it was not attempted (there is no service, it cannot read into memory, or there is
 // no container path); otherwise whether it loaded, with the reason in outMessage when it did not. Pages are read one after
@@ -138,6 +173,15 @@ std::optional<bool> TryLoadPagesIntoMemoryThroughFileReads(
 	if (!fileReads->ReadToMemory(containerPath, regions, &readMessage)) {
 		outMessage = readMessage.empty() ? "DirectStorage CLod page read failed" : readMessage;
 		return false;
+	}
+	for (uint32_t pageOffset = 0; pageOffset < static_cast<uint32_t>(meshPageIndices.size()); ++pageOffset) {
+		if (pageOffset < segmentNeedsFetch.size() && !segmentNeedsFetch[pageOffset]) {
+			continue;
+		}
+		if (!CLodCache::PageIsIntact(pageDiskLocators[meshPageIndices[pageOffset]], payload.pageBlobs[pageOffset])) {
+			outMessage = "a CLod page does not match its checksum";
+			return false;
+		}
 	}
 	outMessage = "loaded selected CLod mesh pages through DirectStorage";
 	return true;
@@ -334,6 +378,18 @@ void CLodDiskStreamingPipeline::DispatchBatch() {
 					}
 				}
 				if (loaded) {
+					// The GPU read brings nothing back to check, so the pages are checked through the file's mapping first. Only
+					// pinned groups come here, mostly a page a mesh.
+					ZoneScopedN("CLodDiskStreaming::CheckGpuDirectPages");
+					std::shared_ptr<const CLodCache::MappedContainerLease> container = sharedState->mappedContainerLease;
+					loaded = container != nullptr || CLodCache::AcquireMappedContainer(containerPath, locatorCount, container);
+					if (loaded) {
+						(void)container->WarmBlobs(result.directStoragePageBlobOffsets, result.directStoragePageBlobSizes);
+						loaded = MappedPagesAreIntact(
+							*sharedState, *container, request.meshPageIndices, request.segmentNeedsFetch, request.groupGlobalIndex);
+					}
+				}
+				if (loaded) {
 					result.uploadPathLabel = "DirectStorageGpuDirect";
 					result.directStorageGpuUploadPending = true;
 					// Opening a file costs milliseconds and most meshes have their own container.
@@ -493,6 +549,10 @@ void CLodDiskStreamingPipeline::DispatchBatch() {
 							}
 						}
 					}
+				}
+				if (loaded) {
+					loaded = MappedPagesAreIntact(
+						*sharedState, *mappedContainer, request.meshPageIndices, request.segmentNeedsFetch, request.groupGlobalIndex);
 				}
 				if (loaded) {
 					ZoneScopedN("CLodDiskStreaming::AcquireMappedPayloadViews::PublishViews");

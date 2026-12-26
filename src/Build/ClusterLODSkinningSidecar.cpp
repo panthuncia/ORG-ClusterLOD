@@ -52,7 +52,8 @@
 namespace org::clod::clod_detail
 {
 	// A cluster over the bone limit stores no bones, only its overflow flag: outBoneOverflow then says that outBones is incomplete.
-	bool CollectSegmentBoneSet(const ClusterLODBuildState& state, uint32_t segmentIndex, std::vector<uint32_t>& outBones, bool& outBoneOverflow)
+	// outStaticParts: a cluster follows no bone.
+	bool CollectSegmentBoneSet(const ClusterLODBuildState& state, uint32_t segmentIndex, std::vector<uint32_t>& outBones, bool& outBoneOverflow, bool& outStaticParts)
 	{
 		if (segmentIndex >= state.segments.size()) return false;
 		const ClusterLODGroupSegment& segment = state.segments[segmentIndex];
@@ -88,6 +89,10 @@ namespace org::clod::clod_detail
 			{
 				outBoneOverflow = true;
 			}
+			else if (CLodDescBoneCount(desc) == 0u)
+			{
+				outStaticParts = true;
+			}
 			const uint64_t boneBegin = static_cast<uint64_t>(header.boneIndexStreamOffset) +
 				static_cast<uint64_t>(desc.boneListOffset) * sizeof(uint32_t);
 			const uint32_t descriptorBoneCount = CLodDescBoneCount(desc);
@@ -105,7 +110,8 @@ namespace org::clod::clod_detail
 		return true;
 	}
 
-	bool CollectVoxelGroupBoneSet(const ClusterLODBuildState& state, uint32_t groupIndex, std::vector<uint32_t>& outBones)
+	// outStaticParts: a cube follows no bone.
+	bool CollectVoxelGroupBoneSet(const ClusterLODBuildState& state, uint32_t groupIndex, std::vector<uint32_t>& outBones, bool& outStaticParts)
 	{
 		if (groupIndex >= state.voxelGroupMapping.groupToPackedMetadataIndex.size()) return false;
 		const int32_t metadataIndex = state.voxelGroupMapping.groupToPackedMetadataIndex[groupIndex];
@@ -117,6 +123,7 @@ namespace org::clod::clod_detail
 		{
 			const uint32_t joint = state.voxelGroupMapping.packedCubeRecords[metadata.firstCube + cube].dominantBoneIndex;
 			if (joint != CLOD_VOXEL_STATIC_BONE_INDEX) outBones.push_back(joint);
+			else outStaticParts = true;
 		}
 		std::ranges::sort(outBones);
 		outBones.erase(std::unique(outBones.begin(), outBones.end()), outBones.end());
@@ -155,6 +162,7 @@ namespace org::clod::clod_detail
 			const ClusterLODNode& node = state.nodes[nodeIndex];
 			NodeBoneSet& result = sets[nodeIndex];
 
+			bool staticParts = false;
 			bool usedPreservedSet = false;
 			if (preservedSets != nullptr)
 			{
@@ -172,7 +180,7 @@ namespace org::clod::clod_detail
 			else if (!usedPreservedSet && node.range.isGroup == CLOD_NODE_SEGMENT_LEAF)
 			{
 				bool boneOverflow = false;
-				if (!CollectSegmentBoneSet(state, node.range.indexOrOffset, result.bones, boneOverflow))
+				if (!CollectSegmentBoneSet(state, node.range.indexOrOffset, result.bones, boneOverflow, staticParts))
 				{
 					result.flags = CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
 				}
@@ -184,7 +192,7 @@ namespace org::clod::clod_detail
 			}
 			else if (!usedPreservedSet && node.range.isGroup == CLOD_NODE_VOXEL_LEAF)
 			{
-				if (!CollectVoxelGroupBoneSet(state, node.range.ownerGroupId, result.bones))
+				if (!CollectVoxelGroupBoneSet(state, node.range.ownerGroupId, result.bones, staticParts))
 					result.flags = CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
 			}
 			else if (!usedPreservedSet && node.range.isGroup == CLOD_NODE_INTERNAL)
@@ -205,6 +213,7 @@ namespace org::clod::clod_detail
 						result.bones.clear();
 						break;
 					}
+					staticParts = staticParts || childSet.bones.empty() || (childSet.flags & CLOD_NODE_SKINNING_FLAG_STATIC_PARTS) != 0u;
 					result.bones.insert(result.bones.end(), childSet.bones.begin(), childSet.bones.end());
 					std::ranges::sort(result.bones);
 					result.bones.erase(std::unique(result.bones.begin(), result.bones.end()), result.bones.end());
@@ -221,10 +230,14 @@ namespace org::clod::clod_detail
 				result.flags = CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
 			}
 
-			if (result.flags == 0u && result.bones.size() > limit)
+			if ((result.flags & CLOD_NODE_SKINNING_FALLBACK_FLAGS) == 0u && result.bones.size() > limit)
 			{
 				result.flags = CLOD_NODE_SKINNING_FLAG_OVERFLOW;
 				result.bones.clear();
+			}
+			if (staticParts && result.flags == 0u && !result.bones.empty())
+			{
+				result.flags = CLOD_NODE_SKINNING_FLAG_STATIC_PARTS;
 			}
 			visitation[nodeIndex] = 2u;
 			return result;
@@ -242,7 +255,7 @@ namespace org::clod::clod_detail
 			}
 			info.boneListOffset = static_cast<uint32_t>(outBoneIndices.size());
 			info.flags = set.flags;
-			if (set.flags == 0u)
+			if ((set.flags & CLOD_NODE_SKINNING_FALLBACK_FLAGS) == 0u)
 			{
 				info.boneCount = static_cast<uint16_t>(set.bones.size());
 				outBoneIndices.insert(outBoneIndices.end(), set.bones.begin(), set.bones.end());
@@ -254,7 +267,7 @@ namespace org::clod::clod_detail
 		size_t coarseFallbackNodes = 0u;
 		for (const ClusterLODNodeSkinningInfo& info : outInfos)
 		{
-			explicitNodes += info.flags == 0u && info.boneCount != 0u ? 1u : 0u;
+			explicitNodes += info.boneCount != 0u ? 1u : 0u;
 			staticNodes += info.flags == 0u && info.boneCount == 0u ? 1u : 0u;
 			overflowNodes += (info.flags & CLOD_NODE_SKINNING_FLAG_OVERFLOW) != 0u ? 1u : 0u;
 			coarseFallbackNodes += (info.flags & CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK) != 0u ? 1u : 0u;

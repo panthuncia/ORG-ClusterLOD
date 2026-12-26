@@ -52,9 +52,8 @@ struct OpacityMicromapCoverageRead {
 //
 //   alpha(uv) = factor * read0(T(uv)).channel0 * read1(T(uv)).channel1,   tested against cutoff,
 //
-// with uv the triangle's UV set uvSet and T the affine map u' = t0 u + t1 v + t2, v' = t3 u + t4 v + t5. Sampler address
-// modes aren't part of it: the bake assumes wrap. Where clamping would differ, the conservative bounds already read both,
-// so only an unknown micro-triangle's opaque or transparent subtype could.
+// with uv the triangle's UV set uvSet and T the affine map u' = t0 u + t1 v + t2, v' = t3 u + t4 v + t5. A read whose
+// sampler clamps an axis names that in its texture's key: past the texture's edge it reads other texels than one that wraps.
 struct OpacityMicromapCoverageKey {
 	std::array<OpacityMicromapCoverageRead, kOpacityMicromapMaxCoverageReads> reads{};
 	uint32_t readCount = 0;

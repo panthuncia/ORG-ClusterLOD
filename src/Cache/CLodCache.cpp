@@ -738,7 +738,7 @@ namespace CLodCache {
 			return header.magic == kContainerMagic && header.version == kContainerVersion && header.pageLayoutHash == CLOD_PAGE_LAYOUT_HASH;
 		}
 
-		// Eight bytes at a time: every page of every container goes through it when it is written.
+		// Eight bytes at a time: every page of every container goes through it when it is written and when it is read.
 		uint64_t HashPageBytes(uint64_t hash, std::span<const std::byte> bytes)
 		{
 			const auto mix = [&hash](uint64_t word) {
@@ -758,7 +758,19 @@ namespace CLodCache {
 			}
 			return hash ^ (hash >> 32u);
 		}
+	}
 
+	uint32_t PageChecksum(std::span<const std::byte> page)
+	{
+		return static_cast<uint32_t>(HashPageBytes(0x5041474553554D00ull, page));
+	}
+
+	bool PageIsIntact(const ClusterLODGroupDiskLocator& locator, std::span<const std::byte> page)
+	{
+		return page.size() == locator.blobSizeBytes && PageChecksum(page) == locator.checksum;
+	}
+
+	namespace {
 #ifdef _WIN32
 		class MappedContainerFile
 		{
@@ -875,7 +887,7 @@ namespace CLodCache {
 				if (locator.blobSizeBytes != 0u) {
 					std::memcpy(outBlob.data(), data + locator.blobOffset, locator.blobSizeBytes);
 				}
-				return true;
+				return PageIsIntact(locator, outBlob);
 			}
 
 			uint32_t PageCount() const
@@ -914,11 +926,10 @@ namespace CLodCache {
 				return false;
 			}
 			outBlob.resize(locator.blobSizeBytes);
-			if (locator.blobSizeBytes == 0u) {
-				return true;
+			if (locator.blobSizeBytes != 0u) {
+				file.read(reinterpret_cast<char*>(outBlob.data()), static_cast<std::streamsize>(locator.blobSizeBytes));
 			}
-			file.read(reinterpret_cast<char*>(outBlob.data()), static_cast<std::streamsize>(locator.blobSizeBytes));
-			return file.good();
+			return file.good() && PageIsIntact(locator, outBlob);
 		}
 
 		std::wstring BuildCacheArtifactFileName(const CacheKey& key, uint64_t buildConfigHash, std::string_view extension)
@@ -1164,7 +1175,7 @@ namespace CLodCache {
 				auto& locator = outPageLocators[pageIndex];
 				locator.blobOffset = blobOffset64;
 				locator.blobSizeBytes = static_cast<uint32_t>(blobSize64);
-				locator.reserved = 0;
+				locator.checksum = PageChecksum(pageBlob);
 			}
 			TracyPlot("CLOD.Cache.SaveContainer.Bytes", static_cast<int64_t>(file.tellp()));
 

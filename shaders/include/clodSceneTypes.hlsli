@@ -20,6 +20,7 @@ struct ClodDrawRecord
 
 // ClodInstanceTransform::flags.
 static const uint CLOD_INSTANCE_FLAG_REVERSE_WINDING = 1u << 0; // the transform mirrors: front faces wind the other way
+static const uint CLOD_INSTANCE_FLAG_NO_SHADOW = 1u << 1;       // left out of the virtual shadow maps
 
 // An instance's transform this frame and last (ClodHostLoadInstanceTransform). Row vectors: mul(float4(p, 1), model).
 struct ClodInstanceTransform

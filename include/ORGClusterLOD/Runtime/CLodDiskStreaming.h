@@ -29,6 +29,7 @@ namespace org::clod {
 		std::wstring resolvedContainerPath;
 		std::vector<ClusterLODGroupDiskLocator> pageDiskLocators;
 		std::shared_ptr<const CLodCache::MappedContainerLease> mappedContainerLease;
+		// Per page of the mapped container: 0 not touched, 1 prefetched, 2 its checksum matched too.
 		std::unique_ptr<std::atomic<uint8_t>[]> mappedPageWarmStates;
 		uint32_t mappedPageWarmStateCount = 0u;
 	};

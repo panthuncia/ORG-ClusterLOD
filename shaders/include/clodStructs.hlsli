@@ -50,6 +50,7 @@ struct ClusterLODNodeSkinningInfo
 
 static const uint CLOD_NODE_SKINNING_FLAG_OVERFLOW = 1u << 0;
 static const uint CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK = 1u << 1;
+static const uint CLOD_NODE_SKINNING_FLAG_STATIC_PARTS = 1u << 2; // beside the listed bones, geometry that stays in the bind pose
 static const uint CLOD_NODE_BONE_LIMIT_HARD_MAX = 64u;
 uint CLodNodeBoneCount(ClusterLODNodeSkinningInfo info) { return info.boneCountAndFlags & 0xFFFFu; }
 uint CLodNodeSkinningFlags(ClusterLODNodeSkinningInfo info) { return info.boneCountAndFlags >> 16u; }

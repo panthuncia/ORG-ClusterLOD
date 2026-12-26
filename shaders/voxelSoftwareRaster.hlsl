@@ -341,6 +341,8 @@ void VoxelRasterLoadCubeHeader(
 // Where the mip being rasterized starts on its slice's canvas, in virtual texels: a local light face's mips 1-7 share one
 // slice (VsmLocalMipPageOrigin). Zero for the sun's clips and mip 0.
 static uint2 g_voxelRasterVirtualShadowPixelOffset = uint2(0u, 0u);
+// The layer the cluster draws into. Skinned cubes always take the dynamic one, a rigid cluster the one its visible cluster names.
+static bool g_voxelRasterDynamicShadowLayer = PSO_SKINNED != 0;
 
 bool VoxelRasterWriteVirtualShadow(
     uint2 pixel,
@@ -357,7 +359,7 @@ bool VoxelRasterWriteVirtualShadow(
     const uint3 pageCoords = uint3(wrappedPageCoords, clipmapInfo.pageTableLayer);
     const uint pageEntry = pageTable[pageCoords];
     if (!VsmPageEntryCanRasterLayer(
-            pageEntry, PSO_SKINNED != 0))
+            pageEntry, g_voxelRasterDynamicShadowLayer))
     {
         return false;
     }
@@ -366,7 +368,7 @@ bool VoxelRasterWriteVirtualShadow(
     const uint2 virtualTexelCoords = VsmVirtualTexelCoordsFromUv(shadowUv, clipmapInfo);
     const uint2 atlasPixel = VsmPhysicalAtlasPixel(physicalPageIndex, virtualTexelCoords, physicalPages);
 
-    const float pageSpaceLinearDepth = PSO_SKINNED != 0
+    const float pageSpaceLinearDepth = g_voxelRasterDynamicShadowLayer
         ? VsmDepthToCachedPageSpace(
             linearDepth,
             physicalPageIndex)
@@ -379,7 +381,7 @@ bool VoxelRasterWriteVirtualShadow(
     uint ignored = 0u;
     InterlockedOr(
         pageTable[pageCoords],
-        PSO_SKINNED != 0
+        g_voxelRasterDynamicShadowLayer
             ? kVsmDynamicContentMask
             : kVsmContentValidMask |
                 kVsmRerenderedThisFrameMask,
@@ -2348,8 +2350,13 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
         return;
     }
     RWTexture2DArray<uint> pageTable = ResourceDescriptorHeap[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_DESCRIPTOR_INDEX];
+#if !PSO_SKINNED
+    ByteAddressBuffer visibleClusters = ResourceDescriptorHeap[CLOD_RASTER_VOXEL_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX];
+    g_voxelRasterDynamicShadowLayer = CLodVisibleClusterUsesDynamicShadowLayer(
+        CLodLoadVisibleClusterPacked(visibleClusters, work.visibleClusterIndex));
+#endif
     RWTexture2D<uint> physicalPages = ResourceDescriptorHeap[
-        PSO_SKINNED != 0
+        g_voxelRasterDynamicShadowLayer
             ? CLOD_RASTER_VIRTUAL_SHADOW_DYNAMIC_PAGES_DESCRIPTOR_INDEX
             : CLOD_RASTER_VIRTUAL_SHADOW_PHYSICAL_PAGES_DESCRIPTOR_INDEX];
 #else

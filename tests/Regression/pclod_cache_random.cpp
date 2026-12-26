@@ -494,6 +494,10 @@ std::string CaseDamagedContainer(uint64_t seed, std::string& text)
 		default: l = { random.Below(static_cast<uint32_t>(bytes.size()) + 10u), random.Range(1u, kMaxDamagedBlob), 0u }; break;
 		}
 		locatorText = ", a locator at " + std::to_string(l.blobOffset) + " of " + std::to_string(l.blobSizeBytes) + " bytes";
+		if (l.blobOffset <= bytes.size() && l.blobSizeBytes <= bytes.size() - l.blobOffset && random.Chance(70)) {
+			l.checksum = CLodCache::PageChecksum(std::span<const std::byte>(bytes).subspan(static_cast<size_t>(l.blobOffset), l.blobSizeBytes));
+			locatorText += " with their checksum";
+		}
 	}
 	if (random.Chance(15)) {
 		locators.push_back({ 0u, 4u, 0u });
@@ -537,7 +541,7 @@ std::string CaseDamagedContainer(uint64_t seed, std::string& text)
 			continue;
 		}
 		const auto blob = range(locators[wanted[i]]);
-		if (blob) expected[i] = *blob;
+		if (blob && CLodCache::PageChecksum(*blob) == locators[wanted[i]].checksum) expected[i] = *blob;
 		else {
 			complete = false;
 			emptyPastEnd |= locators[wanted[i]].blobSizeBytes == 0u; // nothing to read: the readers may differ on it
@@ -569,7 +573,7 @@ std::string CaseDamagedContainer(uint64_t seed, std::string& text)
 				// The one caller clears the stream and goes on with it: a page of the intact part still reads.
 				file.clear();
 				CLodCache::LoadedGroupPayload header;
-				const std::vector<ClusterLODGroupDiskLocator> start{ { 0u, 8u, 0u } };
+				const std::vector<ClusterLODGroupDiskLocator> start{ { 0u, 8u, CLodCache::PageChecksum(std::span<const std::byte>(bytes).first(8u)) } };
 				if (!CLodCache::LoadMeshPagesSelective(file, start, 0u, 1u, {}, header) || !std::equal(header.pageBlobs[0].begin(), header.pageBlobs[0].end(), bytes.begin())) {
 					error = "a cleared stream to read again after a refused page, got a failure";
 				}

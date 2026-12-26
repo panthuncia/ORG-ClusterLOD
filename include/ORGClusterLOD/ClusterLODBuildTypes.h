@@ -119,6 +119,20 @@ static_assert(sizeof(ClusterLODNodeSkinningInfo) == 8, "ClusterLODNodeSkinningIn
 
 static constexpr uint16_t CLOD_NODE_SKINNING_FLAG_OVERFLOW = 1u << 0;
 static constexpr uint16_t CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK = 1u << 1;
+// The node lists its bones and also holds geometry that follows none of them (it stays in the bind pose).
+static constexpr uint16_t CLOD_NODE_SKINNING_FLAG_STATIC_PARTS = 1u << 2;
+// Either one says that the node has no bone list, so its live bounds are unknown.
+static constexpr uint16_t CLOD_NODE_SKINNING_FALLBACK_FLAGS = CLOD_NODE_SKINNING_FLAG_OVERFLOW | CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
+
+// Whether a node's flags and bone count go together as the builder writes them: at most one fallback flag, then no bones; static
+// parts only beside bones (a node without bones is all static).
+constexpr bool ClusterLODNodeSkinningInfoIsConsistent(const ClusterLODNodeSkinningInfo& info)
+{
+	const uint16_t fallback = info.flags & CLOD_NODE_SKINNING_FALLBACK_FLAGS;
+	if ((info.flags & ~(CLOD_NODE_SKINNING_FALLBACK_FLAGS | CLOD_NODE_SKINNING_FLAG_STATIC_PARTS)) != 0u) return false;
+	if (fallback != 0u) return info.flags != CLOD_NODE_SKINNING_FALLBACK_FLAGS && info.flags == fallback && info.boneCount == 0u;
+	return info.flags == 0u || info.boneCount != 0u;
+}
 static constexpr uint32_t CLOD_NODE_BONE_LIMIT_DEFAULT = 16u;
 static constexpr uint32_t CLOD_NODE_BONE_LIMIT_HARD_MAX = 64u;
 
@@ -140,7 +154,7 @@ struct ClusterLODGroupDiskLocator
 {
 	uint64_t blobOffset = 0;
 	uint32_t blobSizeBytes = 0;
-	uint32_t reserved = 0;
+	uint32_t checksum = 0; // CLodCache::PageChecksum of a page's bytes
 };
 
 struct ClusterLODCacheSource
