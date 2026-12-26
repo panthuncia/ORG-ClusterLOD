@@ -200,6 +200,7 @@ namespace
         ReadSetting(object, "partitionSizeFloor", settings.partitionSizeFloor);
         ReadSetting(object, "nodeBoneLimit", settings.nodeBoneLimit);
         ReadSetting(object, "preserveImportedNormals", settings.preserveImportedNormals);
+        ReadSetting(object, "smoothSourceNormals", settings.smoothSourceNormals);
         ReadSetting(object, "enableNormalAttributeSimplification", settings.enableNormalAttributeSimplification);
         ReadSetting(object, "normalAttributeWeight", settings.normalAttributeWeight);
         ReadSetting(object, "simplifyPermissive", settings.simplifyPermissive);
@@ -280,6 +281,7 @@ ClusterLODBuilderSettings GetDefaultBuilderSettings(std::string_view assetIdenti
     settings.partitionSizeFloor = 8u;
     settings.nodeBoneLimit = CLOD_NODE_BONE_LIMIT_DEFAULT;
     settings.preserveImportedNormals = true;
+    settings.smoothSourceNormals = false;
     settings.enableNormalAttributeSimplification = true;
     settings.simplifyTangentWeight = 0.01f;
     settings.simplifyTangentSignWeight = 0.5f;

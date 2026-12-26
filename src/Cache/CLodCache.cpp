@@ -1322,6 +1322,7 @@ namespace CLodCache {
 			add(settings.partitionSizeFloor);
 			add(std::clamp(settings.nodeBoneLimit, 1u, CLOD_NODE_BONE_LIMIT_HARD_MAX));
 			add(settings.preserveImportedNormals);
+			add(settings.smoothSourceNormals);
 			add(settings.enableNormalAttributeSimplification);
 			add(settings.simplifyPermissive);
 			add(settings.normalAttributeWeight);

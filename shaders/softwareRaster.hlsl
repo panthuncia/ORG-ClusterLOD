@@ -744,7 +744,7 @@ void SWRasterTriangles(SWClusterWork work, CLodRasterCluster cluster, SWClusterF
                 uint2(minPixel),
                 uint2(maxPixel),
                 output.vsmTarget,
-                (cluster.vertexFlags & VERTEX_SKINNED) != 0u,
+                cluster.dynamicShadowLayer != 0u,
                 pageTable,
                 trianglePage))
         {

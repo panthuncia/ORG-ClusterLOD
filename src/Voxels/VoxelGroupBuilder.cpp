@@ -557,15 +557,6 @@ namespace
 		return (b - a).cross(c - a).normalized();
 	}
 
-	Float3 OrientHitNormalForSidedness(const Float3& normal, const Float3& geometricNormal, const Float3& rayDirection, bool doubleSided)
-	{
-		if (doubleSided)
-		{
-			return normal * -1.0f;
-		}
-		return normal;
-	}
-
 	bool PointInsideAABB(const Float3& p, const Float3& boxMin, const Float3& boxMax, float epsilon)
 	{
 		return p.x >= boxMin.x - epsilon && p.x <= boxMax.x + epsilon &&
@@ -1809,8 +1800,6 @@ namespace
 			return sample;
 		}
 
-		const bool doubleSidedTriangles = sourceTriangles.DoubleSidedTriangles();
-
 		const Float3 cellExtent = cellWorldMax - cellWorldMin;
 		constexpr float kCellHitEpsilon = 1.0e-5f;
 		for (const Ray& ray : rays)
@@ -1878,7 +1867,6 @@ namespace
 				Float3 candidateNormal = interpolatedNormal.lengthSq() > 1.0e-20f
 					? interpolatedNormal.normalized()
 					: faceNormal;
-				candidateNormal = OrientHitNormalForSidedness(candidateNormal, faceNormal, dir, doubleSidedTriangles);
 				const DirectX::XMFLOAT2 uv0 = triangleSample.uvs[0];
 				const DirectX::XMFLOAT2 uv1 = triangleSample.uvs[1];
 				const DirectX::XMFLOAT2 uv2 = triangleSample.uvs[2];

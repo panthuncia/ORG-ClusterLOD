@@ -1,6 +1,7 @@
 #include <ORGClusterLOD/CLodMeshAsset.h>
 
 #include <algorithm>
+#include <atomic>
 #include <functional>
 #include <limits>
 #include <span>
@@ -11,6 +12,12 @@ namespace org::clod {
 
 namespace
 {
+	uint64_t NextAssetId()
+	{
+		static std::atomic<uint64_t> next{ 1u };
+		return next.fetch_add(1u, std::memory_order_relaxed);
+	}
+
 	uint32_t ComputeCLodTraversalDepth(const std::vector<ClusterLODNode>& nodes, uint32_t rootNodeIndex)
 	{
 		if (rootNodeIndex >= nodes.size()) {
@@ -242,7 +249,8 @@ namespace
 }
 
 CLodMeshAsset::CLodMeshAsset(std::optional<ClusterLODPrebuiltData>&& prebuilt)
-	: m_prebuilt(std::move(prebuilt))
+	: m_id(NextAssetId())
+	, m_prebuilt(std::move(prebuilt))
 {
 	if (m_prebuilt.has_value()) {
 		ApplyPrebuiltData(*m_prebuilt);

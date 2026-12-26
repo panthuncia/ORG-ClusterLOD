@@ -77,6 +77,8 @@ struct ClusterLODAssemblyInstanceSpec
 	std::vector<uint32_t> boneRemapIndices;
 };
 
+// Copies the parts into one mesh, each part's groups after the previous part's. Throws when a triangle cluster would refine into a
+// group past index 65,534, the most its descriptor holds: draw the parts as separate meshes then.
 ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 	std::span<const ClusterLODAssemblyPart> parts,
 	std::span<const ClusterLODAssemblyInstanceSpec> instances,

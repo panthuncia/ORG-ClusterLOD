@@ -145,11 +145,7 @@ bool CLodTriangleTouchesRenderableVirtualShadowPages(
         minPageCoords,
         maxPageCoords,
         clipmapInfo,
-#if defined(PSO_SKINNED)
-        true,
-#else
-        false,
-#endif
+        CLodVisibleClusterUsesDynamicShadowLayerFromPayload(shadowVsmPayload),
         pageTable);
 }
 

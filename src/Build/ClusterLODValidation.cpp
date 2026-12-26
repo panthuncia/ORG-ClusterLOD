@@ -168,6 +168,21 @@ bool ValidateClusterLODPageRepresentations(
 			prebuiltData.groups.size() + 1ull));
 	}
 
+	// Descriptor `meshlet` of a triangle segment whose page-map index has been checked. False when it lies outside the page.
+	const auto readSegmentDescriptor = [&](uint32_t groupIndex, const ClusterLODGroupSegment& segment, uint32_t meshlet, CLodMeshletDescriptor& out) -> bool
+		{
+			const uint32_t reference = prebuiltData.groupPageReferenceOffsets[groupIndex] + segment.pageIndex - prebuiltData.groups[groupIndex].pageMapBase;
+			const std::vector<std::byte>& blob = (*meshPageBlobs)[prebuiltData.groupPageReferences[reference]];
+			CLodPageHeader header{};
+			if (blob.size() < sizeof(header)) return false;
+			std::memcpy(&header, blob.data(), sizeof(header));
+			const uint64_t index = static_cast<uint64_t>(segment.firstMeshletInPage) + meshlet;
+			const uint64_t offset = header.descriptorOffset + index * sizeof(CLodMeshletDescriptor);
+			if (index >= header.meshletCount || offset + sizeof(CLodMeshletDescriptor) > blob.size()) return false;
+			std::memcpy(&out, blob.data() + offset, sizeof(out));
+			return true;
+		};
+
 	for (uint32_t groupIndex = 0; groupIndex < static_cast<uint32_t>(prebuiltData.groups.size()); ++groupIndex)
 	{
 		const ClusterLODGroup& group = prebuiltData.groups[groupIndex];
@@ -254,6 +269,25 @@ bool ValidateClusterLODPageRepresentations(
 					group.pageMapBase,
 					group.pageMapBase + group.pageCount));
 			}
+			if (meshPageBlobs == nullptr || expectVoxel)
+			{
+				continue;
+			}
+			// Traversal reads the refined group from the segment, cluster culling from the descriptor.
+			for (uint32_t meshlet = 0; meshlet < segment.meshletCount; ++meshlet)
+			{
+				CLodMeshletDescriptor descriptor{};
+				if (!readSegmentDescriptor(groupIndex, segment, meshlet, descriptor))
+				{
+					return fail(std::format("group {} segment {} cluster {} is outside its page", groupIndex, segmentIndex, meshlet));
+				}
+				if (CLodDescRefinedGroupId(descriptor) != std::max(segment.refinedGroup, -1))
+				{
+					return fail(std::format(
+						"group {} segment {} refines into group {} but its cluster {} names group {}",
+						groupIndex, segmentIndex, segment.refinedGroup, meshlet, CLodDescRefinedGroupId(descriptor)));
+				}
+			}
 		}
 	}
 
@@ -297,6 +331,20 @@ bool ValidateClusterLODPageRepresentations(
 					node.range.ownerGroupId,
 					ownerGroup.firstSegment,
 					ownerSegmentEnd));
+			}
+			if (meshPageBlobs == nullptr || prebuiltData.nodeSkinningInfos[nodeIndex].flags != 0u)
+			{
+				continue;
+			}
+			const ClusterLODGroupSegment& segment = prebuiltData.segments[node.range.indexOrOffset];
+			for (uint32_t meshlet = 0; meshlet < segment.meshletCount; ++meshlet)
+			{
+				CLodMeshletDescriptor descriptor{};
+				if (readSegmentDescriptor(node.range.ownerGroupId, segment, meshlet, descriptor) &&
+					(((descriptor.kindFlagsAndBoneCount >> 8u) & 0xFFu) & CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW) != 0u)
+				{
+					return fail(std::format("segment leaf node {} lists its bones but its cluster {} is over the bone limit", nodeIndex, meshlet));
+				}
 			}
 		}
 	}

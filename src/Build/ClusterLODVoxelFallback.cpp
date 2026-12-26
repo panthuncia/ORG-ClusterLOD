@@ -1120,94 +1120,6 @@ namespace org::clod::clod_detail
 		return voxelWidth;
 	}
 
-	uint64_t PackVoxelTailCellKey(uint32_t x, uint32_t y, uint32_t z)
-	{
-		return uint64_t{ x } | (uint64_t{ y } << 21u) | (uint64_t{ z } << 42u);
-	}
-
-	VoxelGroupPayload DownsampleVoxelPayloadDirect(
-		const VoxelGroupPayload& sourcePayload,
-		float voxelWidth,
-		uint32_t resolution,
-		const DirectX::XMFLOAT3& aabbMin,
-		int32_t refinedGroup)
-	{
-		VoxelGroupPayload result{};
-		if (sourcePayload.activeCells.empty() ||
-			sourcePayload.voxelWidth <= 0.0f ||
-			voxelWidth <= 0.0f ||
-			resolution < 2u)
-		{
-			return result;
-		}
-
-		result.resolution = resolution;
-		result.aabbMin = aabbMin;
-		result.aabbMax = DirectX::XMFLOAT3(
-			aabbMin.x + voxelWidth * static_cast<float>(resolution),
-			aabbMin.y + voxelWidth * static_cast<float>(resolution),
-			aabbMin.z + voxelWidth * static_cast<float>(resolution));
-		result.voxelWidth = voxelWidth;
-		result.uvDensity = sourcePayload.uvDensity;
-
-		struct DownsampleCellAccum
-		{
-			VoxelCell cell{};
-			org::clod::sggx::SymmetricMatrix3 sggxSum{};
-			float sggxWeight = 0.0f;
-		};
-
-		std::unordered_map<uint64_t, DownsampleCellAccum> cells;
-		cells.reserve(sourcePayload.activeCells.size());
-		for (const VoxelCell& sourceCell : sourcePayload.activeCells)
-		{
-			const float centerX = sourcePayload.aabbMin.x + (static_cast<float>(sourceCell.x) + 0.5f) * sourcePayload.voxelWidth;
-			const float centerY = sourcePayload.aabbMin.y + (static_cast<float>(sourceCell.y) + 0.5f) * sourcePayload.voxelWidth;
-			const float centerZ = sourcePayload.aabbMin.z + (static_cast<float>(sourceCell.z) + 0.5f) * sourcePayload.voxelWidth;
-			const auto cellCoord = [&](float value, float minValue) -> uint32_t
-			{
-				const float local = (value - minValue) / voxelWidth;
-				const int32_t coord = static_cast<int32_t>(std::floor(local));
-				return static_cast<uint32_t>(std::clamp<int32_t>(coord, 0, static_cast<int32_t>(resolution) - 1));
-			};
-			const uint32_t x = cellCoord(centerX, aabbMin.x);
-			const uint32_t y = cellCoord(centerY, aabbMin.y);
-			const uint32_t z = cellCoord(centerZ, aabbMin.z);
-			const uint64_t key = PackVoxelTailCellKey(x, y, z);
-
-			DownsampleCellAccum& accum = cells[key];
-			VoxelCell& dst = accum.cell;
-			const float sourceWeight = std::max(sourceCell.opacity, 1.0e-6f);
-			accum.sggxSum = accum.sggxSum + org::clod::sggx::DecodeAxialSGGX(sourceCell.sggxAxisAndSigmas) * sourceWeight;
-			accum.sggxWeight += sourceWeight;
-
-			if (dst.opacity <= sourceCell.opacity)
-			{
-				dst = sourceCell;
-				dst.x = x;
-				dst.y = y;
-				dst.z = z;
-				dst.refinedGroup = refinedGroup;
-			}
-			else
-			{
-				dst.opacity = std::min(1.0f, dst.opacity + sourceCell.opacity);
-			}
-		}
-
-		result.activeCells.reserve(cells.size());
-		for (auto& [key, accum] : cells)
-		{
-			if (accum.sggxWeight > 1.0e-12f)
-			{
-				const org::clod::sggx::SymmetricMatrix3 sggx = accum.sggxSum * (1.0f / accum.sggxWeight);
-				accum.cell.sggxAxisAndSigmas = org::clod::sggx::EncodeAxialSGGX(org::clod::sggx::CompressSGGXToAxial(sggx));
-			}
-			result.activeCells.push_back(accum.cell);
-		}
-		return result;
-	}
-
 	struct AppendedVoxelGroupResult
 	{
 		uint32_t groupIndex = std::numeric_limits<uint32_t>::max();
@@ -1957,18 +1869,25 @@ namespace org::clod::clod_detail
 			outMax.x > outMin.x && outMax.y > outMin.y && outMax.z > outMin.z;
 	}
 
+	// The coverage source knows the groups that were there before the tail, so every tail level traces the domain of the root the
+	// tail stands on (coverageGroupIndex). outSourcePayload gets the level's cells before pruning, for the next level to start from.
 	bool BuildPartVoxelTailLevel(
 		ClusterLODBuildState& state,
 		uint32_t childGroupIndex,
+		uint32_t coverageGroupIndex,
 		const VoxelGroupPayload& sourcePayload,
 		const VoxelSourceTriangleBVH* coverageSourceTriangles,
 		const VoxelCoverageMaterialSampler* coverageMaterialSampler,
 		const ClusterLODBuilderSettings& settings,
-		AppendedVoxelGroupResult& outResult)
+		AppendedVoxelGroupResult& outResult,
+		VoxelGroupPayload& outSourcePayload)
 	{
 		outResult = {};
 		outResult.groupIndex = std::numeric_limits<uint32_t>::max();
+		outSourcePayload = {};
 		if (childGroupIndex >= state.groups.size() ||
+			coverageSourceTriangles == nullptr ||
+			!coverageSourceTriangles->IsValid() ||
 			sourcePayload.activeCells.empty() ||
 			sourcePayload.voxelWidth <= 0.0f)
 		{
@@ -2016,37 +1935,34 @@ namespace org::clod::clod_detail
 			return false;
 		}
 
-		const int32_t refinedChildGroup = static_cast<int32_t>(childGroupIndex);
-		VoxelGroupPayload payload{};
-		if (coverageSourceTriangles != nullptr && coverageSourceTriangles->IsValid())
-		{
-			std::vector<VoxelSourcePayloadInstance> sourceInstances;
-			sourceInstances.push_back(VoxelSourcePayloadInstance{
-				.payload = &sourcePayload,
-				.expansionRadius = GetVoxelCandidateExpansionRadiusForPayload(&sourcePayload),
-				.refinedGroupOverride = refinedChildGroup });
-			VoxelizeTrianglesInput voxelInput{};
-			voxelInput.sourceVoxelPayloadInstances = &sourceInstances;
-			voxelInput.candidateVoxelPayloadInstances = &sourceInstances;
-			voxelInput.coverageSourceTriangles = coverageSourceTriangles;
-			voxelInput.coverageMaterialSampler = coverageMaterialSampler;
-			voxelInput.aabbMin = aabbMin;
-			voxelInput.aabbMax = aabbMax;
-			voxelInput.voxelWidth = voxelWidth;
-			voxelInput.resolution = resolution;
-			voxelInput.raysPerCell = std::max(1u, settings.voxelRaysPerCell);
-			voxelInput.emitSourcePayload = false;
-			voxelInput.emitRenderPayload = true;
-			payload = std::move(VoxelizeTrianglesDetailed(voxelInput).renderPayload);
-		}
-		if (payload.activeCells.empty())
-		{
-			payload = DownsampleVoxelPayloadDirect(sourcePayload, voxelWidth, resolution, aabbMin, refinedChildGroup);
-		}
+		std::vector<VoxelSourcePayloadInstance> sourceInstances;
+		sourceInstances.push_back(VoxelSourcePayloadInstance{
+			.payload = &sourcePayload,
+			.expansionRadius = GetVoxelCandidateExpansionRadiusForPayload(&sourcePayload),
+			.refinedGroupOverride = static_cast<int32_t>(coverageGroupIndex) });
+		VoxelizeTrianglesInput voxelInput{};
+		voxelInput.sourceVoxelPayloadInstances = &sourceInstances;
+		voxelInput.candidateVoxelPayloadInstances = &sourceInstances;
+		voxelInput.coverageSourceTriangles = coverageSourceTriangles;
+		voxelInput.coverageMaterialSampler = coverageMaterialSampler;
+		voxelInput.aabbMin = aabbMin;
+		voxelInput.aabbMax = aabbMax;
+		voxelInput.voxelWidth = voxelWidth;
+		voxelInput.resolution = resolution;
+		voxelInput.raysPerCell = std::max(1u, settings.voxelRaysPerCell);
+		voxelInput.emitSourcePayload = true;
+		voxelInput.emitRenderPayload = true;
+		VoxelizeTrianglesResult voxelized = VoxelizeTrianglesDetailed(voxelInput);
+		VoxelGroupPayload payload = std::move(voxelized.renderPayload);
 		if (payload.activeCells.empty())
 		{
 			return false;
 		}
+		for (VoxelCell& cell : payload.activeCells)
+		{
+			cell.refinedGroup = static_cast<int32_t>(childGroupIndex);
+		}
+		outSourcePayload = std::move(voxelized.sourcePayload);
 
 		const int32_t tailDepth = std::max(state.groups[childGroupIndex].depth + 1, state.groups[childGroupIndex].depth);
 		return AppendPackedVoxelGroupToBuildState(
@@ -2124,14 +2040,17 @@ namespace org::clod::clod_detail
 				}
 
 				AppendedVoxelGroupResult tailResult;
+				VoxelGroupPayload tailSourcePayload;
 				if (!BuildPartVoxelTailLevel(
 					state,
 					childGroupIndex,
+					rootGroupIndex,
 					sourcePayload,
 					coverageSourceTriangles,
 					coverageMaterialSampler,
 					settings,
-					tailResult))
+					tailResult,
+					tailSourcePayload))
 				{
 					break;
 				}
@@ -2154,7 +2073,7 @@ namespace org::clod::clod_detail
 				const bool reducedEnough = tailResult.cubeCount * 5u <= previousCubeCount * 4u;
 				childGroupIndex = tailResult.groupIndex;
 				previousCubeCount = tailResult.cubeCount;
-				sourcePayload = std::move(tailResult.renderPayload);
+				sourcePayload = std::move(tailSourcePayload);
 				if (!reducedEnough)
 				{
 					break;

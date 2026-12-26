@@ -385,6 +385,9 @@ struct ClusterLODBuilderSettings
 	uint32_t partitionSizeFloor = 8u;
 	uint32_t nodeBoneLimit = CLOD_NODE_BONE_LIMIT_DEFAULT;
 	bool preserveImportedNormals = true;
+	// For importers: replace the normals a source file states with ones averaged over the faces around each position, hard edges
+	// included. Off keeps the file's normals. BasicRenderer's USD import (and so NIF) follows it.
+	bool smoothSourceNormals = false;
 	bool enableNormalAttributeSimplification = true;
 	float normalAttributeWeight = 1.0f;
 	// meshopt_SimplifyPermissive for regular simplification (clodConfig::simplify_permissive): attribute seams without a
@@ -654,6 +657,7 @@ inline ClusterLODBuilderSettings ApplyClusterLODBuilderEnvironmentOverrides(Clus
 		outValue = text == "1" || text == "true" || text == "on" || text == "yes";
 	};
 
+	readBool("ORGCLOD_SMOOTH_SOURCE_NORMALS", settings.smoothSourceNormals);
 	readUint("ORGCLOD_VOXEL_GRID", settings.voxelGridBaseResolution);
 	readUint("ORGCLOD_VOXEL_MIN_RES", settings.voxelMinResolution);
 	readUint("ORGCLOD_VOXEL_RAYS", settings.voxelRaysPerCell);

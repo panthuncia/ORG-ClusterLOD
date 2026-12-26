@@ -272,7 +272,7 @@ namespace org::clod {
 			std::unique_ptr<org::BufferView> assemblyInstancesView;
 			std::unique_ptr<org::BufferView> assemblyBoneRemapsView;
 			std::unique_ptr<org::BufferView> assemblyBoneRemapIndicesView;
-			std::vector<const CLodMeshAsset*> portalParts;
+			bool hasPortalParts = false;
 			std::shared_ptr<CLodSharedStreamingState> streaming;
 		};
 
@@ -326,6 +326,7 @@ namespace org::clod {
 			uint32_t pageCount = 0;
 		};
 
+		const RegisteredMesh* FindRegisteredMesh(const CLodMeshAsset* asset) const;
 		std::shared_ptr<CLodSharedStreamingState> FindSharedState(const CLodMeshAsset* asset) const;
 		void RaiseActiveMaxTraversalDepth(uint32_t meshTraversalDepth);
 
@@ -353,7 +354,8 @@ namespace org::clod {
 		std::unordered_map<const CLodMeshAsset*, PreparedCLodContainer> m_preparedCLodContainers;
 
 		std::unordered_map<uint32_t, CLodStreamingInstanceState> m_clodStreamingStateByInstanceIndex;
-		std::unordered_map<const CLodMeshAsset*, RegisteredMesh> m_registeredMeshes;
+		// By CLodMeshAsset::Id: an entry stays when its asset is freed, and a new asset may get the freed one's address.
+		std::unordered_map<uint64_t, RegisteredMesh> m_registeredMeshes;
 		// Serializes the mutable authoring registry. Render consumers never acquire
 		// this lock; they consume immutable geometry-buffer versions from a frame snapshot.
 		mutable std::recursive_mutex m_authoringMutex;

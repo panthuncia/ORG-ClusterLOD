@@ -51,7 +51,8 @@
 
 namespace org::clod::clod_detail
 {
-	bool CollectSegmentBoneSet(const ClusterLODBuildState& state, uint32_t segmentIndex, std::vector<uint32_t>& outBones)
+	// A cluster over the bone limit stores no bones, only its overflow flag: outBoneOverflow then says that outBones is incomplete.
+	bool CollectSegmentBoneSet(const ClusterLODBuildState& state, uint32_t segmentIndex, std::vector<uint32_t>& outBones, bool& outBoneOverflow)
 	{
 		if (segmentIndex >= state.segments.size()) return false;
 		const ClusterLODGroupSegment& segment = state.segments[segmentIndex];
@@ -83,6 +84,10 @@ namespace org::clod::clod_detail
 			const size_t descriptorOffset = header.descriptorOffset +
 				static_cast<size_t>(segment.firstMeshletInPage + local) * sizeof(CLodMeshletDescriptor);
 			std::memcpy(&desc, blob.data() + descriptorOffset, sizeof(desc));
+			if ((((desc.kindFlagsAndBoneCount >> 8u) & 0xFFu) & CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW) != 0u)
+			{
+				outBoneOverflow = true;
+			}
 			const uint64_t boneBegin = static_cast<uint64_t>(header.boneIndexStreamOffset) +
 				static_cast<uint64_t>(desc.boneListOffset) * sizeof(uint32_t);
 			const uint32_t descriptorBoneCount = CLodDescBoneCount(desc);
@@ -166,8 +171,16 @@ namespace org::clod::clod_detail
 			}
 			else if (!usedPreservedSet && node.range.isGroup == CLOD_NODE_SEGMENT_LEAF)
 			{
-				if (!CollectSegmentBoneSet(state, node.range.indexOrOffset, result.bones))
+				bool boneOverflow = false;
+				if (!CollectSegmentBoneSet(state, node.range.indexOrOffset, result.bones, boneOverflow))
+				{
 					result.flags = CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
+				}
+				else if (boneOverflow)
+				{
+					result.flags = CLOD_NODE_SKINNING_FLAG_OVERFLOW;
+					result.bones.clear();
+				}
 			}
 			else if (!usedPreservedSet && node.range.isGroup == CLOD_NODE_VOXEL_LEAF)
 			{

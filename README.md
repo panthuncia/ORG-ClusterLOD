@@ -131,6 +131,13 @@ layout needs a new `kBuilderRevision` (`CLodCache.h`) and, in `OutdatedByBuilder
 
 To read pages in C++, use `CLodCache::TrianglePage` and `VoxelPage` (`CLodPageDecoder.h`): parsing checks a page against its own plan.
 
+### Source normals
+
+An importer keeps the normals a file states. `ORGCLOD_SMOOTH_SOURCE_NORMALS=1`, or `"smoothSourceNormals": true` in an asset's `clod` settings
+(`config/asset_settings.json`), asks it to average them over the faces around each position instead, which rounds hard edges.
+BasicRenderer's USD import, and so NIF, follows it. It is not `preserveImportedNormals`, which says whether each level of detail
+keeps the normals it was given or recalculates them.
+
 ### What names a cache entry
 
 `CLodCacheLoader::MeshCacheIdentity` names the mesh. The key also covers the builder's revision, the page layout and the settings

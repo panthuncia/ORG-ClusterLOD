@@ -40,8 +40,9 @@
 #define CLOD_VOXEL_RASTER_FAST_SPHERE_PROJECT 0
 #endif
 
+// One group traces all of a cube's rectangle, so its size bounds how long a group runs. This holds a whole 1920 x 1080 view.
 #ifndef CLOD_VOXEL_RASTER_MAX_PROJECTED_FOOTPRINT_PIXELS
-#define CLOD_VOXEL_RASTER_MAX_PROJECTED_FOOTPRINT_PIXELS 64.0f
+#define CLOD_VOXEL_RASTER_MAX_PROJECTED_FOOTPRINT_PIXELS 2097152u
 #endif
 
 #ifndef CLOD_VOXEL_RASTER_CUBE_BATCH_SIZE
@@ -426,9 +427,9 @@ int2 VoxelRasterUnpackMinPx(uint packedMinPx)
     return int2(int(packedMinPx & 0xFFFFu), int((packedMinPx >> 16u) & 0xFFFFu));
 }
 
-uint VoxelRasterPackPixelDims(uint pixelWidth, uint pixelCount)
+uint VoxelRasterPackPixelDims(uint pixelWidth, uint pixelHeight)
 {
-    return (pixelWidth & 0xFFFFu) | ((pixelCount & 0xFFFFu) << 16u);
+    return (pixelWidth & 0xFFFFu) | ((pixelHeight & 0xFFFFu) << 16u);
 }
 
 uint VoxelRasterUnpackPixelWidth(uint packedPixelDims)
@@ -438,7 +439,7 @@ uint VoxelRasterUnpackPixelWidth(uint packedPixelDims)
 
 uint VoxelRasterUnpackPixelCount(uint packedPixelDims)
 {
-    return (packedPixelDims >> 16u) & 0xFFFFu;
+    return (packedPixelDims & 0xFFFFu) * (packedPixelDims >> 16u);
 }
 
 struct VoxelRasterVoxelSetup
@@ -540,19 +541,20 @@ uint2 VoxelRasterPixelFromLinear(uint pixelLinear, int2 minPx, uint pixelWidth)
 }
 
 #if CLOD_VOXEL_RASTER_USE_PIXEL_QUEUE
+// 13 bits a coordinate: a rectangle is as wide as its target, up to 8192. 5 bits of slot, as many as a cube mask has.
 uint VoxelRasterPackQueuedPixelCoords(uint cubeSlot, uint2 localPixel)
 {
-    return ((cubeSlot & 0xFFu) << 24u) | ((localPixel.y & 0xFFFu) << 12u) | (localPixel.x & 0xFFFu);
+    return ((cubeSlot & 0x1Fu) << 26u) | ((localPixel.y & 0x1FFFu) << 13u) | (localPixel.x & 0x1FFFu);
 }
 
 uint VoxelRasterQueuedPixelCubeSlot(uint queuedPixel)
 {
-    return (queuedPixel >> 24u) & 0xFFu;
+    return (queuedPixel >> 26u) & 0x1Fu;
 }
 
 uint2 VoxelRasterQueuedPixelLocalCoords(uint queuedPixel)
 {
-    return uint2(queuedPixel & 0xFFFu, (queuedPixel >> 12u) & 0xFFFu);
+    return uint2(queuedPixel & 0x1FFFu, (queuedPixel >> 13u) & 0x1FFFu);
 }
 
 void VoxelRasterQueuePushPixelCoords(
@@ -746,34 +748,53 @@ uint VoxelRasterProjectWorldSphereToPixels(
 
     const float viewX = dot(cameraToCenter, camera.viewRightWorld.xyz);
     const float viewY = dot(cameraToCenter, camera.viewUpWorld.xyz);
-    float2 ndcCenter = float2(0.0f, 0.0f);
-    float2 ndcRadius = float2(0.0f, 0.0f);
+    const float2 projectionScale = float2(camera.projX, camera.projY);
+    float2 ndcMin = float2(0.0f, 0.0f);
+    float2 ndcMax = float2(0.0f, 0.0f);
     if (camera.isOrtho != 0u)
     {
-        ndcCenter = float2(viewX * camera.projX, viewY * camera.projY);
-        ndcRadius = radius * abs(float2(camera.projX, camera.projY));
+        const float2 ndcCenter = float2(viewX, viewY) * projectionScale;
+        const float2 ndcRadius = radius * abs(projectionScale);
+        ndcMin = ndcCenter - ndcRadius;
+        ndcMax = ndcCenter + ndcRadius;
     }
     else
     {
-        const float invDepth = rcp(max(centerLinearDepth, 1.0e-4f));
-        const float invNearSphereDepth = rcp(max(centerLinearDepth - radius, 1.0e-4f));
-        ndcCenter = float2(viewX * camera.projX, viewY * camera.projY) * invDepth;
-        ndcRadius = radius * abs(float2(camera.projX, camera.projY)) * invNearSphereDepth;
+        // On each axis, the slopes (offset over depth) of the sphere's two tangents through the camera, taken on the side the center
+        // is on: with v the center's offset and z its depth, high = p / (z^2 - r^2) and low = (v^2 - r^2) / p, where
+        // p = v z + r sqrt(v^2 + z^2 - r^2). They are farther apart than 2 r / z away from the view axis. A sphere that reaches the
+        // camera's plane has no high slope, and one around the camera has neither.
+        const float2 unboundedSlope = float2(1.0e4f, 1.0e4f);
+        const float2 viewOffset = abs(float2(viewX, viewY));
+        const float radiusSq = radius * radius;
+        const float tangentDepthSq = (centerLinearDepth - radius) * (centerLinearDepth + radius);
+        const float2 tangentLengthSq = viewOffset * viewOffset + tangentDepthSq;
+        const float2 p = viewOffset * centerLinearDepth + radius * sqrt(max(tangentLengthSq, 0.0f));
+        float2 slopeLow = (viewOffset * viewOffset - radiusSq) * rcp(max(p, 1.0e-20f));
+        slopeLow = select(and(tangentLengthSq > 0.0f, p > 0.0f), clamp(slopeLow, -unboundedSlope, unboundedSlope), -unboundedSlope);
+        float2 slopeHigh = unboundedSlope;
+        if (tangentDepthSq > 0.0f)
+        {
+            slopeHigh = min(p * rcp(max(tangentDepthSq, 1.0e-20f)), unboundedSlope);
+        }
+        const float2 ndcLow = slopeLow * abs(projectionScale);
+        const float2 ndcHigh = slopeHigh * abs(projectionScale);
+        const bool2 negativeSide = float2(viewX, viewY) * projectionScale < 0.0f;
+        ndcMin = select(negativeSide, -ndcHigh, ndcLow);
+        ndcMax = select(negativeSide, -ndcLow, ndcHigh);
     }
 
     const float2 viewportSize = float2(
         float(rasterInfo.scissorMaxX - rasterInfo.scissorMinX),
         float(rasterInfo.scissorMaxY - rasterInfo.scissorMinY));
     const float2 viewportMin = float2(float(rasterInfo.scissorMinX), float(rasterInfo.scissorMinY));
-    const float2 screenCenter = float2(
-        (ndcCenter.x + 1.0f) * 0.5f * viewportSize.x + viewportMin.x,
-        (1.0f - ndcCenter.y) * 0.5f * viewportSize.y + viewportMin.y);
-    const float2 screenRadius = ndcRadius * (0.5f * viewportSize);
+    const float2 screenMin = float2(ndcMin.x + 1.0f, 1.0f - ndcMax.y) * 0.5f * viewportSize + viewportMin;
+    const float2 screenMax = float2(ndcMax.x + 1.0f, 1.0f - ndcMin.y) * 0.5f * viewportSize + viewportMin;
     const float cubeMinLinearDepth = max(centerLinearDepth - radius, 0.0f);
 
     return VoxelRasterClampProjectedPixels(
-        screenCenter - screenRadius,
-        screenCenter + screenRadius,
+        screenMin,
+        screenMax,
         cubeMinLinearDepth,
         rasterInfo,
         targetDims,
@@ -1125,6 +1146,10 @@ uint VoxelRasterPrepareCube(
 #endif
     const uint pixelWidth = uint(projected.maxPx.x - projected.minPx.x + 1);
     const uint pixelHeight = uint(projected.maxPx.y - projected.minPx.y + 1);
+    if (pixelWidth * pixelHeight > CLOD_VOXEL_RASTER_MAX_PROJECTED_FOOTPRINT_PIXELS)
+    {
+        return VOXEL_RASTER_PROJECT_FOOTPRINT_REJECTED;
+    }
 #if CLOD_VOXEL_RASTER_TELEMETRY
     const uint3 activeCellSpan = activeMaxCell - activeMinCell + 1u;
     const uint maxActiveCellSpan = max(activeCellSpan.x, max(activeCellSpan.y, activeCellSpan.z));
@@ -1140,7 +1165,7 @@ uint VoxelRasterPrepareCube(
 #endif
 
     preparedCube.packedMinPx = VoxelRasterPackMinPx(projected.minPx);
-    preparedCube.packedPixelDims = VoxelRasterPackPixelDims(pixelWidth, pixelWidth * pixelHeight);
+    preparedCube.packedPixelDims = VoxelRasterPackPixelDims(pixelWidth, pixelHeight);
     preparedCube.minDepthBits = asuint(projected.minLinearDepth) >> 1u;
     preparedCube.cubeCoordPacked = cubeCoordPacked;
 #if PSO_SKINNED
@@ -1187,10 +1212,15 @@ uint VoxelRasterTracePixel(
     const float viewNearW = ndcX * projectionSetup.ndcX.w + ndcY * projectionSetup.ndcY.w + projectionSetup.ndcZ.w + projectionSetup.origin.w;
     const float viewNearInvW = rcp(max(viewNearW, 1.0e-6f));
     const float3 viewNear = (ndcX * projectionSetup.ndcX.xyz + ndcY * projectionSetup.ndcY.xyz + projectionSetup.ndcZ.xyz + projectionSetup.origin.xyz) * viewNearInvW;
-    const float3 rayDirObject = float3(
-        dot(viewNear, viewToLocalX.xyz),
-        dot(viewNear, viewToLocalY.xyz),
-        dot(viewNear, viewToLocalZ.xyz));
+    // Only an orthographic projection's inverse leaves w alone. Its rays are parallel: each starts beside the camera, at the
+    // pixel's place in the view plane, so the origin's view z stays the camera's.
+    const bool parallelRays = projectionSetup.ndcZ.w == 0.0f;
+    if (parallelRays)
+    {
+        rayOriginCube += VoxelRasterTransformViewVectorToLocal(float3(viewNear.xy, 0.0f), viewToLocalX, viewToLocalY, viewToLocalZ) * rcp(voxelWidth);
+    }
+    const float3 rayDirView = parallelRays ? float3(0.0f, 0.0f, -1.0f) : viewNear;
+    const float3 rayDirObject = VoxelRasterTransformViewVectorToLocal(rayDirView, viewToLocalX, viewToLocalY, viewToLocalZ);
     const float rayLinearDepthStep = dot(rayDirObject, localViewZ);
 
     float tHitCube = 0.0f;
@@ -2119,8 +2149,21 @@ void VoxelRasterRasterizeClusterQueued(
         uint preparedTraceCubeMask = 0u;
         bool deferredObjectInputsLoaded = false;
 #endif
+        // Each cube takes as many tasks as the batch's largest. Past this size, the tasks a smaller cube has no pixels for are stepped over.
+        const bool stepOverEmptyTasks = batchMaxPixelCount > 0xFFFFu;
         for (uint taskBase = 0u; taskBase < batchTaskCount; taskBase += VOXEL_RASTER_PIXEL_QUEUE_CAPACITY)
         {
+            if (stepOverEmptyTasks)
+            {
+                const uint taskCube = taskBase / batchMaxPixelCount;
+                const uint taskCubeBase = taskCube * batchMaxPixelCount;
+                if (taskBase - taskCubeBase >= VoxelRasterUnpackPixelCount(gs_voxelRasterPreparedCubes[taskCube].packedPixelDims))
+                {
+                    taskBase = taskCubeBase + batchMaxPixelCount - VOXEL_RASTER_PIXEL_QUEUE_CAPACITY;
+                    continue;
+                }
+            }
+
             const uint taskEnd = min(taskBase + VOXEL_RASTER_PIXEL_QUEUE_CAPACITY, batchTaskCount);
             uint queuedPixelCount = 0u;
             uint queuedCubeMask = 0u;

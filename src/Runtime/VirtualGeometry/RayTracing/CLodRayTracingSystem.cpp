@@ -884,7 +884,7 @@ void CLodRayTracingSystem::DeclarePixelWatch(org::RenderPassBuilder& builder) co
 }
 
 CLodRayTracingSystem::VisibilityDescriptors CLodRayTracingSystem::GetVisibilityDescriptors() const noexcept {
-    return { m_tlasSrv, m_clasInfo.srv, m_instanceRows.srv, m_visibilityHash.uav, m_limits.visibilityHashEntries, m_visibilityStats.uav };
+    return { m_tlasSrv, m_clasInfo.srv, GetInstanceRowsSrv(), m_visibilityHash.uav, m_limits.visibilityHashEntries, m_visibilityStats.uav };
 }
 
 void CLodRayTracingSystem::BeginFrame(org::clod::CLodGeometryStore& store) {
@@ -1685,9 +1685,12 @@ void CLodRayTracingSystem::RecordSceneClear(org::RecordingContext& recording, co
 }
 
 // The stamps go to the first frame's queries every frame, so a kept recording replays them: the stages and the readback that
-// resolves them run in order on one queue, so a frame's stamps are resolved before the next frame writes them.
+// resolves them run in order on one queue, so a frame's stamps are resolved before the next frame writes them. Each query is
+// reset just before its write: the resolve waits for all of them, and one a stage left out keeps its last value.
 void CLodRayTracingSystem::SceneStamp(rhi::CommandList& commands, uint32_t index) {
-    if (m_timers) commands.WriteTimestamp(m_timers->GetHandle(), index, rhi::Stage::Bottom);
+    if (!m_timers) return;
+    commands.ResetQueries(m_timers->GetHandle(), index, 1u);
+    commands.WriteTimestamp(m_timers->GetHandle(), index, rhi::Stage::Bottom);
 }
 
 // The stages are separate passes. The graph handles the buffers it owns between them (scratch, arena, BLAS data, TLAS

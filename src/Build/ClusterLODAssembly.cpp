@@ -657,6 +657,12 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 				if (segment.refinedGroup >= 0)
 				{
 					segment.refinedGroup += static_cast<int32_t>(groupBases[partIndex]);
+					if ((srcGroup.flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u && static_cast<uint32_t>(segment.refinedGroup) > kMaxTriangleRefinedGroup)
+					{
+						throw std::runtime_error(std::format(
+							"ClusterLOD assembly: too many groups in one assembly: a triangle cluster of part {} of {} refines into group {}, past the limit of {}",
+							partIndex, parts.size(), segment.refinedGroup, kMaxTriangleRefinedGroup));
+					}
 				}
 				if (segment.meshletCount != 0u && srcGroup.pageCount != 0u)
 				{
@@ -709,6 +715,13 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 			else
 			{
 				state.groupPageBlobs.emplace_back();
+			}
+			if (groupBases[partIndex] != 0u)
+			{
+				for (std::vector<std::byte>& page : state.groupPageBlobs.back())
+				{
+					if (!page.empty()) RebasePageGroups(page, groupBases[partIndex]);
+				}
 			}
 			state.traversalGroupMask.push_back(0u);
 			assemblyGroupSources.emplace_back();

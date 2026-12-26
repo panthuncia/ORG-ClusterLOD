@@ -3564,6 +3564,7 @@ void WG_ObjectCull(
         // every visible instance launch traversal work even for a tiny page
         // budget (and even when there were no rasterable pages).
         if (!culled && !objectIsSkinned &&
+            !CLodVirtualShadowInstanceInvalidatedThisFrame(drawRecordIndex) &&
             CLodWorkGraphShadowDirtyPageCullingEnabled())
         {
             const float3 worldCenter = mul(float4(objectSpaceCenter, 1.0f), objectModelMatrix).xyz;

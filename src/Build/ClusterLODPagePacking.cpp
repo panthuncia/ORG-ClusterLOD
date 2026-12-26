@@ -177,6 +177,44 @@ namespace org::clod::clod_detail
 			outDescriptor);
 	}
 
+	void RebasePageGroups(std::vector<std::byte>& page, uint32_t groupBase)
+	{
+		const auto rebase = [&](int32_t group) { return group >= 0 ? group + static_cast<int32_t>(groupBase) : group; };
+		const auto truncated = [] { return std::runtime_error("ClusterLOD: a page to copy into another mesh is truncated"); };
+		CLodVoxelPageHeader voxelHeader{};
+		if (ReadVoxelPageHeader(page, voxelHeader))
+		{
+			for (uint32_t clusterIndex = 0; clusterIndex < voxelHeader.clusterCount; ++clusterIndex)
+			{
+				CLodVoxelClusterRecord cluster{};
+				if (!ReadVoxelClusterRecord(page, voxelHeader, clusterIndex, cluster)) throw truncated();
+				cluster.refinedGroup = rebase(cluster.refinedGroup);
+				StorePod(page, static_cast<size_t>(voxelHeader.descriptorOffset) + static_cast<size_t>(clusterIndex) * voxelHeader.clusterRecordStride, cluster);
+			}
+			for (uint32_t cubeIndex = 0; cubeIndex < voxelHeader.cubeCount; ++cubeIndex)
+			{
+				CLodVoxelCubeRecord cube{};
+				if (!ReadVoxelCubeRecord(page, voxelHeader, cubeIndex, cube)) throw truncated();
+				cube.refinedGroup = rebase(cube.refinedGroup);
+				StorePod(page, static_cast<size_t>(voxelHeader.cubeRecordsOffset) + static_cast<size_t>(cubeIndex) * voxelHeader.cubeRecordStride, cube);
+			}
+			return;
+		}
+		CLodPageHeader header{};
+		if (!ReadTrianglePageHeader(page, header))
+		{
+			throw std::runtime_error("ClusterLOD: a page to copy into another mesh has an unknown layout");
+		}
+		for (uint32_t meshletIndex = 0; meshletIndex < header.meshletCount; ++meshletIndex)
+		{
+			CLodMeshletDescriptor descriptor{};
+			if (!ReadTriangleMeshletDescriptor(page, header, meshletIndex, descriptor)) throw truncated();
+			descriptor.triangleCountAndRefinedGroup =
+				CLodPackTriangleCountAndRefinedGroup(CLodDescTriangleCount(descriptor), rebase(CLodDescRefinedGroupId(descriptor)));
+			StorePod(page, static_cast<size_t>(header.descriptorOffset) + static_cast<size_t>(meshletIndex) * sizeof(CLodMeshletDescriptor), descriptor);
+		}
+	}
+
 	// A cluster's host word (CLOD_PAGE_ATTRIBUTE_HOST_WORDS); 0 when the page has no host-word array.
 	uint32_t ReadTriangleHostWord(
 		const std::vector<std::byte>& blob,

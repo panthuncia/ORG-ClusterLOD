@@ -167,6 +167,13 @@ namespace org::clod::clod_detail {
 	// with its segments and pages is returned.
 	MergeGroupOutput AppendMergeVoxelGroup(ClusterLODBuildState& state, const MergeVoxelization& voxels, uint32_t groupIndex, int32_t refinedGroup);
 
+	// The highest group index a triangle cluster's descriptor can name as its refined group.
+	inline constexpr uint32_t kMaxTriangleRefinedGroup = 0xFFFEu;
+
+	// Pages name the groups their clusters refine into, mesh-locally: a page copied into a mesh where its groups start at groupBase
+	// must be renamed. Throws for an unreadable page and for a triangle cluster's group past kMaxTriangleRefinedGroup.
+	void RebasePageGroups(std::vector<std::byte>& page, uint32_t groupBase);
+
 	void FinalizeMeshWidePagePacking(
 		ClusterLODBuildState& state,
 		std::vector<std::vector<std::byte>>& outMeshPageBlobs,

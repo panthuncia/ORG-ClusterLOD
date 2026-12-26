@@ -15,7 +15,10 @@ uint32_t ComputeGroupSegmentFirstMeshlet(
 uint32_t GetVoxelPackedCubeCountForGroup(const ClusterLODBuildState& state, uint32_t groupIndex);
 uint32_t GetVoxelPackedClusterCountForGroup(const ClusterLODBuildState& state, uint32_t groupIndex);
 float ComputeVoxelRepresentationError(float voxelWidth);
-uint64_t PackVoxelTailCellKey(uint32_t x, uint32_t y, uint32_t z);
+inline uint64_t PackVoxelTailCellKey(uint32_t x, uint32_t y, uint32_t z)
+{
+	return uint64_t{ x } | (uint64_t{ y } << 21u) | (uint64_t{ z } << 42u);
+}
 float GetFiniteVoxelErrorForGroup(const ClusterLODBuildState& state, uint32_t groupIndex);
 std::vector<uint32_t> CollectUniqueRefinedChildren(
     const ClusterLODBuildState& state, uint32_t groupIndex);

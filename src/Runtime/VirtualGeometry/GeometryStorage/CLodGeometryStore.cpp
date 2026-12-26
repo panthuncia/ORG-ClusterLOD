@@ -271,13 +271,20 @@ CLodMeshCheck CLodGeometryStore::CheckMesh(const CLodMeshAsset& asset, bool skin
 }
 
 bool CLodGeometryStore::IsMeshRegistered(const CLodMeshAsset* asset) const {
-	const auto it = m_registeredMeshes.find(asset);
-	return it != m_registeredMeshes.end() && it->second.streaming != nullptr;
+	return FindSharedState(asset) != nullptr;
+}
+
+const CLodGeometryStore::RegisteredMesh* CLodGeometryStore::FindRegisteredMesh(const CLodMeshAsset* asset) const {
+	if (asset == nullptr) {
+		return nullptr;
+	}
+	const auto it = m_registeredMeshes.find(asset->Id());
+	return it != m_registeredMeshes.end() ? &it->second : nullptr;
 }
 
 std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::FindSharedState(const CLodMeshAsset* asset) const {
-	const auto it = m_registeredMeshes.find(asset);
-	return it != m_registeredMeshes.end() ? it->second.streaming : nullptr;
+	const RegisteredMesh* registered = FindRegisteredMesh(asset);
+	return registered != nullptr ? registered->streaming : nullptr;
 }
 
 bool CLodGeometryStore::CanAllocate(const CLodMeshTableBytes& bytes) const {
@@ -963,9 +970,8 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 				const auto& portalParts = registration.portalParts;
 				for (ClusterLODAssemblyInstance& instance : gpuInstances) {
 					if ((instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u) {
-						const auto partIt = instance.stackDepth < portalParts.size()
-							? m_registeredMeshes.find(portalParts[instance.stackDepth]) : m_registeredMeshes.end();
-						const RegisteredMesh* part = partIt != m_registeredMeshes.end() ? &partIt->second : nullptr;
+						const RegisteredMesh* part = instance.stackDepth < portalParts.size()
+							? FindRegisteredMesh(portalParts[instance.stackDepth]) : nullptr;
 						if (part == nullptr || part->nodesView == nullptr) {
 							spdlog::error("CLodGeometryStore::RegisterMesh: hierarchy root globalID={} names part {} before it is registered",
 								registration.meshIdentity, instance.stackDepth);
@@ -973,7 +979,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 						}
 						// A portal replaces the traversal's assembly transform instead of composing with it, so a part's own
 						// portals would draw in the wrong place: merging embeds merged meshes instead (ClusterLODMergeHierarchy.h).
-						if (!part->portalParts.empty()) {
+						if (part->hasPortalParts) {
 							spdlog::error("CLodGeometryStore::RegisterMesh: hierarchy root globalID={} opens part {}, which has portals of its own",
 								registration.meshIdentity, instance.stackDepth);
 							return false;
@@ -1139,7 +1145,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 
 		{
 			ZoneScopedN("CLodGeometryStore::RegisterMesh::PublishSharedStreamingState");
-			auto& registered = m_registeredMeshes[&asset].streaming;
+			auto& registered = m_registeredMeshes[asset.Id()].streaming;
 			if (registered != nullptr && registered != sharedState) {
 				// Unreachable while CheckMesh refuses assets uploaded before; kept so a state is never left in the index.
 				m_clodGroupRangeIndex.Remove(registered->groupsBase, registered->groupsBase + registered->groupCount, registered.get());
@@ -1153,7 +1159,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 	}
 
 	{
-		RegisteredMesh& registered = m_registeredMeshes[&asset];
+		RegisteredMesh& registered = m_registeredMeshes[asset.Id()];
 		registered.groupsView = std::move(clusterLODGroupsView);
 		registered.segmentsView = std::move(clusterLODSegmentsView);
 		registered.nodesView = std::move(clusterLODNodesView);
@@ -1163,7 +1169,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		registered.assemblyInstancesView = std::move(clusterLODAssemblyInstancesView);
 		registered.assemblyBoneRemapsView = std::move(clusterLODAssemblyBoneRemapsView);
 		registered.assemblyBoneRemapIndicesView = std::move(clusterLODAssemblyBoneRemapIndicesView);
-		registered.portalParts = registration.portalParts;
+		registered.hasPortalParts = !registration.portalParts.empty();
 	}
 	{
 		ZoneScopedN("MeshManager::AddMesh::ReleaseCpuData");

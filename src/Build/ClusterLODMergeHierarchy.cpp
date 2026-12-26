@@ -578,55 +578,6 @@ namespace
 		return out;
 	}
 
-	template <class T>
-	T LoadAt(const std::vector<std::byte>& blob, size_t offset)
-	{
-		if (offset + sizeof(T) > blob.size()) throw std::runtime_error("merge hierarchy: an embedded mesh's page is truncated");
-		T value;
-		std::memcpy(&value, blob.data() + offset, sizeof(T));
-		return value;
-	}
-	template <class T>
-	void StoreAt(std::vector<std::byte>& blob, size_t offset, const T& value)
-	{
-		std::memcpy(blob.data() + offset, &value, sizeof(T));
-	}
-
-	// Pages name the groups their clusters refine into, mesh-locally: a copy at groupBase renames them. Throws for one past what a
-	// triangle descriptor holds.
-	void RebasePageGroups(std::vector<std::byte>& blob, uint32_t groupBase)
-	{
-		const auto rebase = [&](int32_t group) { return group >= 0 ? group + static_cast<int32_t>(groupBase) : group; };
-		const uint32_t magic = LoadAt<uint32_t>(blob, 0u);
-		if (magic == CLOD_VOXEL_PAGE_MAGIC) {
-			const CLodVoxelPageHeader header = LoadAt<CLodVoxelPageHeader>(blob, 0u);
-			if (header.clusterRecordStride < sizeof(CLodVoxelClusterRecord) || header.cubeRecordStride < sizeof(CLodVoxelCubeRecord)) {
-				throw std::runtime_error("merge hierarchy: an embedded mesh's voxel page has an unknown record layout");
-			}
-			for (uint32_t c = 0; c < header.clusterCount; ++c) {
-				const size_t offset = static_cast<size_t>(header.descriptorOffset) + static_cast<size_t>(c) * header.clusterRecordStride;
-				CLodVoxelClusterRecord record = LoadAt<CLodVoxelClusterRecord>(blob, offset);
-				record.refinedGroup = rebase(record.refinedGroup);
-				StoreAt(blob, offset, record);
-			}
-			for (uint32_t c = 0; c < header.cubeCount; ++c) {
-				const size_t offset = static_cast<size_t>(header.cubeRecordsOffset) + static_cast<size_t>(c) * header.cubeRecordStride;
-				CLodVoxelCubeRecord record = LoadAt<CLodVoxelCubeRecord>(blob, offset);
-				record.refinedGroup = rebase(record.refinedGroup);
-				StoreAt(blob, offset, record);
-			}
-			return;
-		}
-		if (magic != CLOD_TRIANGLE_PAGE_MAGIC) throw std::runtime_error("merge hierarchy: an embedded mesh has a page of unknown kind");
-		const CLodPageHeader header = LoadAt<CLodPageHeader>(blob, 0u);
-		for (uint32_t m = 0; m < header.meshletCount; ++m) {
-			const size_t offset = static_cast<size_t>(header.descriptorOffset) + static_cast<size_t>(m) * sizeof(CLodMeshletDescriptor);
-			CLodMeshletDescriptor descriptor = LoadAt<CLodMeshletDescriptor>(blob, offset);
-			descriptor.triangleCountAndRefinedGroup = CLodPackTriangleCountAndRefinedGroup(CLodDescTriangleCount(descriptor), rebase(CLodDescRefinedGroupId(descriptor)));
-			StoreAt(blob, offset, descriptor);
-		}
-	}
-
 	struct BuildTables
 	{
 		std::vector<ClusterLODAssemblyTransform> transforms;
@@ -661,7 +612,7 @@ namespace
 			}
 			if (!rebased[meshPage]) {
 				pages[meshPage] = mesh.meshPageBlobs[meshPage];
-				RebasePageGroups(pages[meshPage], groupBase);
+				clod_detail::RebasePageGroups(pages[meshPage], groupBase);
 				rebased[meshPage] = 1u;
 			}
 			return pages[meshPage];

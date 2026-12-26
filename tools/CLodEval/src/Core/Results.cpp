@@ -298,7 +298,8 @@ int ComparisonExitCode(const Comparison& comparison)
 	if (!comparison.notComparable.empty()) {
 		return 2;
 	}
-	return comparison.differences.empty() && comparison.budgetFailures.empty() ? 0 : 1;
+	const bool same = comparison.compared != 0 && comparison.differences.empty() && comparison.onlyInA.empty() && comparison.budgetFailures.empty();
+	return same ? 0 : 1;
 }
 
 nlohmann::json ToJson(const Comparison& comparison)

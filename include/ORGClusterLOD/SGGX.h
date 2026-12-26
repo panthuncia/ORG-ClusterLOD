@@ -213,12 +213,13 @@ namespace org::clod::sggx
 			eigenvalues[axisIndex] = std::max(axes[axisIndex].dot(Mul(sggx, axes[axisIndex])), 1.0e-8f);
 		}
 
-		size_t parallelAxisIndex = 0;
-		for (size_t axisIndex = 1; axisIndex < eigenvalues.size(); ++axisIndex) {
-			if (eigenvalues[axisIndex] > eigenvalues[parallelAxisIndex]) {
-				parallelAxisIndex = axisIndex;
-			}
-		}
+		// The other two values are stored as one, so the axis is the vector whose other two are closest: the largest for a
+		// surface, the smallest for normals spread over a plane (around a stem).
+		std::array<size_t, 3> ascending = { 0, 1, 2 };
+		std::sort(ascending.begin(), ascending.end(), [&](size_t a, size_t b) { return eigenvalues[a] < eigenvalues[b]; });
+		const float lowGap = eigenvalues[ascending[1]] - eigenvalues[ascending[0]];
+		const float highGap = eigenvalues[ascending[2]] - eigenvalues[ascending[1]];
+		const size_t parallelAxisIndex = highGap >= lowGap ? ascending[2] : ascending[0];
 
 		float perpendicularSum = 0.0f;
 		for (size_t axisIndex = 0; axisIndex < eigenvalues.size(); ++axisIndex) {

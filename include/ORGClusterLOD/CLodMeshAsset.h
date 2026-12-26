@@ -20,6 +20,11 @@ namespace org::clod {
 	public:
 		// prebuilt: the mesh's ClusterLOD data. Without it the asset is empty (HasPrebuiltData false).
 		explicit CLodMeshAsset(std::optional<ClusterLODPrebuiltData>&& prebuilt);
+		CLodMeshAsset(const CLodMeshAsset&) = delete;
+		CLodMeshAsset& operator=(const CLodMeshAsset&) = delete;
+
+		// Unique in the process and never given out again, unlike the asset's address: what outlives the asset keys on this.
+		uint64_t Id() const { return m_id; }
 
 		bool HasPrebuiltData() const { return m_prebuilt.has_value(); }
 		// Applies the kept prebuilt data again when the hierarchy is empty (a mesh made before its data was applied).
@@ -84,6 +89,7 @@ namespace org::clod {
 		void ApplyPrebuiltData(const ClusterLODPrebuiltData& data);
 		void ClearCacheBuildChunkData(bool shrinkToFit);
 
+		const uint64_t m_id;
 		std::vector<ClusterLODGroup> m_groups;
 		std::vector<ClusterLODGroupSegment> m_segments;
 		std::vector<ClusterLODGroupChunk> m_groupChunks;

@@ -65,7 +65,8 @@ Comparison Compare(const ResultSet& a, const ResultSet& b, double threshold, con
 // Budgets applied to one result set, with no baseline.
 std::vector<BudgetFailure> CheckBudgets(const ResultSet& results, const std::vector<Budget>& budgets, const ResultSet* baseline);
 
-// Exit codes follow sarp_compare_captures.py: 0 match, 1 differs or over budget, 2 not comparable.
+// Exit codes follow sarp_compare_captures.py: 0 match, 1 differs or over budget, 2 not comparable. Metrics that only a has, or no
+// metric in common, are a difference; metrics that only b has (a new analyzer) are not.
 int ComparisonExitCode(const Comparison& comparison);
 
 nlohmann::json ToJson(const Comparison& comparison);
