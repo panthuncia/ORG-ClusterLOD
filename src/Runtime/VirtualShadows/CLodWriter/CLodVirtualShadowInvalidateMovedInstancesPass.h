@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
@@ -11,6 +12,7 @@
 
 namespace org { class Buffer; }
 namespace org { class PixelBuffer; }
+namespace org::vsm { class InvalidationQueue; }
 
 namespace org::clod {
 
@@ -53,7 +55,9 @@ public:
         std::shared_ptr<org::Buffer> pageMetadataBuffer,
         std::shared_ptr<org::Buffer> statsBuffer,
         // The host's moved shadow casters this frame (BasicRenderer: org::clod::BrCLodInstanceChanges). Null: none.
-        std::shared_ptr<const org::clod::ICLodInstanceChanges> instanceChanges);
+        std::shared_ptr<const org::clod::ICLodInstanceChanges> instanceChanges,
+        // The VSM's queue, for a frame with more moved casters than the pass's list holds.
+        std::shared_ptr<org::vsm::InvalidationQueue> invalidationQueue);
 
     CLodVirtualShadowInvalidateMovedInstancesBindings Declare(org::PassBuilder& builder);
     void Update(const org::UpdateExecutionContext& executionContext) override;
@@ -72,7 +76,11 @@ private:
     std::shared_ptr<org::Buffer> m_pageMetadataBuffer;
     std::shared_ptr<org::Buffer> m_statsBuffer;
     std::shared_ptr<const org::clod::ICLodInstanceChanges> m_instanceChanges;
+    std::shared_ptr<org::vsm::InvalidationQueue> m_invalidationQueue;
+    std::vector<uint32_t> m_invalidatedInstancesBitset; // zero between updates
+    uint32_t m_bitsetWordsToClear = 0u; // the buffer's words past it are zero
     uint32_t m_pendingInputCount = 0u;
+    bool m_overflowed = false;
 };
 
 } // namespace org::clod

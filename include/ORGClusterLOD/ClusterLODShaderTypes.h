@@ -4,6 +4,8 @@
 // BasicRenderer/Extensions/ShaderBuffers.h.  These types only depend on DirectXMath and the
 // clusterlod.h header, so they can be consumed by headless code.
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <DirectXMath.h>
 #include "ThirdParty/meshoptimizer/clusterlod.h"
@@ -150,6 +152,21 @@ struct ClusterLODAssemblyTransform
 	DirectX::XMFLOAT4 row1 = { 0.0f, 1.0f, 0.0f, 0.0f };
 	DirectX::XMFLOAT4 row2 = { 0.0f, 0.0f, 1.0f, 0.0f };
 };
+
+// How much a linear map lengthens a vector at most, from the images of the three axes: the longest of them when they are orthogonal
+// (a rotation of any scale), and never less than the true factor when they are not (shear). Bounds every radius and error it scales.
+inline float LinearMapMaxScale(const DirectX::XMFLOAT3& x, const DirectX::XMFLOAT3& y, const DirectX::XMFLOAT3& z)
+{
+	const auto dot = [](const DirectX::XMFLOAT3& a, const DirectX::XMFLOAT3& b) { return std::abs(a.x * b.x + a.y * b.y + a.z * b.z); };
+	const float xy = dot(x, y), xz = dot(x, z), yz = dot(y, z);
+	return std::sqrt((std::max)({ dot(x, x) + xy + xz, dot(y, y) + xy + yz, dot(z, z) + xz + yz }));
+}
+
+// The rows act on column vectors (p' = M p), so the axes' images are the columns.
+inline float AssemblyTransformMaxScale(const ClusterLODAssemblyTransform& t)
+{
+	return LinearMapMaxScale({ t.row0.x, t.row1.x, t.row2.x }, { t.row0.y, t.row1.y, t.row2.y }, { t.row0.z, t.row1.z, t.row2.z });
+}
 static_assert(sizeof(ClusterLODAssemblyTransform) == 48, "ClusterLODAssemblyTransform must be 48 bytes");
 
 struct ClusterLODAssemblyInstance

@@ -1,0 +1,562 @@
+// Review 2026-12-26, area clodbuild: one check per functional finding (build/handoff_2026-12-26_review/agents/clodbuild.md).
+//
+//   clodbuild_findings <finding>
+//
+// Every check runs a control that works today first. Exit code: 0 pass, 1 the bug is there, 2 a control or the setup failed.
+// CPU only. Without a task runner installed, CLod's loops run on the calling thread, so nothing here depends on a scheduler.
+
+#include <ORGClusterLOD/CLodBuildHost.h>
+#include <ORGClusterLOD/CLodCache.h>
+#include <ORGClusterLOD/CLodCacheStore.h>
+#include <ORGClusterLOD/CLodPageDecoder.h>
+#include <ORGClusterLOD/CLodSourceTypes.h>
+#include <ORGClusterLOD/CLodVertexFormat.h>
+#include <ORGClusterLOD/CachePaths.h>
+#include <ORGClusterLOD/ClusterLODBuildTypes.h>
+#include <ORGClusterLOD/ClusterLODMergeHierarchy.h>
+#include <ORGClusterLOD/ClusterLODUtilities.h>
+#include <ORGClusterLOD/DefaultCLodSettings.h>
+#include <ORGClusterLOD/clodPageFormat.h>
+
+#include <DirectXMath.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <set>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+namespace {
+namespace fs = std::filesystem;
+using namespace org::clod;
+using DirectX::XMFLOAT2;
+using DirectX::XMFLOAT3;
+using DirectX::XMFLOAT4;
+
+constexpr int kPass = 0;
+constexpr int kBug = 1;
+constexpr int kBroken = 2;
+
+fs::path g_root;
+
+int Broken(const char* what)
+{
+	std::printf("CONTROL FAILED: %s\n", what);
+	return kBroken;
+}
+
+struct SourceMesh {
+	std::vector<std::byte> vertices;
+	std::vector<uint32_t> indices;
+	uint32_t flags = 0;
+	uint32_t stride = 0;
+};
+
+// A (columns x rows) quad grid. position(u, v) gives the point, uv(u, v) the texture coordinate; normals are +z.
+SourceMesh MakeGrid(uint32_t columns, uint32_t rows, uint32_t flags, const std::function<XMFLOAT3(float, float)>& position,
+	const std::function<XMFLOAT2(float, float)>& uv)
+{
+	SourceMesh mesh;
+	mesh.flags = flags;
+	mesh.stride = VertexLayout::VertexSize(flags);
+	for (uint32_t row = 0; row <= rows; ++row) {
+		for (uint32_t column = 0; column <= columns; ++column) {
+			const float u = static_cast<float>(column) / static_cast<float>(columns);
+			const float v = static_cast<float>(row) / static_cast<float>(rows);
+			const size_t offset = mesh.vertices.size();
+			mesh.vertices.resize(offset + mesh.stride);
+			std::byte* vertex = mesh.vertices.data() + offset;
+			const XMFLOAT3 p = position(u, v);
+			const XMFLOAT3 n{ 0.0f, 0.0f, 1.0f };
+			std::memcpy(vertex + VertexLayout::PositionOffset, &p, sizeof(p));
+			std::memcpy(vertex + VertexLayout::NormalOffset, &n, sizeof(n));
+			if ((flags & kVertexTangents) != 0u) {
+				const XMFLOAT4 t{ 1.0f, 0.0f, 0.0f, 1.0f };
+				std::memcpy(vertex + VertexLayout::TangentOffset(flags), &t, sizeof(t));
+			}
+			if ((flags & kVertexTexcoords) != 0u) {
+				const XMFLOAT2 t = uv(u, v);
+				std::memcpy(vertex + VertexLayout::TexcoordOffset(flags), &t, sizeof(t));
+			}
+		}
+	}
+	const uint32_t rowStride = columns + 1u;
+	for (uint32_t row = 0; row < rows; ++row) {
+		for (uint32_t column = 0; column < columns; ++column) {
+			const uint32_t a = row * rowStride + column, b = a + 1u, c = a + rowStride, d = c + 1u;
+			mesh.indices.insert(mesh.indices.end(), { a, b, d, a, d, c });
+		}
+	}
+	return mesh;
+}
+
+XMFLOAT3 Bumpy(float u, float v)
+{
+	return { u, v, 0.08f * std::sin(u * 17.0f) * std::cos(v * 13.0f) + 0.02f * std::sin(u * 51.0f + v * 43.0f) };
+}
+
+XMFLOAT2 PlainUv(float u, float v) { return { u, v }; }
+
+ClusterLODPrebuildArtifacts Build(const SourceMesh& mesh, const ClusterLODBuilderSettings& settings, const std::vector<AttributeSetData>& sets = {})
+{
+	return BuildClusterLODArtifactsFromGeometry(mesh.vertices, mesh.stride, nullptr, 0u, mesh.indices, sets, mesh.flags, settings);
+}
+
+SourceMesh SmallSheet() { return MakeGrid(48u, 48u, kVertexNormals, Bumpy, PlainUv); }
+
+XMFLOAT3 Transform(const ClusterLODAssemblyTransform& t, XMFLOAT3 p)
+{
+	return { t.row0.x * p.x + t.row0.y * p.y + t.row0.z * p.z + t.row0.w, t.row1.x * p.x + t.row1.y * p.y + t.row1.z * p.z + t.row1.w,
+		t.row2.x * p.x + t.row2.y * p.y + t.row2.z * p.z + t.row2.w };
+}
+
+float Distance(XMFLOAT3 p, XMFLOAT4 sphere)
+{
+	const float x = p.x - sphere.x, y = p.y - sphere.y, z = p.z - sphere.z;
+	return std::sqrt(x * x + y * y + z * z);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// assembly-bounds: an assembly's bounding sphere holds every vertex of every instance (what the runtime culls by). The reference is
+// the source's own vertices under the instance transform.
+int AssemblyBounds()
+{
+	// A ribbon along local x, 2 long and 0.02 wide.
+	const SourceMesh ribbon = MakeGrid(
+		64u, 1u, kVertexNormals, [](float u, float v) { return XMFLOAT3{ 2.0f * u - 1.0f, 0.02f * (v - 0.5f), 0.0f }; }, PlainUv);
+	const ClusterLODBuilderSettings settings = GetDefaultBuilderSettings();
+	const ClusterLODPrebuildArtifacts part = Build(ribbon, settings);
+	const float partRadius = part.prebuiltData.objectBoundingSphere.sphere.w;
+	if (!(partRadius >= 0.99f && partRadius < 1.2f)) {
+		std::printf("part radius %g\n", partRadius);
+		return Broken("the ribbon's own sphere has radius 1");
+	}
+	const std::vector<ClusterLODAssemblyPart> parts = { ClusterLODAssemblyPart{
+		.artifacts = &part, .coverageVertices = &ribbon.vertices, .coverageIndices = &ribbon.indices, .coverageVertexSize = ribbon.stride } };
+
+	// How far the farthest instanced vertex lies outside the assembly's sphere (<= 0: inside).
+	const auto outside = [&](const ClusterLODAssemblyTransform& transform, XMFLOAT4& sphere) {
+		std::vector<ClusterLODAssemblyInstanceSpec> instances(1);
+		instances[0].transform = transform;
+		const ClusterLODPrebuildArtifacts assembly = BuildClusterLODAssemblyArtifactsPreservingTriangleOnly(parts, instances, settings, 8u);
+		sphere = assembly.prebuiltData.objectBoundingSphere.sphere;
+		float worst = -1.0e30f;
+		for (size_t offset = 0; offset < ribbon.vertices.size(); offset += ribbon.stride) {
+			XMFLOAT3 p{};
+			std::memcpy(&p, ribbon.vertices.data() + offset, sizeof(p));
+			worst = (std::max)(worst, Distance(Transform(transform, p), sphere) - sphere.w);
+		}
+		return worst;
+	};
+
+	const float c = std::sqrt(0.5f);
+	ClusterLODAssemblyTransform scaled{}; // scale (10, 1, 1), no rotation
+	scaled.row0 = { 10.0f, 0.0f, 0.0f, 3.0f };
+	ClusterLODAssemblyTransform turned{}; // scale 10 on every axis, then 45 degrees about z
+	turned.row0 = { 10.0f * c, -10.0f * c, 0.0f, 3.0f };
+	turned.row1 = { 10.0f * c, 10.0f * c, 0.0f, 0.0f };
+	turned.row2 = { 0.0f, 0.0f, 10.0f, 0.0f };
+	XMFLOAT4 sphere{};
+	if (outside(scaled, sphere) > 0.05f) return Broken("a non-uniform scale without rotation is inside the sphere");
+	if (outside(turned, sphere) > 0.05f) return Broken("a uniform scale with rotation is inside the sphere");
+	std::printf("CONTROL ok\n");
+
+	ClusterLODAssemblyTransform both{}; // scale (10, 1, 1), then 45 degrees about z: column vectors, p' = R S p
+	both.row0 = { 10.0f * c, -c, 0.0f, 3.0f };
+	both.row1 = { 10.0f * c, c, 0.0f, 0.0f };
+	const float worst = outside(both, sphere);
+	if (worst > 0.05f) {
+		std::printf("BUG assembly-bounds: expected every vertex inside the assembly's sphere (radius >= 10), got radius %g with a vertex %g outside\n",
+			sphere.w, worst);
+		return kBug;
+	}
+	return kPass;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// tangent-uv: the simplifier's tangents come from the texture coordinates, so an authored tangent stream beside the same positions,
+// normals and texture coordinates does not change the hierarchy (the authored tangents are only stored in the pages).
+int TangentUv()
+{
+	const auto swirl = [](float u, float v) {
+		return XMFLOAT2{ u + 0.35f * std::sin(9.0f * v), v + 0.35f * std::sin(7.0f * u) };
+	};
+	ClusterLODBuilderSettings settings = GetDefaultBuilderSettings();
+	settings.voxelFork = ClusterLODVoxelForkMode::Off;
+	settings.simplifyUpdate = false; // the path that reads only the attribute stream under test
+	settings.simplifyTopology = false;
+	settings.simplifyOptimal = false;
+	settings.sloppyLastResortFit = false;
+	settings.lodErrorChannels = false;
+	settings.simplifyTangentWeight = 0.5f; // the default 0.01 makes the same mistake with a smaller effect
+	const auto errors = [&](const SourceMesh& mesh) {
+		std::vector<float> result;
+		for (const ClusterLODGroup& group : Build(mesh, settings).prebuiltData.groups) result.push_back(group.bounds.error);
+		return result;
+	};
+	constexpr uint32_t kPlain = kVertexNormals | kVertexTexcoords;
+	const std::vector<float> plain = errors(MakeGrid(48u, 48u, kPlain, Bumpy, swirl));
+	if (plain.size() < 3u) return Broken("the sheet has several groups");
+	if (plain != errors(MakeGrid(48u, 48u, kPlain, Bumpy, swirl))) return Broken("a build repeats exactly");
+	// What the builder reads instead: the authored tangent's xy, (1, 0) at every vertex.
+	const std::vector<float> constantUv = errors(MakeGrid(48u, 48u, kPlain, Bumpy, [](float, float) { return XMFLOAT2{ 1.0f, 0.0f }; }));
+	if (plain == constantUv) return Broken("other texture coordinates give other errors");
+	std::printf("CONTROL ok\n");
+
+	const std::vector<float> withTangents = errors(MakeGrid(48u, 48u, kPlain | kVertexTangents, Bumpy, swirl));
+	if (withTangents != plain) {
+		std::printf("BUG tangent-uv: expected the group errors of the mesh without a tangent stream (%zu groups), got others (%zu groups); "
+					"equal to a build whose texture coordinates are the tangents' xy: %s\n",
+			plain.size(), withTangents.size(), withTangents == constantUv ? "yes" : "no");
+		return kBug;
+	}
+	return kPass;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// corrupt-replaced: metadata that does not load is a miss, and a rebuild's save replaces it.
+int CorruptReplaced()
+{
+	const ClusterLODPrebuildArtifacts built = Build(SmallSheet(), GetDefaultBuilderSettings());
+	const uint64_t hash = CLodCache::ComputeBuildConfigHash("clodbuild.source");
+	const CLodCache::CacheKey good{ "clodbuild.source", "/good", "s" };
+	const CLodCache::CacheKey bad{ "clodbuild.source", "/bad", "s" };
+	if (!CLodCache::Save(good, hash, built.prebuiltData, built.cacheBuildData.AsPayload()) || !CLodCache::TryLoad(good, hash)) {
+		return Broken("an entry saves and loads");
+	}
+	std::printf("CONTROL ok\n");
+
+	// Half of a real metadata file: what a disk error, a full disk or a partial copy of a cache leaves.
+	std::ifstream in(fs::path(CLodCache::BuildCacheLookup(good, hash).metadataPath), std::ios::binary);
+	const std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	const fs::path path = CLodCache::BuildCacheLookup(bad, hash).metadataPath;
+	fs::create_directories(path.parent_path());
+	{
+		std::ofstream out(path, std::ios::binary | std::ios::trunc);
+		out.write(bytes.data(), static_cast<std::streamsize>(bytes.size() / 2u));
+		if (bytes.size() < 64u || !out.good()) return Broken("the truncated file was written");
+	}
+	if (CLodCache::TryLoad(bad, hash)) return Broken("a truncated entry is a miss");
+	const bool saved = CLodCache::Save(bad, hash, built.prebuiltData, built.cacheBuildData.AsPayload());
+	const bool loads = CLodCache::TryLoad(bad, hash).has_value();
+	if (!saved || !loads) {
+		std::printf("BUG corrupt-replaced: expected the save to replace the unreadable entry and load, got saved=%d loads=%d\n", saved, loads);
+		return kBug;
+	}
+	return kPass;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// stale-skeleton: once an entry was evicted for its skeleton, saving it again writes its files.
+bool g_skeletonValid = true;
+bool ValidateSkeleton(const SkeletonReference&, std::string* error)
+{
+	if (!g_skeletonValid && error != nullptr) *error = "missing";
+	return g_skeletonValid;
+}
+
+int StaleSkeleton()
+{
+	SetSkeletonReferenceValidator(&ValidateSkeleton);
+	ClusterLODPrebuildArtifacts built = Build(SmallSheet(), GetDefaultBuilderSettings());
+	built.prebuiltData.assemblySkeletonArtifact.id.digest[0] = 1u;
+	built.prebuiltData.assemblySkeletonArtifact.jointCount = 1u;
+	CLodCacheLoader::MeshCacheIdentity identity;
+	identity.sourceIdentifier = "clodbuild.source";
+	identity.primPath = "/skeleton";
+	if (!CLodCacheLoader::SavePrebuiltLocked(identity, built.prebuiltData, built.cacheBuildData.AsPayload())) return Broken("the entry saves");
+	const auto first = CLodCacheLoader::TryLoadPrebuilt(identity);
+	if (!first) return Broken("the entry loads");
+	const fs::path container = CLodCache::ResolveContainerPath(first->cacheSource);
+	if (!fs::exists(container)) return Broken("the entry has a container");
+	g_skeletonValid = false; // its skeleton artifact was deleted
+	if (CLodCacheLoader::TryLoadPrebuilt(identity) || fs::exists(container)) return Broken("an entry with an invalid skeleton is evicted");
+	std::printf("CONTROL ok\n");
+
+	// The importer rebuilds: it writes the skeleton first (USDAssetAssembly.cpp), then the assembly.
+	g_skeletonValid = true;
+	const bool saved = CLodCacheLoader::SavePrebuiltLocked(identity, built.prebuiltData, built.cacheBuildData.AsPayload());
+	const bool exists = fs::exists(container);
+	if (!saved || !exists) {
+		std::printf("BUG stale-skeleton: expected the save to write the pages again, got saved=%d container on disk=%d\n", saved, exists);
+		return kBug;
+	}
+	return kPass;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// corrupt-count: OpenMetadataFile reports a damaged file as Corrupt (CLodCache.h, OpenMetadataStatus); it does not throw.
+int CorruptCount()
+{
+	const ClusterLODPrebuildArtifacts built = Build(SmallSheet(), GetDefaultBuilderSettings());
+	const uint64_t hash = CLodCache::ComputeBuildConfigHash("clodbuild.source");
+	const CLodCache::CacheKey key{ "clodbuild.source", "/count", "s" };
+	if (!CLodCache::Save(key, hash, built.prebuiltData, built.cacheBuildData.AsPayload())) return Broken("the entry saves");
+	std::ifstream in(fs::path(CLodCache::BuildCacheLookup(key, hash).metadataPath), std::ios::binary);
+	std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	// File prefix (magic, version, u64 size), then the blob: u32 schema, u64 build hash, u64 group count.
+	constexpr size_t kGroupCountOffset = 16u + 4u + 8u;
+	uint64_t count = 0;
+	if (bytes.size() < kGroupCountOffset + sizeof(count)) return Broken("the file has a group count");
+	std::memcpy(&count, bytes.data() + kGroupCountOffset, sizeof(count));
+	if (count != built.prebuiltData.groups.size()) return Broken("the group count is where this test expects it");
+
+	const fs::path copy = g_root / "copy.clodmeta";
+	const auto open = [&](uint64_t groupCount) {
+		std::memcpy(bytes.data() + kGroupCountOffset, &groupCount, sizeof(groupCount));
+		{
+			std::ofstream out(copy, std::ios::binary | std::ios::trunc);
+			out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+		}
+		return CLodCache::OpenMetadataFile(copy).status;
+	};
+	if (open(count) != CLodCache::OpenMetadataStatus::Ok) return Broken("an unchanged copy opens");
+	if (open(count + (uint64_t{ 1 } << 32u)) != CLodCache::OpenMetadataStatus::Corrupt) return Broken("a count past the file is Corrupt");
+	std::printf("CONTROL ok\n");
+
+	try {
+		const CLodCache::OpenMetadataStatus status = open(uint64_t{ 1 } << 63u); // times the record size: 0 modulo 2^64
+		if (status == CLodCache::OpenMetadataStatus::Corrupt) return kPass;
+		std::printf("BUG corrupt-count: expected Corrupt, got status %d\n", static_cast<int>(status));
+	} catch (const std::exception& error) {
+		std::printf("BUG corrupt-count: expected Corrupt, got an exception: %s\n", error.what());
+	}
+	return kBug;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// assembly-blocks: an assembly's pages parse when its part has normal spread blocks (the decoder's contract: every block lies in its
+// page and is well formed). The option is off by default (ORGCLOD_NORMAL_SPREAD).
+int AssemblyBlocks()
+{
+	SourceMesh sheet = MakeGrid(96u, 96u, kVertexNormals, Bumpy, PlainUv);
+	AttributeSetData set;
+	set.name = "TEXCOORD_0";
+	for (size_t offset = 0; offset < sheet.vertices.size(); offset += sheet.stride) {
+		XMFLOAT3 p{};
+		std::memcpy(&p, sheet.vertices.data() + offset, sizeof(p));
+		set.values.push_back({ p.x, p.y });
+		// The surface's own normal, by central differences of its height. A block stores how far the source's normals spread around the
+		// coarse one, and a cluster whose spread is zero everywhere stores none, so MakeGrid's constant normals would give no block.
+		constexpr float h = 1.0e-3f;
+		const float dx = (Bumpy(p.x + h, p.y).z - Bumpy(p.x - h, p.y).z) / (2.0f * h);
+		const float dy = (Bumpy(p.x, p.y + h).z - Bumpy(p.x, p.y - h).z) / (2.0f * h);
+		const float length = std::sqrt(dx * dx + dy * dy + 1.0f);
+		const XMFLOAT3 n{ -dx / length, -dy / length, 1.0f / length };
+		std::memcpy(sheet.vertices.data() + offset + VertexLayout::NormalOffset, &n, sizeof(n));
+	}
+	const auto firstBadPage = [](const std::vector<std::vector<std::byte>>& pages, std::string& error) {
+		int index = 0;
+		for (const auto& bytes : pages) {
+			CLodCache::TrianglePage page;
+			if (CLodCache::GetPageKind(bytes) == CLodCache::PageKind::Triangle && !CLodCache::TrianglePage::Parse(bytes, page, &error)) return index;
+			++index;
+		}
+		return -1;
+	};
+	const auto assemble = [&](const ClusterLODPrebuildArtifacts& part, const ClusterLODBuilderSettings& settings) {
+		const std::vector<ClusterLODAssemblyPart> parts = { ClusterLODAssemblyPart{
+			.artifacts = &part, .coverageVertices = &sheet.vertices, .coverageIndices = &sheet.indices, .coverageVertexSize = sheet.stride } };
+		std::vector<ClusterLODAssemblyInstanceSpec> instances(2);
+		instances[1].transform.row0.w = 2.0f;
+		return BuildClusterLODAssemblyArtifactsPreservingTriangleOnly(parts, instances, settings, 8u);
+	};
+	ClusterLODBuilderSettings settings = GetDefaultBuilderSettings();
+	settings.voxelFork = ClusterLODVoxelForkMode::Off;
+	std::string error;
+	settings.lodNormalSpread = false;
+	{
+		const ClusterLODPrebuildArtifacts part = Build(sheet, settings, { set });
+		if (firstBadPage(assemble(part, settings).cacheBuildData.meshPageBlobs, error) >= 0) return Broken("an assembly without blocks parses");
+	}
+	settings.lodNormalSpread = true;
+	const ClusterLODPrebuildArtifacts part = Build(sheet, settings, { set });
+	if (part.prebuiltData.normalSpreadClusters == 0u) return Broken("the part has normal spread blocks");
+	if (firstBadPage(part.cacheBuildData.meshPageBlobs, error) >= 0) return Broken("the part's own pages parse");
+	std::printf("CONTROL ok\n");
+
+	try {
+		const int bad = firstBadPage(assemble(part, settings).cacheBuildData.meshPageBlobs, error);
+		if (bad < 0) return kPass;
+		std::printf("BUG assembly-blocks: expected every page of the assembly to parse, got page %d: %s\n", bad, error.c_str());
+	} catch (const std::exception& e) {
+		std::printf("BUG assembly-blocks: expected an assembly, got an exception: %s\n", e.what());
+	}
+	return kBug;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// merge-mirror: a mirrored item's triangles keep facing outwards in a merged node. The runtime flips the winding of a mirroring
+// portal transform (clodAssemblyTransforms.hlsli); a merged node is drawn without one, so its baked triangles must be turned.
+int MergeMirror()
+{
+	// An axis-aligned box, two triangles a face, wound counter-clockwise from outside.
+	ClusterLODMergeGeometry box;
+	const auto component = [](XMFLOAT3& v, int axis) -> float& { return axis == 0 ? v.x : axis == 1 ? v.y : v.z; };
+	for (int axis = 0; axis < 3; ++axis) {
+		for (const float side : { -1.0f, 1.0f }) {
+			const auto base = static_cast<uint32_t>(box.positions.size());
+			for (const auto& [a, b] : { std::pair{ -1.0f, -1.0f }, std::pair{ 1.0f, -1.0f }, std::pair{ 1.0f, 1.0f }, std::pair{ -1.0f, 1.0f } }) {
+				XMFLOAT3 p{}, n{};
+				component(p, axis) = side;
+				component(p, (axis + 1) % 3) = a;
+				component(p, (axis + 2) % 3) = b;
+				component(n, axis) = side;
+				box.positions.push_back(p);
+				box.normals.push_back(n);
+				box.uvs.push_back({ a, b });
+			}
+			if (side > 0.0f) box.indices.insert(box.indices.end(), { base, base + 1u, base + 2u, base, base + 2u, base + 3u });
+			else box.indices.insert(box.indices.end(), { base, base + 2u, base + 1u, base, base + 3u, base + 2u });
+		}
+	}
+	const std::vector<ClusterLODMergeGeometry> geometries{ box };
+
+	// Triangles of the merged pages facing with and against their vertices' normals.
+	struct Facing {
+		uint32_t with = 0, against = 0;
+	};
+	const auto merge = [&](const DirectX::XMMATRIX& second) {
+		std::vector<ClusterLODMergeItem> items(2);
+		items[0].partLodSphere = items[1].partLodSphere = { 0.0f, 0.0f, 0.0f, 1.7321f };
+		DirectX::XMStoreFloat4x4(&items[0].partToHierarchy, DirectX::XMMatrixIdentity());
+		DirectX::XMStoreFloat4x4(&items[1].partToHierarchy, second);
+		const ClusterLODPrebuildArtifacts built = BuildClusterLODMergeHierarchy(geometries, items, ClusterLODMergeSettings{});
+		Facing facing;
+		for (const auto& bytes : built.cacheBuildData.meshPageBlobs) {
+			CLodCache::TrianglePage page;
+			if (!CLodCache::TrianglePage::Parse(bytes, page)) continue;
+			for (uint32_t m = 0; m < page.MeshletCount(); ++m) {
+				const CLodCache::TriangleMeshlet meshlet = page.Meshlet(m);
+				for (uint32_t t = 0; t < meshlet.triangleCount; ++t) {
+					const auto triangle = page.Triangle(meshlet, t);
+					const XMFLOAT3 pa = page.Position(meshlet, triangle[0]), pb = page.Position(meshlet, triangle[1]), pc = page.Position(meshlet, triangle[2]);
+					const XMFLOAT3 na = page.Normal(meshlet, triangle[0]);
+					using namespace DirectX;
+					const XMVECTOR a = XMLoadFloat3(&pa);
+					const XMVECTOR n = XMVector3Cross(XMVectorSubtract(XMLoadFloat3(&pb), a), XMVectorSubtract(XMLoadFloat3(&pc), a));
+					(XMVectorGetX(XMVector3Dot(n, XMLoadFloat3(&na))) > 0.0f ? facing.with : facing.against) += 1u;
+				}
+			}
+		}
+		return facing;
+	};
+	const Facing plain = merge(DirectX::XMMatrixTranslation(4.0f, 0.0f, 0.0f));
+	if (plain.with < 24u || plain.against != 0u) {
+		std::printf("with %u against %u\n", plain.with, plain.against);
+		return Broken("two boxes merge with every triangle outward");
+	}
+	std::printf("CONTROL ok\n");
+
+	const Facing mirrored = merge(DirectX::XMMatrixScaling(-1.0f, 1.0f, 1.0f) * DirectX::XMMatrixTranslation(4.0f, 0.0f, 0.0f));
+	if (mirrored.with != plain.with || mirrored.against != 0u) {
+		std::printf("BUG merge-mirror: expected %u outward triangles, got %u outward and %u inward\n", plain.with, mirrored.with, mirrored.against);
+		return kBug;
+	}
+	return kPass;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// voxel-wrap: a cube coordinate has 10 bits, so a grid wider than 4096 cells must be refused (as VoxelizeMergeTriangles refuses it)
+// or stored without moving cells. It must not fold far cells onto near ones.
+int VoxelWrap()
+{
+	// The occupied cells' cubes along x, for one cell at 0 and one at `farCell`. Empty when the build refuses the grid.
+	const auto cubes = [](uint32_t resolution, uint32_t farCell) {
+		VoxelGroupPayload payload;
+		payload.resolution = resolution;
+		payload.voxelWidth = 1.0f;
+		payload.aabbMax = { static_cast<float>(resolution), static_cast<float>(resolution), static_cast<float>(resolution) };
+		for (const uint32_t x : { 0u, farCell }) {
+			VoxelCell cell;
+			cell.x = x;
+			cell.opacity = 1.0f;
+			payload.activeCells.push_back(cell);
+		}
+		std::multiset<uint32_t> result;
+		const ClusterLODPrebuildArtifacts built = BuildVoxelOnlyClusterLODArtifactsFromPayload(payload, GetDefaultBuilderSettings(), CLOD_VOXEL_MAX_CUBES_PER_CLUSTER);
+		for (const auto& bytes : built.cacheBuildData.meshPageBlobs) {
+			CLodCache::VoxelPage page;
+			if (!CLodCache::VoxelPage::Parse(bytes, page)) continue;
+			for (uint32_t cube = 0; cube < page.CubeCount(); ++cube) result.insert(page.Cube(cube).cubeCoord & 1023u);
+		}
+		return result;
+	};
+	if (cubes(4096u, 4092u) != std::multiset<uint32_t>{ 0u, 1023u }) return Broken("a 4096-cell grid keeps its two cells apart");
+	std::printf("CONTROL ok\n");
+
+	std::multiset<uint32_t> wide;
+	try {
+		wide = cubes(8192u, 4096u);
+	} catch (const std::exception& error) {
+		std::printf("refused: %s\n", error.what());
+		return kPass;
+	}
+	if (!wide.empty() && wide.size() != 2u) {
+		std::printf("BUG voxel-wrap: expected two cubes 4096 cells apart or a refused grid, got %zu cube(s), the first at %u\n", wide.size(), *wide.begin());
+		return kBug;
+	}
+	if (wide.size() == 2u && *wide.begin() == *wide.rbegin()) {
+		std::printf("BUG voxel-wrap: expected two cubes 4096 cells apart or a refused grid, got both at %u\n", *wide.begin());
+		return kBug;
+	}
+	return kPass;
+}
+}
+
+int main(int argc, char** argv)
+{
+	struct Finding {
+		const char* name;
+		int (*run)();
+	};
+	constexpr Finding kFindings[] = {
+		{ "assembly-bounds", &AssemblyBounds },
+		{ "tangent-uv", &TangentUv },
+		{ "corrupt-replaced", &CorruptReplaced },
+		{ "stale-skeleton", &StaleSkeleton },
+		{ "corrupt-count", &CorruptCount },
+		{ "assembly-blocks", &AssemblyBlocks },
+		{ "merge-mirror", &MergeMirror },
+		{ "voxel-wrap", &VoxelWrap },
+	};
+	const std::string name = argc == 2 ? argv[1] : "";
+	const auto finding = std::find_if(std::begin(kFindings), std::end(kFindings), [&](const Finding& f) { return name == f.name; });
+	if (finding == std::end(kFindings)) {
+		std::printf("usage: clodbuild_findings <finding>\n");
+		return kBroken;
+	}
+
+	// A cache root of this run's own, chosen before anything resolves the process's; no cache pack.
+	const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+	g_root = fs::temp_directory_path() / ("clodbuild_regression_" + name + "_" + std::to_string(stamp));
+	std::error_code ec;
+	fs::create_directories(g_root, ec);
+	_putenv_s("ORGCLOD_CACHE_PACK", "0");
+	if (!SetCacheRootPath(g_root)) {
+		std::printf("the cache root was already chosen\n");
+		return kBroken;
+	}
+
+	int result = kBroken;
+	try {
+		result = finding->run();
+	} catch (const std::exception& error) {
+		std::printf("unexpected exception: %s\n", error.what());
+	}
+	fs::remove_all(g_root, ec);
+	return result;
+}

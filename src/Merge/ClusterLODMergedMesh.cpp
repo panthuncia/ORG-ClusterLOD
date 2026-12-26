@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <ORGClusterLOD/CLodCache.h>
@@ -27,14 +28,8 @@ namespace
 			t.row0.w, t.row1.w, t.row2.w, 1.0f);
 	}
 
-	float MaxScale(const ClusterLODAssemblyTransform& t)
-	{
-		const auto length = [](const DirectX::XMFLOAT4& r) { return std::sqrt(r.x * r.x + r.y * r.y + r.z * r.z); };
-		return (std::max)(length(t.row0), (std::max)(length(t.row1), length(t.row2)));
-	}
-
 	// Moves the geometry appended from `firstVertex` and `firstTriangle` on by the transform (none: as it is) and offsets
-	// its slots by the base.
+	// its slots by the base. A mirroring transform turns the triangles, so that they face as their normals do.
 	void PlaceAppended(ClusterLODMergeGeometry& g, size_t firstVertex, size_t firstTriangle, const ClusterLODAssemblyTransform* transform,
 		uint32_t slotBase)
 	{
@@ -46,6 +41,9 @@ namespace
 				if (v < g.normals.size()) {
 					DirectX::XMStoreFloat3(&g.normals[v], DirectX::XMVector3Normalize(DirectX::XMVector3TransformNormal(DirectX::XMLoadFloat3(&g.normals[v]), n)));
 				}
+			}
+			if (DirectX::XMVectorGetX(DirectX::XMMatrixDeterminant(m)) < 0.0f) {
+				for (size_t i = firstTriangle * 3u; i + 2u < g.indices.size(); i += 3u) std::swap(g.indices[i + 1u], g.indices[i + 2u]);
 			}
 		}
 		for (size_t t = firstTriangle; t < g.triangleSlots.size(); ++t) g.triangleSlots[t] = static_cast<uint16_t>(g.triangleSlots[t] + slotBase);
@@ -216,7 +214,7 @@ ClusterLODMergePartGeometry ExtractClusterLODMergePartGeometry(const org::clod::
 			result.reason = "embedded meshes nest too deeply";
 			return false;
 		}
-		const float scale = transform ? MaxScale(*transform) : 1.0f;
+		const float scale = transform ? AssemblyTransformMaxScale(*transform) : 1.0f;
 		for (const uint32_t groupIndex : tree.topGroups) {
 			const ClusterLODGroup& group = data.groups[groupIndex];
 			for (uint32_t s = 0; s < group.segmentCount; ++s) {
@@ -256,7 +254,7 @@ ClusterLODMergePartGeometry ExtractClusterLODMergePartGeometry(const org::clod::
 			const ClusterLODAssemblyTransform identity{ { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
 			const ClusterLODAssemblyTransform& partTransform = placed ? *placed : identity;
 			AppendGeometry(g, partGeometry->geometry, partTransform, base);
-			g.error = (std::max)(g.error, partGeometry->geometry.error * MaxScale(partTransform));
+			g.error = (std::max)(g.error, partGeometry->geometry.error * AssemblyTransformMaxScale(partTransform));
 			instancedFinestTriangles += partGeometry->finestTriangles;
 		}
 		return true;

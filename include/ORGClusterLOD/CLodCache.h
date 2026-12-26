@@ -52,6 +52,12 @@ bool AcquireMappedContainer(
 // 86: the metadata stores the vertex format the mesh was built from (ClusterLODPrebuiltData::vertexFlags).
 inline constexpr uint32_t kSchemaVersion = 86;
 
+// Bump when the builder's output changes for the same settings and page layout, and say in OutdatedByBuilder (CLodCache.cpp) which
+// older entries that concerns: those are rebuilt, the others stay in use. Not part of an entry's key.
+// 4: assemblies' and merged meshes' bounds, mirrored merged triangles, assemblies' appearance blocks, generated tangents, and voxel
+// grids over 4096 cells.
+inline constexpr uint32_t kBuilderRevision = 4;
+
 struct CacheKey {
 	std::string sourceIdentifier;
 	std::string primPath;
@@ -61,6 +67,7 @@ struct CacheKey {
 struct CacheData {
 	uint32_t schemaVersion = kSchemaVersion;
 	uint64_t buildConfigHash = 0;
+	uint32_t builderRevision = kBuilderRevision; // the builder that wrote the entry
 	ClusterLODPrebuiltData prebuiltData;
 };
 
@@ -112,6 +119,9 @@ std::wstring GetCacheFilePathForSource(const std::wstring& fileName, const std::
 std::filesystem::path RelativeMetadataPath(const CacheKey& key, uint64_t buildConfigHash);
 
 std::optional<CacheData> TryLoad(const CacheKey& key, uint64_t expectedBuildConfigHash);
+// Deletes an entry's files, forgets its metadata in memory, and stops the cache pack serving it. False, with both files
+// kept, when its metadata could not be deleted.
+bool Remove(const CacheKey& key, uint64_t buildConfigHash);
 
 // Merged meshes (docs/merge_hierarchies.md): CLod meshes whose part portals open parts other meshes hold, named by a
 // host asset key and kept together in cache/clod/merged. Their metadata carries the parts (externalParts) and palette.
@@ -121,12 +131,12 @@ uint64_t MergedMeshBuildConfigHash(std::string_view assetKey);
 std::optional<CacheData> TryLoadMergedMesh(std::string_view assetKey);
 // Replaces whatever an earlier build saved under the key.
 bool SaveMergedMesh(std::string_view assetKey, const ClusterLODPrebuiltData& prebuiltData, const ClusterLODCacheBuildPayload& payload);
-// Deletes the merged mesh's files, and stops the cache pack serving them. False, with both files kept, when its metadata
-// could not be deleted.
+// Remove, for a merged mesh.
 bool RemoveMergedMesh(std::string_view assetKey);
 // The asset keys of the merged meshes on disk (loose or in the pack) whose keys start with the prefix, sorted.
 std::vector<std::string> ListMergedMeshes(std::string_view assetKeyPrefix);
-// Whether a .clodmeta file is what TryLoad would read for its own key today: the current schema, and the build config
+// Whether a .clodmeta file is what TryLoad would read for its own key today: the current schema, a builder revision that still
+// holds for it, and the build config
 // hash ComputeBuildConfigHash gives its source now (which its file name also encodes). False for older builds left
 // behind by a schema or settings change, and for anything unreadable. Reads the pack, when this process reads it, or
 // the loose file.
@@ -136,6 +146,7 @@ bool IsCurrentMetadata(std::span<const std::byte> fileBytes, const std::wstring&
 // Changes whenever IsCurrentMetadataFile could judge any file differently: the schema, the build settings and the asset
 // settings document. A caller may keep verdicts for unchanged files under it.
 uint64_t CurrentSettingsFingerprint();
+// Never replaces an entry that loads (false). Replaces one that does not, except in cache-only mode.
 bool Save(const CacheKey& key, const CacheData& data);
 bool Save(const CacheKey& key, uint64_t buildConfigHash, const ClusterLODPrebuiltData& prebuiltData, const ClusterLODCacheBuildPayload& payload);
 bool Save(const CacheKey& key, uint64_t buildConfigHash, const ClusterLODPrebuiltData& prebuiltData, const ClusterLODCacheBuildPayload& payload, ClusterLODPrebuiltData* outSavedPrebuiltData);

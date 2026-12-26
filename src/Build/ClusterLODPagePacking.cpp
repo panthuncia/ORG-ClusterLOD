@@ -234,9 +234,9 @@ namespace org::clod::clod_detail
 		}
 	}
 
-	// Stage 6 step 2: the remap block of a cluster of a group's page blob (empty: none). A group's page blobs hold its raw meshlets in
+	// A cluster's block as the build stored it beside the group's pages (empty: none). A group's page blobs hold its raw meshlets in
 	// order (BuildClusterLODGroupOutput bins them sequentially), so the raw index is the page's first meshlet plus the local one.
-	const std::vector<std::byte>* FindMeshletBlock(
+	std::span<const std::byte> FindMeshletBlock(
 		const ClusterLODBuildState& state,
 		const std::vector<std::vector<std::vector<std::byte>>>& perGroupBlocks,
 		uint32_t groupIndex,
@@ -246,7 +246,7 @@ namespace org::clod::clod_detail
 		if (groupIndex >= perGroupBlocks.size() || perGroupBlocks[groupIndex].empty() ||
 			groupIndex >= state.groupPageBlobs.size())
 		{
-			return nullptr;
+			return {};
 		}
 		uint32_t rawMeshlet = sourceMeshletIndex;
 		const std::vector<std::vector<std::byte>>& pages = state.groupPageBlobs[groupIndex];
@@ -255,30 +255,61 @@ namespace org::clod::clod_detail
 			rawMeshlet += ReadUint32At(pages[page], offsetof(CLodPageHeader, meshletCount));
 		}
 		const std::vector<std::vector<std::byte>>& blocks = perGroupBlocks[groupIndex];
-		if (rawMeshlet >= blocks.size() || blocks[rawMeshlet].empty())
+		return rawMeshlet < blocks.size() ? std::span<const std::byte>(blocks[rawMeshlet]) : std::span<const std::byte>{};
+	}
+
+	// The page from a block's offset on, for a page that already holds its blocks: an assembly repacks its parts' finished pages.
+	// Empty when the cluster has none.
+	std::span<const std::byte> PageFromBlock(
+		const std::vector<std::byte>& page,
+		uint32_t attributeBit,
+		uint32_t CLodMeshletAttributeDescriptor::* blockOffset,
+		uint32_t meshletIndex)
+	{
+		CLodPageHeader header{};
+		CLodMeshletAttributeDescriptor uvDesc{};
+		if (!ReadTrianglePageHeader(page, header) || (header.attributeMask & attributeBit) == 0u ||
+			!ReadTriangleAttributeDescriptor(page, header, meshletIndex, 0u, uvDesc) ||
+			uvDesc.*blockOffset == 0u || uvDesc.*blockOffset >= page.size())
 		{
-			return nullptr;
+			return {};
 		}
-		return &blocks[rawMeshlet];
+		return std::span<const std::byte>(page).subspan(uvDesc.*blockOffset);
 	}
 
-	const std::vector<std::byte>* FindMeshletUvRemap(
+	// Stage 6 step 2: the remap block of a cluster of a group's page blob (empty: none).
+	std::span<const std::byte> FindMeshletUvRemap(
 		const ClusterLODBuildState& state,
 		uint32_t groupIndex,
 		uint32_t sourcePageIndex,
 		uint32_t sourceMeshletIndex)
 	{
-		return FindMeshletBlock(state, state.meshletUvRemaps, groupIndex, sourcePageIndex, sourceMeshletIndex);
+		if (const std::span<const std::byte> block = FindMeshletBlock(state, state.meshletUvRemaps, groupIndex, sourcePageIndex, sourceMeshletIndex); !block.empty())
+		{
+			return block;
+		}
+		const std::span<const std::byte> rest = PageFromBlock(state.groupPageBlobs[groupIndex][sourcePageIndex],
+			CLOD_PAGE_ATTRIBUTE_UV_REMAP, &CLodMeshletAttributeDescriptor::uvRemapOffset, sourceMeshletIndex);
+		const uint32_t size = clod_uv_remap::BlockSize(rest);
+		return size <= rest.size() ? rest.first(size) : std::span<const std::byte>{};
 	}
 
-	// Stage 6 step 3: the normal spread block of a cluster of a group's page blob (empty: none), indexed as the remap blocks are.
-	const std::vector<std::byte>* FindMeshletNormalSpread(
+	// Stage 6 step 3: the normal spread block of a cluster of a group's page blob (empty: none).
+	std::span<const std::byte> FindMeshletNormalSpread(
 		const ClusterLODBuildState& state,
 		uint32_t groupIndex,
 		uint32_t sourcePageIndex,
-		uint32_t sourceMeshletIndex)
+		uint32_t sourceMeshletIndex,
+		uint32_t vertexCount)
 	{
-		return FindMeshletBlock(state, state.meshletNormalSpreads, groupIndex, sourcePageIndex, sourceMeshletIndex);
+		if (const std::span<const std::byte> block = FindMeshletBlock(state, state.meshletNormalSpreads, groupIndex, sourcePageIndex, sourceMeshletIndex); !block.empty())
+		{
+			return block;
+		}
+		const std::span<const std::byte> rest = PageFromBlock(state.groupPageBlobs[groupIndex][sourcePageIndex],
+			CLOD_PAGE_ATTRIBUTE_NORMAL_SPREAD, &CLodMeshletAttributeDescriptor::normalSpreadOffset, sourceMeshletIndex);
+		const uint32_t size = clod_normal_spread::BlockSize(vertexCount);
+		return size <= rest.size() ? rest.first(size) : std::span<const std::byte>{};
 	}
 
 	TriangleMeshPageBuildTotals ComputeTriangleMeshPageTotals(
@@ -323,14 +354,8 @@ namespace org::clod::clod_detail
 				totals.counts.bones += CLodDescBoneCount(desc);
 				if (attributeSetCount > 0u)
 				{
-					if (const std::vector<std::byte>* remap = FindMeshletUvRemap(state, segment.groupIndex, segment.sourcePageIndex, sourceMeshletIndex))
-					{
-						totals.uvRemapBytes += static_cast<uint32_t>(remap->size());
-					}
-					if (const std::vector<std::byte>* spread = FindMeshletNormalSpread(state, segment.groupIndex, segment.sourcePageIndex, sourceMeshletIndex))
-					{
-						totals.normalSpreadBytes += static_cast<uint32_t>(spread->size());
-					}
+					totals.uvRemapBytes += static_cast<uint32_t>(FindMeshletUvRemap(state, segment.groupIndex, segment.sourcePageIndex, sourceMeshletIndex).size());
+					totals.normalSpreadBytes += static_cast<uint32_t>(FindMeshletNormalSpread(state, segment.groupIndex, segment.sourcePageIndex, sourceMeshletIndex, vertexCount).size());
 				}
 
 				for (uint32_t attributeSetIndex = 0; attributeSetIndex < attributeSetCount; ++attributeSetIndex)
@@ -554,27 +579,30 @@ namespace org::clod::clod_detail
 							AppendBits(uvWordsPerSet[attributeSetIndex], attributeBitCursors[attributeSetIndex], 0u, 1u);
 						}
 					}
+					// Offsets within the source page; the blocks written below set this page's.
+					destUvDesc.uvRemapOffset = 0u;
+					destUvDesc.normalSpreadOffset = 0u;
 					attributeDescriptors[static_cast<size_t>(outputMeshletIndex) * static_cast<size_t>(attributeSetCount) + attributeSetIndex] = destUvDesc;
 				}
 				if (includeUvRemaps)
 				{
-					if (const std::vector<std::byte>* remap = FindMeshletUvRemap(state, segment.groupIndex, segment.sourcePageIndex, sourceMeshletIndex))
+					if (const std::span<const std::byte> remap = FindMeshletUvRemap(state, segment.groupIndex, segment.sourcePageIndex, sourceMeshletIndex); !remap.empty())
 					{
 						const uint32_t blockOffset = plan.uvRemaps + uvRemapCursor;
-						std::memcpy(blob.data() + blockOffset, remap->data(), remap->size());
+						std::memcpy(blob.data() + blockOffset, remap.data(), remap.size());
 						attributeDescriptors[static_cast<size_t>(outputMeshletIndex) * static_cast<size_t>(attributeSetCount)].uvRemapOffset = blockOffset;
-						uvRemapCursor += static_cast<uint32_t>(remap->size());
+						uvRemapCursor += static_cast<uint32_t>(remap.size());
 						++uvRemapClusters;
 					}
 				}
 				if (includeNormalSpreads && attributeSetCount > 0u)
 				{
-					if (const std::vector<std::byte>* spread = FindMeshletNormalSpread(state, segment.groupIndex, segment.sourcePageIndex, sourceMeshletIndex))
+					if (const std::span<const std::byte> spread = FindMeshletNormalSpread(state, segment.groupIndex, segment.sourcePageIndex, sourceMeshletIndex, vertexCount); !spread.empty())
 					{
 						const uint32_t blockOffset = plan.normalSpreads + normalSpreadCursor;
-						std::memcpy(blob.data() + blockOffset, spread->data(), spread->size());
+						std::memcpy(blob.data() + blockOffset, spread.data(), spread.size());
 						attributeDescriptors[static_cast<size_t>(outputMeshletIndex) * static_cast<size_t>(attributeSetCount)].normalSpreadOffset = blockOffset;
-						normalSpreadCursor += static_cast<uint32_t>(spread->size());
+						normalSpreadCursor += static_cast<uint32_t>(spread.size());
 						++normalSpreadClusters;
 					}
 				}
@@ -974,7 +1002,8 @@ namespace org::clod::clod_detail
 				{
 					return false;
 				}
-				outTraits.attributeMask = sourceHeader.attributeMask;
+				// A page has the block bits when blocks reach it, not when its sources had some.
+				outTraits.attributeMask = sourceHeader.attributeMask & ~(CLOD_PAGE_ATTRIBUTE_UV_REMAP | CLOD_PAGE_ATTRIBUTE_NORMAL_SPREAD);
 				outTraits.attributeSetCount = sourceHeader.attributeSetCount;
 				return true;
 			},
@@ -1003,24 +1032,21 @@ namespace org::clod::clod_detail
 		// Stage 6 step 2: what of the remap blocks reached the pages.
 		state.uvRemapClustersWritten = 0u;
 		state.uvRemapBytesWritten = 0u;
-		if (!state.meshletUvRemaps.empty())
+		for (const std::vector<std::byte>& page : outMeshPageBlobs)
 		{
-			for (const std::vector<std::byte>& page : outMeshPageBlobs)
+			CLodPageHeader header{};
+			if (!ReadTrianglePageHeader(page, header) || (header.attributeMask & CLOD_PAGE_ATTRIBUTE_UV_REMAP) == 0u)
 			{
-				CLodPageHeader header{};
-				if (!ReadTrianglePageHeader(page, header) || (header.attributeMask & CLOD_PAGE_ATTRIBUTE_UV_REMAP) == 0u)
+				continue;
+			}
+			for (uint32_t meshlet = 0; meshlet < header.meshletCount; ++meshlet)
+			{
+				CLodMeshletAttributeDescriptor uvDesc{};
+				if (ReadTriangleAttributeDescriptor(page, header, meshlet, 0u, uvDesc) && uvDesc.uvRemapOffset != 0u)
 				{
-					continue;
-				}
-				for (uint32_t meshlet = 0; meshlet < header.meshletCount; ++meshlet)
-				{
-					CLodMeshletAttributeDescriptor uvDesc{};
-					if (ReadTriangleAttributeDescriptor(page, header, meshlet, 0u, uvDesc) && uvDesc.uvRemapOffset != 0u)
-					{
-						++state.uvRemapClustersWritten;
-						state.uvRemapBytesWritten += clod_uv_remap::BlockSize(
-							std::span<const std::byte>(page.data() + uvDesc.uvRemapOffset, page.size() - uvDesc.uvRemapOffset));
-					}
+					++state.uvRemapClustersWritten;
+					state.uvRemapBytesWritten += clod_uv_remap::BlockSize(
+						std::span<const std::byte>(page.data() + uvDesc.uvRemapOffset, page.size() - uvDesc.uvRemapOffset));
 				}
 			}
 		}
@@ -1028,25 +1054,22 @@ namespace org::clod::clod_detail
 		// Stage 6 step 3: what of the normal spread blocks reached the pages.
 		state.normalSpreadClustersWritten = 0u;
 		state.normalSpreadBytesWritten = 0u;
-		if (!state.meshletNormalSpreads.empty())
+		for (const std::vector<std::byte>& page : outMeshPageBlobs)
 		{
-			for (const std::vector<std::byte>& page : outMeshPageBlobs)
+			CLodPageHeader header{};
+			if (!ReadTrianglePageHeader(page, header) || (header.attributeMask & CLOD_PAGE_ATTRIBUTE_NORMAL_SPREAD) == 0u)
 			{
-				CLodPageHeader header{};
-				if (!ReadTrianglePageHeader(page, header) || (header.attributeMask & CLOD_PAGE_ATTRIBUTE_NORMAL_SPREAD) == 0u)
+				continue;
+			}
+			for (uint32_t meshlet = 0; meshlet < header.meshletCount; ++meshlet)
+			{
+				CLodMeshletAttributeDescriptor uvDesc{};
+				CLodMeshletDescriptor desc{};
+				if (ReadTriangleAttributeDescriptor(page, header, meshlet, 0u, uvDesc) && uvDesc.normalSpreadOffset != 0u &&
+					ReadTriangleMeshletDescriptor(page, header, meshlet, desc))
 				{
-					continue;
-				}
-				for (uint32_t meshlet = 0; meshlet < header.meshletCount; ++meshlet)
-				{
-					CLodMeshletAttributeDescriptor uvDesc{};
-					CLodMeshletDescriptor desc{};
-					if (ReadTriangleAttributeDescriptor(page, header, meshlet, 0u, uvDesc) && uvDesc.normalSpreadOffset != 0u &&
-						ReadTriangleMeshletDescriptor(page, header, meshlet, desc))
-					{
-						++state.normalSpreadClustersWritten;
-						state.normalSpreadBytesWritten += clod_normal_spread::BlockSize(CLodDescVertexCount(desc));
-					}
+					++state.normalSpreadClustersWritten;
+					state.normalSpreadBytesWritten += clod_normal_spread::BlockSize(CLodDescVertexCount(desc));
 				}
 			}
 		}

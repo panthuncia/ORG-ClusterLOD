@@ -7,8 +7,12 @@
 #include <tuple>
 #include <utility>
 
+#include <ORGClusterLOD/Runtime/CLodFeatures.h>
 #include <ORGClusterLOD/Runtime/CLodRasterBucketTraits.h>
 #include <ORGClusterLOD/Runtime/CLodHost.h>
+#if CLOD_WITH_TRANSPARENCY
+#include <ORGTransparency/OitPhase.h>
+#endif
 
 namespace org::clod {
 
@@ -158,7 +162,8 @@ namespace org::clod {
 			PrependAVBOITDefines(defines, flags);
 			desc.pixel = PipelineShaderSource{ L"CLodShaders/AVBOITShade.hlsl", L"AVBOITShadePSMain", L"ps_6_6" };
 			desc.name = "CLod.AVBOITShade";
-			// Additive into the accumulation, normalization and extinction targets, tested against the opaque depth.
+			// Additive into the accumulation, normalization and extinction targets, tested against the transparency module's early
+			// depth (the opaque surface is tested in the pixel shader).
 			rhi::BlendState blend{};
 			blend.alphaToCoverage = false;
 			blend.independentBlend = false;
@@ -176,7 +181,9 @@ namespace org::clod {
 			rhi::DepthStencilState depth{};
 			depth.depthEnable = true;
 			depth.depthWrite = false;
-			depth.depthFunc = rhi::CompareOp::LessEqual;
+#if CLOD_WITH_TRANSPARENCY
+			depth.depthFunc = org::oit::kEarlyDepthCompare;
+#endif
 			desc.depth = depth;
 			rhi::RenderTargets targets{};
 			targets.count = 3;

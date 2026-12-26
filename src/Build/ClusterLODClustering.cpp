@@ -348,12 +348,13 @@ namespace
 	bool GenerateMeshoptTangents(
 		const std::vector<std::byte>& vertices,
 		size_t vertexStrideBytes,
+		uint32_t vertexFlags,
 		const std::vector<uint32_t>& indices,
 		std::vector<DirectX::XMFLOAT4>& outTangents)
 	{
 		constexpr size_t PositionByteOffset = org::clod::VertexLayout::PositionOffset;
 		constexpr size_t NormalByteOffset = org::clod::VertexLayout::NormalOffset;
-		constexpr size_t TexcoordByteOffset = org::clod::VertexLayout::TexcoordOffset(org::clod::kVertexTexcoords);
+		const size_t TexcoordByteOffset = org::clod::VertexLayout::TexcoordOffset(vertexFlags);
 
 		if (vertexStrideBytes < (TexcoordByteOffset + sizeof(float) * 2) || indices.empty() || (indices.size() % 3ull) != 0ull)
 		{
@@ -1827,7 +1828,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 		hasTexcoordStreamInSource)
 	{
 		ZoneScopedN("ClusterLODUtilities::Build::GenerateMeshoptTangents");
-		if (!GenerateMeshoptTangents(vertices, vertexStrideBytes, indices, tangentAttributeStream))
+		if (!GenerateMeshoptTangents(vertices, vertexStrideBytes, flags, indices, tangentAttributeStream))
 		{
 			spdlog::warn("ClusterLOD: failed to generate meshoptimizer tangents; continuing without tangent simplification attributes");
 			tangentAttributeStream.clear();

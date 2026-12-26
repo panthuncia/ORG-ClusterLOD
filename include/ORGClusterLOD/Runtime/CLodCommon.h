@@ -262,7 +262,8 @@ static_assert(sizeof(CLodDeepVisibilityStats) == 32u, "CLodDeepVisibilityStats s
 // Block expansion is a transient routing buffer, not a Cartesian allocation.
 // Reserving maxVisibleClusters * maxBlocksPerCluster can consume several GiB.
 inline constexpr uint32_t CLodVirtualShadowExpandedRecordCapacityMultiplier = 4u;
-inline constexpr uint32_t CLodVirtualShadowMovedInstanceBitCapacity = 1u << 20;
+// One bit per draw record (kVsmMovedInstanceBitCapacity in vsmClipmap.hlsli).
+inline constexpr uint32_t CLodVirtualShadowMovedInstanceBitCapacity = 1u << 22;
 constexpr uint32_t CLodVirtualShadowMovedInstanceBitWordCount()
 {
     return (CLodVirtualShadowMovedInstanceBitCapacity + 31u) / 32u;

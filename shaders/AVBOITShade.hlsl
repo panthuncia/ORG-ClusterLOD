@@ -76,8 +76,9 @@ AVBOITShadeOutput AVBOITShadePSMain(VisBufferPSInput input, bool isFrontFace : S
     }
     const float linearDepth = ClodHostSurfaceLinearDepth(sample);
 
+    // Coverage, not the throughput, decides that a fragment adds nothing: a clear surface passes everything and still reflects.
     const float3 through = saturate(ClodHostSurfaceThrough(sample));
-    if (all(through >= 1.0f))
+    if (ClodHostSurfaceCoverage(sample) <= 0.0f)
     {
         return MakeAVBOITShadeOutput(0.0f.xxxx, 0.0f.xxxx, 0.0f.xxxx);
     }

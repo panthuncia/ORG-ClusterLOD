@@ -1,7 +1,7 @@
 #include <ORGClusterLOD/CLodCacheStore.h>
-#include <ORGClusterLOD/CachePack.h>
 
 #include <ORGClusterLOD/CLodCache.h>
+#include <ORGClusterLOD/CachePaths.h>
 #include <ORGClusterLOD/CLodBuildHost.h>
 #include <ORGClusterLOD/DefaultCLodSettings.h>
 
@@ -148,20 +148,7 @@ std::optional<ClusterLODPrebuiltData> TryLoadPrebuilt(const MeshCacheIdentity& i
 			// Leave the entry in place: the caller treats this as a miss, and the cache belongs to whoever built it.
 			return std::nullopt;
 		}
-		std::error_code metadataError;
-		std::error_code containerError;
-		CachePack::NoteFileChanged(lookup.metadataPath);
-		CachePack::NoteFileChanged(lookup.containerPath);
-		std::filesystem::remove(lookup.metadataPath, metadataError);
-		std::filesystem::remove(lookup.containerPath, containerError);
-		if (metadataError || containerError) {
-			spdlog::warn(
-				"CLod cache stale-entry removal reported errors: metadata='{}' ({}) container='{}' ({})",
-				ws2s(lookup.metadataPath),
-				metadataError.message(),
-				ws2s(lookup.containerPath),
-				containerError.message());
-		}
+		CLodCache::Remove(cacheKey, buildHash);
 	}
 	TracyPlot("CLOD.Cache.TryLoadPrebuilt.Hit", cached.has_value() ? int64_t{ 1 } : int64_t{ 0 });
 	if (!cached.has_value()) {

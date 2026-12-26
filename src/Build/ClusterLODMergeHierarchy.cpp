@@ -123,10 +123,8 @@ namespace
 
 	float MaxScale(const XMFLOAT4X4& m)
 	{
-		const float sx = std::sqrt(m._11 * m._11 + m._12 * m._12 + m._13 * m._13);
-		const float sy = std::sqrt(m._21 * m._21 + m._22 * m._22 + m._23 * m._23);
-		const float sz = std::sqrt(m._31 * m._31 + m._32 * m._32 + m._33 * m._33);
-		return (std::max)(sx, (std::max)(sy, sz));
+		// Row vectors (p' = p M): the axes' images are the rows.
+		return LinearMapMaxScale({ m._11, m._12, m._13 }, { m._21, m._22, m._23 }, { m._31, m._32, m._33 });
 	}
 
 	// Row-vector matrix to the column-vector 3x4 rows ClusterLODAssemblyTransform stores.
@@ -151,10 +149,13 @@ namespace
 		outputVertex.reserve(vertexCount);
 		const size_t triangleCount = g.indices.size() / 3u;
 		rep.indices.reserve(g.indices.size());
+		// The runtime turns a mirroring portal's triangles. A merged node is drawn without the transform, so they are turned here.
+		const bool mirrored = XMVectorGetX(XMMatrixDeterminant(m)) < 0.0f;
 		for (size_t t = 0; t < triangleCount; ++t) {
 			const uint32_t slot = t < g.triangleSlots.size() ? g.triangleSlots[t] : 0u;
 			for (uint32_t k = 0; k < 3u; ++k) {
-				const uint32_t source = g.indices[t * 3u + k];
+				const uint32_t corner = mirrored && k != 0u ? 3u - k : k;
+				const uint32_t source = g.indices[t * 3u + corner];
 				if (source >= vertexCount) throw std::runtime_error("merge hierarchy: item geometry index out of range");
 				const uint64_t key = (static_cast<uint64_t>(source) << 16u) | slot;
 				auto [it, inserted] = outputVertex.try_emplace(key, static_cast<uint32_t>(rep.vertices.size()));
@@ -1168,6 +1169,10 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 	data.externalParts = std::move(externalParts);
 	data.paletteParts = std::move(paletteParts);
 	clod_detail::AssignSingleRootPartRecord(data, state.topRootNode);
+	data.uvRemapClusters = state.uvRemapClustersWritten;
+	data.uvRemapBytes = state.uvRemapBytesWritten;
+	data.normalSpreadClusters = state.normalSpreadClustersWritten;
+	data.normalSpreadBytes = state.normalSpreadBytesWritten;
 	out.cacheBuildData.groupPageBlobs = std::move(state.groupPageBlobs);
 	out.cacheBuildData.voxelGroupMapping = std::move(state.voxelGroupMapping);
 	out.cacheBuildData.meshPageBlobs = std::move(meshPageBlobs);

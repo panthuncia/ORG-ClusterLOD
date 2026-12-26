@@ -69,19 +69,11 @@ namespace
 		};
 	}
 
-	float MaxScale3x4(const ClusterLODAssemblyTransform& transform)
-	{
-		auto rowLength = [](const DirectX::XMFLOAT4& row) {
-			return std::sqrt(row.x * row.x + row.y * row.y + row.z * row.z);
-		};
-		return std::max(rowLength(transform.row0), std::max(rowLength(transform.row1), rowLength(transform.row2)));
-	}
-
 	DirectX::XMFLOAT4 TransformSphere3x4(const ClusterLODAssemblyTransform& transform, const DirectX::XMFLOAT4& sphere)
 	{
 		const DirectX::XMFLOAT3 center{ sphere.x, sphere.y, sphere.z };
 		const DirectX::XMFLOAT3 transformedCenter = TransformPoint3x4(transform, center);
-		const float scale = MaxScale3x4(transform);
+		const float scale = AssemblyTransformMaxScale(transform);
 		return { transformedCenter.x, transformedCenter.y, transformedCenter.z, sphere.w * scale };
 	}
 
@@ -955,7 +947,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 				}
 				source.refinedGroupOverride = static_cast<int32_t>(childGroup);
 				sourceInstances.push_back(source);
-				maxSourceVoxelWidth = std::max(maxSourceVoxelWidth, source.payload->voxelWidth * MaxScale3x4(source.localToTarget));
+				maxSourceVoxelWidth = std::max(maxSourceVoxelWidth, source.payload->voxelWidth * AssemblyTransformMaxScale(source.localToTarget));
 			}
 		}
 		if (sourceInstances.empty() || maxSourceVoxelWidth <= 0.0f)
@@ -1255,7 +1247,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 		const uint32_t assemblyInstanceIndex = static_cast<uint32_t>(assemblyInstances.size());
 		assemblyInstances.push_back(assemblyInstance);
 
-		const float instanceErrorScale = MaxScale3x4(spec.transform);
+		const float instanceErrorScale = AssemblyTransformMaxScale(spec.transform);
 		float proxyTraversalError = 0.0f;
 		if (IsFiniteContentTraversalError(targetNode.traversalMetric.maxQuadricError))
 		{
@@ -1321,7 +1313,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 			assemblyGroupSources[proxyGroupIndex].push_back(VoxelSourcePayloadInstance{
 				.payload = payload,
 				.localToTarget = spec.transform,
-				.expansionRadius = GetVoxelCandidateExpansionRadiusForPayload(payload) * MaxScale3x4(spec.transform),
+				.expansionRadius = GetVoxelCandidateExpansionRadiusForPayload(payload) * AssemblyTransformMaxScale(spec.transform),
 				.refinedGroupOverride = static_cast<int32_t>(proxyGroupIndex) });
 		}
 		if (selectedSourceGroups != 0u)
@@ -1630,6 +1622,10 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 	out.prebuiltData.rootPartIndex = 0u;
 	out.prebuiltData.maxDepth = state.maxDepth;
 	out.prebuiltData.maxTraversalDepth = state.maxTraversalDepth;
+	out.prebuiltData.uvRemapClusters = state.uvRemapClustersWritten;
+	out.prebuiltData.uvRemapBytes = state.uvRemapBytesWritten;
+	out.prebuiltData.normalSpreadClusters = state.normalSpreadClustersWritten;
+	out.prebuiltData.normalSpreadBytes = state.normalSpreadBytesWritten;
 	out.cacheBuildData.groupPageBlobs = std::move(state.groupPageBlobs);
 	out.cacheBuildData.voxelGroupMapping = std::move(state.voxelGroupMapping);
 	out.cacheBuildData.meshPageBlobs = std::move(meshPageBlobs);

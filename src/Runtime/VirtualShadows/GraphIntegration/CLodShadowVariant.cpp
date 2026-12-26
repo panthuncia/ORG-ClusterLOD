@@ -38,7 +38,9 @@ class CLodShadowVariant::VsmWriter final : public org::vsm::IWriter {
 public:
     explicit VsmWriter(CLodShadowVariant& variant) : m_variant(variant) {}
     std::string_view Id() const noexcept override { return "CLodShadow"; }
-    void GatherPreparation(const org::vsm::WriterContext&, org::vsm::PassBuilder& builder) override { m_variant.AppendMovedInstanceInvalidation(builder); }
+    void GatherPreparation(const org::vsm::WriterContext& context, org::vsm::PassBuilder& builder) override {
+        m_variant.AppendMovedInstanceInvalidation(context, builder);
+    }
     // CLod's culling and raster chain (CLodRasterPipeline), ahead of the other writers' by registration.
     void GatherRaster(const org::vsm::WriterContext&, org::vsm::PassBuilder& builder) override { m_variant.GatherRaster(builder); }
 
@@ -76,7 +78,7 @@ std::shared_ptr<const org::clod::ICLodInstanceChanges> CLodShadowVariant::MovedS
     return org::clod::CLodDefaultMovedShadowCasters();
 }
 
-void CLodShadowVariant::AppendMovedInstanceInvalidation(org::vsm::PassBuilder& builder)
+void CLodShadowVariant::AppendMovedInstanceInvalidation(const org::vsm::WriterContext& context, org::vsm::PassBuilder& builder)
 {
     const org::vsm::FrameResources& vsm = m_vsm->Resources();
     builder.Add(org::ExternalPassDesc::Compute(
@@ -90,7 +92,8 @@ void CLodShadowVariant::AppendMovedInstanceInvalidation(org::vsm::PassBuilder& b
             vsm.dirtyPageFlags,
             vsm.pageMetadata,
             vsm.stats,
-            MovedShadowCasters())));
+            MovedShadowCasters(),
+            context.invalidationQueue)));
 }
 
 CLodShadowVariant::~CLodShadowVariant() = default;

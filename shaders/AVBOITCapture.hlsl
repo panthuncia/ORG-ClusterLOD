@@ -60,7 +60,7 @@ void AVBOITCapturePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFa
     }
 
     // The surface's throughput Q alone (clod.material.resolve's ClodHostEvaluateThroughput): a fragment that passes everything
-    // adds nothing.
+    // has no extinction to add (the shade raster still shades it where it covers).
     ClodHostThroughput throughput;
     float linearDepth;
     if (!ClodLoadTransparentThroughput(input, pixel, !isFrontFace, primID, throughput, linearDepth))

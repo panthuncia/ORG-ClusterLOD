@@ -1,7 +1,10 @@
 #include "VirtualShadows/CLodWriter/CLodVirtualShadowInvalidateMovedInstancesPass.h"
 #include "Render/PassBuilders.h"
 
+#include <algorithm>
 #include <vector>
+
+#include <spdlog/spdlog.h>
 
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include <ORGClusterLOD/Runtime/CLodHost.h>
@@ -12,6 +15,7 @@
 #include "Resources/Buffers/Buffer.h"
 #include "Resources/PixelBuffer.h"
 #include <ORGVirtualShadowMaps/VsmRootConstants.h>
+#include <ORGVirtualShadowMaps/VsmTypes.h>
 #include <ORGVirtualShadowMaps/RootConstants/vsmInvalidateRootConstants.h>
 
 namespace org::clod {
@@ -25,7 +29,8 @@ CLodVirtualShadowInvalidateMovedInstancesPass::CLodVirtualShadowInvalidateMovedI
     std::shared_ptr<org::Buffer> dirtyPageFlagsBuffer,
     std::shared_ptr<org::Buffer> pageMetadataBuffer,
     std::shared_ptr<org::Buffer> statsBuffer,
-    std::shared_ptr<const org::clod::ICLodInstanceChanges> instanceChanges)
+    std::shared_ptr<const org::clod::ICLodInstanceChanges> instanceChanges,
+    std::shared_ptr<org::vsm::InvalidationQueue> invalidationQueue)
     : m_invalidationInputsBuffer(std::move(invalidationInputsBuffer))
     , m_invalidationCountBuffer(std::move(invalidationCountBuffer))
     , m_invalidatedInstancesBitsetBuffer(std::move(invalidatedInstancesBitsetBuffer))
@@ -35,6 +40,9 @@ CLodVirtualShadowInvalidateMovedInstancesPass::CLodVirtualShadowInvalidateMovedI
     , m_pageMetadataBuffer(std::move(pageMetadataBuffer))
     , m_statsBuffer(std::move(statsBuffer))
     , m_instanceChanges(std::move(instanceChanges))
+    , m_invalidationQueue(std::move(invalidationQueue))
+    , m_invalidatedInstancesBitset(CLodVirtualShadowMovedInstanceBitWordCount(), 0u)
+    , m_bitsetWordsToClear(CLodVirtualShadowMovedInstanceBitWordCount())
 {
 }
 
@@ -59,14 +67,16 @@ void CLodVirtualShadowInvalidateMovedInstancesPass::Update(const org::UpdateExec
 {
     std::vector<CLodMovedInstanceInvalidationInput> inputs;
     inputs.reserve(1024);
-    std::vector<uint32_t> invalidatedInstancesBitset(CLodVirtualShadowMovedInstanceBitWordCount(), 0u);
+    uint32_t markedWords = 0u; // the marks lie in the bitset's first markedWords words
+    bool overflowed = false;
 
-    auto markInvalidatedInstance = [&invalidatedInstancesBitset](uint32_t drawRecordIndex) {
+    auto markInvalidatedInstance = [&](uint32_t drawRecordIndex) {
         if (drawRecordIndex >= CLodVirtualShadowMovedInstanceBitCapacity) {
             return;
         }
 
-        invalidatedInstancesBitset[drawRecordIndex >> 5u] |= 1u << (drawRecordIndex & 31u);
+        m_invalidatedInstancesBitset[drawRecordIndex >> 5u] |= 1u << (drawRecordIndex & 31u);
+        markedWords = (std::max)(markedWords, (drawRecordIndex >> 5u) + 1u);
     };
 
     auto invalidateMovedCaster = [&](const org::clod::CLodInstanceChange& change) {
@@ -90,8 +100,11 @@ void CLodVirtualShadowInvalidateMovedInstancesPass::Update(const org::UpdateExec
             : org::vsm::VsmInvalidationFlagUsePreviousBounds | org::vsm::VsmInvalidationFlagUseCurrentBounds;
 
         for (uint32_t drawRecordIndex : change.instances) {
+            // Marked past the list's end too: the culling must still draw a moved caster into the dynamic layer.
+            if (!settled) markInvalidatedInstance(drawRecordIndex);
             if (inputs.size() >= org::vsm::VsmMaxInvalidationInputs) {
-                break;
+                overflowed = true;
+                continue;
             }
 
             CLodMovedInstanceInvalidationInput input{};
@@ -100,12 +113,21 @@ void CLodVirtualShadowInvalidateMovedInstancesPass::Update(const org::UpdateExec
             input.clipmapMask = clipmapMask;
             input.boundsPadding = change.boundsPadding;
             inputs.push_back(input);
-            if (!settled) markInvalidatedInstance(drawRecordIndex);
         }
     };
     if (m_instanceChanges) {
         m_instanceChanges->ForEachMovedShadowCaster(invalidateMovedCaster);
     }
+    if (overflowed) {
+        // The VSM's own invalidation, which runs after this pass, then drops every page instead.
+        inputs.clear();
+        if (m_invalidationQueue) m_invalidationQueue->InvalidateAll();
+        if (!m_overflowed) {
+            spdlog::warn("Virtual shadows: more than {} moved casters in a frame; every shadow page is invalidated instead",
+                org::vsm::VsmMaxInvalidationInputs);
+        }
+    }
+    m_overflowed = overflowed;
 
     m_pendingInputCount = static_cast<uint32_t>(inputs.size());
     if (!inputs.empty()) {
@@ -122,11 +144,16 @@ void CLodVirtualShadowInvalidateMovedInstancesPass::Update(const org::UpdateExec
         org::runtime::UploadTarget::FromShared(m_invalidationCountBuffer),
         0);
 
-    UploadBufferData(
-        invalidatedInstancesBitset.data(),
-        static_cast<uint32_t>(invalidatedInstancesBitset.size() * sizeof(uint32_t)),
-        org::runtime::UploadTarget::FromShared(m_invalidatedInstancesBitsetBuffer),
-        0);
+    // The buffer keeps its content: only this frame's marks and the words the last upload marked are written.
+    if (const uint32_t words = (std::max)(markedWords, m_bitsetWordsToClear); words != 0u) {
+        UploadBufferData(
+            m_invalidatedInstancesBitset.data(),
+            static_cast<uint32_t>(words * sizeof(uint32_t)),
+            org::runtime::UploadTarget::FromShared(m_invalidatedInstancesBitsetBuffer),
+            0);
+    }
+    m_bitsetWordsToClear = markedWords;
+    std::fill_n(m_invalidatedInstancesBitset.begin(), markedWords, 0u);
 }
 
 CLodVirtualShadowInvalidateMovedInstancesFrame CLodVirtualShadowInvalidateMovedInstancesPass::Prepare(

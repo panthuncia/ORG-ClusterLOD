@@ -62,7 +62,7 @@ private:
     // The variant as a writer of the VSM (registered with the build's writers when made): its preparation pass invalidates the
     // pages under moved casters; its raster is CLod's culling and raster chain, which the VSM extension gathers.
     class VsmWriter;
-    void AppendMovedInstanceInvalidation(org::vsm::PassBuilder& builder);
+    void AppendMovedInstanceInvalidation(const org::vsm::WriterContext& context, org::vsm::PassBuilder& builder);
     void GatherRaster(org::vsm::PassBuilder& builder);
     std::shared_ptr<const org::clod::ICLodInstanceChanges> MovedShadowCasters() const;
 

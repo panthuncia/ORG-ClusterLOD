@@ -50,6 +50,8 @@ namespace org::clod {
 		// earlier, the pages under the new bounds are never invalidated and the static layer keeps them without the caster.
 		// A caster whose drawn shape changes where it stands (a cutout or a displacement that follows time or a value) is reported the
 		// same way: moved in every frame its shape differs from the last one's, then settled.
+		// A caster that leaves (removed, its mesh replaced, or no longer casting) has no instances to report: the host enqueues its
+		// last world bounds on the VSM's invalidation queue (org::vsm::InvalidationQueue) until its published draw set lacks it.
 		// Called on the thread the host syncs its scene on, after that sync and before the host clears its change marks.
 		virtual void ForEachMovedShadowCaster(const std::function<void(const CLodInstanceChange&)>& visit) const = 0;
 	};

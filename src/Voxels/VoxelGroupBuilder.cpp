@@ -13,6 +13,7 @@
 #include <mutex>
 #include <numeric>
 #include <random>
+#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -2102,7 +2103,11 @@ namespace
 
 	uint32_t PackCubeCoord(uint32_t cubeX, uint32_t cubeY, uint32_t cubeZ)
 	{
-		return (cubeX & 0x3FFu) | ((cubeY & 0x3FFu) << 10u) | ((cubeZ & 0x3FFu) << 20u);
+		if (std::max({ cubeX, cubeY, cubeZ }) >= CLOD_VOXEL_MAX_GRID_RESOLUTION / 4u)
+		{
+			throw std::out_of_range("CLod voxel cube outside the addressable grid: its voxels are too narrow for the extent");
+		}
+		return cubeX | (cubeY << 10u) | (cubeZ << 20u);
 	}
 }
 

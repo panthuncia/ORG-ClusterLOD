@@ -100,17 +100,22 @@ void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* me
             }
 
             if (completion.success) {
-                bool groupActive = false;
+                bool groupWanted = false;
                 bool requestStateValid = false;
                 {
                     ZoneScopedN("CLodStreamingSystem::ApplyDiskStreamingCompletions::ValidateRequestState");
-                    groupActive = IsGroupActive(groupIndex);
+                    // While the read was in flight its mesh can have gone, or its branch: a group that is no longer pinned
+                    // must not become resident in pinned pages, which are never evicted.
+                    groupWanted = IsGroupActive(groupIndex) &&
+                        (preAllocIt == m_preAllocatedPagesByGroup.end() ||
+                            !preAllocIt->second.usesPinnedStorage ||
+                            IsGroupPinned(groupIndex));
                     requestStateValid =
                         groupIndex < m_streamingRequestStateByGroup.size() &&
                         m_streamingRequestStateByGroup[groupIndex] ==
                             StreamingRequestState::DiskIo;
                 }
-                if (!groupActive) {
+                if (!groupWanted) {
                     if (preAllocIt != m_preAllocatedPagesByGroup.end()) {
                         ReleasePreAllocatedPages(preAllocIt->second, meshManager);
                         m_preAllocatedPagesByGroup.erase(preAllocIt);
@@ -513,6 +518,7 @@ void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* me
                     committedMap.pageAllocations = completion.pageAllocations;
                     committedMap.pageMapEntries = completion.pageMapEntries;
                     committedMap.commitTick = m_streamingDiagnosticTick;
+                    committedMap.lastSealedUploadBatchId = m_nextUploadBatchId.load(std::memory_order_relaxed);
                     InstallPrefetchedChildGroupLayouts(groupIndex, std::move(completion.prefetchedChildLayouts));
                     m_pendingResidencyUploadFenceByGroup.erase(groupIndex);
                     m_pendingResidencyCommitGroups.insert(groupIndex);

@@ -74,7 +74,7 @@ void CLodStreamingSystem::CommitPendingResidencyPromotions(ICLodGeometryStorage*
                 ZoneScopedN("CLodStreamingSystem::CommitPendingResidencyPromotions::ApplyPromotions::ValidateGroup");
                 if (groupIndex >= m_streamingStorageGroupCapacity || !IsGroupActive(groupIndex)) {
                     ++inactiveGroups;
-                    m_pendingResidencyUploadFenceByGroup.erase(groupIndex);
+                    ReleaseGroupResidency(groupIndex, meshManager, true);
                     ClearStreamingRequestInProgress(groupIndex);
                     ClearPendingLoadPriority(groupIndex);
                     continue;

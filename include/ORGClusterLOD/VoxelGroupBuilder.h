@@ -12,6 +12,9 @@
 
 namespace org::clod {
 
+// Cells per axis that cube coordinates can address: 10 bits of 4-cell cubes. Packing a cell past them throws.
+inline constexpr uint32_t CLOD_VOXEL_MAX_GRID_RESOLUTION = 4096u;
+
 uint32_t ComputeVoxelClusterCullMetadata(
 	std::span<const CLodVoxelCubeRecord> cubeRecords,
 	uint32_t firstCube,

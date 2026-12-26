@@ -132,9 +132,7 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
     auto releaseRemovedRange = [this, meshManager](uint32_t begin, uint32_t count) {
         const uint32_t end = std::min(begin + count, m_streamingStorageGroupCapacity);
         for (uint32_t groupIndex = begin; groupIndex < end; ++groupIndex) {
-            ReleasePinnedStorageForGroup(groupIndex, meshManager);
-            ClearStreamingRequestInProgress(groupIndex);
-            ClearPendingLoadPriority(groupIndex);
+            ReleaseUnwantedGroup(groupIndex, meshManager);
         }
     };
 
@@ -195,24 +193,21 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
     TracyPlot("CLodStreaming.Domain.QueuedPinnedGroups", static_cast<int64_t>(queuedPinnedGroups));
 }
 
-void CLodStreamingSystem::ReleasePinnedStorageForGroup(uint32_t groupIndex, ICLodGeometryStorage* meshManager) {
+// Gives back what a group that is no longer wanted holds outside the page LRU: pinned pages, pages waiting for their upload,
+// and its load. A read in flight can't be recalled and may write to its pages, so that load keeps its request and pages:
+// its completion gives them back, or uses them if the group is wanted again by then.
+void CLodStreamingSystem::ReleaseUnwantedGroup(uint32_t groupIndex, ICLodGeometryStorage* meshManager) {
+    const bool readInFlight = IsGroupReadInFlight(groupIndex);
+    if (UsesPinnedStorage(groupIndex) || m_pendingResidencyCommitGroups.contains(groupIndex)) {
+        ReleaseGroupResidency(groupIndex, meshManager, true);
+    }
+    if (!readInFlight) {
+        AbandonGroupLoad(groupIndex, meshManager);
+    }
+
     const uint32_t word = BitWordAddress(groupIndex);
-    const uint32_t mask = BitMask(groupIndex);
-    if (UsesPinnedStorage(groupIndex)) {
-        if (IsGroupResident(groupIndex)) {
-            meshManager->EvictCLodGroupResidency(groupIndex, true);
-        }
-        ReleaseOwnedPagesForGroup(groupIndex, meshManager);
-    }
-
-    if (auto preAllocIt = m_preAllocatedPagesByGroup.find(groupIndex);
-        preAllocIt != m_preAllocatedPagesByGroup.end() && preAllocIt->second.usesPinnedStorage && !IsStreamingRequestInProgress(groupIndex)) {
-        ReleasePreAllocatedPages(preAllocIt->second, meshManager);
-        m_preAllocatedPagesByGroup.erase(preAllocIt);
-    }
-
     if (word < m_streamingResidencyInitializedBitsCpu.size()) {
-        m_streamingResidencyInitializedBitsCpu[word] &= ~mask;
+        m_streamingResidencyInitializedBitsCpu[word] &= ~BitMask(groupIndex);
     }
 }
 
@@ -248,8 +243,11 @@ void CLodStreamingSystem::ApplyActiveBranches(ICLodGeometryStorage* meshManager,
             } else {
                 m_streamingPinnedGroupsBitsCpu[word] &= ~mask;
                 ++unpinned;
-                if (UsesPinnedStorage(groupIndex) && !IsStreamingRequestInProgress(groupIndex)) {
-                    ReleasePinnedStorageForGroup(groupIndex, meshManager);
+                const auto preAllocIt = m_preAllocatedPagesByGroup.find(groupIndex);
+                const bool holdsPinnedPages = UsesPinnedStorage(groupIndex) ||
+                    (preAllocIt != m_preAllocatedPagesByGroup.end() && preAllocIt->second.usesPinnedStorage);
+                if (holdsPinnedPages && !IsGroupReadInFlight(groupIndex)) {
+                    ReleaseUnwantedGroup(groupIndex, meshManager);
                     reinitialize.push_back(groupIndex);
                 }
             }

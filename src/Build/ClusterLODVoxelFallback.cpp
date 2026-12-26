@@ -135,6 +135,12 @@ namespace org::clod::clod_detail
 		return target;
 	}
 
+	// The narrowest voxels whose cube coordinates can address a grid over the extent. One cell to spare, as cell counts round up.
+	float MinGridVoxelWidth(float longestExtent)
+	{
+		return longestExtent / static_cast<float>(CLOD_VOXEL_MAX_GRID_RESOLUTION - 1u);
+	}
+
 	uint32_t ComputeVoxelFallbackCubeBudget(uint32_t sourcePrimitiveCount)
 	{
 		if (sourcePrimitiveCount == 0u)
@@ -469,6 +475,7 @@ namespace org::clod::clod_detail
 		{
 			targetVoxelWidth = longestExtent / static_cast<float>(std::max(1u, settings.voxelGridBaseResolution));
 		}
+		targetVoxelWidth = std::max(targetVoxelWidth, MinGridVoxelWidth(longestExtent));
 
 		const uint32_t minResolution = std::max(2u, settings.voxelMinResolution);
 		const uint32_t targetResolution = std::max(
@@ -655,6 +662,7 @@ namespace org::clod::clod_detail
 		{
 			targetVoxelWidth = longestExtent / static_cast<float>(std::max(1u, settings.voxelGridBaseResolution));
 		}
+		targetVoxelWidth = std::max(targetVoxelWidth, MinGridVoxelWidth(longestExtent));
 
 		const uint32_t minResolution = std::max(2u, settings.voxelMinResolution);
 		const uint32_t targetResolution = std::max(
@@ -2257,6 +2265,14 @@ namespace org::clod::clod_detail
 			triangle = end;
 		}
 
+		// The width a group without voxel children is built at.
+		const auto ownWidth = [&](uint32_t groupIndex) {
+			const VoxelFallbackGroupAnalysis& analysis = groupInputs[groupIndex].analysis;
+			const float acceptance = groupInputs[groupIndex].autoAcceptanceErrorReference / std::max(1.0f, settings.voxelFallbackAcceptanceBias);
+			const float width = acceptance > 0.0f ? std::min(analysis.targetVoxelWidth, acceptance) : analysis.targetVoxelWidth;
+			return std::max(width, MinGridVoxelWidth(std::max({ analysis.aabbMax.x - analysis.aabbMin.x, analysis.aabbMax.y - analysis.aabbMin.y, analysis.aabbMax.z - analysis.aabbMin.z })));
+		};
+
 		std::map<std::pair<uint32_t, float>, bool> verdicts;
 		std::atomic<uint32_t> traced = 0u, trialled = 0u, emptyProposals = 0u;
 		// Whether a group voxelized at a width keeps its surfaces: a function of the two alone (thread-safe, without a material
@@ -2374,8 +2390,7 @@ namespace org::clod::clod_detail
 					widths[groupIndex] = widestChild * std::max(1.01f, settings.voxelFallbackGrowthFactor);
 				}
 				else {
-					const float acceptance = groupInputs[groupIndex].autoAcceptanceErrorReference / std::max(1.0f, settings.voxelFallbackAcceptanceBias);
-					widths[groupIndex] = acceptance > 0.0f ? std::min(groupInputs[groupIndex].analysis.targetVoxelWidth, acceptance) : groupInputs[groupIndex].analysis.targetVoxelWidth;
+					widths[groupIndex] = ownWidth(groupIndex);
 				}
 				if (!hasVoxelChild) {
 					requests->push_back({ groupIndex, widths[groupIndex] });
@@ -2393,8 +2408,7 @@ namespace org::clod::clod_detail
 				std::vector<std::pair<uint32_t, float>> ownWidths;
 				for (const uint32_t groupIndex : depthOrder) {
 					if (seedMask[groupIndex] != 0u) {
-						const float acceptance = groupInputs[groupIndex].autoAcceptanceErrorReference / std::max(1.0f, settings.voxelFallbackAcceptanceBias);
-						ownWidths.push_back({ groupIndex, acceptance > 0.0f ? std::min(groupInputs[groupIndex].analysis.targetVoxelWidth, acceptance) : groupInputs[groupIndex].analysis.targetVoxelWidth });
+						ownWidths.push_back({ groupIndex, ownWidth(groupIndex) });
 					}
 				}
 				for (const std::vector<std::pair<uint32_t, float>>* list : { &requests, &ownWidths }) {
@@ -2437,8 +2451,7 @@ namespace org::clod::clod_detail
 					widths[groupIndex] = widestChild * std::max(1.01f, settings.voxelFallbackGrowthFactor);
 				}
 				else {
-					const float acceptance = groupInputs[groupIndex].autoAcceptanceErrorReference / std::max(1.0f, settings.voxelFallbackAcceptanceBias);
-					widths[groupIndex] = acceptance > 0.0f ? std::min(groupInputs[groupIndex].analysis.targetVoxelWidth, acceptance) : groupInputs[groupIndex].analysis.targetVoxelWidth;
+					widths[groupIndex] = ownWidth(groupIndex);
 				}
 				if (!passes(groupIndex, widths[groupIndex])) {
 					std::vector<uint32_t> stack{ groupIndex };
@@ -2835,12 +2848,12 @@ namespace org::clod::clod_detail
 			const float childCutAcceptanceError = childErrorRange.minError;
 			const float maxSourceVoxelWidth = GetMaxSourceVoxelWidthForBuildInput(state, buildInput);
 			LogVoxelTriangleTagHistogram("candidate", groupIndex, group.depth, buildInput);
-			auto resolutionForVoxelWidth = [&buildInput, &settings](float candidateVoxelWidth) -> uint32_t
+			const float longestExtent = std::max({
+				buildInput.analysis.aabbMax.x - buildInput.analysis.aabbMin.x,
+				buildInput.analysis.aabbMax.y - buildInput.analysis.aabbMin.y,
+				buildInput.analysis.aabbMax.z - buildInput.analysis.aabbMin.z });
+			auto resolutionForVoxelWidth = [longestExtent, &settings](float candidateVoxelWidth) -> uint32_t
 			{
-				const float extentX = buildInput.analysis.aabbMax.x - buildInput.analysis.aabbMin.x;
-				const float extentY = buildInput.analysis.aabbMax.y - buildInput.analysis.aabbMin.y;
-				const float extentZ = buildInput.analysis.aabbMax.z - buildInput.analysis.aabbMin.z;
-				const float longestExtent = std::max({ extentX, extentY, extentZ });
 				return std::max(
 					std::max(2u, settings.voxelMinResolution),
 					static_cast<uint32_t>(std::ceil(longestExtent / std::max(candidateVoxelWidth, 1.0e-8f))));
@@ -2875,6 +2888,11 @@ namespace org::clod::clod_detail
 					voxelWidth = maxQualityVoxelWidth;
 					resolution = resolutionForVoxelWidth(voxelWidth);
 				}
+			}
+			if (const float minGridVoxelWidth = MinGridVoxelWidth(longestExtent); voxelWidth < minGridVoxelWidth)
+			{
+				voxelWidth = minGridVoxelWidth;
+				resolution = resolutionForVoxelWidth(voxelWidth);
 			}
 			float voxelRepresentationError = ComputeVoxelRepresentationError(voxelWidth);
 			bool payloadFitsBudget = false;

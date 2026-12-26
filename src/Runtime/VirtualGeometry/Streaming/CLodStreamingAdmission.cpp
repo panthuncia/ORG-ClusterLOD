@@ -370,6 +370,23 @@ void CLodStreamingSystem::ClearStreamingRequestInProgress(uint32_t groupIndex) {
     RecordStreamingTerminal(groupIndex);
 }
 
+bool CLodStreamingSystem::IsGroupReadInFlight(uint32_t groupIndex) const {
+    return groupIndex < m_streamingRequestStateByGroup.size()
+        && m_streamingRequestStateByGroup[groupIndex] == StreamingRequestState::DiskIo
+        && !m_readyStreamingCompletionsByGroup.contains(groupIndex)
+        && !m_pendingResidencyCommitGroups.contains(groupIndex);
+}
+
+void CLodStreamingSystem::AbandonGroupLoad(uint32_t groupIndex, ICLodGeometryStorage* meshManager) {
+    if (const auto preAllocIt = m_preAllocatedPagesByGroup.find(groupIndex);
+        preAllocIt != m_preAllocatedPagesByGroup.end()) {
+        ReleasePreAllocatedPages(preAllocIt->second, meshManager);
+        m_preAllocatedPagesByGroup.erase(preAllocIt);
+    }
+    ClearStreamingRequestInProgress(groupIndex);
+    ClearPendingLoadPriority(groupIndex);
+}
+
 uint32_t CLodStreamingSystem::GetPendingLoadPriority(uint32_t groupIndex) const {
     return groupIndex < m_pendingLoadPriorityByGroup.size() ? m_pendingLoadPriorityByGroup[groupIndex] : 0u;
 }

@@ -2749,7 +2749,8 @@ void CLodStreamingSystem::InitializeActiveRange(
 
         const bool pinned = word < m_streamingPinnedGroupsBitsCpu.size()
             && (m_streamingPinnedGroupsBitsCpu[word] & mask) != 0u;
-        if (!pinned) {
+        // A load under way when the range went and came back carries on with the pages it has.
+        if (!pinned || IsStreamingRequestInProgress(groupIndex)) {
             SetGroupResidentBit(groupIndex, false);
             continue;
         }
@@ -2883,7 +2884,11 @@ void CLodStreamingSystem::ObserveUploadBatchTickets() {
                     m_streamingNonResidentBitsUploadFenceValue = fenceValue;
                 }
                 for (uint32_t groupIndex : batch->affectedGroups) {
-                    if (m_pendingResidencyCommitGroups.contains(groupIndex)) {
+                    // The group can have been released since the batch was sealed, and committed again with other pages.
+                    const auto committedIt = m_groupCommittedPageMaps.find(groupIndex);
+                    if (m_pendingResidencyCommitGroups.contains(groupIndex) &&
+                        committedIt != m_groupCommittedPageMaps.end() &&
+                        batch->ticket->batchId > committedIt->second.lastSealedUploadBatchId) {
                         m_pendingResidencyUploadFenceByGroup.insert_or_assign(groupIndex, fenceValue);
                         RecordStreamingUploadSubmitted(groupIndex);
                     }

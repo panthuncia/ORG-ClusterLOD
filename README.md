@@ -127,7 +127,7 @@ size of every section. `CLodFormatGen` writes three files from it, all checked i
 To change the format, edit the schema, build the target `CLodFormatRegenerate` and commit its outputs. The test `CLodFormatGen` fails while
 they do not match. The layout's hash is part of every cache entry's key and of each container's header, so caches in another layout are
 rebuilt, never misread; comments and documentation in the schema do not change it. A change of what the builder writes *into* the same
-layout needs a new `kBuilderRevision` (`CLodCache::ComputeBuildConfigHash`).
+layout needs a new `kBuilderRevision` (`CLodCache.h`) and, in `OutdatedByBuilder`, the older entries it concerns.
 
 To read pages in C++, use `CLodCache::TrianglePage` and `VoxelPage` (`CLodPageDecoder.h`): parsing checks a page against its own plan.
 

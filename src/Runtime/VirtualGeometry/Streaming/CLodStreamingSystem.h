@@ -178,7 +178,7 @@ private:
     void ProcessStreamingDomainEvents();
     void RebuildStreamingDomainFromSnapshot(ICLodGeometryStorage* meshManager);
     void ApplyActiveBranches(ICLodGeometryStorage* meshManager, uint32_t branches);
-    void ReleasePinnedStorageForGroup(uint32_t groupIndex, ICLodGeometryStorage* meshManager);
+    void ReleaseUnwantedGroup(uint32_t groupIndex, ICLodGeometryStorage* meshManager);
     void InitializeActiveRange(
         ICLodGeometryStorage* meshManager,
         uint32_t begin,
@@ -191,6 +191,10 @@ private:
     void MarkStreamingRequestWaitingForPages(uint32_t groupIndex);
     void MarkStreamingRequestDiskIo(uint32_t groupIndex);
     void ClearStreamingRequestInProgress(uint32_t groupIndex);
+    // Whether the disk pipeline still has the group's read: a request in DiskIo whose completion is neither parked nor committed.
+    bool IsGroupReadInFlight(uint32_t groupIndex) const;
+    // Ends a load whose read is not in flight: gives back its preallocated pages and clears its request.
+    void AbandonGroupLoad(uint32_t groupIndex, ICLodGeometryStorage* meshManager);
     uint32_t GetPendingLoadPriority(uint32_t groupIndex) const;
     void SetPendingLoadPriority(uint32_t groupIndex, uint32_t priority);
     void ClearPendingLoadPriority(uint32_t groupIndex);
@@ -397,6 +401,8 @@ private:
         std::vector<PagePool::PageAllocation> pageAllocations;
         std::vector<GroupPageMapEntry> pageMapEntries;
         uint64_t commitTick = 0u;
+        // The newest upload batch sealed before the commit: only a later one carries the group's pages.
+        uint64_t lastSealedUploadBatchId = 0u;
     };
 
     PreAllocatedPages PreAllocatePagesForGroup(uint32_t groupIndex, const org::clod::CLodGroupStreamingInfo& info, ICLodGeometryStorage* meshManager);

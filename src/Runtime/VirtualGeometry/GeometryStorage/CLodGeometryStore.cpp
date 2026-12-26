@@ -2082,74 +2082,16 @@ bool CLodGeometryStore::ApplyCLodGroupEviction(CLodSharedStreamingState& state, 
 }
 
 void CLodGeometryStore::GetCLodActiveUniqueAssetGroupRanges(std::vector<org::clod::CLodActiveGroupRange>& outRanges, uint32_t& outMaxGroupIndex) const {
-	std::lock_guard publicationLock(m_authoringMutex);
-	outRanges.clear();
-	outMaxGroupIndex = 0u;
-
-	std::unordered_set<uint64_t> seenRanges;
-	seenRanges.reserve(m_clodStreamingStateByInstanceIndex.size());
-
-	for (const auto& [_, state] : m_clodStreamingStateByInstanceIndex) {
-		if (state.groupCount == 0u) {
-			continue;
-		}
-
-		const uint64_t key = (static_cast<uint64_t>(state.groupsBase) << 32ull) | static_cast<uint64_t>(state.groupCount);
-		if (!seenRanges.insert(key).second) {
-			continue;
-		}
-
-		org::clod::CLodActiveGroupRange range{};
-		range.groupsBase = state.groupsBase;
-		range.groupCount = state.groupCount;
-		outRanges.push_back(range);
-
-		const uint32_t rangeEnd = state.groupsBase + state.groupCount;
-		outMaxGroupIndex = std::max(outMaxGroupIndex, rangeEnd);
-	}
+	org::clod::CLodStreamingDomainSnapshot snapshot;
+	GetCLodStreamingDomainSnapshot(snapshot);
+	outRanges = std::move(snapshot.activeRanges);
+	outMaxGroupIndex = snapshot.maxGroupIndex;
 }
 
 void CLodGeometryStore::GetCLodCoarsestUniqueAssetGroupRanges(std::vector<org::clod::CLodActiveGroupRange>& outRanges) const {
-	std::lock_guard publicationLock(m_authoringMutex);
-	outRanges.clear();
-
-	std::unordered_set<uint64_t> seenRanges;
-	seenRanges.reserve(m_clodStreamingStateByInstanceIndex.size());
-
-	for (const auto& [_, state] : m_clodStreamingStateByInstanceIndex) {
-		if (state.groupCount == 0u || state.sharedMeshState == nullptr) {
-			continue;
-		}
-
-		const uint64_t key = (static_cast<uint64_t>(state.groupsBase) << 32ull) | static_cast<uint64_t>(state.groupCount);
-		if (!seenRanges.insert(key).second) {
-			continue;
-		}
-
-		const auto& coarsestRanges = state.sharedMeshState->coarsestRanges;
-		if (coarsestRanges.empty()) {
-			continue;
-		}
-
-		for (const auto& localRange : coarsestRanges) {
-			if (localRange.groupCount == 0u || localRange.firstGroup >= state.groupCount) {
-				continue;
-			}
-
-			const uint32_t clampedCount = std::min<uint32_t>(
-				localRange.groupCount,
-				state.groupCount - localRange.firstGroup);
-			if (clampedCount == 0u) {
-				continue;
-			}
-
-			org::clod::CLodActiveGroupRange range{};
-			range.groupsBase = state.groupsBase + localRange.firstGroup;
-			range.groupCount = clampedCount;
-			range.branches = localRange.branches;
-			outRanges.push_back(range);
-		}
-	}
+	org::clod::CLodStreamingDomainSnapshot snapshot;
+	GetCLodStreamingDomainSnapshot(snapshot);
+	outRanges = std::move(snapshot.coarsestRanges);
 }
 
 void CLodGeometryStore::GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingDomainSnapshot& outSnapshot) const {
@@ -2158,46 +2100,26 @@ void CLodGeometryStore::GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingD
 	outSnapshot.coarsestRanges.clear();
 	outSnapshot.maxGroupIndex = 0;
 
-	std::unordered_set<uint64_t> seenRanges;
-	seenRanges.reserve(m_clodStreamingStateByInstanceIndex.size());
-
-	for (const auto& [_, state] : m_clodStreamingStateByInstanceIndex) {
-		if (state.groupCount == 0u) {
+	// From the shared states, as the domain events: a portal part is active without a tracked instance of its own.
+	for (const auto& [_, registered] : m_registeredMeshes) {
+		const auto& state = registered.streaming;
+		if (state == nullptr || state->activeInstanceCount == 0u || state->groupCount == 0u) {
 			continue;
 		}
 
-		const uint64_t key = (static_cast<uint64_t>(state.groupsBase) << 32ull) | static_cast<uint64_t>(state.groupCount);
-		if (!seenRanges.insert(key).second) {
-			continue;
-		}
-
-		// Active range (same as GetCLodActiveUniqueAssetGroupRanges)
 		org::clod::CLodActiveGroupRange activeRange{};
-		activeRange.groupsBase = state.groupsBase;
-		activeRange.groupCount = state.groupCount;
+		activeRange.groupsBase = state->groupsBase;
+		activeRange.groupCount = state->groupCount;
 		outSnapshot.activeRanges.push_back(activeRange);
+		outSnapshot.maxGroupIndex = std::max(outSnapshot.maxGroupIndex, state->groupsBase + state->groupCount);
 
-		const uint32_t rangeEnd = state.groupsBase + state.groupCount;
-		outSnapshot.maxGroupIndex = std::max(outSnapshot.maxGroupIndex, rangeEnd);
-
-		if (state.sharedMeshState == nullptr) {
-			continue;
-		}
-
-		// Coarsest ranges (same as GetCLodCoarsestUniqueAssetGroupRanges)
-		for (const auto& localRange : state.sharedMeshState->coarsestRanges) {
-			if (localRange.groupCount == 0u || localRange.firstGroup >= state.groupCount) {
-				continue;
-			}
-			const uint32_t clampedCount = std::min<uint32_t>(
-				localRange.groupCount,
-				state.groupCount - localRange.firstGroup);
-			if (clampedCount == 0u) {
+		for (const auto& localRange : state->coarsestRanges) {
+			if (localRange.groupCount == 0u || localRange.firstGroup >= state->groupCount) {
 				continue;
 			}
 			org::clod::CLodActiveGroupRange coarsest{};
-			coarsest.groupsBase = state.groupsBase + localRange.firstGroup;
-			coarsest.groupCount = clampedCount;
+			coarsest.groupsBase = state->groupsBase + localRange.firstGroup;
+			coarsest.groupCount = std::min<uint32_t>(localRange.groupCount, state->groupCount - localRange.firstGroup);
 			coarsest.branches = localRange.branches;
 			outSnapshot.coarsestRanges.push_back(coarsest);
 		}

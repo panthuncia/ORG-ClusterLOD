@@ -7,6 +7,7 @@
 #endif
 #define CLOD_VOXEL_CLUSTER_LIVE_BOUNDS CLOD_PC_VOXEL_LEAF_ONLY
 #include "CLodShaders/workGraphCulling.hlsl"
+#include "ORGModuleServices/Modules/orgDispatch.hlsli"
 
 // Pure-compute frontiers are internal scratch data and do not have the work
 // graph ABI/stable-address requirements of replay records. Pack the fields that
@@ -110,7 +111,7 @@ void BuildPureComputeDispatchArgsCS()
     const uint count = min(counterBuffer[0], max(1u, CLOD_PC_DISPATCH_COUNT_LIMIT));
     const uint threadsPerGroup = max(1u, CLOD_PC_DISPATCH_THREADS_PER_GROUP);
     const uint groups = (count == 0u) ? 1u : ((count + threadsPerGroup - 1u) / threadsPerGroup);
-    dispatchArgs[0] = uint3(groups, 1u, 1u);
+    dispatchArgs[0] = OrgDispatchGroups(groups);
 }
 
 [numthreads(1, 1, 1)]
@@ -124,14 +125,10 @@ void BuildPureComputeDualDispatchArgsCS()
     const uint threadsPerGroup = max(1u, CLOD_PC_DISPATCH_THREADS_PER_GROUP);
     const uint firstCount = min(firstCounterBuffer[0], countLimit);
     const uint secondCount = min(secondCounterBuffer[0], countLimit);
-    firstDispatchArgs[0] = uint3(
-        firstCount == 0u ? 1u : ((firstCount + threadsPerGroup - 1u) / threadsPerGroup),
-        1u,
-        1u);
-    secondDispatchArgs[0] = uint3(
-        secondCount == 0u ? 1u : ((secondCount + threadsPerGroup - 1u) / threadsPerGroup),
-        1u,
-        1u);
+    firstDispatchArgs[0] = OrgDispatchGroups(
+        firstCount == 0u ? 1u : ((firstCount + threadsPerGroup - 1u) / threadsPerGroup));
+    secondDispatchArgs[0] = OrgDispatchGroups(
+        secondCount == 0u ? 1u : ((secondCount + threadsPerGroup - 1u) / threadsPerGroup));
 }
 
 [numthreads(1, 1, 1)]
@@ -159,7 +156,7 @@ void BuildPureComputeReplayDispatchArgsCS()
     const uint count = min(rawCount, min(CLOD_WG_VISIBLE_CLUSTERS_CAPACITY, replayCapacity));
     const uint threadsPerGroup = max(1u, CLOD_PC_DISPATCH_THREADS_PER_GROUP);
     const uint groups = (count == 0u) ? 1u : ((count + threadsPerGroup - 1u) / threadsPerGroup);
-    dispatchArgs[0] = uint3(groups, 1u, 1u);
+    dispatchArgs[0] = OrgDispatchGroups(groups);
 }
 
 [numthreads(64, 1, 1)]
@@ -171,7 +168,7 @@ void SeedPureComputeReplayNodesCS(const uint3 dispatchThreadID : SV_DispatchThre
     RWStructuredBuffer<uint> outCounter = ResourceDescriptorHeap[CLOD_PC_FRONTIER_OUTPUT_COUNT_DESCRIPTOR_INDEX];
 
     const uint count = min(replayState[0].nodeWriteCount, min(CLOD_WG_VISIBLE_CLUSTERS_CAPACITY, CLOD_NODE_REPLAY_CAPACITY));
-    const uint index = dispatchThreadID.x;
+    const uint index = OrgDispatchLinearThread(dispatchThreadID.xy, 64u);
     if (index >= count) {
         return;
     }
@@ -235,7 +232,7 @@ void SeedPureComputeReplayClustersCS(const uint3 dispatchThreadID : SV_DispatchT
     RWStructuredBuffer<uint> outCounter = ResourceDescriptorHeap[CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX];
 
     const uint count = min(replayState[0].meshletWriteCount, min(CLOD_WG_VISIBLE_CLUSTERS_CAPACITY, CLOD_MESHLET_REPLAY_CAPACITY));
-    const uint index = dispatchThreadID.x;
+    const uint index = OrgDispatchLinearThread(dispatchThreadID.xy, 32u);
     if (index == 0u) {
         outCounter[0] = count;
     }
@@ -617,8 +614,9 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     RWStructuredBuffer<PureComputeClusterRunRecord> clusterFrontier = ResourceDescriptorHeap[CLOD_PC_CLUSTER_OUTPUT_DESCRIPTOR_INDEX];
     RWStructuredBuffer<uint> clusterCounter = ResourceDescriptorHeap[CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX];
 
-    const uint inputCount = inputCountBuffer[0];
-    const uint index = dispatchThreadID.x;
+    // The counter also counts the records that did not fit, and a dispatch of several rows runs past the frontier's end.
+    const uint inputCount = min(inputCountBuffer[0], CLOD_WG_VISIBLE_CLUSTERS_CAPACITY);
+    const uint index = OrgDispatchLinearThread(dispatchThreadID.xy, 64u);
     WGTelemetryAdd(WG_COUNTER_TRAVERSE_THREADS, 1);
     CLodTelemetryTraverseWaveLaunch(index < inputCount);
     if (index >= inputCount) {
@@ -1194,7 +1192,7 @@ void PureComputeSkinnedVoxelLeavesCS(const uint3 dispatchThreadID : SV_DispatchT
 {
     StructuredBuffer<PureComputeTraverseNodeRecord> voxelLeaves = ResourceDescriptorHeap[CLOD_PC_FRONTIER_INPUT_DESCRIPTOR_INDEX];
     StructuredBuffer<uint> voxelLeafCount = ResourceDescriptorHeap[CLOD_PC_FRONTIER_INPUT_COUNT_DESCRIPTOR_INDEX];
-    const uint index = dispatchThreadID.x;
+    const uint index = OrgDispatchLinearThread(dispatchThreadID.xy, 64u);
     if (index >= min(voxelLeafCount[0], CLOD_PC_VOXEL_LEAF_CAPACITY)) {
         return;
     }
@@ -1245,11 +1243,12 @@ void PureComputeDenseClusterWorkCS(
     StructuredBuffer<PureComputeClusterRunRecord> inputFrontier = ResourceDescriptorHeap[CLOD_PC_FRONTIER_INPUT_DESCRIPTOR_INDEX];
     StructuredBuffer<uint> inputCountBuffer = ResourceDescriptorHeap[CLOD_PC_FRONTIER_INPUT_COUNT_DESCRIPTOR_INDEX];
 
-    const uint inputCount = inputCountBuffer[0];
+    // As in PureComputeTraverseFrontierCS.
+    const uint inputCount = min(inputCountBuffer[0], CLOD_WG_VISIBLE_CLUSTERS_CAPACITY);
     const uint phase2ExpansionFactor =
         PureComputeNormalizePhase2ExpansionFactor(CLOD_PC_PHASE2_EXPANSION_FACTOR);
     const uint recordsPerGroup = 64u / phase2ExpansionFactor;
-    const uint groupRecordBase = groupID.x * recordsPerGroup;
+    const uint groupRecordBase = OrgDispatchLinearGroup(groupID.xy) * recordsPerGroup;
     const uint recordsThisGroup = (groupRecordBase < inputCount)
         ? min(recordsPerGroup, inputCount - groupRecordBase)
         : 0u;

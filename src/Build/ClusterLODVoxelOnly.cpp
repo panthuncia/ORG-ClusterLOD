@@ -86,9 +86,8 @@ namespace clod_detail
 		}
 		// A cubic grid of whole cells, padded by half a cell, as runtime cube placement needs one scalar width.
 		const float longest = std::max({ aabbMax.x - aabbMin.x, aabbMax.y - aabbMin.y, aabbMax.z - aabbMin.z }) + voxelWidth;
-		// Cube coordinates are 10 bits of 4-cell cubes.
 		const uint32_t resolution = std::max(2u, static_cast<uint32_t>(std::ceil(longest / voxelWidth)));
-		if (resolution > 4096u)
+		if (resolution > CLOD_VOXEL_MAX_GRID_RESOLUTION)
 		{
 			return false;
 		}

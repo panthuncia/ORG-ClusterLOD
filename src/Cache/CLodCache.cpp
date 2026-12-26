@@ -432,13 +432,11 @@ namespace CLodCache {
 			if (!ReadPod(in, offset, count)) {
 				return false;
 			}
-			if (count > (std::numeric_limits<size_t>::max)()) {
+			// Divided rather than multiplied: a damaged count must not wrap to a small size.
+			if (count > (in.size() - offset) / sizeof(T)) {
 				return false;
 			}
 			const size_t byteCount = sizeof(T) * static_cast<size_t>(count);
-			if (offset + byteCount > in.size()) {
-				return false;
-			}
 			values.resize(static_cast<size_t>(count));
 			if (byteCount > 0) {
 				std::memcpy(values.data(), in.data() + offset, byteCount);
@@ -463,10 +461,7 @@ namespace CLodCache {
 			if (!ReadPod(in, offset, length)) {
 				return false;
 			}
-			if (length > (std::numeric_limits<size_t>::max)()) {
-				return false;
-			}
-			if (offset + static_cast<size_t>(length) > in.size()) {
+			if (length > in.size() - offset) {
 				return false;
 			}
 			value.resize(static_cast<size_t>(length));
@@ -479,6 +474,7 @@ namespace CLodCache {
 
 		static constexpr uint32_t kMaterialSlotSectionTag = 0x4C4F534Du; // MSOL
 		static constexpr uint32_t kExternalPartSectionTag = 0x5450584Du; // MXPT
+		static constexpr uint32_t kBuilderRevisionSectionTag = 0x56455242u; // BREV
 
 		void WriteExternalParts(std::vector<std::byte>& out, const ClusterLODPrebuiltData& data)
 		{
@@ -588,6 +584,8 @@ namespace CLodCache {
 				WritePod(out, kExternalPartSectionTag);
 				WriteExternalParts(out, prebuiltData);
 			}
+			WritePod(out, kBuilderRevisionSectionTag);
+			WritePod(out, kBuilderRevision);
 
 			return out;
 		}
@@ -657,8 +655,10 @@ namespace CLodCache {
 			out.prebuiltData.assemblyTransformMaterialBases.clear();
 			out.prebuiltData.externalParts.clear();
 			out.prebuiltData.paletteParts.clear();
+			// Builders up to revision 3 kept it in the key alone.
+			out.builderRevision = 3u;
 			// Optional trailing sections, each at most once.
-			bool haveSlots = false, haveExternalParts = false;
+			bool haveSlots = false, haveExternalParts = false, haveBuilderRevision = false;
 			while (offset < blob.size()) {
 				uint32_t tag = 0u;
 				if (!ReadPod(blob, offset, tag)) return false;
@@ -671,11 +671,32 @@ namespace CLodCache {
 					haveExternalParts = true;
 					if (!ReadExternalParts(blob, offset, out.prebuiltData)) return false;
 				}
+				else if (tag == kBuilderRevisionSectionTag && !haveBuilderRevision) {
+					haveBuilderRevision = true;
+					if (!ReadPod(blob, offset, out.builderRevision)) return false;
+				}
 				else {
 					return false;
 				}
 			}
 			return offset == blob.size();
+		}
+
+		// Whether an older builder wrote the entry and today's would write another: such an entry is a miss.
+		bool OutdatedByBuilder(const CacheData& data)
+		{
+			if (data.builderRevision >= 4u) return false;
+			const ClusterLODPrebuiltData& mesh = data.prebuiltData;
+			// Assemblies, and merged meshes (whose external parts may be rebuilt under them too).
+			if (!mesh.assemblyInstances.empty() || !mesh.externalParts.empty() || mesh.cacheSource.primPath == kMergedMeshPrimPath) return true;
+			// Tangents were generated from the wrong bytes of the vertex.
+			if ((mesh.vertexFlags & kVertexTangents) != 0u) return true;
+			// A voxel grid that may have had over 4096 cells on an axis. representationError is the voxel width; the sphere's diameter
+			// is no shorter than the grid, up to the factor of two allowed here.
+			return std::ranges::any_of(mesh.groups, [](const ClusterLODGroup& group) {
+				return (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u && group.representationError > 0.0f &&
+					group.bounds.radius > 1024.0f * group.representationError;
+			});
 		}
 
 		static constexpr uint32_t kContainerMagic = 0x444F4C43u; // CLOD
@@ -1190,10 +1211,15 @@ namespace CLodCache {
 			ZoneScopedN("CLodCache::SaveImpl");
 			const CacheLookup lookup = BuildCacheLookup(key, buildConfigHash);
 			if (std::filesystem::exists(lookup.metadataPath)) {
-				spdlog::warn(
-					"Skipping CLod cache save because metadata file already exists but did not load cleanly: {}",
-					ws2s(lookup.metadataPath));
-				return false;
+				// An entry that loads is never overwritten. One that does not would be rebuilt on every run if it stayed.
+				if (IsCacheOnlyMode() || TryLoad(key, buildConfigHash)) {
+					spdlog::warn("Skipping CLod cache save because the entry already exists: {}", ws2s(lookup.metadataPath));
+					return false;
+				}
+				spdlog::info("Replacing a CLod cache entry that does not load: {}", ws2s(lookup.metadataPath));
+				if (!Remove(key, buildConfigHash)) {
+					return false;
+				}
 			}
 
 			spdlog::debug("CLodCache::SaveImpl  metadata='{}' container='{}'",
@@ -1357,11 +1383,10 @@ namespace CLodCache {
 
 	uint64_t ComputeBuildConfigHash(std::string_view assetIdentifier)
 	{
-		// Bump when the builder's output changes for the same settings and page layout (a cache built by an older builder is then
-		// rebuilt instead of reused). 1: binned SAH split in the simplification BVH (SimplifyTriangleBvh::BuildNode). 2: facing bins
-		// and one error-channel area sample per triangle by default, and unused update candidates left unfitted. 3: tangent angles
-		// against the stored normal; the page layout's hash and every effective setting took the place of hand-kept numbers here.
-		constexpr uint32_t kBuilderRevision = 3u;
+		// The builder revision that every entry in use has at least. Raise it to kBuilderRevision only when a change of the builder
+		// concerns every entry; otherwise OutdatedByBuilder tells the outdated ones apart. 3: tangent angles against the stored
+		// normal; the page layout's hash and every effective setting took the place of hand-kept numbers here.
+		constexpr uint32_t kOldestBuilderRevision = 3u;
 
 		// The effective settings: the defaults, the asset's rule in the settings document, then the environment. So a variable or a
 		// rule that sets a default keys the same caches as leaving it unset, and tuning one asset invalidates only its own. They
@@ -1374,7 +1399,7 @@ namespace CLodCache {
 		if (inserted) settingsHash->second = HashBuilderSettings(GetDefaultBuilderSettings(assetIdentifier));
 
 		size_t seed = 0;
-		boost::hash_combine(seed, kBuilderRevision);
+		boost::hash_combine(seed, kOldestBuilderRevision);
 		boost::hash_combine(seed, kSchemaVersion);
 		boost::hash_combine(seed, CLOD_PAGE_LAYOUT_HASH);
 		boost::hash_combine(seed, settingsHash->second);
@@ -1453,7 +1478,7 @@ namespace CLodCache {
 			}
 		}
 
-		if (out.buildConfigHash != expectedBuildConfigHash || out.schemaVersion != kSchemaVersion) {
+		if (out.buildConfigHash != expectedBuildConfigHash || out.schemaVersion != kSchemaVersion || OutdatedByBuilder(out)) {
 			return std::nullopt;
 		}
 
@@ -1494,6 +1519,9 @@ namespace CLodCache {
 			if (!DeserializeMetadata(bytes, data)) {
 				return false; // another schema
 			}
+			if (OutdatedByBuilder(data)) {
+				return false;
+			}
 			const ClusterLODCacheSource& source = data.prebuiltData.cacheSource;
 			if (source.sourceIdentifier.empty()) {
 				return false;
@@ -1523,6 +1551,7 @@ namespace CLodCache {
 	{
 		size_t seed = static_cast<size_t>(ComputeBuildConfigHash({}));
 		boost::hash_combine(seed, GetCLodAssetSettingsConfigHash());
+		boost::hash_combine(seed, kBuilderRevision);
 		return static_cast<uint64_t>(seed);
 	}
 
@@ -1620,9 +1649,9 @@ namespace CLodCache {
 		return TryLoad(MergedMeshCacheKey(assetKey), MergedMeshBuildConfigHash(assetKey));
 	}
 
-	bool RemoveMergedMesh(std::string_view assetKey)
+	bool Remove(const CacheKey& key, uint64_t buildConfigHash)
 	{
-		const CacheLookup lookup = BuildCacheLookup(MergedMeshCacheKey(assetKey), MergedMeshBuildConfigHash(assetKey));
+		const CacheLookup lookup = BuildCacheLookup(key, buildConfigHash);
 		// The pack may hold it alone (its build deletes loose files): the note drops it there, and stops it being served.
 		CachePack::NoteFileChanged(lookup.metadataPath);
 		CachePack::NoteFileChanged(lookup.containerPath);
@@ -1631,19 +1660,24 @@ namespace CLodCache {
 		// cannot be drawn, and Save would refuse to replace it.
 		std::error_code ec;
 		if (!RemoveFileWithRetry(lookup.metadataPath, ec)) {
-			spdlog::warn("Could not delete merged mesh '{}' (its files are kept): '{}': {}", assetKey, ws2s(lookup.metadataPath), ec.message());
+			spdlog::warn("Could not delete CLod cache entry '{}' '{}' (its files are kept): '{}': {}", key.sourceIdentifier, key.primPath, ws2s(lookup.metadataPath), ec.message());
 			return false;
 		}
 		if (!RemoveFileWithRetry(lookup.containerPath, ec)) {
 			// Harmless: nothing names the file now, and a new build under the key writes over it.
-			spdlog::warn("Could not delete the pages of merged mesh '{}': '{}': {}", assetKey, ws2s(lookup.containerPath), ec.message());
+			spdlog::warn("Could not delete the pages of CLod cache entry '{}' '{}': '{}': {}", key.sourceIdentifier, key.primPath, ws2s(lookup.containerPath), ec.message());
 		}
 		return true;
 	}
 
+	bool RemoveMergedMesh(std::string_view assetKey)
+	{
+		return Remove(MergedMeshCacheKey(assetKey), MergedMeshBuildConfigHash(assetKey));
+	}
+
 	bool SaveMergedMesh(std::string_view assetKey, const ClusterLODPrebuiltData& prebuiltData, const ClusterLODCacheBuildPayload& payload)
 	{
-		// Merged meshes are rebuilt on every preprocess, and Save never overwrites an entry: remove the previous one.
+		// Merged meshes are rebuilt on every preprocess, and Save never overwrites an entry that loads: remove the previous one.
 		if (!RemoveMergedMesh(assetKey)) return false;
 		return Save(MergedMeshCacheKey(assetKey), MergedMeshBuildConfigHash(assetKey), prebuiltData, payload);
 	}
@@ -1654,7 +1688,7 @@ namespace CLodCache {
 		const auto consider = [&](std::span<const std::byte> fileBytes) {
 			std::vector<std::byte> blob;
 			CacheData data;
-			if (!ParseMetadataFileBytes(fileBytes, blob) || !DeserializeMetadata(blob, data)) return;
+			if (!ParseMetadataFileBytes(fileBytes, blob) || !DeserializeMetadata(blob, data) || OutdatedByBuilder(data)) return;
 			const ClusterLODCacheSource& source = data.prebuiltData.cacheSource;
 			if (source.primPath == kMergedMeshPrimPath && source.sourceIdentifier.starts_with(assetKeyPrefix)) keys.insert(source.sourceIdentifier);
 		};

@@ -172,8 +172,7 @@ void CLodStreamingSystem::PruneStaleReadyStreamingCompletions(
             m_readyStreamingCompletionsByGroup.end()) {
             continue;
         }
-        ClearStreamingRequestInProgress(groupIndex);
-        ClearPendingLoadPriority(groupIndex);
+        AbandonGroupLoad(groupIndex, m_geometryStorage);
     }
 }
 
