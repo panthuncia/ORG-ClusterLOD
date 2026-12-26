@@ -13,6 +13,7 @@ namespace org::clod {
 
 ReyesClassifyPass::ReyesClassifyPass(
     std::shared_ptr<org::Buffer> visibleClustersBuffer,
+    std::shared_ptr<org::Buffer> visibleClusterTransformIndicesBuffer,
     std::shared_ptr<org::Buffer> visibleClustersCounterBuffer,
     std::shared_ptr<org::Buffer> visibleClustersReadBaseCounterBuffer,
     std::shared_ptr<org::Buffer> fullClusterOutputsBuffer,
@@ -27,6 +28,7 @@ ReyesClassifyPass::ReyesClassifyPass(
     uint32_t phaseIndex,
     ReyesClassifyMode classifyMode)
     : m_visibleClustersBuffer(std::move(visibleClustersBuffer))
+    , m_visibleClusterTransformIndicesBuffer(std::move(visibleClusterTransformIndicesBuffer))
     , m_visibleClustersCounterBuffer(std::move(visibleClustersCounterBuffer))
     , m_visibleClustersReadBaseCounterBuffer(std::move(visibleClustersReadBaseCounterBuffer))
     , m_fullClusterOutputsBuffer(std::move(fullClusterOutputsBuffer))
@@ -63,6 +65,7 @@ ReyesClassifyBindings ReyesClassifyPass::Declare(org::PassBuilder& builder)
         org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
         builder.ShaderResource(m_visibleClustersBuffer).View(),
         builder.ShaderResource(m_visibleClustersCounterBuffer).View()};
+    bindings.visibleTransforms = builder.ShaderResource(m_visibleClusterTransformIndicesBuffer).View();
     bindings.fullClusters = builder.UnorderedAccess(m_fullClusterOutputsBuffer).View();
     bindings.fullCounter = builder.UnorderedAccess(m_fullClusterCounterBuffer).View();
     bindings.ownedClusters = builder.UnorderedAccess(m_ownedClustersBuffer).View();
@@ -92,6 +95,7 @@ void ReyesClassifyPass::Record(const ReyesClassifyBindings& bindings, org::PassR
     const auto uav = [&](const org::DeclaredViewToken& token) { return recording.Index(token); };
     constants[CLOD_REYES_CLASSIFY_VISIBLE_CLUSTERS_READ_BASE_COUNTER_DESCRIPTOR_INDEX] = bindings.hasReadBaseCounter ? srv(bindings.readBaseCounter) : 0xFFFFFFFFu;
     constants[CLOD_REYES_CLASSIFY_VISIBLE_CLUSTERS_BUFFER_DESCRIPTOR_INDEX] = srv(bindings.visible);
+    constants[CLOD_REYES_CLASSIFY_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX] = srv(bindings.visibleTransforms);
     constants[CLOD_REYES_CLASSIFY_VISIBLE_CLUSTERS_COUNTER_DESCRIPTOR_INDEX] = srv(bindings.visibleCounter);
     constants[CLOD_REYES_CLASSIFY_FULL_CLUSTERS_BUFFER_DESCRIPTOR_INDEX] = uav(bindings.fullClusters);
     constants[CLOD_REYES_CLASSIFY_FULL_CLUSTERS_COUNTER_DESCRIPTOR_INDEX] = uav(bindings.fullCounter);

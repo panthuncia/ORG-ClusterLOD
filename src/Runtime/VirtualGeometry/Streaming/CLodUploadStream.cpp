@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cstring>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include <spdlog/spdlog.h>
 #include <tracy/Tracy.hpp>
@@ -44,6 +46,48 @@ bool UploadRangeFits(const std::shared_ptr<org::Resource>& resource,
         capacity, offset, size, offset + size);
     return false;
 }
+}
+
+void RemoveSupersededCopies(CLodUploadBatch& batch, std::span<const std::shared_ptr<CLodUploadBatch>> newer) {
+    for (const auto& other : newer) {
+        if (!other || !other->ticket) continue;
+        std::unordered_map<const org::Resource*, std::vector<std::pair<size_t, size_t>>> written; // begin, end
+        for (const auto& copy : other->copies) {
+            if (copy.size != 0u) written[copy.destination.get()].emplace_back(copy.destinationOffset, copy.destinationOffset + copy.size);
+        }
+        for (auto& [destination, ranges] : written) std::sort(ranges.begin(), ranges.end());
+
+        bool superseded = false;
+        std::vector<CLodUploadCopy> kept;
+        kept.reserve(batch.copies.size());
+        const auto keep = [&kept](const CLodUploadCopy& copy, size_t begin, size_t end) {
+            CLodUploadCopy part = copy;
+            part.destinationOffset = begin;
+            part.stagingOffset += begin - copy.destinationOffset;
+            part.size = end - begin;
+            kept.push_back(std::move(part));
+        };
+        for (const auto& copy : batch.copies) {
+            const auto found = written.find(copy.destination.get());
+            size_t at = copy.destinationOffset;
+            const size_t end = at + copy.size;
+            if (found != written.end()) {
+                for (const auto& [rangeBegin, rangeEnd] : found->second) {
+                    if (rangeEnd <= at) continue;
+                    if (rangeBegin >= end) break;
+                    superseded = true;
+                    if (rangeBegin > at) keep(copy, at, rangeBegin);
+                    at = rangeEnd;
+                    if (at >= end) break;
+                }
+            }
+            if (at < end) keep(copy, at, end);
+        }
+        if (superseded) {
+            batch.copies = std::move(kept);
+            batch.supersededBy = std::max(batch.supersededBy, other->ticket->batchId);
+        }
+    }
 }
 
 void CLodUploadStream::BeginBulkUpload() {

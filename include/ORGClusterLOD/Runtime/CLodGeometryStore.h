@@ -180,6 +180,7 @@ namespace org::clod {
 		void DrainCompletedCLodDiskStreamingGroups(std::vector<org::clod::CLodDiskStreamingCompletion>& outCompletions);
 		bool FreeCLodGroupEviction(uint32_t groupGlobalIndex);
 		bool EvictCLodGroupResidency(uint32_t groupGlobalIndex, bool clearPageMapEntries);
+		void MarkCLodGroupUnloadable(uint32_t groupGlobalIndex);
 		bool CommitCLodGroupResidency(
 			uint32_t groupGlobalIndex,
 			const ClusterLODGroupChunk& chunk,

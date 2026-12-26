@@ -23,6 +23,8 @@
 // 1 when the pass reads the VSM slices (org::vsm::res::ClipmapInfo, org::vsm::res::SliceCameras, org::vsm::res::ViewSlices): a shadow variant.
 #define CLOD_REYES_SPLIT_SHADOW_SLICES_ENABLED UintRootConstant15
 #define CLOD_REYES_SPLIT_SHADOW_DIRTY_HIERARCHY_DESCRIPTOR_INDEX UintRootConstant16
+// The visible clusters' assembly transform index (.x), beside the visible clusters.
+#define CLOD_REYES_SPLIT_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX UintRootConstant17
 #define CLOD_REYES_SPLIT_VIEW_DEPTH_SRV_INDICES_DESCRIPTOR_INDEX UintRootConstant19
 #define CLOD_REYES_SPLIT_REPLAY_SPLIT_QUEUE_DESCRIPTOR_INDEX UintRootConstant20
 #define CLOD_REYES_SPLIT_REPLAY_SPLIT_QUEUE_COUNTER_DESCRIPTOR_INDEX UintRootConstant21

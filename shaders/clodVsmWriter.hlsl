@@ -14,8 +14,9 @@ struct CLodMovedInstanceInvalidationInput
     float boundsPadding; // object units: how far displacement can take the surface out of the mesh's bounds
 };
 
-// The CLod writer's part of the above: no culling queue or buffer dropped a record and no Reyes queue overflowed. Runs once,
-// after CLod's last shadow raster pass; sets the VSM's writers-incomplete flag when CLod's shadow work did not all run.
+// The CLod writer's part of the above: no culling queue or buffer dropped a record and no Reyes queue or raster work
+// buffer overflowed. Runs once, after CLod's last shadow raster pass; sets the VSM's writers-incomplete flag when CLod's
+// shadow work did not all run.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void CLodVirtualShadowReportWriterCompletionCSMain(uint3 dispatchThreadId : SV_DispatchThreadID)
@@ -32,7 +33,9 @@ void CLodVirtualShadowReportWriterCompletionCSMain(uint3 dispatchThreadId : SV_D
         replay.shadowWorkDropped == 0u &&
         VsmLoadOptionalCounter(CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_REYES_SPLIT_OVERFLOW_A_DESCRIPTOR_INDEX) == 0u &&
         VsmLoadOptionalCounter(CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_REYES_SPLIT_OVERFLOW_B_DESCRIPTOR_INDEX) == 0u &&
-        VsmLoadOptionalCounter(CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_REYES_DICE_OVERFLOW_DESCRIPTOR_INDEX) == 0u;
+        VsmLoadOptionalCounter(CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_REYES_DICE_OVERFLOW_DESCRIPTOR_INDEX) == 0u &&
+        VsmLoadOptionalCounter(CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_REYES_RASTER_WORK_COUNTER_DESCRIPTOR_INDEX) <=
+            CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_REYES_RASTER_WORK_CAPACITY;
     if (!complete) {
         writersIncomplete[0] = 1u;
     }

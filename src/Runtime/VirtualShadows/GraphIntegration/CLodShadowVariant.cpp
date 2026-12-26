@@ -241,6 +241,9 @@ void CLodShadowVariant::AppendStructuralTail(
                 ? std::array<std::shared_ptr<org::Buffer>, 3>{m_pipeline.Resources().m_reyesSplitQueueOverflowBufferA,
                       m_pipeline.Resources().m_reyesSplitQueueOverflowBufferB, m_pipeline.Resources().m_reyesDiceQueueOverflowBuffer}
                 : std::array<std::shared_ptr<org::Buffer>, 3>{},
+            // The shadow variant has no replay phase, so phase 1's is the only raster work.
+            reyesQueuesResetEachFrame ? m_pipeline.Resources().m_reyesRasterWorkCounterBuffer : nullptr,
+            m_pipeline.Resources().m_reyesRasterWorkCapacity,
             m_vsm->Resources().writersIncomplete));
     reportPass.At(org::ExternalInsertPoint::After(shadowClearDirtyBitsAfterPassName));
     outPasses.push_back(std::move(reportPass));

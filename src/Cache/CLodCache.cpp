@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <system_error>
 #include <fstream>
 #include <limits>
 #include <list>
@@ -497,8 +498,10 @@ namespace CLodCache {
 
 		bool ReadExternalParts(const std::vector<std::byte>& in, size_t& offset, ClusterLODPrebuiltData& data)
 		{
+			// What WriteExternalParts writes for a part whose strings and variant are empty: five lengths, two hashes, four words.
+			constexpr size_t kSmallestPart = 5u * sizeof(uint64_t) + 2u * sizeof(uint64_t) + 4u * sizeof(uint32_t);
 			uint64_t count = 0;
-			if (!ReadPod(in, offset, count) || count > in.size()) return false;
+			if (!ReadPod(in, offset, count) || count > (in.size() - offset) / kSmallestPart) return false;
 			data.externalParts.resize(static_cast<size_t>(count));
 			for (ClusterLODExternalPart& part : data.externalParts) {
 				if (!ReadString(in, offset, part.sourceIdentifier) || !ReadString(in, offset, part.primPath) ||
@@ -623,7 +626,12 @@ namespace CLodCache {
 			if (!ReadPod(blob, offset, out.prebuiltData.cacheSource.buildConfigHash)) return false;
 			std::string containerFileName;
 			if (!ReadString(blob, offset, containerFileName)) return false;
-			out.prebuiltData.cacheSource.containerFileName = s2ws(containerFileName);
+			try {
+				out.prebuiltData.cacheSource.containerFileName = s2ws(containerFileName);
+			}
+			catch (const std::system_error&) {
+				return false; // not UTF-8: a damaged entry
+			}
 			if (!ReadVectorPod(blob, offset, out.prebuiltData.nodes)) return false;
 			if (!ReadVectorPod(blob, offset, out.prebuiltData.nodeSkinningInfos)) return false;
 			if (!ReadVectorPod(blob, offset, out.prebuiltData.nodeBoneIndices)) return false;
@@ -685,8 +693,17 @@ namespace CLodCache {
 		// Whether an older builder wrote the entry and today's would write another: such an entry is a miss.
 		bool OutdatedByBuilder(const CacheData& data)
 		{
-			if (data.builderRevision >= 4u) return false;
+			if (data.builderRevision >= 5u) return false;
 			const ClusterLODPrebuiltData& mesh = data.prebuiltData;
+			if (data.builderRevision == 4u) {
+				// Voxels made through a small transform that passed for a singular one: their normals were not transformed.
+				const auto isVoxel = [](const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u; };
+				return std::ranges::any_of(mesh.assemblyTransforms, [](const ClusterLODAssemblyTransform& t) {
+					const float determinant = t.row0.x * (t.row1.y * t.row2.z - t.row1.z * t.row2.y) + t.row0.y * (t.row1.z * t.row2.x - t.row1.x * t.row2.z) +
+						t.row0.z * (t.row1.x * t.row2.y - t.row1.y * t.row2.x);
+					return (std::abs(determinant) <= 1.0e-8f) != AssemblyTransformIsSingular(t, determinant);
+				}) && std::ranges::any_of(mesh.groups, isVoxel);
+			}
 			// Assemblies, and merged meshes (whose external parts may be rebuilt under them too).
 			if (!mesh.assemblyInstances.empty() || !mesh.externalParts.empty() || mesh.cacheSource.primPath == kMergedMeshPrimPath) return true;
 			// Tangents were generated from the wrong bytes of the vertex.
@@ -883,6 +900,13 @@ namespace CLodCache {
 			std::vector<std::byte>& outBlob)
 		{
 			if (locator.blobOffset > static_cast<uint64_t>((std::numeric_limits<std::streamoff>::max)())) {
+				return false;
+			}
+			// Before the allocation: a damaged size can be 4 GB.
+			file.seekg(0, std::ios::end);
+			const std::streamoff fileSize = file.tellg();
+			if (!file.good() || fileSize < 0 || locator.blobOffset > static_cast<uint64_t>(fileSize) ||
+				locator.blobSizeBytes > static_cast<uint64_t>(fileSize) - locator.blobOffset) {
 				return false;
 			}
 			file.seekg(static_cast<std::streamoff>(locator.blobOffset), std::ios::beg);

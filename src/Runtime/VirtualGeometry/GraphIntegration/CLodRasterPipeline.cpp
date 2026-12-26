@@ -411,6 +411,7 @@ void CLodRasterPipeline::AppendPhaseReyesStructuralPasses(
             MakeVariantPassName(traits, "ReyesClassifyPass" + phaseSuffix),
             std::make_shared<ReyesClassifyPass>(
                 m_visibleClustersBuffer,
+                m_visibleClusterTransformIndicesBuffer,
                 currentVisibleClustersCounterBuffer,
                 previousVisibleClustersCounterBuffer,
                 m_reyesFullClusterOutputsBuffer,
@@ -494,6 +495,7 @@ void CLodRasterPipeline::AppendPhaseReyesStructuralPasses(
                 MakeVariantPassName(traits, "ReyesSplitPass" + phaseSuffix + "_" + std::to_string(splitPassIndex)),
                 std::make_shared<ReyesSplitPass>(
                     m_visibleClustersBuffer,
+                    m_visibleClusterTransformIndicesBuffer,
                     reyesSplitBuffers[inputIndex],
                     reyesSplitCounters[inputIndex],
                     reyesSplitBuffers[outputIndex],

@@ -58,8 +58,15 @@ struct CLodUploadBatch {
     std::vector<uint32_t> affectedGroups;
     std::vector<uint32_t> retiringPages;
     uint64_t nonResidentEpoch = 0;
-    bool submissionObserved = false; // worker-owned
+    // Worker-owned. The newest batch that holds bytes this one gave up (RemoveSupersededCopies): what this batch says is on the GPU
+    // only once that one has arrived too. 0: none.
+    uint64_t supersededBy = 0;
 };
+
+// Takes out of a batch that will be submitted again, behind batches sealed after it, every byte that one of those also writes. A
+// cancelled batch does not hold back the ones behind it, so its older bytes could land last. `newer`: every such batch that has
+// not arrived, in any order. May leave the batch without copies. The caller owns `batch`: no submission may be reading it.
+void RemoveSupersededCopies(CLodUploadBatch& batch, std::span<const std::shared_ptr<CLodUploadBatch>> newer);
 
 // Single-producer staging allocator used only by the CLod streaming worker.
 // Sealing transfers every open page to an immutable batch; the render thread

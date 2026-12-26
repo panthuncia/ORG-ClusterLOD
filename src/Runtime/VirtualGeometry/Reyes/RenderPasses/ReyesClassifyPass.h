@@ -23,7 +23,7 @@ struct ReyesClassifyBindings {
     org::modules::ModulePipeline pipeline;
     org::modules::ModuleCommandSignature commandSignature;
     org::DeclaredViewToken visible, visibleCounter, readBaseCounter, fullClusters, fullCounter;
-    org::DeclaredViewToken ownedClusters, ownedCounter, ownershipBitset, telemetry;
+    org::DeclaredViewToken visibleTransforms, ownedClusters, ownedCounter, ownershipBitset, telemetry;
     org::ResourceBindingToken indirectArgs;
     uint32_t fullCapacity = 0, ownedCapacity = 0, phase = 0, mode = 0;
     bool hasReadBaseCounter = false, hasOwnershipBitset = false;
@@ -34,6 +34,7 @@ class ReyesClassifyPass final : public org::TypedRenderGraphPass<ReyesClassifyPa
 public:
     ReyesClassifyPass(
         std::shared_ptr<org::Buffer> visibleClustersBuffer,
+        std::shared_ptr<org::Buffer> visibleClusterTransformIndicesBuffer,
         std::shared_ptr<org::Buffer> visibleClustersCounterBuffer,
         std::shared_ptr<org::Buffer> visibleClustersReadBaseCounterBuffer,
         std::shared_ptr<org::Buffer> fullClusterOutputsBuffer,
@@ -56,6 +57,7 @@ public:
 private:
     org::modules::PipelineRevisionSet m_pipelines;
     std::shared_ptr<org::Buffer> m_visibleClustersBuffer;
+    std::shared_ptr<org::Buffer> m_visibleClusterTransformIndicesBuffer;
     std::shared_ptr<org::Buffer> m_visibleClustersCounterBuffer;
     std::shared_ptr<org::Buffer> m_visibleClustersReadBaseCounterBuffer;
     std::shared_ptr<org::Buffer> m_fullClusterOutputsBuffer;

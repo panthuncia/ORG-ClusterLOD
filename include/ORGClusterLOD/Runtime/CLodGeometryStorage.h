@@ -32,6 +32,9 @@ public:
 	virtual void DrainCompletedCLodDiskStreamingGroups(
 		std::vector<org::clod::CLodDiskStreamingCompletion>&) = 0;
 	virtual bool EvictCLodGroupResidency(uint32_t, bool) = 0;
+	// Marks a non-resident group in the page map as one that will not be loaded (CLOD_PAGE_MAP_UNLOADABLE_BYTE_OFFSET), for
+	// culling. Committing the group or evicting it with its page map entries removes the mark.
+	virtual void MarkCLodGroupUnloadable(uint32_t) {}
 	virtual bool CommitCLodGroupResidency(uint32_t, const ClusterLODGroupChunk&,
 		std::span<const uint32_t>, std::span<const GroupPageMapEntry>,
 		std::span<const PagePool::PageAllocation>, uint64_t = 0u) = 0;

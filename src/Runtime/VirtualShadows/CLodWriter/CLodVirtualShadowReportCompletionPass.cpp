@@ -14,9 +14,13 @@ namespace org::clod {
 CLodVirtualShadowReportCompletionPass::CLodVirtualShadowReportCompletionPass(
     std::shared_ptr<org::Buffer> replayStateBuffer,
     std::array<std::shared_ptr<org::Buffer>, 3> reyesOverflowBuffers,
+    std::shared_ptr<org::Buffer> reyesRasterWorkCounterBuffer,
+    uint32_t reyesRasterWorkCapacity,
     std::shared_ptr<org::Buffer> writersIncompleteBuffer)
     : m_replayStateBuffer(std::move(replayStateBuffer))
     , m_reyesOverflowBuffers(std::move(reyesOverflowBuffers))
+    , m_reyesRasterWorkCounterBuffer(std::move(reyesRasterWorkCounterBuffer))
+    , m_reyesRasterWorkCapacity(reyesRasterWorkCapacity)
     , m_writersIncompleteBuffer(std::move(writersIncompleteBuffer))
 {
 }
@@ -35,6 +39,11 @@ CLodVirtualShadowReportCompletionBindings CLodVirtualShadowReportCompletionPass:
             bindings.reyesOverflows[i] = builder.ShaderResource(m_reyesOverflowBuffers[i]);
         }
     }
+    if (m_reyesRasterWorkCounterBuffer) {
+        bindings.reyesRasterWorkCounter = builder.ShaderResource(m_reyesRasterWorkCounterBuffer);
+        bindings.hasReyesRasterWorkCounter = true;
+    }
+    bindings.reyesRasterWorkCapacity = m_reyesRasterWorkCapacity;
     return bindings;
 }
 
@@ -50,6 +59,9 @@ void CLodVirtualShadowReportCompletionPass::Record(const CLodVirtualShadowReport
     for (size_t i = 0; i < 3; ++i) {
         constants[reyesOverflowSlots[i]] = bindings.hasReyesOverflows ? recording.Index(bindings.reyesOverflows[i]) : 0xFFFFFFFFu;
     }
+    constants[CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_REYES_RASTER_WORK_COUNTER_DESCRIPTOR_INDEX] =
+        bindings.hasReyesRasterWorkCounter ? recording.Index(bindings.reyesRasterWorkCounter) : 0xFFFFFFFFu;
+    constants[CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_REYES_RASTER_WORK_CAPACITY] = bindings.reyesRasterWorkCapacity;
     org::modules::record::DispatchCompute(recording, bindings.pipeline, constants, 1u);
 }
 

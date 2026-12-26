@@ -5,12 +5,15 @@
 #include "clodRootConstantSlots.h"
 #endif
 
-// The CLod writer's completion report: the culling replay state, and Reyes's split and dice queue overflow counters
-// (0xFFFFFFFF where the variant has no Reyes queues reset each frame), into the VSM's writers-incomplete flag.
+// The CLod writer's completion report: the culling replay state, and Reyes's split and dice queue overflow counters and
+// raster work counter (0xFFFFFFFF where the variant has no Reyes queues reset each frame), into the VSM's writers-incomplete flag.
 #define CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_REPLAY_STATE_DESCRIPTOR_INDEX UintRootConstant0
 #define CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_REYES_SPLIT_OVERFLOW_A_DESCRIPTOR_INDEX UintRootConstant1
 #define CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_REYES_SPLIT_OVERFLOW_B_DESCRIPTOR_INDEX UintRootConstant2
 #define CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_REYES_DICE_OVERFLOW_DESCRIPTOR_INDEX UintRootConstant3
 #define CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_WRITERS_INCOMPLETE_DESCRIPTOR_INDEX UintRootConstant4
+// The raster work counter counts every batch asked for, so it passes the capacity when batches were dropped.
+#define CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_REYES_RASTER_WORK_COUNTER_DESCRIPTOR_INDEX UintRootConstant5
+#define CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_REYES_RASTER_WORK_CAPACITY UintRootConstant6
 
 #endif // CLOD_VIRTUAL_SHADOW_REPORT_COMPLETION_ROOT_CONSTANTS_H

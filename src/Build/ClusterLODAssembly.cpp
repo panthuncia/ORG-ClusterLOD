@@ -195,7 +195,7 @@ namespace
 		const Float3 c1 = r2.cross(r0);
 		const Float3 c2 = r0.cross(r1);
 		const float det = r0.dot(c0);
-		if (std::abs(det) <= 1.0e-8f)
+		if (AssemblyTransformIsSingular(transform, det))
 		{
 			return source;
 		}

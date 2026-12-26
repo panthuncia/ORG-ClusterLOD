@@ -34,6 +34,8 @@ struct GroupPageMapEntry
 	uint32_t ownerMeshMetadataIndex = 0xFFFFFFFFu;
 	uint32_t ownerPageMapBase = 0xFFFFFFFFu;
 };
+// slabByteOffset of the first, unmapped entry of a group that streaming gave up loading (clodStructs.hlsli has the same value).
+static constexpr uint32_t CLOD_PAGE_MAP_UNLOADABLE_BYTE_OFFSET = 0xFFFFFFFFu;
 
 // Retained for CPU-side streaming state tracking.
 struct ClusterLODGroupChunk
@@ -152,6 +154,14 @@ struct ClusterLODAssemblyTransform
 	DirectX::XMFLOAT4 row1 = { 0.0f, 1.0f, 0.0f, 0.0f };
 	DirectX::XMFLOAT4 row2 = { 0.0f, 0.0f, 1.0f, 0.0f };
 };
+
+// Whether the transform's 3x3 part, of this determinant, has no usable inverse. Relative to the rows' lengths, as
+// CLodInvertAssemblyTransform (clodAssemblyTransforms.hlsli): a small scale is not a singular matrix.
+inline bool AssemblyTransformIsSingular(const ClusterLODAssemblyTransform& transform, float determinant)
+{
+	const auto length = [](const DirectX::XMFLOAT4& row) { return std::sqrt(row.x * row.x + row.y * row.y + row.z * row.z); };
+	return std::abs(determinant) <= 1.0e-6f * length(transform.row0) * length(transform.row1) * length(transform.row2);
+}
 
 // How much a linear map lengthens a vector at most, from the images of the three axes: the longest of them when they are orthogonal
 // (a rotation of any scale), and never less than the true factor when they are not (shear). Bounds every radius and error it scales.

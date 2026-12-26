@@ -65,6 +65,9 @@ ReyesVirtualShadowRasterBindings ReyesVirtualShadowRasterizationPass::Declare(or
     auto* builder = &declaration;
     builder->ShaderResource(
         org::clod::res::AssemblyMaterialBases,
+        org::clod::res::AssemblyTransforms,
+        org::clod::res::AssemblyBoneRemaps,
+        org::clod::res::AssemblyBoneRemapIndices,
         org::clod::res::MeshTemplates,
         org::clod::in::view::Cameras,
         org::vsm::res::ClipmapInfo,

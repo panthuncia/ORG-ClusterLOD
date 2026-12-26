@@ -330,6 +330,7 @@ set(CLOD_SHADER_INCLUDE_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodReyesPatch.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodReyesPatchCamera.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodReyesPatchScreenDerivatives.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodReyesSourceTriangle.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodReyesTransition.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodScene.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSceneTypes.hlsli"

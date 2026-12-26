@@ -56,7 +56,8 @@ inline constexpr uint32_t kSchemaVersion = 86;
 // older entries that concerns: those are rebuilt, the others stay in use. Not part of an entry's key.
 // 4: assemblies' and merged meshes' bounds, mirrored merged triangles, assemblies' appearance blocks, generated tangents, and voxel
 // grids over 4096 cells.
-inline constexpr uint32_t kBuilderRevision = 4;
+// 5: normals in the voxels of assemblies with an instance scaled below about 0.002.
+inline constexpr uint32_t kBuilderRevision = 5;
 
 struct CacheKey {
 	std::string sourceIdentifier;

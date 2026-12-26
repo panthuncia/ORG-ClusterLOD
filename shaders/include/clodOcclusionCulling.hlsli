@@ -9,19 +9,15 @@ void OcclusionCulling(out bool fullyCulled, in const ClodCamera camera, float3 v
 {
     // Occlusion culling
     float3 vHZB = float3(camera.depthResX, camera.depthResY, camera.numDepthMips);
-    viewSpaceCenter.y = -viewSpaceCenter.y; // Invert Y for HZB sampling
     float4 vLBRT;
 
     if (camera.isOrtho)
     {
-        viewSpaceCenter.y = -viewSpaceCenter.y;
         vLBRT = sphere_screen_extents_ortho(viewSpaceCenter.xyz, scaledBoundingRadius, camera.projection);
     }
     else
     {
         vLBRT = sphere_screen_extents(viewSpaceCenter.xyz, scaledBoundingRadius, camera.projection);
-        vLBRT.x = -vLBRT.x; // TODO: Fix this in sphere_screen_extents
-        vLBRT.z = -vLBRT.z;
     }
 
     float4 vToUV = float4(0.5f, -0.5f, 0.5f, -0.5f);
@@ -69,10 +65,7 @@ void OcclusionCullingPerspectiveTexture2D(
     const float2 viewRes = float2(camera.depthResX, camera.depthResY);
     const float3 vHZB = float3(viewRes.x, viewRes.y, camera.numDepthMips);
 
-    viewSpaceCenter.y = -viewSpaceCenter.y;
-    float4 vLBRT = sphere_screen_extents(viewSpaceCenter.xyz, scaledBoundingRadius, camera.projection);
-    vLBRT.x = -vLBRT.x;
-    vLBRT.z = -vLBRT.z;
+    const float4 vLBRT = sphere_screen_extents(viewSpaceCenter.xyz, scaledBoundingRadius, camera.projection);
 
     const float4 vToUV = float4(0.5f, -0.5f, 0.5f, -0.5f);
     float4 vUV = saturate(vLBRT.xwzy * vToUV + 0.5f);
@@ -125,10 +118,7 @@ void OcclusionCullingPerspectiveTexture2D(
     const float2 viewRes = float2(camera.depthResX, camera.depthResY);
     const float3 vHZB = float3(viewRes.x, viewRes.y, camera.numDepthMips);
 
-    viewSpaceCenter.y = -viewSpaceCenter.y;
-    float4 vLBRT = sphere_screen_extents(viewSpaceCenter.xyz, scaledBoundingRadius, occlusionProjection);
-    vLBRT.x = -vLBRT.x;
-    vLBRT.z = -vLBRT.z;
+    const float4 vLBRT = sphere_screen_extents(viewSpaceCenter.xyz, scaledBoundingRadius, occlusionProjection);
 
     const float4 vToUV = float4(0.5f, -0.5f, 0.5f, -0.5f);
     float4 vUV = saturate(vLBRT.xwzy * vToUV + 0.5f);
@@ -176,10 +166,7 @@ void OcclusionCullingPerspectiveTexture2D(
     const float2 viewRes = float2(depthRes);
     const float3 vHZB = float3(viewRes.x, viewRes.y, numDepthMips);
 
-    viewSpaceCenter.y = -viewSpaceCenter.y;
-    float4 vLBRT = sphere_screen_extents(viewSpaceCenter.xyz, scaledBoundingRadius, projMatrix);
-    vLBRT.x = -vLBRT.x;
-    vLBRT.z = -vLBRT.z;
+    const float4 vLBRT = sphere_screen_extents(viewSpaceCenter.xyz, scaledBoundingRadius, projMatrix);
 
     const float4 vToUV = float4(0.5f, -0.5f, 0.5f, -0.5f);
     float4 vUV = saturate(vLBRT.xwzy * vToUV + 0.5f);
@@ -323,19 +310,14 @@ bool ConservativeAnyHitTexture2DArraySphereQuery(
     out uint sampledMipLevel,
     out bool queryClipped)
 {
-    viewSpaceCenter.y = -viewSpaceCenter.y;
-
     float4 vLBRT;
     if (camera.isOrtho)
     {
-        viewSpaceCenter.y = -viewSpaceCenter.y; // Un-invert for ortho (matches OcclusionCulling)
         vLBRT = sphere_screen_extents_ortho(viewSpaceCenter.xyz, scaledBoundingRadius, camera.projection);
     }
     else
     {
         vLBRT = sphere_screen_extents(viewSpaceCenter.xyz, scaledBoundingRadius, camera.projection);
-        vLBRT.x = -vLBRT.x;
-        vLBRT.z = -vLBRT.z;
     }
 
     const float4 vToUV = float4(0.5f, -0.5f, 0.5f, -0.5f);

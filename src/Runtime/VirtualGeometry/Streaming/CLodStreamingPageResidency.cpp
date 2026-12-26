@@ -719,6 +719,8 @@ void CLodStreamingSystem::ReleaseGroupResidency(uint32_t groupIndex, ICLodGeomet
         if (page < m_pageResidentGroups.size()) {
             m_pageResidentGroups[page].erase(groupIndex);
         }
+        // Held for a group that waits for it, or for this one, which takes it again (AssignPagesToGroup).
+        const bool pageAwaited = GetPendingMeshPageRefCount(page, key) != 0u;
 
         if (key != kInvalidCLodMeshPageKey) {
             auto refIt = m_residentMeshPageRefCounts.find(key);
@@ -728,10 +730,6 @@ void CLodStreamingSystem::ReleaseGroupResidency(uint32_t groupIndex, ICLodGeomet
                     refIt->second = committedRefsAfterRelease;
                 } else {
                     m_residentMeshPageRefCounts.erase(refIt);
-                    auto residentIt = m_residentMeshPageToPhysicalPage.find(key);
-                    if (residentIt != m_residentMeshPageToPhysicalPage.end() && residentIt->second == page) {
-                        m_residentMeshPageToPhysicalPage.erase(residentIt);
-                    }
                 }
             }
         }
@@ -760,14 +758,28 @@ void CLodStreamingSystem::ReleaseGroupResidency(uint32_t groupIndex, ICLodGeomet
             continue;
         }
 
+        if (pageAwaited) {
+            // If this group queued the page's upload, the first promoted group that waits for it takes that over: its own batch is
+            // the same one or a later one.
+            if (page < m_pendingPageOwnerGroup.size() && m_pendingPageOwnerGroup[page] == groupIndex) {
+                m_pendingPageOwnerGroup[page] = ~0u;
+                m_pendingPageOwnerSegment[page] = 0u;
+            }
+            continue;
+        }
         if (hadPendingReference &&
-            (GetPendingMeshPageRefCount(page, key) != 0u ||
-                (page < m_pendingPageOwnerGroup.size() &&
-                    m_pendingPageOwnerGroup[page] != ~0u &&
-                    m_pendingPageOwnerGroup[page] != groupIndex))) {
+            page < m_pendingPageOwnerGroup.size() &&
+            m_pendingPageOwnerGroup[page] != ~0u &&
+            m_pendingPageOwnerGroup[page] != groupIndex) {
             continue;
         }
 
+        if (key != kInvalidCLodMeshPageKey) {
+            const auto residentIt = m_residentMeshPageToPhysicalPage.find(key);
+            if (residentIt != m_residentMeshPageToPhysicalPage.end() && residentIt->second == page) {
+                m_residentMeshPageToPhysicalPage.erase(residentIt);
+            }
+        }
         RetirePhysicalPage(page, meshManager, IsPhysicalPagePinnedStorage(page));
     }
 
@@ -1063,6 +1075,7 @@ std::vector<uint32_t> CLodStreamingSystem::PopFreePages(
         }
     };
 
+    // Protected pages don't end a scan: each one moves the pages it passes to the back, so idle pages can be behind protected ones.
     {
         ZoneScopedN("CLodStreamingSystem::PopFreePages::ScanFreePages");
         uint32_t attemptsRemaining = scanLimit;
@@ -1081,7 +1094,7 @@ std::vector<uint32_t> CLodStreamingSystem::PopFreePages(
             }
             if (page < m_pageProtectedThisUpdate.size() && m_pageProtectedThisUpdate[page] != 0u) {
                 recordProtected();
-                break;
+                continue;
             }
 
             if (tryAcquireCleanFreePage(page)) {
@@ -1116,7 +1129,7 @@ std::vector<uint32_t> CLodStreamingSystem::PopFreePages(
             if (page < m_pageProtectedThisUpdate.size() && m_pageProtectedThisUpdate[page] != 0u) {
                 recordProtected();
                 ++hotPages;
-                break;
+                continue;
             }
             if (page >= m_pageState.size()) {
                 recordDirtyMetadata();
@@ -1620,7 +1633,18 @@ bool CLodStreamingSystem::AssignPagesToGroup(uint32_t groupIndex, const PreAlloc
         }
     }
 
-    if (m_groupOwnedPages.find(groupIndex) != m_groupOwnedPages.end()) {
+    // The group can own its pages already: a mesh that went and returned loads groups again that still have theirs. Held across the
+    // release, a page it takes again is not retired in between.
+    const auto forReusedPages = [&](auto&& operation) {
+        for (uint32_t seg = 0; seg < pages.segmentCount; ++seg) {
+            if (seg >= pages.segmentNeedsFetch.size() || !pages.segmentNeedsFetch[seg]) {
+                operation(pages.pagesBySegment[seg], pages.meshPageKeys[seg]);
+            }
+        }
+    };
+    const bool ownedBefore = m_groupOwnedPages.contains(groupIndex);
+    if (ownedBefore) {
+        forReusedPages([this](uint32_t page, uint64_t key) { AddPendingMeshPageReference(page, key); });
         ReleaseGroupResidency(groupIndex, meshManager, true);
     }
 
@@ -1669,6 +1693,9 @@ bool CLodStreamingSystem::AssignPagesToGroup(uint32_t groupIndex, const PreAlloc
                 }
             }
         }
+    }
+    if (ownedBefore) {
+        forReusedPages([this](uint32_t page, uint64_t key) { ReleasePendingMeshPageReference(page, key); });
     }
     return true;
 }

@@ -1525,6 +1525,25 @@ bool CLodGeometryStore::EvictCLodGroupResidency(uint32_t groupGlobalIndex, bool 
 	return evicted;
 }
 
+void CLodGeometryStore::MarkCLodGroupUnloadable(uint32_t groupGlobalIndex) {
+	uint32_t localIndex = 0u;
+	auto sharedState = FindCLodSharedStreamingStateByGlobalGroup(groupGlobalIndex, localIndex);
+	if (sharedState == nullptr) {
+		return;
+	}
+
+	std::lock_guard<std::mutex> residencyLock(m_clodResidencyMutex);
+	const auto pageMapOffsets = GetCLodGroupPageMapOffsets(*sharedState, localIndex);
+	if (IsCLodGroupResident(*sharedState, localIndex) || pageMapOffsets.empty() ||
+		pageMapOffsets.front() >= sharedState->pageMapEntriesCPU.size()) {
+		return;
+	}
+	GroupPageMapEntry& entry = sharedState->pageMapEntriesCPU[pageMapOffsets.front()];
+	entry = GroupPageMapEntry{};
+	entry.slabByteOffset = CLOD_PAGE_MAP_UNLOADABLE_BYTE_OFFSET;
+	UploadCLodGroupPageMapRange(*sharedState, pageMapOffsets.front(), std::span<const GroupPageMapEntry>(&entry, 1));
+}
+
 bool CLodGeometryStore::CommitCLodGroupResidency(
 	uint32_t groupGlobalIndex,
 	const ClusterLODGroupChunk& chunk,

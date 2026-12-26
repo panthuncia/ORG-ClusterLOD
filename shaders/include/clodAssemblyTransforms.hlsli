@@ -24,7 +24,8 @@ ClusterLODAssemblyTransform CLodInvertAssemblyTransform(ClusterLODAssemblyTransf
     const float3 c1 = cross(r2, r0);
     const float3 c2 = cross(r0, r1);
     const float det = dot(r0, c0);
-    if (abs(det) <= 1.0e-8f)
+    // Relative to the rows' lengths: a small scale is not a singular matrix.
+    if (abs(det) <= 1.0e-6f * length(r0) * length(r1) * length(r2))
     {
         ClusterLODAssemblyTransform identityTransform;
         identityTransform.row0 = float4(1.0f, 0.0f, 0.0f, 0.0f);

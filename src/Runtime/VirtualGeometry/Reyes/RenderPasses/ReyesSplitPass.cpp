@@ -15,6 +15,7 @@ namespace org::clod {
 
 ReyesSplitPass::ReyesSplitPass(
     std::shared_ptr<org::Buffer> visibleClustersBuffer,
+    std::shared_ptr<org::Buffer> visibleClusterTransformIndicesBuffer,
     std::shared_ptr<org::Buffer> inputSplitQueueBuffer,
     std::shared_ptr<org::Buffer> inputSplitQueueCounterBuffer,
     std::shared_ptr<org::Buffer> outputSplitQueueBuffer,
@@ -39,6 +40,7 @@ ReyesSplitPass::ReyesSplitPass(
     std::shared_ptr<org::Buffer> replaySplitQueueCounterBuffer,
     std::shared_ptr<org::Buffer> replaySplitQueueOverflowBuffer)
     : m_visibleClustersBuffer(std::move(visibleClustersBuffer))
+    , m_visibleClusterTransformIndicesBuffer(std::move(visibleClusterTransformIndicesBuffer))
     , m_inputSplitQueueBuffer(std::move(inputSplitQueueBuffer))
     , m_inputSplitQueueCounterBuffer(std::move(inputSplitQueueCounterBuffer))
     , m_outputSplitQueueBuffer(std::move(outputSplitQueueBuffer))
@@ -75,8 +77,12 @@ ReyesSplitBindings ReyesSplitPass::Declare(org::PassBuilder& declaration)
         org::clod::res::MeshTemplates,
         org::clod::res::MeshMetadata,
         org::clod::res::AssemblyMaterialBases,
+        org::clod::res::AssemblyTransforms,
+        org::clod::res::AssemblyBoneRemaps,
+        org::clod::res::AssemblyBoneRemapIndices,
         org::clod::in::view::Cameras);
     org::clod::DeclareCLodSceneImports(*builder);
+    org::clod::DeclareCLodDeformationImports(*builder);
     // The displacement material, and the host's material reads.
     org::clod::DeclareCLodShaderInterfaces(*builder, { org::clod::kShaderInterfaceMaterialDisplacement, org::clod::kShaderInterfaceMaterialResolve });
     ReyesSplitBindings bindings;
@@ -86,6 +92,7 @@ ReyesSplitBindings ReyesSplitPass::Declare(org::PassBuilder& declaration)
         L"ReyesSplitCS", "CLod.ReyesSplit.PSO"));
     bindings.commandSignature = org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature());
     bindings.visible = builder->ShaderResource(m_visibleClustersBuffer).View();
+    bindings.visibleTransforms = builder->ShaderResource(m_visibleClusterTransformIndicesBuffer).View();
     bindings.inputQueue = builder->ShaderResource(m_inputSplitQueueBuffer).View();
     bindings.inputCounter = builder->ShaderResource(m_inputSplitQueueCounterBuffer).View();
     bindings.outputQueue = builder->UnorderedAccess(m_outputSplitQueueBuffer).View();
@@ -164,6 +171,7 @@ void ReyesSplitPass::Record(const ReyesSplitBindings& bindings, const ReyesSplit
     const auto srv = [&](const org::DeclaredViewToken& token) { return recording.Index(token); };
     const auto uav = [&](const org::DeclaredViewToken& token) { return recording.Index(token); };
     c[CLOD_REYES_SPLIT_VISIBLE_CLUSTERS_BUFFER_DESCRIPTOR_INDEX] = srv(bindings.visible);
+    c[CLOD_REYES_SPLIT_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX] = srv(bindings.visibleTransforms);
     c[CLOD_REYES_SPLIT_MAX_PASS_COUNT] = bindings.maxPassCount;
     c[CLOD_REYES_SPLIT_INPUT_QUEUE_DESCRIPTOR_INDEX] = srv(bindings.inputQueue);
     c[CLOD_REYES_SPLIT_INPUT_QUEUE_COUNTER_DESCRIPTOR_INDEX] = srv(bindings.inputCounter);

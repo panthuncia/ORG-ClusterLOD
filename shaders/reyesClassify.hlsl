@@ -5,6 +5,7 @@
 #include "CLodShaders/include/vertexFlags.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
+#include "CLodShaders/include/clodReyesSourceTriangle.hlsli"
 #include "CLodShaders/include/clodReyesTransition.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodHost/clod_material_raster.hlsli"
@@ -100,16 +101,23 @@ void ReyesClassifyCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         const CLodPageHeader pageHeader = LoadPageHeader(pageSlabDescriptorIndex, pageSlabByteOffset);
         const CLodMeshletDescriptor meshletDesc =
             LoadMeshletDescriptor(pageSlabDescriptorIndex, pageSlabByteOffset, pageHeader.descriptorOffset, localMeshletIndex);
+        // The bounds of the cluster as it is drawn: posed and placed as its assembly part.
+        StructuredBuffer<uint2> visibleClusterTransformIndices =
+            ResourceDescriptorHeap[CLOD_REYES_CLASSIFY_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
+        const uint assemblyTransformIndex = visibleClusterTransformIndices[clusterIndex].x;
+        const uint skinningInstanceSlot = CLOD_REYES_CLASSIFY_MODE == REYES_CLASSIFY_MODE_SHADOW_FINE_DISPLACED_ONLY
+            ? CLodReyesShadowSkinningSlot(packedCluster, meshInstance.skinningInstanceSlot)
+            : meshInstance.skinningInstanceSlot;
         const ClodBoundingSphere meshletBounds = CLodComputeMeshletBounds(
             meshletDesc,
             pageHeader,
             pageSlabDescriptorIndex,
             pageSlabByteOffset,
             meshVertexFlags,
-            meshInstance.skinningInstanceSlot,
+            skinningInstanceSlot,
             metadata,
-            CLOD_ASSEMBLY_TRANSFORM_SENTINEL);
-        const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(instanceID);
+            assemblyTransformIndex);
+        const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(instanceID, assemblyTransformIndex);
         const float uniformScale = VsmMaxAxisScale_RowVector(objectData.model);
         const float3 centerWorld = mul(float4(meshletBounds.sphere.xyz, 1.0f), objectData.model).xyz;
         const float radiusWorld = meshletBounds.sphere.w * uniformScale;

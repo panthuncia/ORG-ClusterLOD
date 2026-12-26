@@ -97,4 +97,11 @@ GroupPageMapEntry LoadGroupPageMapEntry(uint pageMapBase, uint pageIndex)
     return pageMap[pageMapBase + pageIndex];
 }
 
+// Whether streaming gave up loading a group that is not resident and has pages: nothing more of it will arrive.
+bool CLodGroupIsUnloadable(ClusterLODGroup group)
+{
+    const GroupPageMapEntry entry = LoadGroupPageMapEntry(group.pageMapBase, 0u);
+    return entry.slabDescriptorIndex == 0u && entry.slabByteOffset == CLOD_PAGE_MAP_UNLOADABLE_BYTE_OFFSET;
+}
+
 #endif // CLOD_PAGE_ACCESS_HLSLI

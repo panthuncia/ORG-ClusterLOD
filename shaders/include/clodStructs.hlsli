@@ -110,6 +110,8 @@ struct GroupPageMapEntry
     uint ownerMeshMetadataIndex;
     uint ownerPageMapBase;
 };
+// slabByteOffset of the first, unmapped entry of a group that streaming gave up loading (ClusterLODShaderTypes.h).
+static const uint CLOD_PAGE_MAP_UNLOADABLE_BYTE_OFFSET = 0xFFFFFFFFu;
 
 struct CLodStreamingRequest
 {

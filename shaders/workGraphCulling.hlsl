@@ -15,6 +15,7 @@
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/include/vertex.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
+#include "CLodShaders/include/clodReyesSourceTriangle.hlsli"
 #include "CLodShaders/include/clodReyesTransition.hlsli"
 #include "CLodHost/clod_material_displacement.hlsli"
 
@@ -3203,8 +3204,10 @@ bool CLodPrepareRenderableLeaf(
             WGTelemetryAdd(WG_COUNTER_SEGMENT_EVALUATE_NON_RESIDENT_REFINED_CHILD_THREADS, 1);
         }
         // A coarser group stands in for any other missing group. For a root nothing does (a small mesh is often one group), and
-        // the caster is missing from the pages this frame renders.
-        if (leaf.group.parentGroupId < 0 || groups[uint(leaf.group.parentGroupId)].pageCount == 0u)
+        // the caster is missing from the pages this frame renders. One that can never load is not waited for: its pages would
+        // stay dirty and be rendered every frame.
+        if ((leaf.group.parentGroupId < 0 || groups[uint(leaf.group.parentGroupId)].pageCount == 0u) &&
+            !CLodGroupIsUnloadable(leaf.group))
         {
             CLodNoteVirtualShadowWorkDropped(1u);
         }
@@ -4757,6 +4760,11 @@ void ClusterCullBody(
         ResourceDescriptorHeap[CLOD_WG_VISIBLE_CLUSTERS_BUFFER_DESCRIPTOR_INDEX];
     RWStructuredBuffer<uint2> visibleClusterTransformIndices =
         ResourceDescriptorHeap[CLOD_WG_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
+#if CLOD_WG_ENABLE_REYES_VISIBILITY
+    // The Reyes nodes read these back in the same work graph.
+    globallycoherent RWStructuredBuffer<uint2> reyesClusterTransformIndices =
+        ResourceDescriptorHeap[CLOD_WG_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
+#endif
     RWStructuredBuffer<uint> visibleClusterCounter =
         ResourceDescriptorHeap[CLOD_WG_VISIBLE_CLUSTERS_COUNTER_DESCRIPTOR_INDEX];
     RWStructuredBuffer<CLodReplayBufferState> replayState =
@@ -5605,7 +5613,7 @@ void ClusterCullBody(
                         b.pageSlabByteOffset,
                         shadowClipmapIndex,
                         dynamicShadowLayer);
-                    visibleClusterTransformIndices[reyesIndex] = uint2(b.assemblyTransformIndex, clusterPaletteIndex);
+                    reyesClusterTransformIndices[reyesIndex] = uint2(b.assemblyTransformIndex, clusterPaletteIndex);
                     gs_reyesSeedBatchIndices[reyesPending + reyesRank] = reyesIndex;
                 }
             }
@@ -5677,6 +5685,9 @@ void ClusterCullBody(
 
     }
 
+#if CLOD_WG_ENABLE_REYES_VISIBILITY
+    Barrier(reyesClusterTransformIndices, DEVICE_SCOPE);
+#endif
 #if CLOD_WG_ENABLE_SW_NODE_OUTPUT || CLOD_WG_ENABLE_REYES_VISIBILITY
     // SWRaster re-reads visibleClusters through UAV indirection in the same work graph.
     // The Work Graphs spec requires globallycoherent accesses plus a device-scope
@@ -6001,6 +6012,29 @@ bool WGReyesPatchHZBOccluded(
     return occluded;
 }
 
+uint WGReyesLoadAssemblyTransformIndex(uint visibleClusterIndex)
+{
+    globallycoherent RWStructuredBuffer<uint2> visibleClusterTransformIndices =
+        ResourceDescriptorHeap[CLOD_WG_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
+    return visibleClusterTransformIndices[visibleClusterIndex].x;
+}
+
+// The source triangle as WG_ReyesRaster draws it.
+CLodReyesSourceTriangle WGReyesLoadSourceTriangle(
+    uint instanceID,
+    uint3 sourceTriangle,
+    CLodPageHeader hdr,
+    CLodMeshletDescriptor meshletDesc,
+    uint pageSlabByteOffset,
+    uint pageSlabDescriptorIndex,
+    uint assemblyTransformIndex)
+{
+    const CLodMeshMetadata clodMetadata = CLodLoadDrawMeshMetadataForDraw(instanceID);
+    return CLodReyesLoadSourceTriangle(
+        sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex,
+        clodMetadata.vertexFlags, ClodLoadMeshTemplateForDraw(instanceID).skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+}
+
 bool WGReyesDiceHZBOccluded(
     CLodReyesDiceQueueEntry diceEntry,
     RWStructuredBuffer<CLodReyesTelemetry> telemetryBuffer)
@@ -6018,9 +6052,12 @@ bool WGReyesDiceHZBOccluded(
 
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pageSlabDescriptorIndex)];
     const uint3 sourceTriangle = DecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset, meshletDesc.triangleByteOffset, sourceTriangleIndex);
-    const float3 sourcePosition0OS = DecodeMeshletPosition(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
-    const float3 sourcePosition1OS = DecodeMeshletPosition(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
-    const float3 sourcePosition2OS = DecodeMeshletPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
+    const uint assemblyTransformIndex = WGReyesLoadAssemblyTransformIndex(diceEntry.visibleClusterIndex);
+    const CLodReyesSourceTriangle source = WGReyesLoadSourceTriangle(
+        diceEntry.instanceID, sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, assemblyTransformIndex);
+    const float3 sourcePosition0OS = source.position0;
+    const float3 sourcePosition1OS = source.position1;
+    const float3 sourcePosition2OS = source.position2;
     const float3 bary0 = ReyesPatchDomainUVToBarycentrics(diceEntry.domainVertex0UV);
     const float3 bary1 = ReyesPatchDomainUVToBarycentrics(diceEntry.domainVertex1UV);
     const float3 bary2 = ReyesPatchDomainUVToBarycentrics(diceEntry.domainVertex2UV);
@@ -6032,7 +6069,7 @@ bool WGReyesDiceHZBOccluded(
     const float3 patchPosition1OS = WGReyesInterpolateTriangle(sourcePosition0OS, sourcePosition1OS, sourcePosition2OS, bary1);
     const float3 patchPosition2OS = WGReyesInterpolateTriangle(sourcePosition0OS, sourcePosition1OS, sourcePosition2OS, bary2);
     const float displacementMagnitude = ClodHostDisplacementMagnitude(ClodHostLoadDisplacementMaterial(diceEntry.materialIndex));
-    const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(diceEntry.instanceID);
+    const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(diceEntry.instanceID, assemblyTransformIndex);
     StructuredBuffer<ClodCamera> cameras = ClodHostCameras();
     const ClodCamera camera = cameras[diceEntry.viewID];
     return WGReyesPatchHZBOccluded(
@@ -6141,9 +6178,12 @@ void WGReyesSplitCommon(
 
     if (valid) {
         const uint3 sourceTriangle = DecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset, meshletDesc.triangleByteOffset, sourceTriangleIndex);
-        const float3 sourcePosition0OS = DecodeMeshletPosition(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
-        const float3 sourcePosition1OS = DecodeMeshletPosition(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
-        const float3 sourcePosition2OS = DecodeMeshletPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
+        const uint assemblyTransformIndex = WGReyesLoadAssemblyTransformIndex(splitEntry.visibleClusterIndex);
+        const CLodReyesSourceTriangle source = WGReyesLoadSourceTriangle(
+            splitEntry.instanceID, sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, assemblyTransformIndex);
+        const float3 sourcePosition0OS = source.position0;
+        const float3 sourcePosition1OS = source.position1;
+        const float3 sourcePosition2OS = source.position2;
         const float3 bary0 = ReyesPatchDomainUVToBarycentrics(splitEntry.domainVertex0UV);
         const float3 bary1 = ReyesPatchDomainUVToBarycentrics(splitEntry.domainVertex1UV);
         const float3 bary2 = ReyesPatchDomainUVToBarycentrics(splitEntry.domainVertex2UV);
@@ -6153,7 +6193,7 @@ void WGReyesSplitCommon(
             const float3 currentPosition0OS = WGReyesInterpolateTriangle(sourcePosition0OS, sourcePosition1OS, sourcePosition2OS, bary0);
             const float3 currentPosition1OS = WGReyesInterpolateTriangle(sourcePosition0OS, sourcePosition1OS, sourcePosition2OS, bary1);
             const float3 currentPosition2OS = WGReyesInterpolateTriangle(sourcePosition0OS, sourcePosition1OS, sourcePosition2OS, bary2);
-            const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(splitEntry.instanceID);
+            const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(splitEntry.instanceID, assemblyTransformIndex);
             const float3 currentPosition0WS = mul(float4(currentPosition0OS, 1.0f), objectData.model).xyz;
             const float3 currentPosition1WS = mul(float4(currentPosition1OS, 1.0f), objectData.model).xyz;
             const float3 currentPosition2WS = mul(float4(currentPosition2OS, 1.0f), objectData.model).xyz;
@@ -6294,9 +6334,12 @@ void WG_ReyesSplit5(
 
     if (valid) {
         const uint3 sourceTriangle = DecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset, meshletDesc.triangleByteOffset, sourceTriangleIndex);
-        const float3 sourcePosition0OS = DecodeMeshletPosition(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
-        const float3 sourcePosition1OS = DecodeMeshletPosition(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
-        const float3 sourcePosition2OS = DecodeMeshletPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex);
+        const uint assemblyTransformIndex = WGReyesLoadAssemblyTransformIndex(splitEntry.visibleClusterIndex);
+        const CLodReyesSourceTriangle source = WGReyesLoadSourceTriangle(
+            splitEntry.instanceID, sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, assemblyTransformIndex);
+        const float3 sourcePosition0OS = source.position0;
+        const float3 sourcePosition1OS = source.position1;
+        const float3 sourcePosition2OS = source.position2;
         const float3 bary0 = ReyesPatchDomainUVToBarycentrics(splitEntry.domainVertex0UV);
         const float3 bary1 = ReyesPatchDomainUVToBarycentrics(splitEntry.domainVertex1UV);
         const float3 bary2 = ReyesPatchDomainUVToBarycentrics(splitEntry.domainVertex2UV);
@@ -6306,7 +6349,7 @@ void WG_ReyesSplit5(
             const float3 currentPosition0OS = WGReyesInterpolateTriangle(sourcePosition0OS, sourcePosition1OS, sourcePosition2OS, bary0);
             const float3 currentPosition1OS = WGReyesInterpolateTriangle(sourcePosition0OS, sourcePosition1OS, sourcePosition2OS, bary1);
             const float3 currentPosition2OS = WGReyesInterpolateTriangle(sourcePosition0OS, sourcePosition1OS, sourcePosition2OS, bary2);
-            const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(splitEntry.instanceID);
+            const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(splitEntry.instanceID, assemblyTransformIndex);
             const float3 currentPosition0WS = mul(float4(currentPosition0OS, 1.0f), objectData.model).xyz;
             const float3 currentPosition1WS = mul(float4(currentPosition1OS, 1.0f), objectData.model).xyz;
             const float3 currentPosition2WS = mul(float4(currentPosition2OS, 1.0f), objectData.model).xyz;
@@ -6443,8 +6486,7 @@ void WG_ReyesRaster(
     const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(diceEntry.instanceID);
     const uint meshVertexFlags = CLodLoadDrawMeshMetadataForDraw(diceEntry.instanceID).vertexFlags;
     // The cluster's assembly part and the mesh metadata, as reyesPatchRaster.hlsl reads them: skinning resolves joints per part.
-    RWStructuredBuffer<uint2> visibleClusterTransformIndices = ResourceDescriptorHeap[CLOD_WG_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
-    const uint assemblyTransformIndex = visibleClusterTransformIndices[diceEntry.visibleClusterIndex].x;
+    const uint assemblyTransformIndex = WGReyesLoadAssemblyTransformIndex(diceEntry.visibleClusterIndex);
     StructuredBuffer<CLodMeshMetadata> clodMetadataBuffer = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
     const CLodMeshMetadata clodMetadata = clodMetadataBuffer[ClodLoadMeshMetadataIndexForDraw(diceEntry.instanceID)];
     const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(diceEntry.instanceID, assemblyTransformIndex);
@@ -6458,9 +6500,12 @@ void WG_ReyesRaster(
     }
 
     const uint3 sourceTriangle = DecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset, meshletDesc.triangleByteOffset, sourceTriangleIndex);
-    const float3 sourcePosition0 = DecodeSkinnedPosition(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
-    const float3 sourcePosition1 = DecodeSkinnedPosition(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
-    const float3 sourcePosition2 = DecodeSkinnedPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+    const CLodReyesSourceTriangle source = CLodReyesLoadSourceTriangle(
+        sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex,
+        meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+    const float3 sourcePosition0 = source.position0;
+    const float3 sourcePosition1 = source.position1;
+    const float3 sourcePosition2 = source.position2;
     const bool displacementEnabled =
         ClodHostDisplacementEnabled(displacementMaterial) &&
         CLodPageHasDisplacementUvSet(displacementUvSet, hdr.attributeSetCount);

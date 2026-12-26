@@ -313,6 +313,7 @@ private:
     bool PublishRetainedUploadBatch();
     void SealStreamingUploadBatch();
     void ObserveUploadBatchTickets();
+    void ApplyArrivedUploadBatch(const CLodUploadBatch& batch, uint64_t completedFenceValue);
     void PublishActiveGroupSnapshot();
     void StartStreamingService();
     void StopStreamingService();
@@ -729,6 +730,7 @@ private:
 
     BoundedSpscQueue<std::shared_ptr<CLodUploadBatch>, 16> m_uploadBatchQueue;
     std::shared_ptr<CLodUploadBatch> m_retainedUploadBatch;
+    // Sealed and not yet known to have arrived, in the order they were sealed.
     std::vector<std::shared_ptr<CLodUploadBatch>> m_outstandingUploadBatches;
     std::atomic<uint64_t> m_nextUploadBatchId{0};
     uint64_t m_uploadBatchGeneration = 1;

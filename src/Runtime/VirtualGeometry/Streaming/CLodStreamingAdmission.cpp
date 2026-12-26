@@ -12,6 +12,9 @@ void CLodStreamingSystem::RecordGroupLoadFailure(uint32_t groupIndex) {
     if (++m_groupLoadFailures[groupIndex] < MaxGroupLoadAttempts || !m_unloadableGroups.insert(groupIndex).second) {
         return;
     }
+    if (m_geometryStorage != nullptr) {
+        m_geometryStorage->MarkCLodGroupUnloadable(groupIndex);
+    }
     uint32_t parent = UINT32_MAX;
     if (TryGetCachedParentGroup(groupIndex, parent)) {
         spdlog::error(
@@ -45,7 +48,15 @@ bool CLodStreamingSystem::IsGroupUnloadable(uint32_t groupIndex) {
 void CLodStreamingSystem::ForgetGroupLoadFailures(uint32_t begin, uint32_t end) {
     const auto inRange = [begin, end](uint32_t groupIndex) { return groupIndex >= begin && groupIndex < end; };
     std::erase_if(m_groupLoadFailures, [&](const auto& entry) { return inRange(entry.first); });
-    std::erase_if(m_unloadableGroups, inRange);
+    std::erase_if(m_unloadableGroups, [&](uint32_t groupIndex) {
+        if (!inRange(groupIndex)) {
+            return false;
+        }
+        if (m_geometryStorage != nullptr) {
+            m_geometryStorage->EvictCLodGroupResidency(groupIndex, true); // Not resident: this clears its unloadable mark.
+        }
+        return true;
+    });
 }
 
 bool CLodStreamingSystem::TryQueuePendingLoadRequest(

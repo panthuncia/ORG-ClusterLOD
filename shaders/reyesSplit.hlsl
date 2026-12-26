@@ -7,6 +7,8 @@
 #include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodFetch.hlsli"
+#include "CLodShaders/include/clodClusterFormat.hlsli"
+#include "CLodShaders/include/clodReyesSourceTriangle.hlsli"
 #include "CLodHost/clod_material_displacement.hlsli"
 #include "CLodShaders/include/clodOcclusionCulling.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodReyesSplitRootConstants.h"
@@ -554,32 +556,13 @@ void ReyesSplitCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     const CLodPageHeader hdr = LoadPageHeader(pageSlabDescriptorIndex, pageSlabByteOffset);
     const CLodMeshletDescriptor meshletDesc = LoadMeshletDescriptor(pageSlabDescriptorIndex, pageSlabByteOffset, hdr.descriptorOffset, splitEntry.localMeshletIndex);
 
-    MeshletResolveData md = (MeshletResolveData)0;
-    md.drawcallAndMeshlet = uint2(splitEntry.instanceID, splitEntry.localMeshletIndex);
-    md.vertexCount = CLodDescVertexCount(meshletDesc);
-    md.triangleCount = CLodDescTriangleCount(meshletDesc);
-    md.positionByteOffset = meshletDesc.positionByteOffset;
-    md.vertexAttributeOffset = meshletDesc.vertexAttributeOffset;
-    md.triangleByteOffset = meshletDesc.triangleByteOffset;
-    md.pageAttributeMask = hdr.attributeMask;
-    md.attributeSetCount = hdr.attributeSetCount;
-    md.pageByteOffset = pageSlabByteOffset;
-    md.attributeDescriptorBase = pageSlabByteOffset + hdr.attributeDescriptorOffset;
-    md.attributeBitstreamDirectoryBase = pageSlabByteOffset + hdr.attributeBitstreamDirectoryOffset;
-    md.positionArrayBase = pageSlabByteOffset + hdr.positionArrayOffset;
-    md.normalArrayBase = pageSlabByteOffset + hdr.normalArrayOffset;
-    md.tangentFrameArrayBase = pageSlabByteOffset + hdr.tangentFrameArrayOffset;
-    md.colorArrayBase = pageSlabByteOffset + hdr.colorArrayOffset;
-    md.jointArrayBase = pageSlabByteOffset + hdr.jointArrayOffset;
-    md.weightArrayBase = pageSlabByteOffset + hdr.weightArrayOffset;
-    md.triangleStreamBase = pageSlabByteOffset + hdr.triangleStreamOffset;
-    md.positionFormat = hdr.positionFormat;
-    md.pagePoolSlabDescriptorIndex = pageSlabDescriptorIndex;
-
     const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(splitEntry.instanceID);
-    const uint meshVertexFlags = CLodLoadDrawMeshMetadataForDraw(splitEntry.instanceID).vertexFlags;
+    const CLodMeshMetadata clodMetadata = CLodLoadDrawMeshMetadataForDraw(splitEntry.instanceID);
+    const uint meshVertexFlags = clodMetadata.vertexFlags;
     const uint meshRasterMaterial = CLodTemplateMeshRasterMaterial(meshInstance);
-    const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(splitEntry.instanceID);
+    StructuredBuffer<uint2> visibleClusterTransformIndices = ResourceDescriptorHeap[CLOD_REYES_SPLIT_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
+    const uint assemblyTransformIndex = visibleClusterTransformIndices[splitEntry.visibleClusterIndex].x;
+    const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(splitEntry.instanceID, assemblyTransformIndex);
     const ClodCullingCamera camera = ClodLoadCullingCamera(splitEntry.viewID);
     const ClodCamera sceneCamera = sceneCameras[splitEntry.viewID];
     const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(meshRasterMaterial);
@@ -587,10 +570,22 @@ void ReyesSplitCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float displacementMagnitudeWS = displacementMagnitudeOS * ReyesMaxAxisScale_RowVector(objectData.model);
     const uint clipmapIndex = CLodVisibleClusterShadowClipmapIndex(packedCluster);
 
-    const uint3 sourceTriangle = DecodeTriangleCompact(min(sourceTriangleIndex, max(0u, md.triangleCount - 1u)), md);
-    const float3 sourcePosition0OS = DecodeMeshletPosition(sourceTriangle.x, md);
-    const float3 sourcePosition1OS = DecodeMeshletPosition(sourceTriangle.y, md);
-    const float3 sourcePosition2OS = DecodeMeshletPosition(sourceTriangle.z, md);
+    const uint routeKind = CLodReyesDecodeRouteKind(splitEntry.flags);
+    const uint skinningInstanceSlot = routeKind == CLOD_REYES_ROUTE_FINE_MICROPOLY_VSM
+        ? CLodReyesShadowSkinningSlot(packedCluster, meshInstance.skinningInstanceSlot)
+        : meshInstance.skinningInstanceSlot;
+
+    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pageSlabDescriptorIndex)];
+    const uint3 sourceTriangle = CLodDecodeTriangle(
+        slab,
+        pageSlabByteOffset + hdr.triangleStreamOffset + meshletDesc.triangleByteOffset,
+        min(sourceTriangleIndex, max(1u, CLodDescTriangleCount(meshletDesc)) - 1u));
+    const CLodReyesSourceTriangle source = CLodReyesLoadSourceTriangle(
+        sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex,
+        meshVertexFlags, skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+    const float3 sourcePosition0OS = source.position0;
+    const float3 sourcePosition1OS = source.position1;
+    const float3 sourcePosition2OS = source.position2;
 
     const float3 bary0 = ReyesPatchDomainUVToBarycentrics(splitEntry.domainVertex0UV);
     const float3 bary1 = ReyesPatchDomainUVToBarycentrics(splitEntry.domainVertex1UV);
@@ -609,7 +604,6 @@ void ReyesSplitCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float3 currentPosition1WS = mul(float4(currentPosition1OS, 1.0f), objectData.model).xyz;
     const float3 currentPosition2WS = mul(float4(currentPosition2OS, 1.0f), objectData.model).xyz;
 
-    const uint routeKind = CLodReyesDecodeRouteKind(splitEntry.flags);
     const bool skinned = (meshVertexFlags & VERTEX_SKINNED) != 0u;
 
     if (ReyesPatchShouldCull(

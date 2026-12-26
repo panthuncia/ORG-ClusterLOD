@@ -266,8 +266,12 @@ void CLodStreamingSystem::WakeReadyCompletionsForParent(
     for (uint32_t groupIndex : waiters) {
         if (groupIndex >= m_readyStreamingCompletionWaitParentByGroup.size() ||
             m_readyStreamingCompletionWaitParentByGroup[groupIndex] !=
-                parentGroupIndex ||
-            groupIndex >= m_pendingStreamingRequestGenerationByGroup.size() ||
+                parentGroupIndex) {
+            continue;
+        }
+        // Its entry is gone, also when its completion is being retried for another reason: it must be able to wait for this parent again.
+        m_readyStreamingCompletionWaitParentByGroup[groupIndex] = UINT32_MAX;
+        if (groupIndex >= m_pendingStreamingRequestGenerationByGroup.size() ||
             m_readyStreamingCompletionWaitParentGenerationByGroup[groupIndex] !=
                 m_pendingStreamingRequestGenerationByGroup[groupIndex] ||
             m_readyStreamingCompletionsByGroup.find(groupIndex) ==
@@ -275,7 +279,6 @@ void CLodStreamingSystem::WakeReadyCompletionsForParent(
             continue;
         }
 
-        m_readyStreamingCompletionWaitParentByGroup[groupIndex] = UINT32_MAX;
         if (immediateCompletions != nullptr) {
             auto readyIt =
                 m_readyStreamingCompletionsByGroup.find(groupIndex);

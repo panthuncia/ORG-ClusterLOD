@@ -6,53 +6,6 @@
 #undef ReyesPatchRasterCS
 #include "VsmShaders/vsmDepth.hlsli"
 
-// The virtual-shadow Reyes graph does not guarantee that assembly-remap
-// buffers exist. Keep its historical non-assembly skinning contract explicit
-// instead of entering helpers whose descriptor dependencies are unconditional.
-float3 DecodeReyesVirtualShadowPosition(
-    uint meshletLocalVertex,
-    CLodPageHeader hdr,
-    CLodMeshletDescriptor desc,
-    uint pageByteOffset,
-    uint pagePoolSlabDescriptorIndex,
-    uint vertexFlags,
-    uint skinningInstanceSlot)
-{
-    float3 localPos = DecodeMeshletPosition(
-        meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex);
-    if ((vertexFlags & VERTEX_SKINNED) != 0u)
-    {
-        SkinningInfluences skinning = DecodePackedJoints(
-            meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex);
-        skinning = DecodePackedWeights(
-            meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex, skinning);
-        localPos = ApplySkinningToPosition(skinningInstanceSlot, skinning, localPos);
-    }
-    return localPos;
-}
-
-float3 DecodeReyesVirtualShadowNormal(
-    uint meshletLocalVertex,
-    CLodPageHeader hdr,
-    CLodMeshletDescriptor desc,
-    uint pageByteOffset,
-    uint pagePoolSlabDescriptorIndex,
-    uint vertexFlags,
-    uint skinningInstanceSlot)
-{
-    float3 localNormal = DecodeCompressedNormal(
-        meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex);
-    if ((vertexFlags & VERTEX_SKINNED) != 0u)
-    {
-        SkinningInfluences skinning = DecodePackedJoints(
-            meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex);
-        skinning = DecodePackedWeights(
-            meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex, skinning);
-        localNormal = mul(localNormal, (float3x3)BuildSkinMatrix(skinningInstanceSlot, skinning));
-    }
-    return normalize(localNormal);
-}
-
 void ReyesTryWriteVirtualShadowTexel(
     RWTexture2DArray<uint> pageTable,
     RWTexture2D<uint> physicalPages,
@@ -426,14 +379,15 @@ void ReyesPatchVirtualShadowRasterCS(uint3 dispatchThreadId : SV_DispatchThreadI
     const CLodPageHeader hdr = LoadPageHeader(pageSlabDescriptorIndex, pageSlabByteOffset);
     const CLodMeshletDescriptor meshletDesc = LoadMeshletDescriptor(pageSlabDescriptorIndex, pageSlabByteOffset, hdr.descriptorOffset, localMeshletIndex);
 
-    ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(diceEntry.instanceID);
-    if (!CLodVisibleClusterUsesDynamicShadowLayer(packedCluster))
-    {
-        meshInstance.skinningInstanceSlot = 0xFFFFFFFFu;
-    }
-    const uint meshVertexFlags = CLodLoadDrawMeshMetadataForDraw(diceEntry.instanceID).vertexFlags;
+    const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(diceEntry.instanceID);
+    const uint skinningInstanceSlot = CLodReyesShadowSkinningSlot(packedCluster, meshInstance.skinningInstanceSlot);
+    const CLodMeshMetadata clodMetadata = CLodLoadDrawMeshMetadataForDraw(diceEntry.instanceID);
+    const uint meshVertexFlags = clodMetadata.vertexFlags;
     const uint meshRasterMaterial = CLodTemplateMeshRasterMaterial(meshInstance);
-    const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(diceEntry.instanceID);
+    StructuredBuffer<uint2> visibleClusterTransformIndices = ResourceDescriptorHeap[
+        CLOD_REYES_PATCH_RASTER_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
+    const uint assemblyTransformIndex = visibleClusterTransformIndices[diceEntry.visibleClusterIndex].x;
+    const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(diceEntry.instanceID, assemblyTransformIndex);
     const ClodCullingCamera camera = ClodLoadCullingCamera(diceEntry.viewID);
     const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(meshRasterMaterial);
     const uint displacementUvSet = ClodHostDisplacementUvSet(displacementMaterial);
@@ -446,9 +400,12 @@ void ReyesPatchVirtualShadowRasterCS(uint3 dispatchThreadId : SV_DispatchThreadI
     }
 
     const uint3 sourceTriangle = DecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset, meshletDesc.triangleByteOffset, sourceTriangleIndex);
-    const float3 sourcePosition0 = DecodeReyesVirtualShadowPosition(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot);
-    const float3 sourcePosition1 = DecodeReyesVirtualShadowPosition(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot);
-    const float3 sourcePosition2 = DecodeReyesVirtualShadowPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot);
+    const CLodReyesSourceTriangle source = CLodReyesLoadSourceTriangle(
+        sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex,
+        meshVertexFlags, skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+    const float3 sourcePosition0 = source.position0;
+    const float3 sourcePosition1 = source.position1;
+    const float3 sourcePosition2 = source.position2;
     const bool displacementEnabled =
         ClodHostDisplacementEnabled(displacementMaterial) &&
         CLodPageHasDisplacementUvSet(displacementUvSet, hdr.attributeSetCount);
@@ -460,9 +417,9 @@ void ReyesPatchVirtualShadowRasterCS(uint3 dispatchThreadId : SV_DispatchThreadI
     float2 sourceUv2 = float2(0.0f, 0.0f);
     if (displacementEnabled)
     {
-        sourceNormal0 = DecodeReyesVirtualShadowNormal(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot);
-        sourceNormal1 = DecodeReyesVirtualShadowNormal(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot);
-        sourceNormal2 = DecodeReyesVirtualShadowNormal(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot);
+        sourceNormal0 = DecodeSkinnedNormal(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+        sourceNormal1 = DecodeSkinnedNormal(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+        sourceNormal2 = DecodeSkinnedNormal(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
         sourceUv0 = DecodeCompressedUV(sourceTriangle.x, displacementUvSet, hdr, meshletDesc, localMeshletIndex, pageSlabByteOffset, pageSlabDescriptorIndex);
         sourceUv1 = DecodeCompressedUV(sourceTriangle.y, displacementUvSet, hdr, meshletDesc, localMeshletIndex, pageSlabByteOffset, pageSlabDescriptorIndex);
         sourceUv2 = DecodeCompressedUV(sourceTriangle.z, displacementUvSet, hdr, meshletDesc, localMeshletIndex, pageSlabByteOffset, pageSlabDescriptorIndex);

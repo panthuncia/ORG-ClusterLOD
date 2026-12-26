@@ -23,7 +23,8 @@ void CLodStreamingSystem::RebuildStreamingDomainFromSnapshot(ICLodGeometryStorag
     std::fill(m_streamingActiveGroupsBitsCpu.begin(), m_streamingActiveGroupsBitsCpu.end(), 0u);
     std::fill(m_streamingPinnedGroupsBitsCpu.begin(), m_streamingPinnedGroupsBitsCpu.end(), 0u);
     std::fill(m_streamingResidencyInitializedBitsCpu.begin(), m_streamingResidencyInitializedBitsCpu.end(), 0u);
-    std::fill(m_streamingNonResidentBitsCpu.begin(), m_streamingNonResidentBitsCpu.end(), 0u);
+    // Groups of no range too: a mesh can be drawn before its ActiveRangeAdded event is drained.
+    std::fill(m_streamingNonResidentBitsCpu.begin(), m_streamingNonResidentBitsCpu.end(), ~0u);
     std::fill(m_parentGroupByGroup.begin(), m_parentGroupByGroup.end(), UINT32_MAX);
     for (uint32_t word : m_usedGroupsWordsCpu) {
         if (word < m_usedGroupsBitsCpu.size()) {
@@ -32,8 +33,7 @@ void CLodStreamingSystem::RebuildStreamingDomainFromSnapshot(ICLodGeometryStorag
     }
     m_usedGroupsWordsCpu.clear();
     m_streamingResidentGroupsCount = 0u;
-    m_groupLoadFailures.clear();
-    m_unloadableGroups.clear();
+    ForgetGroupLoadFailures(0u, UINT32_MAX);
 
     EnsureStreamingStorageCapacity(snapshot.maxGroupIndex);
     m_streamingActiveGroupScanCount = snapshot.maxGroupIndex;
@@ -43,7 +43,6 @@ void CLodStreamingSystem::RebuildStreamingDomainFromSnapshot(ICLodGeometryStorag
         const uint32_t rangeEnd = std::min(range.groupsBase + range.groupCount, m_streamingStorageGroupCapacity);
         for (uint32_t groupIndex = rangeBegin; groupIndex < rangeEnd; ++groupIndex) {
             m_streamingActiveGroupsBitsCpu[BitWordAddress(groupIndex)] |= BitMask(groupIndex);
-            m_streamingNonResidentBitsCpu[BitWordAddress(groupIndex)] |= BitMask(groupIndex);
         }
     }
     for (const auto& range : snapshot.coarsestRanges) {
@@ -199,7 +198,9 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
 void CLodStreamingSystem::ReleaseUnwantedGroup(uint32_t groupIndex, ICLodGeometryStorage* meshManager) {
     const bool readInFlight = IsGroupReadInFlight(groupIndex);
     if (UsesPinnedStorage(groupIndex) || m_pendingResidencyCommitGroups.contains(groupIndex)) {
-        ReleaseGroupResidency(groupIndex, meshManager, true);
+        // With its bit, before its pages retire: they wait for the bit's upload, and a mesh that returns is drawn before its groups
+        // are initialized again.
+        ForceGroupNonResident(groupIndex, meshManager, true);
     }
     if (!readInFlight) {
         AbandonGroupLoad(groupIndex, meshManager);

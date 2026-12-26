@@ -167,6 +167,11 @@ bool TrianglePage::Parse(std::span<const std::byte> page, TrianglePage& out, std
 		if (!RangeFits(desc.triangleByteOffset, uint64_t{ meshlet.triangleCount } * 3u, uint64_t{ counts.triangles } * 3u)) {
 			return Fail(outError, std::format("meshlet {} triangles are outside the page's", meshletIndex));
 		}
+		// The accessors take a triangle's corners as vertex indices.
+		const std::span<const std::byte> corners = page.subspan(size_t{ header.triangleStreamOffset } + desc.triangleByteOffset, size_t{ meshlet.triangleCount } * 3u);
+		if (std::ranges::any_of(corners, [&](std::byte corner) { return std::to_integer<uint32_t>(corner) >= meshlet.vertexCount; })) {
+			return Fail(outError, std::format("meshlet {} has a triangle with a vertex past its {}", meshletIndex, meshlet.vertexCount));
+		}
 		if (!RangeFits(desc.boneListOffset, CLodDescBoneCount(desc), counts.bones)) {
 			return Fail(outError, std::format("meshlet {} bones are outside the page's", meshletIndex));
 		}

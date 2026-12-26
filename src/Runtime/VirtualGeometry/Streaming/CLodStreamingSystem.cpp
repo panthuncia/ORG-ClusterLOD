@@ -1240,8 +1240,7 @@ void CLodStreamingSystem::ResetStreamingStateForShutdown() {
         UINT32_MAX);
     m_pendingResidencyCommitGroups.clear();
     m_groupsUsingPinnedStorage.clear();
-    m_groupLoadFailures.clear();
-    m_unloadableGroups.clear();
+    ForgetGroupLoadFailures(0u, UINT32_MAX);
     m_usedGroupsWordsCpu.clear();
     m_recentlyUsedGroupsCpu.clear();
     std::fill(m_parentGroupByGroup.begin(), m_parentGroupByGroup.end(), UINT32_MAX);
@@ -2840,97 +2839,104 @@ void CLodStreamingSystem::SealStreamingUploadBatch() {
 }
 
 void CLodStreamingSystem::ObserveUploadBatchTickets() {
+    // Read before the tickets: a batch's failure is set before its value is signalled, and a batch submitted later has a higher value.
     const uint64_t completed = m_streamingUploadCompletionFenceHandle.IsValid()
         ? m_streamingUploadCompletionFenceHandle.GetCompletedValue()
         : 0u;
 
-    for (size_t i = 0; i < m_outstandingUploadBatches.size();) {
-        auto& batch = m_outstandingUploadBatches[i];
-        if (!batch || !batch->ticket) {
-            m_outstandingUploadBatches[i] = std::move(m_outstandingUploadBatches.back());
-            m_outstandingUploadBatches.pop_back();
+    for (size_t i = 0; i < m_outstandingUploadBatches.size(); ++i) {
+        const auto& batch = m_outstandingUploadBatches[i];
+        CLodUploadTicket& ticket = *batch->ticket;
+        auto state = ticket.state.load(std::memory_order_acquire);
+        if (state == CLodUploadTicketState::Submitted && CLodRequestTraceEnabled()) {
+            for (const uint32_t groupIndex : batch->affectedGroups) RecordStreamingUploadSubmitted(groupIndex); // keeps the first time
+        }
+        if (state == CLodUploadTicketState::Submitted && ticket.outcomeKnown.load(std::memory_order_acquire)) {
+            const uint64_t fenceValue = ticket.completionValue.load(std::memory_order_acquire);
+            if (fenceValue != 0u && completed >= fenceValue) {
+                if (ticket.failed && ticket.failed->load(std::memory_order_acquire)) {
+                    spdlog::error("CLod async upload submission failed on the submission thread; its batch is cancelled");
+                    state = CLodUploadTicketState::Cancelled;
+                } else {
+                    ticket.state.store(CLodUploadTicketState::Completed, std::memory_order_release);
+                }
+            }
+        }
+        if (state != CLodUploadTicketState::Cancelled) continue;
+
+        // Submitted again, behind the batches sealed since. Those may be on the GPU already (a failed submission does not stop the
+        // next one), so this one must not bring back what they have written over.
+        ++m_cancelledUploadBatchCount;
+        RemoveSupersededCopies(*batch, std::span(m_outstandingUploadBatches).subspan(i + 1u));
+        ticket.completionValue.store(0u, std::memory_order_relaxed);
+        if (batch->copies.empty()) {
+            ticket.state.store(CLodUploadTicketState::Completed, std::memory_order_release);
             continue;
         }
-
-        auto state = batch->ticket->state.load(std::memory_order_acquire);
-        const bool outcomeKnown = batch->ticket->outcomeKnown.load(std::memory_order_acquire);
-        if (state == CLodUploadTicketState::Submitted && outcomeKnown) {
-            const uint64_t fenceValue = batch->ticket->completionValue.load(std::memory_order_acquire);
-            const auto& failed = batch->ticket->failed;
-            if (fenceValue != 0u && completed >= fenceValue && failed && failed->load(std::memory_order_acquire)) {
-                spdlog::error("CLod async upload submission failed on the submission thread; its batch is cancelled");
-                state = CLodUploadTicketState::Cancelled;
-            }
+        ticket.state.store(CLodUploadTicketState::Published, std::memory_order_release);
+        if (!m_uploadBatchQueue.TryPush(batch)) {
+            m_retainedUploadBatch = batch;
+            return;
         }
-        if (state == CLodUploadTicketState::Cancelled) {
-            ++m_cancelledUploadBatchCount;
-            batch->submissionObserved = false;
-            batch->ticket->completionValue.store(0u, std::memory_order_relaxed);
-            batch->ticket->state.store(CLodUploadTicketState::Published, std::memory_order_release);
-            if (!m_uploadBatchQueue.TryPush(batch)) {
-                m_retainedUploadBatch = batch;
-                return;
-            }
-            ++m_replayedUploadBatchCount;
-            state = CLodUploadTicketState::Published;
-        }
-
-        if (state == CLodUploadTicketState::Submitted && !batch->submissionObserved) {
-            const uint64_t fenceValue = batch->ticket->completionValue.load(std::memory_order_acquire);
-            if (fenceValue != 0u) {
-                batch->submissionObserved = true;
-                if (batch->nonResidentEpoch > m_streamingNonResidentBitsUploadFenceEpoch) {
-                    m_streamingNonResidentBitsUploadFenceEpoch = batch->nonResidentEpoch;
-                    m_streamingNonResidentBitsUploadFenceValue = fenceValue;
-                }
-                for (uint32_t groupIndex : batch->affectedGroups) {
-                    // The group can have been released since the batch was sealed, and committed again with other pages.
-                    const auto committedIt = m_groupCommittedPageMaps.find(groupIndex);
-                    if (m_pendingResidencyCommitGroups.contains(groupIndex) &&
-                        committedIt != m_groupCommittedPageMaps.end() &&
-                        batch->ticket->batchId > committedIt->second.lastSealedUploadBatchId) {
-                        m_pendingResidencyUploadFenceByGroup.insert_or_assign(groupIndex, fenceValue);
-                        RecordStreamingUploadSubmitted(groupIndex);
-                    }
-                }
-                for (uint32_t page : batch->retiringPages) {
-                    if (page >= m_pageState.size() || page >= m_pageReuseUploadFenceValue.size() ||
-                        m_pageState[page] != CLodPhysicalPageState::Retiring ||
-                        m_pageReuseUploadFenceValue[page] != 0u) {
-                        continue;
-                    }
-                    const uint64_t requiredEpoch = page < m_pageReuseRequiresNonResidentEpoch.size()
-                        ? m_pageReuseRequiresNonResidentEpoch[page]
-                        : 0u;
-                    if (requiredEpoch == 0u || requiredEpoch <= batch->nonResidentEpoch) {
-                        m_pageReuseUploadFenceValue[page] = fenceValue;
-                    } else {
-                        m_retiringPagesAwaitingUploadFence.push_back(page);
-                    }
-                }
-            }
-        }
-
-        if (state == CLodUploadTicketState::Submitted && batch->submissionObserved) {
-            const uint64_t fenceValue = batch->ticket->completionValue.load(std::memory_order_acquire);
-            if (fenceValue != 0u && completed >= fenceValue && outcomeKnown) {
-                batch->ticket->state.store(CLodUploadTicketState::Completed, std::memory_order_release);
-                state = CLodUploadTicketState::Completed;
-            }
-        }
-        if (state == CLodUploadTicketState::Completed) {
-            PublishFilledResidencyStorages(batch->ticket->batchId);
-            if (m_uploadStream) m_uploadStream->Recycle(batch);
-            m_outstandingUploadBatches[i] = std::move(m_outstandingUploadBatches.back());
-            m_outstandingUploadBatches.pop_back();
-            continue;
-        }
-        ++i;
+        ++m_replayedUploadBatchCount;
     }
+
+    // A batch's effects count once it, every batch before it and those that hold bytes it gave up have arrived: the residency epoch
+    // promises every earlier bit, and a promoted group's pages may have come with an earlier batch.
+    size_t arrived = 0u;
+    uint64_t newestNeeded = 0u;
+    for (size_t i = 0; i < m_outstandingUploadBatches.size(); ++i) {
+        const auto& batch = m_outstandingUploadBatches[i];
+        if (batch->ticket->state.load(std::memory_order_acquire) != CLodUploadTicketState::Completed) break;
+        newestNeeded = std::max(newestNeeded, batch->supersededBy);
+        if (batch->ticket->batchId >= newestNeeded) arrived = i + 1u;
+    }
+    for (size_t i = 0; i < arrived; ++i) {
+        ApplyArrivedUploadBatch(*m_outstandingUploadBatches[i], completed);
+        if (m_uploadStream) m_uploadStream->Recycle(m_outstandingUploadBatches[i]);
+    }
+    m_outstandingUploadBatches.erase(m_outstandingUploadBatches.begin(), m_outstandingUploadBatches.begin() + static_cast<std::ptrdiff_t>(arrived));
 
     TracyPlot("CLodAsyncUpload.OutstandingBatches", static_cast<int64_t>(m_outstandingUploadBatches.size()));
     TracyPlot("CLodAsyncUpload.CancelledBatches", static_cast<int64_t>(m_cancelledUploadBatchCount));
     TracyPlot("CLodAsyncUpload.ReplayedBatches", static_cast<int64_t>(m_replayedUploadBatchCount));
+}
+
+// completedFenceValue: the upload timeline's value now. The batch's own is reached, and one that was submitted again has a later one.
+void CLodStreamingSystem::ApplyArrivedUploadBatch(const CLodUploadBatch& batch, uint64_t completedFenceValue) {
+    if (batch.nonResidentEpoch > m_streamingNonResidentBitsUploadFenceEpoch) {
+        m_streamingNonResidentBitsUploadFenceEpoch = batch.nonResidentEpoch;
+        m_streamingNonResidentBitsUploadFenceValue = completedFenceValue;
+    }
+    for (const uint32_t groupIndex : batch.affectedGroups) {
+        // The group can have been released since the batch was sealed, and committed again with other pages.
+        const auto committedIt = m_groupCommittedPageMaps.find(groupIndex);
+        if (m_pendingResidencyCommitGroups.contains(groupIndex) &&
+            committedIt != m_groupCommittedPageMaps.end() &&
+            batch.ticket->batchId > committedIt->second.lastSealedUploadBatchId) {
+            m_pendingResidencyUploadFenceByGroup.insert_or_assign(groupIndex, completedFenceValue);
+        }
+    }
+    // Whether the page needs no later batch.
+    const auto releasePage = [&](uint32_t page) {
+        if (page >= m_pageState.size() || page >= m_pageReuseUploadFenceValue.size() ||
+            m_pageState[page] != CLodPhysicalPageState::Retiring ||
+            m_pageReuseUploadFenceValue[page] != 0u) {
+            return true;
+        }
+        const uint64_t requiredEpoch = page < m_pageReuseRequiresNonResidentEpoch.size()
+            ? m_pageReuseRequiresNonResidentEpoch[page]
+            : 0u;
+        if (requiredEpoch > m_streamingNonResidentBitsUploadFenceEpoch) return false;
+        m_pageReuseUploadFenceValue[page] = completedFenceValue;
+        return true;
+    };
+    // Those no batch has taken yet, first: the bits of a page retired while this batch was under way can have been in it.
+    std::erase_if(m_retiringPagesAwaitingUploadFence, releasePage);
+    for (const uint32_t page : batch.retiringPages) {
+        if (!releasePage(page)) m_retiringPagesAwaitingUploadFence.push_back(page);
+    }
+    PublishFilledResidencyStorages(batch.ticket->batchId);
 }
 
 

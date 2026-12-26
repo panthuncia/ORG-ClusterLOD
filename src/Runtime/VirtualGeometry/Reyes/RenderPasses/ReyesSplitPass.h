@@ -28,7 +28,7 @@ struct ReyesSplitBindings {
     org::modules::ModulePipeline clearCountersPipeline;
     org::modules::ModulePipeline pipeline;
     org::modules::ModuleCommandSignature commandSignature;
-    org::DeclaredViewToken visible, inputQueue, inputCounter, outputQueue, outputCounter, outputOverflow;
+    org::DeclaredViewToken visible, visibleTransforms, inputQueue, inputCounter, outputQueue, outputCounter, outputOverflow;
     org::DeclaredViewToken diceQueue, diceCounter, diceOverflow, tessConfigs, tessVertices, tessTriangles;
     org::DeclaredViewToken shadowDirty, telemetry;
     org::ResourceBindingToken indirectArgs;
@@ -45,6 +45,7 @@ class ReyesSplitPass final : public org::TypedRenderGraphPass<ReyesSplitPass,
 public:
     ReyesSplitPass(
         std::shared_ptr<org::Buffer> visibleClustersBuffer,
+        std::shared_ptr<org::Buffer> visibleClusterTransformIndicesBuffer,
         std::shared_ptr<org::Buffer> inputSplitQueueBuffer,
         std::shared_ptr<org::Buffer> inputSplitQueueCounterBuffer,
         std::shared_ptr<org::Buffer> outputSplitQueueBuffer,
@@ -86,6 +87,7 @@ public:
 private:
     org::modules::PipelineRevisionSet m_pipelines;
     std::shared_ptr<org::Buffer> m_visibleClustersBuffer;
+    std::shared_ptr<org::Buffer> m_visibleClusterTransformIndicesBuffer;
     std::shared_ptr<org::Buffer> m_inputSplitQueueBuffer;
     std::shared_ptr<org::Buffer> m_inputSplitQueueCounterBuffer;
     std::shared_ptr<org::Buffer> m_outputSplitQueueBuffer;

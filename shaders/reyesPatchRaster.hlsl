@@ -7,6 +7,7 @@
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/clodClusterFormat.hlsli"
+#include "CLodShaders/include/clodReyesSourceTriangle.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodHost/clod_material_displacement.hlsli"
 #include "CLodShaders/include/visibilityPacking.hlsli"
@@ -28,86 +29,9 @@ static const float REYES_PATCH_RASTER_TINY_TRIANGLE_AREA_EPSILON = 1e-8f;
 static const float REYES_PATCH_RASTER_TINY_TRIANGLE_MAX_EXTENT = 1.5f;
 #endif
 
-float3 DecodeMeshletPosition(
-    uint meshletLocalVertex,
-    CLodPageHeader hdr,
-    CLodMeshletDescriptor desc,
-    uint pageByteOffset,
-    uint pagePoolSlabDescriptorIndex)
-{
-    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pagePoolSlabDescriptorIndex)];
-    return CLodLoadMeshletPosition(slab, pageByteOffset, hdr, desc, meshletLocalVertex);
-}
-
 uint3 DecodeTriangle(ByteAddressBuffer slab, uint triStreamBase, uint triByteOffset, uint triLocalIndex)
 {
     return CLodDecodeTriangle(slab, triStreamBase + triByteOffset, triLocalIndex);
-}
-
-SkinningInfluences DecodePackedJoints(
-    uint meshletLocalVertex,
-    CLodPageHeader hdr,
-    CLodMeshletDescriptor desc,
-    uint pageByteOffset,
-    uint pagePoolSlabDescriptorIndex)
-{
-    SkinningInfluences skinning = (SkinningInfluences)0;
-    if ((hdr.attributeMask & CLOD_PAGE_ATTRIBUTE_JOINTS) == 0u)
-    {
-        return skinning;
-    }
-
-    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pagePoolSlabDescriptorIndex)];
-    uint addr = pageByteOffset + hdr.jointArrayOffset + (desc.vertexAttributeOffset + meshletLocalVertex) * 32u;
-    skinning.joints0 = LoadUint4(addr, slab);
-    skinning.joints1 = LoadUint4(addr + 16u, slab);
-    return skinning;
-}
-
-SkinningInfluences DecodePackedWeights(
-    uint meshletLocalVertex,
-    CLodPageHeader hdr,
-    CLodMeshletDescriptor desc,
-    uint pageByteOffset,
-    uint pagePoolSlabDescriptorIndex,
-    SkinningInfluences skinning)
-{
-    if ((hdr.attributeMask & CLOD_PAGE_ATTRIBUTE_WEIGHTS) == 0u)
-    {
-        return skinning;
-    }
-
-    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pagePoolSlabDescriptorIndex)];
-    uint addr = pageByteOffset + hdr.weightArrayOffset + (desc.vertexAttributeOffset + meshletLocalVertex) * 32u;
-    skinning.weights0 = LoadFloat4(addr, slab);
-    skinning.weights1 = LoadFloat4(addr + 16u, slab);
-    return skinning;
-}
-
-float3 DecodeSkinnedPosition(
-    uint meshletLocalVertex,
-    CLodPageHeader hdr,
-    CLodMeshletDescriptor desc,
-    uint pageByteOffset,
-    uint pagePoolSlabDescriptorIndex,
-    uint vertexFlags,
-    uint skinningInstanceSlot,
-    CLodMeshMetadata metadata,
-    uint assemblyTransformIndex)
-{
-    float3 localPos = DecodeMeshletPosition(
-        meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex);
-
-    if ((vertexFlags & VERTEX_SKINNED) != 0u)
-    {
-        SkinningInfluences skinning = DecodePackedJoints(meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex);
-        skinning = DecodePackedWeights(meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex, skinning);
-        skinning = ResolveAssemblySkinningInfluences(skinning, metadata, assemblyTransformIndex);
-        localPos = ApplyAssemblySkinningToPosition(
-            skinningInstanceSlot, skinning, assemblyTransformIndex, localPos);
-    }
-
-    return localPos;
 }
 
 float2 UnpackSnorm16x2(uint packed)
@@ -158,11 +82,10 @@ float3 DecodeSkinnedNormal(
 {
     float3 localNormal = DecodeCompressedNormal(meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex);
 
-    if ((vertexFlags & VERTEX_SKINNED) != 0u)
+    if (CLodReyesVertexIsSkinned(vertexFlags, skinningInstanceSlot))
     {
-        SkinningInfluences skinning = DecodePackedJoints(meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex);
-        skinning = DecodePackedWeights(meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex, skinning);
-        skinning = ResolveAssemblySkinningInfluences(skinning, metadata, assemblyTransformIndex);
+        const SkinningInfluences skinning = CLodReyesLoadSkinningInfluences(
+            meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex, metadata, assemblyTransformIndex);
         localNormal = mul(localNormal, (float3x3)BuildAssemblyLocalSkinMatrix(
             skinningInstanceSlot, skinning, assemblyTransformIndex));
     }
@@ -663,9 +586,12 @@ void ReyesPatchRasterCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
 
     const uint3 sourceTriangle = DecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset, meshletDesc.triangleByteOffset, sourceTriangleIndex);
-    const float3 sourcePosition0 = DecodeSkinnedPosition(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
-    const float3 sourcePosition1 = DecodeSkinnedPosition(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
-    const float3 sourcePosition2 = DecodeSkinnedPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+    const CLodReyesSourceTriangle source = CLodReyesLoadSourceTriangle(
+        sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex,
+        meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+    const float3 sourcePosition0 = source.position0;
+    const float3 sourcePosition1 = source.position1;
+    const float3 sourcePosition2 = source.position2;
     const bool displacementEnabled =
         ClodHostDisplacementEnabled(displacementMaterial) &&
         CLodPageHasDisplacementUvSet(displacementUvSet, hdr.attributeSetCount);

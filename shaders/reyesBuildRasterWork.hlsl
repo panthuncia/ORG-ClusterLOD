@@ -6,6 +6,8 @@
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
+#include "CLodShaders/include/clodClusterFormat.hlsli"
+#include "CLodShaders/include/clodReyesSourceTriangle.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodHost/clod_material.hlsli"
 #include "CLodHost/clod_material_displacement.hlsli"
@@ -14,104 +16,6 @@
 #include "CLodShaders/include/clodDrawMesh.hlsli"
 
 static const uint REYES_BUILD_RASTER_WORK_GROUP_SIZE = 64u;
-
-uint3 ReyesBuildRasterDecodeTriangle(ByteAddressBuffer slab, uint triStreamBase, uint triByteOffset, uint triLocalIndex)
-{
-    uint triOffset = triStreamBase + triByteOffset + triLocalIndex * 3u;
-    uint alignedOffset = (triOffset / 4u) * 4u;
-    uint firstWord = slab.Load(alignedOffset);
-    uint byteOffset = triOffset % 4u;
-
-    uint b0 = (firstWord >> (byteOffset * 8u)) & 0xFFu;
-    uint b1;
-    uint b2;
-
-    if (byteOffset <= 1u)
-    {
-        b1 = (firstWord >> ((byteOffset + 1u) * 8u)) & 0xFFu;
-        b2 = (firstWord >> ((byteOffset + 2u) * 8u)) & 0xFFu;
-    }
-    else if (byteOffset == 2u)
-    {
-        b1 = (firstWord >> 24u) & 0xFFu;
-        uint secondWord = slab.Load(alignedOffset + 4u);
-        b2 = secondWord & 0xFFu;
-    }
-    else
-    {
-        uint secondWord = slab.Load(alignedOffset + 4u);
-        b1 = secondWord & 0xFFu;
-        b2 = (secondWord >> 8u) & 0xFFu;
-    }
-
-    return uint3(b0, b1, b2);
-}
-
-SkinningInfluences ReyesBuildRasterDecodePackedJoints(
-    uint meshletLocalVertex,
-    CLodPageHeader hdr,
-    CLodMeshletDescriptor desc,
-    uint pageByteOffset,
-    uint pagePoolSlabDescriptorIndex)
-{
-    SkinningInfluences skinning = (SkinningInfluences)0;
-    if ((hdr.attributeMask & CLOD_PAGE_ATTRIBUTE_JOINTS) == 0u)
-    {
-        return skinning;
-    }
-
-    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pagePoolSlabDescriptorIndex)];
-    uint addr = pageByteOffset + hdr.jointArrayOffset + (desc.vertexAttributeOffset + meshletLocalVertex) * 32u;
-    skinning.joints0 = LoadUint4(addr, slab);
-    skinning.joints1 = LoadUint4(addr + 16u, slab);
-    return skinning;
-}
-
-SkinningInfluences ReyesBuildRasterDecodePackedWeights(
-    uint meshletLocalVertex,
-    CLodPageHeader hdr,
-    CLodMeshletDescriptor desc,
-    uint pageByteOffset,
-    uint pagePoolSlabDescriptorIndex,
-    SkinningInfluences skinning)
-{
-    if ((hdr.attributeMask & CLOD_PAGE_ATTRIBUTE_WEIGHTS) == 0u)
-    {
-        return skinning;
-    }
-
-    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pagePoolSlabDescriptorIndex)];
-    uint addr = pageByteOffset + hdr.weightArrayOffset + (desc.vertexAttributeOffset + meshletLocalVertex) * 32u;
-    skinning.weights0 = LoadFloat4(addr, slab);
-    skinning.weights1 = LoadFloat4(addr + 16u, slab);
-    return skinning;
-}
-
-float3 ReyesBuildRasterDecodeSkinnedPosition(
-    uint meshletLocalVertex,
-    CLodPageHeader hdr,
-    CLodMeshletDescriptor desc,
-    uint pageByteOffset,
-    uint pagePoolSlabDescriptorIndex,
-    uint vertexFlags,
-    uint skinningInstanceSlot,
-    CLodMeshMetadata metadata,
-    uint assemblyTransformIndex)
-{
-    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pagePoolSlabDescriptorIndex)];
-    float3 localPos = CLodLoadMeshletPosition(slab, pageByteOffset, hdr, desc, meshletLocalVertex);
-
-    if ((vertexFlags & VERTEX_SKINNED) != 0u)
-    {
-        SkinningInfluences skinning = ReyesBuildRasterDecodePackedJoints(meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex);
-        skinning = ReyesBuildRasterDecodePackedWeights(meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex, skinning);
-        skinning = ResolveAssemblySkinningInfluences(skinning, metadata, assemblyTransformIndex);
-        localPos = ApplyAssemblySkinningToPosition(
-            skinningInstanceSlot, skinning, assemblyTransformIndex, localPos);
-    }
-
-    return localPos;
-}
 
 float ReyesBuildRasterMaxAxisScale_RowVector(row_major matrix m)
 {
@@ -358,10 +262,10 @@ void BuildReyesRasterWorkCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         if (sourceTriangleIndex < CLodDescTriangleCount(meshletDesc))
         {
             ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pageSlabDescriptorIndex)];
-            const uint3 sourceTriangle = ReyesBuildRasterDecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset, meshletDesc.triangleByteOffset, sourceTriangleIndex);
-            const float3 sourcePosition0 = ReyesBuildRasterDecodeSkinnedPosition(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
-            const float3 sourcePosition1 = ReyesBuildRasterDecodeSkinnedPosition(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
-            const float3 sourcePosition2 = ReyesBuildRasterDecodeSkinnedPosition(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+            const uint3 sourceTriangle = CLodDecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset + meshletDesc.triangleByteOffset, sourceTriangleIndex);
+            const CLodReyesSourceTriangle source = CLodReyesLoadSourceTriangle(
+                sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex,
+                meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
             const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(meshRasterMaterial);
             const float displacementMagnitude = ClodHostDisplacementMagnitude(displacementMaterial);
             const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(
@@ -372,9 +276,9 @@ void BuildReyesRasterWorkCS(uint3 dispatchThreadId : SV_DispatchThreadID)
                 const ClodCamera camera = cameras[diceEntry.viewID];
                 if (ReyesBuildRasterHZBOccluded(
                         diceEntry,
-                        sourcePosition0,
-                        sourcePosition1,
-                        sourcePosition2,
+                        source.position0,
+                        source.position1,
+                        source.position2,
                         displacementMagnitude,
                         objectData,
                         camera,
