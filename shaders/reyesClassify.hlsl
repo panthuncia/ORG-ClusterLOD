@@ -135,7 +135,9 @@ void ReyesClassifyCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     else if (classifyMode == REYES_CLASSIFY_MODE_SHADOW_FINE_DISPLACED_ONLY)
     {
         routeKind = CLOD_REYES_ROUTE_FINE_MICROPOLY_VSM;
-        emitOwnedCluster = hasEffectiveReyesDisplacement;
+        // The Reyes shadow raster draws the sun's clips only. The ordinary raster keeps the clusters of the local lights' slices.
+        emitOwnedCluster = hasEffectiveReyesDisplacement &&
+            CLodVisibleClusterShadowClipmapIndex(packedCluster) < kVsmClipmapCount;
     }
 
     const uint commonFlags =

@@ -1,4 +1,5 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
+#include "ORGModuleServices/Modules/orgDispatch.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
@@ -237,9 +238,8 @@ void DynamicWindSkinCacheFinalizeCS()
         ResourceDescriptorHeap[CLOD_RASTER_DYNAMIC_WIND_SKIN_CACHE_ALLOCATOR_DESCRIPTOR_INDEX];
     RWByteAddressBuffer indirectArgs =
         ResourceDescriptorHeap[CLOD_RASTER_DYNAMIC_WIND_SKIN_CACHE_INDIRECT_ARGS_DESCRIPTOR_INDEX];
-    indirectArgs.Store(0u, min(allocator[1], CLOD_RASTER_DYNAMIC_WIND_SKIN_CACHE_HASH_ENTRY_COUNT));
-    indirectArgs.Store(4u, 1u);
-    indirectArgs.Store(8u, 1u);
+    // One group per work record.
+    indirectArgs.Store3(0u, OrgDispatchGroups(min(allocator[1], CLOD_RASTER_DYNAMIC_WIND_SKIN_CACHE_HASH_ENTRY_COUNT)));
     DWTelemetryMax(
         DW_COUNTER_POSITION_BYTES_USED,
         min(allocator[0], CLOD_RASTER_DYNAMIC_WIND_SKIN_CACHE_POSITION_CAPACITY) * 12u);
@@ -251,7 +251,7 @@ void DynamicWindSkinCacheFinalizeCS()
 [numthreads(SW_CLUSTER_RASTER_THREADS, 1, 1)]
 void DynamicWindSkinCacheSkinWorkCS(uint GI : SV_GroupIndex, uint3 groupId : SV_GroupID)
 {
-    const uint workIndex = groupId.x;
+    const uint workIndex = OrgDispatchLinearGroup(groupId.xy);
     RWStructuredBuffer<uint> allocator =
         ResourceDescriptorHeap[CLOD_RASTER_DYNAMIC_WIND_SKIN_CACHE_ALLOCATOR_DESCRIPTOR_INDEX];
     if (workIndex >= min(allocator[1], CLOD_RASTER_DYNAMIC_WIND_SKIN_CACHE_HASH_ENTRY_COUNT)) return;

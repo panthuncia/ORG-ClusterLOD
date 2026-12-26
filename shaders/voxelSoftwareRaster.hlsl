@@ -1,4 +1,5 @@
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
+#include "ORGModuleServices/Modules/orgDispatch.hlsli"
 #include "VsmShaders/vsmClipmap.hlsli"
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
@@ -2181,15 +2182,29 @@ void VoxelRasterRasterizeClusterQueued(
 }
 #endif
 
+// The records in the queue: culling counts the ones it had no room for too.
+uint VoxelRasterWorkCount()
+{
+    StructuredBuffer<uint> counter = ResourceDescriptorHeap[CLOD_RASTER_VOXEL_WORK_COUNTER_DESCRIPTOR_INDEX];
+    return min(counter[0], CLOD_RASTER_VOXEL_WORK_CAPACITY);
+}
+
+// The record a group rasterizes, or false past the end of the queue, where the split's last row can reach.
+bool VoxelRasterGroupWork(uint2 groupId, out uint workIndex)
+{
+    workIndex = OrgDispatchLinearGroup(groupId);
+    return workIndex < VoxelRasterWorkCount();
+}
+
+// One group per record, split over X and Y: the queue holds more records than a dimension takes groups.
 [numthreads(1, 1, 1)]
 void VoxelRasterBuildDispatchArgsCS()
 {
-    StructuredBuffer<uint> counter = ResourceDescriptorHeap[CLOD_RASTER_VOXEL_WORK_COUNTER_DESCRIPTOR_INDEX];
     RWStructuredBuffer<CLodVoxelRasterDispatchCommand> args = ResourceDescriptorHeap[CLOD_RASTER_VOXEL_INDIRECT_ARGS_DESCRIPTOR_INDEX];
-    const uint count = min(counter[0], CLOD_RASTER_VOXEL_WORK_CAPACITY);
-    args[0].dispatchX = count;
-    args[0].dispatchY = 1u;
-    args[0].dispatchZ = 1u;
+    const uint3 groups = OrgDispatchGroups(VoxelRasterWorkCount());
+    args[0].dispatchX = groups.x;
+    args[0].dispatchY = groups.y;
+    args[0].dispatchZ = groups.z;
 }
 
 #if CLOD_VOXEL_RASTER_USE_PIXEL_QUEUE
@@ -2198,10 +2213,15 @@ void VoxelRasterBuildDispatchArgsCS()
 [numthreads(VOXEL_RASTER_THREADS_PER_GROUP, 1, 1)]
 void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThreadID)
 {
-    const uint workIndex = groupId.x;
+    uint workIndex;
+    const bool hasWork = VoxelRasterGroupWork(groupId.xy, workIndex);
     const uint GI = groupThreadID.x;
 
     if (GI == 0u)
+    {
+        gs_voxelRasterWorkInputsValid = 0u;
+    }
+    if (GI == 0u && hasWork)
     {
         gs_voxelRasterWorkInputsValid = VoxelRasterTryLoadWorkInputs(
             workIndex,
