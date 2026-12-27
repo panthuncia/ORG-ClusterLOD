@@ -50,21 +50,7 @@ void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* me
         }
         m_readyStreamingCompletionRetryGroups.clear();
     }
-    std::unordered_map<uint32_t, uint32_t> completionDepths;
-    completionDepths.reserve(completions.size());
-    for (const auto& completion : completions) {
-        completionDepths.emplace(
-            completion.groupGlobalIndex,
-            SelectedAncestorDepth(
-                completion.groupGlobalIndex, meshManager));
-    }
-    std::stable_sort(
-        completions.begin(),
-        completions.end(),
-        [&completionDepths](const auto& lhs, const auto& rhs) {
-            return completionDepths.at(lhs.groupGlobalIndex) <
-                completionDepths.at(rhs.groupGlobalIndex);
-        });
+    SortParentsFirst(completions, [](const auto& completion) { return completion.groupGlobalIndex; });
 
     {
         ZoneScopedN("CLodStreamingSystem::ApplyDiskStreamingCompletions::ApplyCompletions");
@@ -134,36 +120,23 @@ void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* me
                     continue;
                 }
 
-                // A child must not consume its page credits while its selected
-                // fallback parent is still waiting for pages. Holding both
+                // A child must not consume its page credits while one of its
+                // parents is still waiting for pages. Holding both
                 // allocations can prevent the parent from ever becoming
                 // resident, which in turn permanently blocks child promotion.
                 // Preallocated requests may already have GPU writes targeting
                 // their pages, so only park completions that have not acquired
                 // physical storage yet.
-                const bool selectedParentResident =
-                    IsGroupSelectedParentResident(
-                        groupIndex, meshManager);
-                const bool selectedParentAvailable =
-                    selectedParentResident ||
-                    IsGroupSelectedParentResidentOrCommitReady(
-                        groupIndex, meshManager);
                 if (preAllocIt == m_preAllocatedPagesByGroup.end() &&
-                    !selectedParentAvailable) {
-                    uint32_t parentGroup = 0u;
-                    if (meshManager->TryGetCLodParentGroup(
-                            groupIndex, parentGroup)) {
+                    !AreParentsResident(groupIndex)) {
+                    if (const std::optional<uint32_t> parentGroup = FindUnavailableParent(groupIndex)) {
                         ParkReadyCompletionForParent(
                             groupIndex,
-                            parentGroup,
+                            *parentGroup,
                             std::move(completion));
                         m_pendingResidencyCommitGroups.erase(groupIndex);
                         continue;
                     }
-                }
-                if (preAllocIt == m_preAllocatedPagesByGroup.end() &&
-                    !selectedParentResident &&
-                    selectedParentAvailable) {
                     ++m_transactionalChildCompletionAdmissions;
                 }
 

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <utility>
 #include <spdlog/spdlog.h>
+#include <spdlog/fmt/ranges.h>
 #include <tracy/Tracy.hpp>
 
 namespace org::clod {
@@ -15,11 +16,10 @@ void CLodStreamingSystem::RecordGroupLoadFailure(uint32_t groupIndex) {
     if (m_geometryStorage != nullptr) {
         m_geometryStorage->MarkCLodGroupUnloadable(groupIndex);
     }
-    uint32_t parent = UINT32_MAX;
-    if (TryGetCachedParentGroup(groupIndex, parent)) {
+    if (const auto parents = ParentGroups(groupIndex); !parents.empty()) {
         spdlog::error(
             "CLod streaming: group {} could not be loaded in {} attempts and is not requested again; the coarser group {} stands in for it",
-            groupIndex, MaxGroupLoadAttempts, parent);
+            groupIndex, MaxGroupLoadAttempts, fmt::join(parents, ", "));
     } else {
         spdlog::error(
             "CLod streaming: group {} could not be loaded in {} attempts and is not requested again; it is a coarsest group, so nothing stands in for it",
@@ -31,18 +31,12 @@ bool CLodStreamingSystem::IsGroupUnloadable(uint32_t groupIndex) {
     if (m_unloadableGroups.empty()) {
         return false;
     }
-    uint32_t current = groupIndex;
-    for (uint32_t hop = 0u; hop <= m_streamingStorageGroupCapacity; ++hop) {
-        if (m_unloadableGroups.contains(current)) {
-            return true;
-        }
-        uint32_t parent = 0u;
-        if (!TryGetCachedParentGroup(current, parent) || parent == current) {
-            return false;
-        }
-        current = parent;
+    if (m_unloadableGroups.contains(groupIndex)) {
+        return true;
     }
-    return false;
+    std::vector<uint32_t> ancestors;
+    AppendMissingAncestors(groupIndex, ancestors);
+    return std::ranges::any_of(ancestors, [this](uint32_t ancestor) { return m_unloadableGroups.contains(ancestor); });
 }
 
 void CLodStreamingSystem::ForgetGroupLoadFailures(uint32_t begin, uint32_t end) {
@@ -127,26 +121,10 @@ uint32_t CLodStreamingSystem::QueueLoadRequestWithParents(
     }
 
     uint32_t queuedCount = 0u;
-    std::vector<uint32_t>& parentChain = m_parentChainScratch;
-    parentChain.clear();
-    uint32_t currentGroup = requestedLoad.groupGlobalIndex;
-    const size_t maxHops = m_streamingStorageGroupCapacity;
-    for (size_t hop = 0; hop < maxHops; ++hop) {
-        uint32_t parentGroup = 0;
-        if (!TryGetCachedParentGroup(currentGroup, parentGroup) ||
-            parentGroup == currentGroup) {
-            break;
-        }
-        parentChain.push_back(parentGroup);
-        currentGroup = parentGroup;
-    }
-
-    for (auto it = parentChain.rbegin(); it != parentChain.rend(); ++it) {
-        const uint32_t parentGroup = *it;
-
-        if (IsGroupResident(parentGroup)) {
-            continue;
-        }
+    std::vector<uint32_t>& ancestors = m_missingAncestorsScratch;
+    ancestors.clear();
+    AppendMissingAncestors(requestedLoad.groupGlobalIndex, ancestors);
+    for (const uint32_t parentGroup : ancestors) {
         // A finer group is shown only over resident coarser ones.
         if (m_unloadableGroups.contains(parentGroup)) {
             return queuedCount;

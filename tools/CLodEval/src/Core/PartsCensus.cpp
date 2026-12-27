@@ -17,6 +17,7 @@ PartsCounts CountParts(const CLodPartView& part)
 	std::vector<std::set<uint32_t>> groupPages(groupCount);
 	std::vector<std::set<uint32_t>> parentPages(groupCount);  // pages with clusters that refine into the group
 	std::vector<uint8_t> refinedInto(groupCount, 0u);
+	std::vector<std::set<uint32_t>> parentGroups(groupCount);
 	const auto visitRuns = [&](uint32_t index, const auto& visit) {
 		const ClusterLODGroup& group = part.Groups()[index];
 		for (uint32_t s = 0; s < group.segmentCount; ++s) {
@@ -26,7 +27,10 @@ PartsCounts CountParts(const CLodPartView& part)
 	};
 	for (uint32_t index = 0; index < groupCount; ++index) {
 		visitRuns(index, [&](const ClusterLODGroupSegment& segment) {
-			if (segment.refinedGroup >= 0) refinedInto[static_cast<uint32_t>(segment.refinedGroup)] = 1u;
+			if (segment.refinedGroup >= 0) {
+				refinedInto[static_cast<uint32_t>(segment.refinedGroup)] = 1u;
+				parentGroups[static_cast<uint32_t>(segment.refinedGroup)].insert(index);
+			}
 			uint32_t page = 0;
 			if (!CLodCache::ResolveSegmentMeshPage(part, index, segment, page)) {
 				++counts.problems;
@@ -36,6 +40,11 @@ PartsCounts CountParts(const CLodPartView& part)
 			groupPages[index].insert(page);
 			if (segment.refinedGroup >= 0) parentPages[static_cast<uint32_t>(segment.refinedGroup)].insert(page);
 		});
+	}
+
+	for (const std::set<uint32_t>& parents : parentGroups) {
+		counts.refinedGroups += parents.empty() ? 0u : 1u;
+		counts.severalParentGroups += parents.size() > 1u ? 1u : 0u;
 	}
 
 	std::map<uint32_t, std::pair<uint32_t, std::set<uint32_t>>> portalGroups;  // group -> portals, parts

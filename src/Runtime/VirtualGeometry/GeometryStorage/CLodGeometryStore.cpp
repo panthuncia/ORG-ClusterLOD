@@ -833,29 +833,10 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		{
 			ZoneScopedN("CLodGeometryStore::RegisterMesh::BuildParentChildMap");
 			const auto& summary = asset.RuntimeSummary();
-			sharedState->parentGroupByLocal = summary.parentGroupByLocal;
-			sharedState->childrenByLocalParent.resize(sharedState->parentGroupByLocal.size());
-			for (uint32_t childLocal = 0; childLocal < static_cast<uint32_t>(sharedState->parentGroupByLocal.size()); ++childLocal) {
-				const int32_t parentLocal = sharedState->parentGroupByLocal[childLocal];
-				if (parentLocal < 0) {
-					continue;
-				}
-				const uint32_t parentLocalU32 = static_cast<uint32_t>(parentLocal);
-				if (parentLocalU32 >= sharedState->childrenByLocalParent.size() || parentLocalU32 == childLocal) {
-					continue;
-				}
-				sharedState->childrenByLocalParent[parentLocalU32].push_back(childLocal);
-			}
-			sharedState->voxelParentGroupByLocal = summary.voxelParentGroupByLocal;
-			sharedState->voxelChildrenByLocalParent.resize(sharedState->voxelParentGroupByLocal.size());
-			for (uint32_t childLocal = 0; childLocal < static_cast<uint32_t>(sharedState->voxelParentGroupByLocal.size()); ++childLocal) {
-				const int32_t parentLocal = sharedState->voxelParentGroupByLocal[childLocal];
-				if (parentLocal < 0 || static_cast<uint32_t>(parentLocal) >= sharedState->voxelChildrenByLocalParent.size() ||
-					static_cast<uint32_t>(parentLocal) == childLocal) {
-					continue;
-				}
-				sharedState->voxelChildrenByLocalParent[static_cast<uint32_t>(parentLocal)].push_back(childLocal);
-			}
+			sharedState->parents = summary.parents;
+			sharedState->children = summary.parents.Inverse();
+			sharedState->voxelParents = summary.voxelParents;
+			sharedState->voxelChildren = summary.voxelParents.Inverse();
 			sharedState->groupErrorByLocal = summary.groupErrorByLocal;
 			sharedState->baseRanges = summary.baseRanges;
 		}
@@ -1256,8 +1237,8 @@ bool CLodGeometryStore::ResolveLinkTargets(const CLodMeshRegistration& registrat
 	const auto makeTarget = [](const CLodSharedStreamingState& entered, std::span<const uint32_t> locals) {
 		Target target;
 		target.state = &entered;
-		target.forked = !entered.voxelParentGroupByLocal.empty();
-		const auto append = [&](std::vector<Entered>& out, uint32_t branch, const std::vector<int32_t>& parents) {
+		target.forked = !entered.voxelParents.Empty();
+		const auto append = [&](std::vector<Entered>& out, uint32_t branch, const ClusterLODGroupRelation& parents) {
 			for (const uint32_t local : locals) {
 				if ((ClusterLODGroupBranches(entered.groups[local].flags) & branch) == 0u) continue;
 				const uint32_t first = ClusterLODFirstUsedWith(entered.groups, parents, local);
@@ -1266,13 +1247,13 @@ bool CLodGeometryStore::ResolveLinkTargets(const CLodMeshRegistration& registrat
 				if (branch == CLOD_BRANCH_VOXEL && group.branchGroupId >= 0 && static_cast<size_t>(group.branchGroupId) < entered.groups.size()) {
 					error = entered.groups[static_cast<size_t>(group.branchGroupId)].bounds.error;
 				}
-				if (first >= parents.size() || parents[first] < 0) error = FLT_MAX;
+				if (parents.Of(first).empty()) error = FLT_MAX;
 				out.push_back({ local, error });
 			}
 			std::stable_sort(out.begin(), out.end(), [](const Entered& a, const Entered& b) { return a.error > b.error; });
 		};
-		append(target.triangle, CLOD_BRANCH_TRIANGLE, entered.parentGroupByLocal);
-		if (target.forked) append(target.voxel, CLOD_BRANCH_VOXEL, entered.voxelParentGroupByLocal);
+		append(target.triangle, CLOD_BRANCH_TRIANGLE, entered.parents);
+		if (target.forked) append(target.voxel, CLOD_BRANCH_VOXEL, entered.voxelParents);
 		return target;
 	};
 
@@ -1334,7 +1315,7 @@ bool CLodGeometryStore::ResolveLinkTargets(const CLodMeshRegistration& registrat
 		if (branches == 0u) return;
 		const CLodSharedStreamingState& entered = *target.state;
 		const bool voxel = target.forked && branches == CLOD_BRANCH_VOXEL;
-		const auto& parents = voxel ? entered.voxelParentGroupByLocal : entered.parentGroupByLocal;
+		const auto& parents = voxel ? entered.voxelParents : entered.parents;
 		std::unordered_set<uint32_t> needed;
 		std::unordered_set<uint32_t> implied;
 		for (const Entered& candidate : groups) {
@@ -1352,8 +1333,8 @@ bool CLodGeometryStore::ResolveLinkTargets(const CLodMeshRegistration& registrat
 			}
 		}
 		for (const uint32_t local : needed) {
-			if (target.forked && entered.parentGroupByLocal[local] != entered.voxelParentGroupByLocal[local]) continue;
-			if (local < parents.size() && parents[local] >= 0) implied.insert(static_cast<uint32_t>(parents[local]));
+			if (target.forked && !std::ranges::equal(entered.parents.Of(local), entered.voxelParents.Of(local))) continue;
+			implied.insert_range(parents.Of(local));
 		}
 		for (const uint32_t local : needed) {
 			if (!implied.contains(local)) found.emplace_back(entered.groupsBase + local, branches);
@@ -1561,51 +1542,29 @@ void CLodGeometryStore::DrainCLodStreamingDomainEvents(std::vector<org::clod::CL
 	outGeneration = m_clodStreamingDomainEventGeneration.load(std::memory_order_acquire);
 }
 
-bool CLodGeometryStore::TryGetCLodParentGroup(uint32_t groupGlobalIndex, uint32_t& outParentGlobalIndex) const {
+void CLodGeometryStore::GetCLodRelatedGroups(
+	uint32_t groupGlobalIndex,
+	ClusterLODGroupRelation CLodSharedStreamingState::* relation,
+	ClusterLODGroupRelation CLodSharedStreamingState::* voxelRelation,
+	std::vector<uint32_t>& outGroups) const {
+	outGroups.clear();
 	uint32_t localIndex = 0u;
-	auto sharedState = const_cast<CLodGeometryStore*>(this)->FindCLodSharedStreamingStateByGlobalGroup(groupGlobalIndex, localIndex);
-	if (sharedState == nullptr || localIndex >= sharedState->parentGroupByLocal.size()) {
-		return false;
+	const auto sharedState = const_cast<CLodGeometryStore*>(this)->FindCLodSharedStreamingStateByGlobalGroup(groupGlobalIndex, localIndex);
+	if (sharedState == nullptr) {
+		return;
 	}
-
-	const bool voxelParents = (GetCLodActiveBranches() & CLOD_BRANCH_VOXEL) != 0u &&
-		localIndex < sharedState->voxelParentGroupByLocal.size();
-	const int32_t parentLocal = voxelParents
-		? sharedState->voxelParentGroupByLocal[localIndex]
-		: sharedState->parentGroupByLocal[localIndex];
-	if (parentLocal < 0) {
-		return false;
+	const bool voxel = (GetCLodActiveBranches() & CLOD_BRANCH_VOXEL) != 0u && !((*sharedState).*voxelRelation).Empty();
+	for (const uint32_t local : ((*sharedState).*(voxel ? voxelRelation : relation)).Of(localIndex)) {
+		outGroups.push_back(sharedState->groupsBase + local);
 	}
+}
 
-	const uint32_t parentLocalU32 = static_cast<uint32_t>(parentLocal);
-	if (parentLocalU32 >= sharedState->groupCount || parentLocalU32 == localIndex) {
-		return false;
-	}
-
-	outParentGlobalIndex = sharedState->groupsBase + parentLocalU32;
-	return true;
+void CLodGeometryStore::GetCLodParentGroups(uint32_t groupGlobalIndex, std::vector<uint32_t>& outParentGroups) const {
+	GetCLodRelatedGroups(groupGlobalIndex, &CLodSharedStreamingState::parents, &CLodSharedStreamingState::voxelParents, outParentGroups);
 }
 
 void CLodGeometryStore::GetCLodChildGroups(uint32_t parentGroupGlobalIndex, std::vector<uint32_t>& outChildGroups) const {
-	outChildGroups.clear();
-
-	uint32_t localIndex = 0u;
-	auto sharedState = const_cast<CLodGeometryStore*>(this)->FindCLodSharedStreamingStateByGlobalGroup(parentGroupGlobalIndex, localIndex);
-	if (sharedState == nullptr || localIndex >= sharedState->childrenByLocalParent.size()) {
-		return;
-	}
-
-	const bool voxelChildren = (GetCLodActiveBranches() & CLOD_BRANCH_VOXEL) != 0u &&
-		localIndex < sharedState->voxelChildrenByLocalParent.size();
-	const auto& localChildren = voxelChildren
-		? sharedState->voxelChildrenByLocalParent[localIndex]
-		: sharedState->childrenByLocalParent[localIndex];
-	outChildGroups.reserve(localChildren.size());
-	for (uint32_t childLocal : localChildren) {
-		if (childLocal < sharedState->groupCount) {
-			outChildGroups.push_back(sharedState->groupsBase + childLocal);
-		}
-	}
+	GetCLodRelatedGroups(parentGroupGlobalIndex, &CLodSharedStreamingState::children, &CLodSharedStreamingState::voxelChildren, outChildGroups);
 }
 
 std::vector<uint32_t> CLodGeometryStore::GetCLodGroupMeshPageIndices(const CLodSharedStreamingState& state, uint32_t groupLocalIndex) const {

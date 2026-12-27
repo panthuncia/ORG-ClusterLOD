@@ -194,15 +194,15 @@ void CLodStreamingSystem::LogStuckReadyStreamingCompletions() {
         return;
     }
     m_stuckReadyCompletionsLogged = true;
-    auto* meshManager = m_geometryStorage;
     for (const auto& [groupIndex, completion] : m_readyStreamingCompletionsByGroup) {
-        uint32_t parent = UINT32_MAX;
-        const bool hasParent = meshManager != nullptr && meshManager->TryGetCLodParentGroup(groupIndex, parent);
+        const std::optional<uint32_t> missingParent = FindUnavailableParent(groupIndex);
+        const bool hasParent = missingParent.has_value();
+        const uint32_t parent = missingParent.value_or(UINT32_MAX);
         const auto at = [groupIndex](const auto& values, auto fallback) {
             return groupIndex < values.size() ? static_cast<uint64_t>(values[groupIndex]) : static_cast<uint64_t>(fallback);
         };
         spdlog::warn(
-            "CLod streaming: ready completion stuck: group={} success={} request_state={} parent={} parent_resident={} parent_state={} parent_owned={} parent_commit={} parent_active={} wait_parent={} wait_page={} retry_queued={} credit_queued={} preallocated={} pinned={}",
+            "CLod streaming: ready completion stuck: group={} success={} request_state={} missing_parent={} parent_resident={} parent_state={} parent_owned={} parent_commit={} parent_active={} wait_parent={} wait_page={} retry_queued={} credit_queued={} preallocated={} pinned={}",
             groupIndex,
             completion.success,
             at(m_streamingRequestStateByGroup, 0u),

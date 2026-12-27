@@ -896,7 +896,7 @@ CLodStreamingSystem::CLodStreamingSystem() {
     m_readyStreamingCompletionWaitParentGenerationByGroup.assign(
         m_streamingStorageGroupCapacity, 0u);
     m_usedGroupsBitsCpu.assign(CLodBitsetWordCount(m_streamingStorageGroupCapacity), 0u);
-    m_parentGroupByGroup.assign(m_streamingStorageGroupCapacity, UINT32_MAX);
+    m_parentGroupsByGroup.assign(m_streamingStorageGroupCapacity, nullptr);
     m_waitingForPagesRequestIndexByGroup.assign(m_streamingStorageGroupCapacity, UINT32_MAX);
 #if CLOD_WITH_VIRTUAL_SHADOWS
     m_virtualShadowDependencyBucketIndexByGroup.assign(m_streamingStorageGroupCapacity, -1);
@@ -1244,7 +1244,7 @@ void CLodStreamingSystem::ResetStreamingStateForShutdown() {
     ForgetGroupLoadFailures(0u, UINT32_MAX);
     m_usedGroupsWordsCpu.clear();
     m_recentlyUsedGroupsCpu.clear();
-    std::fill(m_parentGroupByGroup.begin(), m_parentGroupByGroup.end(), UINT32_MAX);
+    ForgetParentGroups();
     m_pageLruInitialized = false;
     m_streamingResidentGroupsCount = 0u;
     std::fill(m_streamingNonResidentBitsCpu.begin(), m_streamingNonResidentBitsCpu.end(), ~0u);
@@ -2652,7 +2652,7 @@ void CLodStreamingSystem::EnsureStreamingStorageCapacity(uint32_t requiredGroupC
     m_streamingPinnedGroupsBitsCpu.resize(newWordCount, 0u);
     m_streamingResidencyInitializedBitsCpu.resize(newWordCount, 0u);
     m_usedGroupsBitsCpu.resize(newWordCount, 0u);
-    m_parentGroupByGroup.resize(newCapacity, UINT32_MAX);
+    m_parentGroupsByGroup.resize(newCapacity, nullptr);
 #if CLOD_WITH_VIRTUAL_SHADOWS
     m_virtualShadowDependencyBucketIndexByGroup.resize(newCapacity, -1);
     m_virtualShadowResidencyGenerationByGroup.resize(newCapacity, 1u);

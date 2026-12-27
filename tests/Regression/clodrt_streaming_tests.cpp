@@ -211,7 +211,7 @@ public:
 		out = std::exchange(events, {});
 		generation = ++m_generation;
 	}
-	bool TryGetCLodParentGroup(uint32_t, uint32_t&) const override { return false; }
+	void GetCLodParentGroups(uint32_t, std::vector<uint32_t>& out) const override { out.clear(); }
 	void GetCLodChildGroups(uint32_t, std::vector<uint32_t>& out) const override { out.clear(); }
 	void SetCLodActiveBranches(uint32_t) override {}
 	clod::CLodStreamingDebugStats GetCLodStreamingDebugStats() const override { return {}; }

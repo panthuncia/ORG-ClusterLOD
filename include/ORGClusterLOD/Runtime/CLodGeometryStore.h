@@ -172,7 +172,7 @@ namespace org::clod {
 		void GetCLodCoarsestUniqueAssetGroupRanges(std::vector<org::clod::CLodActiveGroupRange>& outRanges) const;
 		void GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingDomainSnapshot& outSnapshot) const;
 		void DrainCLodStreamingDomainEvents(std::vector<org::clod::CLodStreamingDomainEvent>& outEvents, uint64_t& outGeneration);
-		bool TryGetCLodParentGroup(uint32_t groupGlobalIndex, uint32_t& outParentGlobalIndex) const;
+		void GetCLodParentGroups(uint32_t groupGlobalIndex, std::vector<uint32_t>& outParentGroups) const;
 		void GetCLodChildGroups(uint32_t parentGroupGlobalIndex, std::vector<uint32_t>& outChildGroups) const;
 		void SetCLodActiveBranches(uint32_t branches) noexcept { m_clodActiveBranches.store(branches, std::memory_order_release); }
 		uint32_t GetCLodActiveBranches() const noexcept { return m_clodActiveBranches.load(std::memory_order_acquire); }
@@ -252,12 +252,12 @@ namespace org::clod {
 			// the runtime summary at registration so that the streaming
 			// domain snapshot always has reliable data regardless of asset
 			// lifetime or summary state.
-			std::vector<int32_t> parentGroupByLocal;
-			std::vector<std::vector<uint32_t>> childrenByLocalParent;
-			// A forked DAG's voxel-branch parents and children (ClusterLODRuntimeSummary::voxelParentGroupByLocal). Empty
-			// when the mesh is not forked.
-			std::vector<int32_t> voxelParentGroupByLocal;
-			std::vector<std::vector<uint32_t>> voxelChildrenByLocalParent;
+			// ClusterLODRuntimeSummary's parents, and the groups each group is a parent of.
+			ClusterLODGroupRelation parents;
+			ClusterLODGroupRelation children;
+			// A forked DAG's, while the voxel branch is active. Empty otherwise.
+			ClusterLODGroupRelation voxelParents;
+			ClusterLODGroupRelation voxelChildren;
 			std::vector<float> groupErrorByLocal;
 			std::vector<ClusterLODRuntimeSummary::GroupRange> baseRanges;
 
@@ -421,6 +421,11 @@ namespace org::clod {
 		std::shared_ptr<CLodSharedStreamingState> FindCLodSharedStreamingStateByGlobalGroup(uint32_t groupGlobalIndex, uint32_t& outGroupLocalIndex) const {
 			return m_clodGroupRangeIndex.Find(groupGlobalIndex, outGroupLocalIndex);
 		}
+		void GetCLodRelatedGroups(
+			uint32_t groupGlobalIndex,
+			ClusterLODGroupRelation CLodSharedStreamingState::* relation,
+			ClusterLODGroupRelation CLodSharedStreamingState::* voxelRelation,
+			std::vector<uint32_t>& outGroups) const;
 		std::vector<uint32_t> GetCLodGroupMeshPageIndices(const CLodSharedStreamingState& state, uint32_t groupLocalIndex) const;
 		std::vector<uint32_t> GetCLodGroupPageMapOffsets(const CLodSharedStreamingState& state, uint32_t groupLocalIndex) const;
 

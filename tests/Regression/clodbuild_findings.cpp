@@ -666,6 +666,130 @@ int SharedBorders()
 	}
 	return kPass;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// several-parents: the clusters of a group can be simplified in several coarser groups. Whatever groups are missing, a cut of an ordinary
+// mesh covers it exactly once, given that a group is there only with all the parents its runtime summary names.
+
+int SeveralParents()
+{
+	using Position = std::array<uint32_t, 3>;
+	const auto key = [](const XMFLOAT3& p) { return Position{ std::bit_cast<uint32_t>(p.x + 0.0f), std::bit_cast<uint32_t>(p.y + 0.0f), std::bit_cast<uint32_t>(p.z + 0.0f) }; };
+	const SourceMesh mesh = MakeGrid(448u, 448u, kVertexNormals, Bumpy, PlainUv);
+	const ClusterLODPrebuildArtifacts built = Build(mesh, ClusterLODBuilderSettings{});
+	const CLodMeshAsset asset{ std::optional<ClusterLODPrebuiltData>(built.prebuiltData) };
+	const ClusterLODGroupRelation& parents = asset.RuntimeSummary().parents;
+	const CLodPartView view(built.prebuiltData);
+	const uint32_t groupCount = static_cast<uint32_t>(view.Groups().size());
+
+	// What each segment draws, read once.
+	struct Piece {
+		std::vector<std::array<Position, 3>> triangles;
+		double area = 0.0; // seen from above
+	};
+	std::map<uint32_t, Piece> pieces;
+	for (uint32_t g = 0; g < groupCount; ++g) {
+		const ClusterLODGroup group = view.Groups()[g];
+		for (uint32_t s = group.firstSegment; s < group.firstSegment + group.segmentCount; ++s) {
+			const ClusterLODGroupSegment segment = view.Segments()[s];
+			if (segment.meshletCount == 0u) continue;
+			uint32_t blob = 0;
+			CLodCache::TrianglePage page;
+			if (!CLodCache::ResolveSegmentMeshPage(view, g, segment, blob) || !CLodCache::TrianglePage::Parse(built.cacheBuildData.meshPageBlobs[blob], page)) return Broken("every segment has its page");
+			Piece& piece = pieces[s];
+			for (uint32_t m = 0; m < segment.meshletCount; ++m) {
+				const CLodCache::TriangleMeshlet meshlet = page.Meshlet(segment.firstMeshletInPage + m);
+				for (uint32_t i = 0; i < meshlet.triangleCount; ++i) {
+					const auto corners = page.Triangle(meshlet, i);
+					std::array<XMFLOAT3, 3> p;
+					for (uint32_t k = 0; k < 3u; ++k) p[k] = page.Position(meshlet, corners[k]);
+					piece.triangles.push_back({ key(p[0]), key(p[1]), key(p[2]) });
+					piece.area += 0.5 * ((p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[2].x - p[0].x) * (p[1].y - p[0].y));
+				}
+			}
+		}
+	}
+
+	struct Result {
+		uint32_t cuts = 0, partial = 0, open = 0;
+		double least = 1.0e9, most = 0.0; // the area drawn; the sheet's is 1
+	};
+	const auto measure = [&](bool allParents) {
+		Result result;
+		for (const uint32_t missing : { 0u, 10u, 25u, 50u }) {
+			for (const float threshold : { 0.0f, 1e-4f, 4e-4f, 1.5e-3f, 6e-3f }) {
+				for (const XMFLOAT3 eye : { XMFLOAT3{ 0, 0, 0 }, XMFLOAT3{ 0.4f, 0.7f, 0.3f }, XMFLOAT3{ -3.0f, 2.0f, 1.0f } }) {
+					std::vector<int8_t> there(groupCount, -1);
+					const auto arrive = [&](const auto& self, uint32_t g) -> bool {
+						if (there[g] >= 0) return there[g] != 0;
+						const auto of = parents.Of(g);
+						uint32_t dice = g * 73856093u ^ result.cuts * 19349663u;
+						dice = (dice ^ dice >> 13u) * 0x5BD1E995u;
+						// The last levels are one group each: without one of them there is nothing to see.
+						bool in = view.Groups()[g].depth > 3 || (dice ^ dice >> 15u) % 100u >= missing;
+						if (allParents) {
+							for (const uint32_t parent : of) in = self(self, parent) && in;
+						} else if (!of.empty()) {
+							in = self(self, of.back()) && in;
+						}
+						there[g] = in ? 1 : 0;
+						return in;
+					};
+					std::vector<uint8_t> usable(groupCount);
+					for (uint32_t g = 0; g < groupCount; ++g) {
+						const clodBounds b = view.Groups()[g].bounds;
+						usable[g] = arrive(arrive, g) && b.error > threshold * (std::max)(Distance(eye, { b.center[0], b.center[1], b.center[2], 0.0f }) - b.radius, 0.01f);
+					}
+					std::map<std::pair<Position, Position>, uint32_t> edges;
+					double area = 0.0;
+					for (uint32_t g = 0; g < groupCount; ++g) {
+						if (!usable[g]) continue;
+						const ClusterLODGroup group = view.Groups()[g];
+						for (uint32_t s = group.firstSegment; s < group.firstSegment + group.segmentCount; ++s) {
+							const int32_t refined = view.Segments()[s].refinedGroup;
+							const auto piece = pieces.find(s);
+							if (piece == pieces.end() || (refined >= 0 && usable[static_cast<uint32_t>(refined)])) continue;
+							area += piece->second.area;
+							for (const auto& triangle : piece->second.triangles) {
+								for (uint32_t k = 0; k < 3u; ++k) ++edges[{ triangle[k], triangle[(k + 1u) % 3u] }];
+							}
+						}
+					}
+					for (const auto& [edge, count] : edges) {
+						const auto onOutline = [](const Position& p) {
+							// Pages quantize positions: 1 may come out a little less.
+							return std::ranges::any_of(std::array{ p[0], p[1] }, [](uint32_t bits) { return std::abs(std::abs(std::bit_cast<float>(bits) - 0.5f) - 0.5f) < 1e-4f; });
+						};
+						const auto back = edges.find({ edge.second, edge.first });
+						if (count != (back == edges.end() ? 0u : back->second) && (!onOutline(edge.first) || !onOutline(edge.second))) ++result.open;
+					}
+					result.least = (std::min)(result.least, area);
+					result.most = (std::max)(result.most, area);
+					result.partial += std::ranges::count(there, 0) != 0 ? 1u : 0u;
+					++result.cuts;
+				}
+			}
+		}
+		return result;
+	};
+
+	uint32_t several = 0, most = 0;
+	for (uint32_t g = 0; g < groupCount; ++g) {
+		several += parents.Of(g).size() > 1u ? 1u : 0u;
+		most = (std::max)(most, static_cast<uint32_t>(parents.Of(g).size()));
+	}
+	const Result all = measure(true), one = measure(false);
+	std::printf("%u of %u groups have several parents, at most %u; %u cuts, %u with groups missing\n", several, groupCount, most, all.cuts, all.partial);
+	std::printf("waiting for all parents: %u open edges, %.4f to %.4f of the surface; for one: %u open edges, %.4f to %.4f\n", all.open, all.least, all.most, one.open, one.least, one.most);
+	if (several * 4u < groupCount || all.partial < 20u) return Broken("groups have several parents, and some are missing");
+	if (one.open == 0u || one.most < 1.05) return Broken("a group that waits for one parent is drawn over what the other still draws");
+	std::printf("CONTROL ok\n");
+	if (all.open != 0u || all.least < 0.98 || all.most > 1.02) {
+		std::printf("BUG several-parents: expected every cut to draw the surface once\n");
+		return kBug;
+	}
+	return kPass;
+}
 }
 
 int main(int argc, char** argv)
@@ -684,6 +808,7 @@ int main(int argc, char** argv)
 		{ "merge-mirror", &MergeMirror },
 		{ "voxel-wrap", &VoxelWrap },
 		{ "shared-borders", &SharedBorders },
+		{ "several-parents", &SeveralParents },
 	};
 	const std::string name = argc == 2 ? argv[1] : "";
 	const auto finding = std::find_if(std::begin(kFindings), std::end(kFindings), [&](const Finding& f) { return name == f.name; });

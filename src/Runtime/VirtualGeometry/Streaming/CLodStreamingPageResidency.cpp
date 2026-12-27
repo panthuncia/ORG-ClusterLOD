@@ -853,35 +853,58 @@ void CLodStreamingSystem::MarkPageProtectedThisUpdate(uint32_t page) {
     m_pagesProtectedThisUpdate.push_back(page);
 }
 
-bool CLodStreamingSystem::TryGetCachedParentGroup(uint32_t groupIndex, uint32_t& outParentGroupIndex) {
-    static constexpr uint32_t kUnknownParent = UINT32_MAX;
-    static constexpr uint32_t kNoParent = UINT32_MAX - 1u;
-
-    if (groupIndex >= m_parentGroupByGroup.size()) {
+std::span<const uint32_t> CLodStreamingSystem::ParentGroups(uint32_t groupIndex) {
+    if (groupIndex >= m_parentGroupsByGroup.size()) {
         EnsureStreamingStorageCapacity(groupIndex + 1u);
     }
-    if (groupIndex >= m_parentGroupByGroup.size()) {
-        return false;
+    if (groupIndex >= m_parentGroupsByGroup.size()) {
+        return {};
     }
-
-    uint32_t cachedParent = m_parentGroupByGroup[groupIndex];
-    if (cachedParent == kUnknownParent) {
-        cachedParent = kNoParent;
-        if (ICLodGeometryStorage* meshManager = m_geometryStorage) {
-            uint32_t parent = 0u;
-            if (meshManager->TryGetCLodParentGroup(groupIndex, parent) && parent != groupIndex) {
-                cachedParent = parent;
-            }
+    const uint32_t*& parents = m_parentGroupsByGroup[groupIndex];
+    if (parents == nullptr) {
+        m_parentGroupsScratch.clear();
+        if (m_geometryStorage != nullptr) {
+            m_geometryStorage->GetCLodParentGroups(groupIndex, m_parentGroupsScratch);
         }
-        m_parentGroupByGroup[groupIndex] = cachedParent;
+        auto* list = static_cast<uint32_t*>(m_parentGroupsStorage.allocate((m_parentGroupsScratch.size() + 1u) * sizeof(uint32_t), alignof(uint32_t)));
+        list[0] = static_cast<uint32_t>(m_parentGroupsScratch.size());
+        std::ranges::copy(m_parentGroupsScratch, list + 1);
+        parents = list;
     }
+    return { parents + 1, parents[0] };
+}
 
-    if (cachedParent == kNoParent || cachedParent == kUnknownParent) {
-        return false;
+void CLodStreamingSystem::ForgetParentGroups() {
+    std::ranges::fill(m_parentGroupsByGroup, nullptr);
+    m_parentGroupsStorage.release();
+}
+
+void CLodStreamingSystem::BeginAncestorWalk() {
+    if (++m_ancestorVisit == 0u) {
+        std::ranges::fill(m_ancestorVisitByGroup, 0u);
+        m_ancestorVisit = 1u;
     }
+}
 
-    outParentGroupIndex = cachedParent;
-    return true;
+bool CLodStreamingSystem::VisitAncestor(uint32_t groupIndex) {
+    if (groupIndex >= m_ancestorVisitByGroup.size()) {
+        m_ancestorVisitByGroup.resize(static_cast<size_t>(groupIndex) + 1u, 0u);
+    }
+    return std::exchange(m_ancestorVisitByGroup[groupIndex], m_ancestorVisit) != m_ancestorVisit;
+}
+
+void CLodStreamingSystem::AppendMissingAncestors(uint32_t groupIndex, std::vector<uint32_t>& outGroups) {
+    BeginAncestorWalk();
+    const auto visit = [&](const auto& self, uint32_t group) -> void {
+        for (const uint32_t parent : ParentGroups(group)) {
+            if (IsGroupResident(parent) || !VisitAncestor(parent)) {
+                continue;
+            }
+            self(self, parent);
+            outGroups.push_back(parent);
+        }
+    };
+    visit(visit, groupIndex);
 }
 
 void CLodStreamingSystem::ProtectGroupAndAncestors(uint32_t groupIndex) {
@@ -904,22 +927,17 @@ void CLodStreamingSystem::ProtectGroupAndAncestors(uint32_t groupIndex) {
         return true;
     };
 
-    // Every group is protected through this function, so an already-protected
-    // node implies that its selected ancestor chain was handled earlier.
-    if (!protectOne(groupIndex)) {
-        return;
-    }
-    uint32_t current = groupIndex;
-    for (size_t hop = 0; hop < m_streamingStorageGroupCapacity; ++hop) {
-        uint32_t parent = 0;
-        if (!TryGetCachedParentGroup(current, parent) || parent == current) {
-            break;
+    // Every group is protected through this function, so what is above an
+    // already-protected one was handled earlier.
+    const auto protect = [&](const auto& self, uint32_t group) -> void {
+        if (!protectOne(group)) {
+            return;
         }
-        if (!protectOne(parent)) {
-            break;
+        for (const uint32_t parent : ParentGroups(group)) {
+            self(self, parent);
         }
-        current = parent;
-    }
+    };
+    protect(protect, groupIndex);
 }
 
 bool CLodStreamingSystem::IsPhysicalPageCleanForFreshAllocation(uint32_t page) const {

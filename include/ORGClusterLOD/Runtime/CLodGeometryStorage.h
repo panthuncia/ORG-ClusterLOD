@@ -23,7 +23,8 @@ public:
 	virtual void GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingDomainSnapshot&) const = 0;
 	virtual void DrainCLodStreamingDomainEvents(
 		std::vector<org::clod::CLodStreamingDomainEvent>&, uint64_t&) = 0;
-	virtual bool TryGetCLodParentGroup(uint32_t, uint32_t&) const = 0;
+	// The groups whose clusters refine into a group, in the active branches: it can be resident only while all of them are.
+	virtual void GetCLodParentGroups(uint32_t, std::vector<uint32_t>&) const = 0;
 	virtual void GetCLodChildGroups(uint32_t, std::vector<uint32_t>&) const = 0;
 	// The CLOD_BRANCH_* the views take; parents and children of forked DAGs follow it.
 	virtual void SetCLodActiveBranches(uint32_t) = 0;

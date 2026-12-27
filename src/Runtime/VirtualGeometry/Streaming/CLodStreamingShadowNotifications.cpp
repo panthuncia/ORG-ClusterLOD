@@ -244,33 +244,27 @@ void CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies(
             m_virtualShadowBatchSourceGeneration) {
             const uint32_t chainOffset = static_cast<uint32_t>(
                 m_virtualShadowMissingGroupsScratch.size());
-            uint32_t groupIndex = sourceGroup;
-            for (uint32_t hop = 0u; hop < 64u; ++hop) {
+            std::vector<uint32_t>& missingGroups = m_missingAncestorsScratch;
+            missingGroups.clear();
+            AppendMissingAncestors(sourceGroup, missingGroups);
+            if (!IsGroupResident(sourceGroup)) {
+                missingGroups.push_back(sourceGroup);
+            }
+            for (const uint32_t groupIndex : missingGroups) {
                 if (groupIndex >=
                     m_virtualShadowResidencyGenerationByGroup.size()) {
                     m_virtualShadowResidencyGenerationByGroup.resize(
                         static_cast<size_t>(groupIndex) + 1u,
                         1u);
                 }
-                if (!IsGroupResident(groupIndex)) {
-                    GetOrCreateVirtualShadowDependencyBucket(groupIndex);
-                    const uint32_t dependencyBucketIndex =
+                GetOrCreateVirtualShadowDependencyBucket(groupIndex);
+                m_virtualShadowMissingGroupsScratch.push_back(
+                    VirtualShadowMissingGroup{
+                        groupIndex,
+                        m_virtualShadowResidencyGenerationByGroup[groupIndex],
                         static_cast<uint32_t>(
                             m_virtualShadowDependencyBucketIndexByGroup[
-                                groupIndex]);
-                    m_virtualShadowMissingGroupsScratch.push_back(
-                        VirtualShadowMissingGroup{
-                            groupIndex,
-                            m_virtualShadowResidencyGenerationByGroup[
-                                groupIndex],
-                            dependencyBucketIndex});
-                }
-                uint32_t parentGroup = 0u;
-                if (!TryGetCachedParentGroup(groupIndex, parentGroup) ||
-                    parentGroup == groupIndex) {
-                    break;
-                }
-                groupIndex = parentGroup;
+                                groupIndex])});
             }
             m_virtualShadowBatchSourceGenerationByGroup[sourceGroup] =
                 m_virtualShadowBatchSourceGeneration;

@@ -1,11 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <array>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <memory_resource>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -293,13 +295,41 @@ private:
         uint32_t groupIndex,
         ICLodGeometryStorage* meshManager,
         bool clearPageMapEntries);
-    bool IsGroupSelectedParentResident(uint32_t groupIndex, ICLodGeometryStorage* meshManager) const;
-    bool IsGroupSelectedParentResidentOrCommitReady(
-        uint32_t groupIndex,
-        ICLodGeometryStorage* meshManager) const;
-    uint32_t SelectedAncestorDepth(
-        uint32_t groupIndex,
-        ICLodGeometryStorage* meshManager) const;
+    // The groups a group's resident bit waits for: those whose clusters refine into it, all of them (GetCLodParentGroups).
+    std::span<const uint32_t> ParentGroups(uint32_t groupIndex);
+    void ForgetParentGroups(); // when a mesh or the active branches change
+    bool AreParentsResident(uint32_t groupIndex);
+    // A parent that is neither resident nor about to be (IsGroupCommitReady).
+    std::optional<uint32_t> FindUnavailableParent(uint32_t groupIndex);
+    // Appends the group's missing ancestors, each after its own parents. What is above a resident group is resident.
+    void AppendMissingAncestors(uint32_t groupIndex, std::vector<uint32_t>& outGroups);
+    // Sorts items, each with a group, so that a group comes after its missing ancestors; otherwise they keep their order.
+    template <class Item, class GroupOf>
+    void SortParentsFirst(std::vector<Item>& items, const GroupOf& groupOf) {
+        std::unordered_map<uint32_t, uint32_t> depths; // resident groups wait for nothing
+        const auto depthOf = [&](const auto& self, uint32_t group) -> uint32_t {
+            if (IsGroupResident(group)) {
+                return 0u;
+            }
+            if (const auto known = depths.find(group); known != depths.end()) {
+                return known->second;
+            }
+            uint32_t depth = 0u;
+            for (const uint32_t parent : ParentGroups(group)) {
+                depth = std::max(depth, self(self, parent));
+            }
+            depths.emplace(group, depth + 1u);
+            return depth + 1u;
+        };
+        for (const Item& item : items) {
+            depthOf(depthOf, groupOf(item));
+        }
+        const auto known = [&](const Item& item) {
+            const auto it = depths.find(groupOf(item));
+            return it != depths.end() ? it->second : 0u;
+        };
+        std::ranges::stable_sort(items, {}, known);
+    }
     void TouchGroupPages(uint32_t groupIndex);
     void PrefetchChildGroupLayouts(uint32_t parentGroupIndex, ICLodGeometryStorage* meshManager);
     void InstallPrefetchedChildGroupLayouts(
@@ -386,7 +416,6 @@ private:
     void BeginPageProtectionUpdate();
     bool MarkGroupProtectedThisUpdate(uint32_t groupIndex);
     void MarkPageProtectedThisUpdate(uint32_t page);
-    bool TryGetCachedParentGroup(uint32_t groupIndex, uint32_t& outParentGroupIndex);
     bool IsPhysicalPageCleanForFreshAllocation(uint32_t page) const;
     bool IsPhysicalPageEvictable(uint32_t page) const;
     bool EvictPhysicalPage(uint32_t page, ICLodGeometryStorage* meshManager);
@@ -461,7 +490,15 @@ private:
     std::vector<uint64_t> m_groupLastUsedTick;
     std::vector<uint32_t> m_recentlyUsedGroupsCpu;
     std::vector<uint8_t> m_recentlyUsedGroupTrackedCpu;
-    std::vector<uint32_t> m_parentGroupByGroup;
+    // ParentGroups' lists, each behind its length, in the storage below. Null until asked for.
+    std::vector<const uint32_t*> m_parentGroupsByGroup;
+    std::pmr::monotonic_buffer_resource m_parentGroupsStorage;
+    std::vector<uint32_t> m_parentGroupsScratch;
+    // For walks over ancestors: the last one that came by a group. VisitAncestor says whether this one is the first to.
+    void BeginAncestorWalk();
+    bool VisitAncestor(uint32_t groupIndex);
+    std::vector<uint32_t> m_ancestorVisitByGroup;
+    uint32_t m_ancestorVisit = 0u;
     uint64_t m_residencyViolationCount = 0u;
     std::unordered_map<uint32_t, CachedChildGroupLayout> m_prefetchedChildLayoutsByGroup;
     std::unordered_map<uint32_t, std::vector<uint32_t>> m_prefetchedChildLayoutKeysByOwner;
@@ -843,7 +880,8 @@ private:
     std::vector<DecodedStreamingRequest> m_readbackBatchScratch;
     std::vector<uint32_t> m_usedGroupsBatchScratch;
     std::vector<uint32_t> m_expiredReadbackGapGroupsScratch;
-    std::vector<uint32_t> m_parentChainScratch;
+    std::vector<uint32_t> m_missingAncestorsScratch;
+    std::vector<uint32_t> m_touchOrderScratch;
     std::vector<uint32_t> m_protectedGroupsBitsScratch;
     std::vector<uint32_t> m_protectedGroupWordsScratch;
     std::vector<uint32_t> m_decodeSeenGenerationByGroup;

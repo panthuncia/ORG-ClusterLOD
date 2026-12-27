@@ -12,6 +12,7 @@ Names go as the code they belong to is replaced (BasicRenderer `docs/clod-unifie
 | **Portal** | A member of a group that opens a part instance at a target node | `CLOD_NODE_PORTAL` nodes, `ClusterLODAssemblyInstance` |
 | **Link group** | A group of portals and nothing else. Clusters that refine into it stand for what the portals enter | `CLOD_GROUP_FLAG_HAS_PORTALS` |
 | **Link target** | A group of another part that must be in for a link group's portals to open | `CLodLoadLinkTarget`, `CLodGeometryStore::ResolveLinkTargets` |
+| **Parents** | Every group whose clusters refine into a group. Simplifying regroups clusters, so there can be several, and a group is used only while all of them are in: where one is missing, something coarser is drawn that does not hide for the group | `ClusterLODRuntimeSummary::parents`, `CLodStreamingSystem::ParentGroups` |
 | **Source** | The group whose clusters refine into a link group: its parent | `parentGroupId` |
 | **Member**, **member set** | A child of a merged node; the children that switch together because they share a surface or voxels, or are small nodes, usually one | `ClusterLODMergeHierarchy.cpp` |
 | **Placement** | One part as reached through one portal under one draw | (draw, assembly transform) |

@@ -9,6 +9,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <ranges>
 #include <vector>
 
 #include <BasicTelemetry/Telemetry.h>
@@ -33,33 +34,8 @@ void CLodStreamingSystem::CommitPendingResidencyPromotions(ICLodGeometryStorage*
         }
         m_pendingResidencyCommitGroups.clear();
     }
-    std::unordered_map<uint32_t, uint32_t> groupDepths;
-    groupDepths.reserve(groups.size());
-    // A group after everything it waits for, so that what is ready together goes in together. Resident groups wait for nothing.
-    const auto waitDepth = [&](const auto& self, uint32_t group) -> uint32_t {
-        if (IsGroupResident(group)) {
-            return 0u;
-        }
-        if (const auto known = groupDepths.find(group); known != groupDepths.end()) {
-            return known->second;
-        }
-        uint32_t depth = 0u;
-        uint32_t parent = 0u;
-        if (TryGetCachedParentGroup(group, parent)) {
-            depth = self(self, parent);
-        }
-        groupDepths.emplace(group, depth + 1u);
-        return depth + 1u;
-    };
-    for (uint32_t group : groups) {
-        groupDepths.try_emplace(group, waitDepth(waitDepth, group));
-    }
-    std::stable_sort(
-        groups.begin(),
-        groups.end(),
-        [&groupDepths](uint32_t lhs, uint32_t rhs) {
-            return groupDepths.at(lhs) < groupDepths.at(rhs);
-        });
+    // So that what is ready together goes in together.
+    SortParentsFirst(groups, [](uint32_t group) { return group; });
 
     TracyPlot(
         "CLodStreaming.ApplyPromotions.InputGroups",
@@ -109,7 +85,7 @@ void CLodStreamingSystem::CommitPendingResidencyPromotions(ICLodGeometryStorage*
                 continue;
             }
 
-            if (!IsGroupSelectedParentResident(groupIndex, meshManager)) {
+            if (!AreParentsResident(groupIndex)) {
                 ZoneScopedN("CLodStreamingSystem::CommitPendingResidencyPromotions::ApplyPromotions::DeferForParents");
                 if (IsGroupUnloadable(groupIndex)) {
                     // What it waits for never comes: give the pages back instead of holding them for it.
@@ -197,12 +173,8 @@ void CLodStreamingSystem::CommitPendingResidencyPromotions(ICLodGeometryStorage*
                 continue;
             }
 
-            uint32_t selectedParent = 0u;
-            const bool parentPromotedInThisBatch =
-                meshManager != nullptr &&
-                meshManager->TryGetCLodParentGroup(
-                    groupIndex, selectedParent) &&
-                promotedThisBatch.contains(selectedParent);
+            const bool parentPromotedInThisBatch = std::ranges::any_of(
+                ParentGroups(groupIndex), [&](uint32_t parent) { return promotedThisBatch.contains(parent); });
             bool residencyChanged = false;
             {
                 ZoneScopedN("CLodStreamingSystem::CommitPendingResidencyPromotions::ApplyPromotions::SetResident");
@@ -430,55 +402,20 @@ void CLodStreamingSystem::ForceGroupAndDescendantsNonResident(
     }
 }
 
-bool CLodStreamingSystem::IsGroupSelectedParentResident(uint32_t groupIndex, ICLodGeometryStorage* meshManager) const {
-    if (meshManager == nullptr) {
-        return true;
-    }
-
-    uint32_t parent = 0u;
-    return !meshManager->TryGetCLodParentGroup(groupIndex, parent) || IsGroupResident(parent);
+bool CLodStreamingSystem::AreParentsResident(uint32_t groupIndex) {
+    return std::ranges::all_of(ParentGroups(groupIndex), [this](uint32_t parent) { return IsGroupResident(parent); });
 }
 
-bool CLodStreamingSystem::IsGroupSelectedParentResidentOrCommitReady(
-    uint32_t groupIndex,
-    ICLodGeometryStorage* meshManager) const {
-    if (IsGroupSelectedParentResident(groupIndex, meshManager) ||
-        meshManager == nullptr) {
-        return true;
-    }
-
-    uint32_t parent = 0u;
-    if (!meshManager->TryGetCLodParentGroup(groupIndex, parent)) {
-        return true;
-    }
-
-    // Commit-ready means the parent's pages and render metadata have already
-    // been validated and staged. Its upload fence may be sealed later in this
-    // service transaction, but no further page allocation can invalidate it.
-    return IsGroupCommitReady(parent);
-}
-
-uint32_t CLodStreamingSystem::SelectedAncestorDepth(
-    uint32_t groupIndex,
-    ICLodGeometryStorage* meshManager) const {
-    if (meshManager == nullptr) {
-        return 0u;
-    }
-
-    uint32_t depth = 0u;
-    uint32_t current = groupIndex;
-    const uint32_t maxHops =
-        std::max<uint32_t>(m_streamingStorageGroupCapacity, 1u);
-    for (uint32_t hop = 0u; hop < maxHops; ++hop) {
-        uint32_t parent = 0u;
-        if (!meshManager->TryGetCLodParentGroup(current, parent) ||
-            parent == current) {
-            break;
+std::optional<uint32_t> CLodStreamingSystem::FindUnavailableParent(uint32_t groupIndex) {
+    for (const uint32_t parent : ParentGroups(groupIndex)) {
+        // Commit-ready means the parent's pages and render metadata have already
+        // been validated and staged. Its upload fence may be sealed later in this
+        // service transaction, but no further page allocation can invalidate it.
+        if (!IsGroupResident(parent) && !IsGroupCommitReady(parent)) {
+            return parent;
         }
-        ++depth;
-        current = parent;
     }
-    return depth;
+    return std::nullopt;
 }
 
 void CLodStreamingSystem::ValidateResidency(ICLodGeometryStorage* meshManager) {
@@ -496,12 +433,12 @@ void CLodStreamingSystem::ValidateResidency(ICLodGeometryStorage* meshManager) {
         while (bits != 0u) {
             const uint32_t groupIndex = (word << 5u) | static_cast<uint32_t>(std::countr_zero(bits));
             bits &= bits - 1u;
-            if (IsGroupSelectedParentResident(groupIndex, meshManager)) {
+            if (AreParentsResident(groupIndex)) {
                 continue;
             }
             ++violations;
             if (m_residencyViolationCount++ < 32u) {
-                spdlog::error("CLod streaming invariant: group {} is resident without its coarser group (tick {})", groupIndex, m_streamingDiagnosticTick);
+                spdlog::error("CLod streaming invariant: group {} is resident without all its coarser groups (tick {})", groupIndex, m_streamingDiagnosticTick);
             }
         }
     }
@@ -514,31 +451,30 @@ void CLodStreamingSystem::ValidateResidency(ICLodGeometryStorage* meshManager) {
 void CLodStreamingSystem::TouchGroupPages(uint32_t groupIndex) {
     ZoneScopedN("CLodStreamingSystem::TouchGroupPages");
 
-    auto it = m_groupOwnedPages.find(groupIndex);
-    if (it != m_groupOwnedPages.end()) {
-        for (uint32_t page : it->second) {
+    // Each after everything finer, so that the coarsest are the last to go.
+    std::vector<uint32_t>& order = m_touchOrderScratch;
+    order.clear();
+    BeginAncestorWalk();
+    const auto visit = [&](const auto& self, uint32_t group) -> void {
+        if (!VisitAncestor(group)) {
+            return;
+        }
+        for (const uint32_t parent : ParentGroups(group)) {
+            self(self, parent);
+        }
+        order.push_back(group);
+    };
+    visit(visit, groupIndex);
+    for (const uint32_t group : std::views::reverse(order)) {
+        const auto pagesIt = m_groupOwnedPages.find(group);
+        if (pagesIt == m_groupOwnedPages.end()) {
+            continue;
+        }
+        for (const uint32_t page : pagesIt->second) {
             if (page != ~0u) {
                 PageLruForPage(page).Touch(page);
             }
         }
-    }
-
-    uint32_t current = groupIndex;
-    for (size_t hop = 0; hop < m_streamingStorageGroupCapacity; ++hop) {
-        uint32_t parent = 0;
-        if (!TryGetCachedParentGroup(current, parent) || parent == current) {
-            break;
-        }
-
-        auto pagesIt = m_groupOwnedPages.find(parent);
-        if (pagesIt != m_groupOwnedPages.end()) {
-            for (uint32_t page : pagesIt->second) {
-                if (page != ~0u) {
-                    PageLruForPage(page).Touch(page);
-                }
-            }
-        }
-        current = parent;
     }
 }
 

@@ -5,6 +5,8 @@
 // The input side is org::clod::MeshIngest (ORGClusterLOD/CLodMeshIngest.h). BasicRenderer's ClusterLODTypes.h adds its own types around
 // these.
 
+#include <utility>
+#include <numeric>
 #include <cstddef>
 #include <cstdint>
 #include <algorithm>
@@ -830,6 +832,42 @@ inline bool ClusterLODMaterialAppearanceWanted(const ClusterLODBuilderSettings& 
 
 // Runtime summary
 
+// For each group of a part, other groups of it, ascending.
+struct ClusterLODGroupRelation
+{
+	std::vector<uint32_t> offsets; // by group, and one more
+	std::vector<uint32_t> groups;
+
+	ClusterLODGroupRelation() = default;
+	// pairs: a group and one of its others, in any order, repeated or not.
+	ClusterLODGroupRelation(uint32_t groupCount, std::vector<std::pair<uint32_t, uint32_t>> pairs) : offsets(static_cast<size_t>(groupCount) + 1u, 0u)
+	{
+		std::ranges::sort(pairs);
+		pairs.erase(std::ranges::unique(pairs).begin(), pairs.end());
+		groups.reserve(pairs.size());
+		for (const auto& [group, other] : pairs) {
+			++offsets[static_cast<size_t>(group) + 1u];
+			groups.push_back(other);
+		}
+		std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+	}
+	[[nodiscard]] bool Empty() const { return offsets.empty(); }
+	[[nodiscard]] uint32_t GroupCount() const { return offsets.empty() ? 0u : static_cast<uint32_t>(offsets.size() - 1u); }
+	[[nodiscard]] std::span<const uint32_t> Of(uint32_t group) const
+	{
+		return group < GroupCount() ? std::span(groups).subspan(offsets[group], offsets[group + 1u] - offsets[group]) : std::span<const uint32_t>{};
+	}
+	[[nodiscard]] ClusterLODGroupRelation Inverse() const
+	{
+		std::vector<std::pair<uint32_t, uint32_t>> pairs;
+		pairs.reserve(groups.size());
+		for (uint32_t group = 0; group < GroupCount(); ++group) {
+			for (const uint32_t other : Of(group)) pairs.emplace_back(other, group);
+		}
+		return ClusterLODGroupRelation(GroupCount(), std::move(pairs));
+	}
+};
+
 struct ClusterLODRuntimeSummary
 {
 	struct GroupChunkHint
@@ -849,10 +887,12 @@ struct ClusterLODRuntimeSummary
 	};
 
 	std::vector<GroupChunkHint> groupChunkHints;
-	std::vector<int32_t> parentGroupByLocal;
-	// A forked DAG: each group's streaming parent while the voxel branch is active (parentGroupByLocal otherwise; the two
-	// differ only for shared groups at the fork). Empty for an unforked mesh.
-	std::vector<int32_t> voxelParentGroupByLocal;
+	// The groups whose clusters refine into each group. It can be used only while all of them can: where one is missing, something
+	// coarser is drawn, which does not hide for this group.
+	ClusterLODGroupRelation parents;
+	// A forked DAG: the same while the voxel branch is active (parents otherwise; the two differ only for shared groups at the
+	// fork). Empty for an unforked mesh.
+	ClusterLODGroupRelation voxelParents;
 	std::vector<float> groupErrorByLocal;
 	std::vector<uint32_t> firstGroupVertexByLocal;
 	std::vector<GroupRange> baseRanges;
@@ -860,13 +900,14 @@ struct ClusterLODRuntimeSummary
 
 // The first of the groups that are only used together (CLOD_GROUP_FLAG_USED_WITH_NEXT) up to this one, or the group itself: the one
 // whose parent and errors are those of all of them. parents: ClusterLODRuntimeSummary's, of the branch asked about.
-inline uint32_t ClusterLODFirstUsedWith(std::span<const ClusterLODGroup> groups, std::span<const int32_t> parents, uint32_t group)
+inline uint32_t ClusterLODFirstUsedWith(std::span<const ClusterLODGroup> groups, const ClusterLODGroupRelation& parents, uint32_t group)
 {
-	while (group < parents.size() && parents[group] >= 0 && static_cast<size_t>(parents[group]) < groups.size() &&
-		(groups[static_cast<size_t>(parents[group])].flags & CLOD_GROUP_FLAG_USED_WITH_NEXT) != 0u) {
-		group = static_cast<uint32_t>(parents[group]);
+	for (;;) {
+		const auto of = parents.Of(group);
+		const auto before = std::ranges::find_if(of, [&](uint32_t parent) { return (groups[parent].flags & CLOD_GROUP_FLAG_USED_WITH_NEXT) != 0u; });
+		if (before == of.end()) return group;
+		group = *before;
 	}
-	return group;
 }
 
 } // namespace org::clod

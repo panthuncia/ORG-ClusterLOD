@@ -27,7 +27,7 @@ void CLodStreamingSystem::RebuildStreamingDomainFromSnapshot(ICLodGeometryStorag
     std::fill(m_streamingResidencyInitializedBitsCpu.begin(), m_streamingResidencyInitializedBitsCpu.end(), 0u);
     // Groups of no range too: a mesh can be drawn before its ActiveRangeAdded event is drained.
     std::fill(m_streamingNonResidentBitsCpu.begin(), m_streamingNonResidentBitsCpu.end(), ~0u);
-    std::fill(m_parentGroupByGroup.begin(), m_parentGroupByGroup.end(), UINT32_MAX);
+    ForgetParentGroups();
     for (uint32_t word : m_usedGroupsWordsCpu) {
         if (word < m_usedGroupsBitsCpu.size()) {
             m_usedGroupsBitsCpu[word] = 0u;
@@ -231,14 +231,14 @@ void CLodStreamingSystem::ApplyActiveBranches(ICLodGeometryStorage* meshManager,
     ZoneScopedN("CLodStreamingSystem::ApplyActiveBranches");
     m_activeBranches = branches;
     meshManager->SetCLodActiveBranches(branches);
-    std::fill(m_parentGroupByGroup.begin(), m_parentGroupByGroup.end(), UINT32_MAX);
+    ForgetParentGroups();
     // What was resident under the other branches' parents stays only if it has its new ones.
     for (uint32_t word = 0u; word < m_streamingActiveGroupsBitsCpu.size(); ++word) {
         uint32_t bits = m_streamingActiveGroupsBitsCpu[word] & ~m_streamingNonResidentBitsCpu[word];
         while (bits != 0u) {
             const uint32_t groupIndex = (word << 5u) | static_cast<uint32_t>(std::countr_zero(bits));
             bits &= bits - 1u;
-            if (IsGroupResident(groupIndex) && !IsGroupSelectedParentResident(groupIndex, meshManager)) {
+            if (IsGroupResident(groupIndex) && !AreParentsResident(groupIndex)) {
                 ForceGroupAndDescendantsNonResident(groupIndex, meshManager, false);
             }
         }

@@ -21,6 +21,9 @@ struct PartsCounts {
 	uint32_t coarsestGroups = 0;
 	uint32_t coarsestClusters = 0;
 	uint32_t coarsestPages = 0;
+	// Groups that clusters refine into, and those of them that clusters of several groups do: they wait for all of these.
+	uint32_t refinedGroups = 0;
+	uint32_t severalParentGroups = 0;
 	// Per page with clusters: the other pages holding clusters that refine into one of its groups. A page whose groups
 	// have parents in several pages waits for all of them once residency is a page's.
 	std::vector<uint32_t> dependenciesPerPage;
