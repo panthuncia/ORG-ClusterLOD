@@ -693,8 +693,8 @@ Scene MakeScene(uint64_t seed) {
 	}
 	scene.pool.slabSize = 256u * 1024u;
 	scene.pool.pinnedSlabSize = 256u * 1024u;
-	scene.pool.initialStreamingSlabs = { 0u, 0u, 1u, 1u, 0u, large ? 1u : 0u, 0u };
-	const uint32_t initial = large ? 3u : 2u;
+	scene.pool.initialStreamingSlabs = { 1u, 1u, 1u, 1u, 0u, large ? 1u : 0u, 0u };
+	const uint32_t initial = large ? 5u : 4u;
 	scene.pool.numStreamingSlabs = initial + (random.Chance(50) ? 0u : random.Below(4u));
 	scene.pool.debugName = "PclodPool";
 	scene.admission = random.Chance(20) ? 1u : random.Range(2u, 32u);
@@ -1234,7 +1234,7 @@ int ControlResidency() {
 	clod::PagePool::Config config;
 	config.slabSize = config.pinnedSlabSize = 256u * 1024u;
 	config.numStreamingSlabs = 1u;
-	config.initialStreamingSlabs = { 0u, 0u, 1u, 0u, 0u, 0u, 0u };
+	config.initialStreamingSlabs = { 1u, 0u, 0u, 0u, 0u, 0u, 0u };
 	FakeStorage storage(meshes, config, 1u);
 	const auto slab = storage.GetCLodPagePool()->GetSlab(0u);
 	const auto bits = org::Buffer::CreateShared(rhi::ContentLifetime::Persistent, rhi::HeapType::DeviceLocal, 64u, false);
@@ -1385,7 +1385,7 @@ std::string CaseBudget(uint64_t seed, std::string& text) {
 // ---- pagepool
 
 // Contract (CLodPagePool.h): a page is a place of its class's size in one slab; growth stops at numStreamingSlabs; a converted slab
-// keeps its buffer and its first page ID; nothing else moves.
+// keeps its buffer, and its first page ID while it has enough of them; nothing else moves.
 std::string CasePagePool(uint64_t seed, std::string& text) {
 	Random random(seed);
 	clod::PagePool::Config config;
@@ -1393,7 +1393,7 @@ std::string CasePagePool(uint64_t seed, std::string& text) {
 	config.pinnedSlabSize = 256u * 1024u;
 	config.numStreamingSlabs = random.Range(1u, 6u);
 	config.initialStreamingSlabs = {};
-	for (uint32_t i = random.Below(config.numStreamingSlabs + 1u); i > 0u; --i) ++config.initialStreamingSlabs[random.Range(2u, 6u)];
+	for (uint32_t i = random.Below(config.numStreamingSlabs + 1u); i > 0u; --i) ++config.initialStreamingSlabs[random.Range(0u, 6u)];
 	config.debugName = "PclodPagePool";
 	clod::PagePool pool(config);
 	struct Place {
@@ -1421,7 +1421,7 @@ std::string CasePagePool(uint64_t seed, std::string& text) {
 		text = std::to_string(before) + " of " + std::to_string(config.numStreamingSlabs) + " slabs, step " + std::to_string(step) + ", operation " + std::to_string(op);
 		static constexpr uint32_t kSizes[] = { 0u, 4096u, 8192u, 16384u, 16385u, 32768u, 65536u, 131072u, 262144u, 262145u, 524288u };
 		const uint32_t size = kSizes[random.Below(static_cast<uint32_t>(std::size(kSizes)))];
-		const bool valid = size >= 16384u && size <= 262144u && (size & (size - 1u)) == 0u; // a class, no smaller than a streaming page
+		const bool valid = size >= 4096u && size <= 262144u && (size & (size - 1u)) == 0u; // a class
 		if (op < 20u) {
 			const std::vector<uint32_t> pages = pool.GrowGeneralPageClass(size);
 			if (!valid || before == config.numStreamingSlabs) {
@@ -1440,7 +1440,8 @@ std::string CasePagePool(uint64_t seed, std::string& text) {
 			} else {
 				for (uint32_t i = 0; i < info->pageCount; ++i) general.erase(info->firstPageID + i);
 				if (std::string error = adopt(pages, size); !error.empty()) return error;
-				if (pages.front() != info->firstPageID || general[pages.front()].slab != buffer.get()) return "a converted slab with its buffer and first page, got others";
+				if (general[pages.front()].slab != buffer.get()) return "a converted slab with its buffer, got another";
+				if (pages.size() <= info->pageCount && pages.front() != info->firstPageID) return "a converted slab with its first page, got another";
 				// A page number the slab no longer uses is no page.
 				if (info->pageCount > pages.size() && pool.GetPageSize(info->firstPageID + info->pageCount - 1u) != 0u) return "no page past a converted slab's last, got one";
 			}

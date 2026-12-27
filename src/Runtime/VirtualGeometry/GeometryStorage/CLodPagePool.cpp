@@ -3,6 +3,7 @@
 #include <cassert>
 #include <algorithm>
 #include <stdexcept>
+#include <tuple>
 #include <spdlog/spdlog.h>
 
 #include "Render/MemoryIntrospectionAPI.h"
@@ -101,11 +102,9 @@ bool PagePool::AllocateNewSlab(
 	// Only the streaming worker grows the table, so the index and first page
 	// read here stay valid until the exclusive section below publishes the slab.
 	uint32_t slabIndex = 0u;
-	uint32_t firstGlobal = 0u;
 	{
 		std::shared_lock lock(m_slabMutex);
 		slabIndex = static_cast<uint32_t>(m_slabs.size());
-		firstGlobal = m_totalPageCapacity;
 	}
 	Slab slab;
 	slab.role = role;
@@ -113,10 +112,7 @@ bool PagePool::AllocateNewSlab(
 	const uint64_t slabByteSize =
 		role == SlabRole::Pinned ? m_config.pinnedSlabSize : m_config.slabSize;
 	const uint32_t slabPageCount = static_cast<uint32_t>(slabByteSize / pageSizeBytes);
-	// A general slab reserves IDs for its size in the smallest class, so it can change class in place.
-	const uint32_t pageIdCapacity = role == SlabRole::General
-		? static_cast<uint32_t>(slabByteSize / m_config.minStreamingPageSize)
-		: slabPageCount;
+	const auto [firstGlobal, pageIdCapacity] = AcquirePageIds(slabPageCount);
 	slab.firstPageID = firstGlobal;
 	slab.pageCount = slabPageCount;
 	slab.pageIdCapacity = pageIdCapacity;
@@ -132,19 +128,17 @@ bool PagePool::AllocateNewSlab(
 	{
 		std::unique_lock lock(m_slabMutex);
 		m_slabs.push_back(std::move(slab));
-		m_totalPageCapacity += pageIdCapacity;
-		m_pageSlabIndex.resize(static_cast<size_t>(firstGlobal) + pageIdCapacity, UINT32_MAX);
-		std::fill(m_pageSlabIndex.begin() + firstGlobal, m_pageSlabIndex.end(), static_cast<uint32_t>(m_slabs.size() - 1u));
+		std::fill_n(m_pageSlabIndex.begin() + firstGlobal, pageIdCapacity, static_cast<uint32_t>(m_slabs.size() - 1u));
 	}
 	if (role == SlabRole::General) {
 		m_generalSlabCount++;
 	}
+	(role == SlabRole::General ? m_generalSlabBytes : m_pinnedSlabBytes).fetch_add(slabByteSize, std::memory_order_relaxed);
 
 	// Register new slab in the resource group for render graph tracking.
 	m_slabResourceGroup->AddResource(slabBuffer);
 
-	// Extend the CPU page-table mirror and describe every physical page.
-	m_pageTableCpu.resize(static_cast<size_t>(firstGlobal) + pageIdCapacity, PageTableEntry{});
+	// Describe every physical page.
 	for (uint32_t i = 0; i < slabPageCount; ++i) {
 		auto& entry = m_pageTableCpu[firstGlobal + i];
 		entry.slabIndex = slabIndex;
@@ -167,6 +161,21 @@ bool PagePool::AllocateNewSlab(
 				 static_cast<double>(slabByteSize) / (1024.0 * 1024.0),
 				 slabPageCount);
 	return true;
+}
+
+std::pair<uint32_t, uint32_t> PagePool::AcquirePageIds(uint32_t count) {
+	const auto best = std::ranges::min_element(m_freePageIdRanges, {}, [&](const auto& range) { return range.second < count ? UINT32_MAX : range.second; });
+	if (best != m_freePageIdRanges.end() && best->second >= count) {
+		const auto range = *best;
+		m_freePageIdRanges.erase(best);
+		return range;
+	}
+	std::unique_lock lock(m_slabMutex);
+	const uint32_t first = m_totalPageCapacity;
+	m_totalPageCapacity += count;
+	m_pageSlabIndex.resize(m_totalPageCapacity, UINT32_MAX);
+	m_pageTableCpu.resize(m_totalPageCapacity, PageTableEntry{});
+	return { first, count };
 }
 
 // Upload
@@ -310,7 +319,7 @@ uint32_t PagePool::GetPageSizeClassIndex(uint32_t globalPageID) const {
 
 std::vector<uint32_t> PagePool::GrowGeneralPageClass(uint32_t pageSizeBytes) {
 	std::vector<uint32_t> pages;
-	if (SelectPageSize(pageSizeBytes) != pageSizeBytes || pageSizeBytes < m_config.minStreamingPageSize ||
+	if (SelectPageSize(pageSizeBytes) != pageSizeBytes ||
 		m_generalSlabCount >= m_config.numStreamingSlabs) {
 		return pages;
 	}
@@ -344,17 +353,27 @@ std::vector<PagePool::GeneralSlabInfo> PagePool::GetGeneralSlabs() const {
 
 std::vector<uint32_t> PagePool::ConvertGeneralSlab(uint32_t slabIndex, uint32_t pageSizeBytes) {
 	std::vector<uint32_t> pages;
-	if (SelectPageSize(pageSizeBytes) != pageSizeBytes || pageSizeBytes < m_config.minStreamingPageSize) return pages;
+	if (SelectPageSize(pageSizeBytes) != pageSizeBytes) return pages;
 	uint32_t firstPageID = 0u;
 	uint32_t pageCount = 0u;
 	uint32_t previousPageSize = 0u;
+	pageCount = static_cast<uint32_t>(m_config.slabSize / pageSizeBytes);
+	std::pair<uint32_t, uint32_t> pageIds{ 0u, 0u };
+	{
+		std::shared_lock lock(m_slabMutex);
+		if (slabIndex >= m_slabs.size() || m_slabs[slabIndex].role != SlabRole::General) return pages;
+		pageIds = { m_slabs[slabIndex].firstPageID, m_slabs[slabIndex].pageIdCapacity };
+	}
+	if (pageCount > pageIds.second) {
+		m_freePageIdRanges.push_back(pageIds);
+		pageIds = AcquirePageIds(pageCount);
+	}
 	{
 		std::unique_lock lock(m_slabMutex);
-		if (slabIndex >= m_slabs.size() || m_slabs[slabIndex].role != SlabRole::General) return pages;
 		Slab& slab = m_slabs[slabIndex];
 		previousPageSize = slab.pageSize;
-		pageCount = static_cast<uint32_t>(m_config.slabSize / pageSizeBytes);
-		if (pageCount > slab.pageIdCapacity) return pages;
+		std::tie(slab.firstPageID, slab.pageIdCapacity) = pageIds;
+		std::fill_n(m_pageSlabIndex.begin() + pageIds.first, pageIds.second, slabIndex);
 		firstPageID = slab.firstPageID;
 		slab.pageSize = pageSizeBytes;
 		slab.pageCount = pageCount;

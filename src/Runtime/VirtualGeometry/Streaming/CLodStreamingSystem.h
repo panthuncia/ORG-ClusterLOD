@@ -521,12 +521,17 @@ private:
     };
     SlabRebalance m_slabRebalance;
     uint64_t m_lastSlabRebalanceTick = 0;
+    // Mesh pages that were evicted and not read again since, with the time, for PagePool::Traffic.
+    std::unordered_map<uint64_t, uint64_t> m_evictedMeshPageMs;
+    bool m_evictingForOtherPart = false;
     uint64_t m_streamedPageBytesTotal = 0; // Streaming pages handed out since start: far past the pool's size means churn.
-    // Idle ticks after which a page counts as cold (evicted before a class grows) or warm (evicted rather than refusing).
+    // Idle ticks after which a page counts as stale (evicted before the pool grows), cold (evicted once it can't) or warm (evicted
+    // rather than refusing).
+    static constexpr uint64_t kPageStaleIdleTicks = 3600u;
     static constexpr uint64_t kPageColdIdleTicks = 60u;
     static constexpr uint64_t kPageWarmIdleTicks = 16u;
     // A class grows at most once in this many ticks, so pages loaded in a burst can cool before it grows again.
-    static constexpr uint64_t kPageClassGrowthIntervalTicks = 8u;
+    static constexpr uint64_t kPageClassGrowthIntervalTicks = 2u;
     std::array<uint64_t, PagePool::kPageSizeClassCount> m_pageClassLastGrowthTick{};
     std::vector<uint32_t> m_pagesProtectedThisUpdate;
     std::unordered_map<uint32_t, std::vector<uint32_t>> m_groupOwnedPages; // group to page IDs by segment (~0u = no page)

@@ -1196,6 +1196,7 @@ void CLodStreamingSystem::ResetStreamingStateForShutdown() {
     m_groupOwnedMeshPageKeys.clear();
     m_groupCommittedPageMaps.clear();
     m_residentMeshPageToPhysicalPage.clear();
+    m_evictedMeshPageMs.clear();
     m_residentMeshPageRefCounts.clear();
     m_pendingMeshPageToPhysicalPage.clear();
     m_pendingMeshPageRefCounts.clear();
@@ -2127,7 +2128,9 @@ bool CLodStreamingSystem::SetGroupResidentBit(uint32_t groupIndex, bool resident
             const std::vector<uint32_t> dependents = dependentsIt->second;
             for (const uint32_t dependent : dependents) {
                 if (IsGroupResident(dependent)) {
+                    const bool outer = std::exchange(m_evictingForOtherPart, true);
                     ForceGroupAndDescendantsNonResident(dependent, m_geometryStorage, false);
+                    m_evictingForOtherPart = outer;
                 }
             }
         }

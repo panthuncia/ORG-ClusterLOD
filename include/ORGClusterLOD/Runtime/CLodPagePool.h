@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <array>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -39,17 +40,16 @@ public:
 	static constexpr uint64_t kMaxSlabBytes = 64ull * 1024ull * 1024ull;
 	// Configuration for the page pool.
 	struct Config {
-		// 4 and 8 KiB are for pinned storage, where half the pages carry under 4 KiB. Streaming pages start at
-		// minStreamingPageSize: a 64 MiB slab of a small class barely used would cost more than it saves.
 		std::array<uint32_t, kPageSizeClassCount> pageSizes{
 			4 * 1024, 8 * 1024, 16 * 1024, 32 * 1024, 64 * 1024, 128 * 1024, 256 * 1024
 		};
-		uint64_t slabSize     = 64 * 1024 * 1024; // General streaming slab size: the unit of growth and of rebalancing.
+		// General streaming slab size: the unit of growth and of rebalancing. Small, because every class has slabs of its own.
+		uint64_t slabSize     = 16 * 1024 * 1024;
 		uint64_t pinnedSlabSize = 4 * 1024 * 1024; // Per-class pinned growth increment.
 		uint32_t numStreamingSlabs = 16; // Shared cap across all size classes.
-		uint32_t minStreamingPageSize = 16 * 1024;
+		// A class without a slab can only get one while the pool may grow.
 		std::array<uint32_t, kPageSizeClassCount> initialStreamingSlabs{
-			0u, 0u, 1u, 1u, 1u, 1u, 1u
+			1u, 1u, 1u, 1u, 1u, 1u, 1u
 		};
 		std::string debugName = "CLodPagePool";
 	};
@@ -62,6 +62,22 @@ public:
 		bool IsValid() const { return pageCount > 0; }
 		void Reset() { firstPageID = 0; pageCount = 0; }
 	};
+
+	// What streaming did with the pool since start. Written by the streaming worker, read by any thread.
+	struct Traffic {
+		std::atomic<uint64_t> readBytes{ 0 };       // page contents read into streaming and pinned pages
+		std::atomic<uint64_t> readPageBytes{ 0 };   // the pages those took
+		std::atomic<uint64_t> rereadBytes{ 0 };     // of readBytes: pages that had been evicted before
+		std::atomic<uint64_t> reread10sBytes{ 0 };  // of rereadBytes: evicted at most 10 s before
+		std::atomic<uint64_t> evictedBytes{ 0 };    // page bytes evicted
+		std::atomic<uint64_t> evictedWithRoomBytes{ 0 }; // of evictedBytes: while the pool could still have grown
+		std::atomic<uint64_t> evictedByOtherPartBytes{ 0 }; // of evictedBytes: another part's page went, and the group needed it
+	};
+	Traffic& GetTraffic() { return m_traffic; }
+	const Traffic& GetTraffic() const { return m_traffic; }
+	uint64_t GetPinnedSlabBytes() const { return m_pinnedSlabBytes.load(std::memory_order_relaxed); }
+	uint64_t GetGeneralSlabBytes() const { return m_generalSlabBytes.load(std::memory_order_relaxed); }
+	bool CanGrow() const { return m_generalSlabCount < m_config.numStreamingSlabs; }
 
 	PagePool() : PagePool(Config{}) {}
 	explicit PagePool(const Config& config);
@@ -100,11 +116,6 @@ public:
 	uint32_t GetPageSize(uint32_t globalPageID) const;
 	uint32_t GetPageSizeClassIndex(uint32_t globalPageID) const;
 	uint32_t SelectPageSize(uint64_t payloadBytes) const;
-	// The streaming (general) page size for a payload: SelectPageSize, at least Config::minStreamingPageSize.
-	uint32_t SelectStreamingPageSize(uint64_t payloadBytes) const {
-		const uint32_t size = SelectPageSize(payloadBytes);
-		return size < m_config.minStreamingPageSize ? m_config.minStreamingPageSize : size;
-	}
 	uint32_t SelectPageSizeClassIndex(uint64_t payloadBytes) const;
 	static constexpr uint32_t GetPageSizeClassCount() { return kPageSizeClassCount; }
 	uint32_t GetClassPageSize(uint32_t classIndex) const { return m_config.pageSizes[classIndex]; }
@@ -133,8 +144,8 @@ public:
 	std::vector<uint32_t> GrowGeneralPageClass(uint32_t pageSizeBytes);
 	std::vector<uint32_t> GetGeneralPageIDs(uint32_t pageSizeBytes) const;
 
-	// Rebalancing between classes. Every general slab owns a fixed range of page IDs, enough for its size in the smallest
-	// class, so a slab can change class without moving any other slab's IDs.
+	// Rebalancing between classes. A slab that changes class takes new page IDs when it needs more than it has, and leaves its
+	// old ones to the next slab that needs as many. No other slab's IDs move.
 	struct GeneralSlabInfo {
 		uint32_t slabIndex = 0;
 		uint32_t firstPageID = 0;
@@ -172,11 +183,14 @@ private:
 		uint32_t firstPageID = 0;
 		uint32_t pageCount = 0;
 		uint32_t pageSize = 0;
-		uint32_t pageIdCapacity = 0; // IDs reserved from firstPageID; pageCount of them are in use.
+		uint32_t pageIdCapacity = 0; // IDs from firstPageID that are this slab's; pageCount of them are in use.
 	};
 
 	Config     m_config;
 	uint32_t   m_generalSlabCount = 0;
+	Traffic    m_traffic;
+	std::atomic<uint64_t> m_pinnedSlabBytes{ 0 };
+	std::atomic<uint64_t> m_generalSlabBytes{ 0 };
 
 	// The streaming worker grows the slab table while other threads (graph
 	// declaration, ray-tracing refresh) read it. Guards m_slabs and
@@ -184,6 +198,7 @@ private:
 	mutable std::shared_mutex m_slabMutex;
 	uint32_t   m_totalPageCapacity = 0;
 	std::vector<Slab> m_slabs;
+	std::vector<std::pair<uint32_t, uint32_t>> m_freePageIdRanges; // first ID and count, left by slabs that changed class
 	std::array<std::vector<uint32_t>, kPageSizeClassCount> m_freePinnedPageIDs;
 	// CPU-side mirror of the page table: indexed by global page ID.
 	std::vector<PageTableEntry> m_pageTableCpu;
@@ -200,6 +215,9 @@ private:
 	UploadFn m_uploadFn;
 
 	uint32_t PageToSlabIndexLocked(uint32_t globalPageID) const;
+
+	// `count` page IDs in a row that no slab has: a range left over, or new ones. Extends the page table's CPU mirror.
+	std::pair<uint32_t, uint32_t> AcquirePageIds(uint32_t count);
 
 	// Allocate a new slab. Streaming slabs are capped by numStreamingSlabs.
 	bool AllocateNewSlab(SlabRole role, uint32_t pageSizeBytes, std::vector<uint32_t>* outPageIDs = nullptr);

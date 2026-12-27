@@ -147,7 +147,7 @@ namespace {
 		}
 		SetHostPaths(request, paths.cacheRoot, assetSettings);
 		if (suite.capture.pagePoolSlabs != 0u) {
-			request.environment["ORGCLOD_PAGE_POOL_SLABS"] = std::to_string(suite.capture.pagePoolSlabs);
+			request.environment["ORGCLOD_PAGE_POOL_MIB"] = std::to_string(suite.capture.pagePoolSlabs * 64u);
 		}
 		request.pathPrepend = { captureTool.parent_path() };
 		return request;

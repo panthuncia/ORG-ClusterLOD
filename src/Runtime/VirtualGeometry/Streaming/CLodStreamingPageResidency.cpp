@@ -348,6 +348,12 @@ namespace {
 
 }
 
+namespace {
+    uint64_t SteadyMs() {
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+}
+
 bool CLodStreamingSystem::IsPhysicalPageResidentForKey(uint32_t page, uint64_t key) const {
     if (page == ~0u ||
         key == kInvalidCLodMeshPageKey ||
@@ -559,6 +565,16 @@ void CLodStreamingSystem::RetirePhysicalPage(uint32_t page, ICLodGeometryStorage
     const uint64_t retiringKey = page < m_pageOwnerMeshPageKey.size()
         ? m_pageOwnerMeshPageKey[page]
         : kInvalidCLodMeshPageKey;
+    if (retiringKey != kInvalidCLodMeshPageKey && m_pageState[page] == CLodPhysicalPageState::Resident && meshManager != nullptr) {
+        if (PagePool* pool = meshManager->GetCLodPagePool()) {
+            PagePool::Traffic& traffic = pool->GetTraffic();
+            const uint64_t bytes = pool->GetPageSize(page);
+            traffic.evictedBytes.fetch_add(bytes, std::memory_order_relaxed);
+            if (pool->CanGrow()) traffic.evictedWithRoomBytes.fetch_add(bytes, std::memory_order_relaxed);
+            if (m_evictingForOtherPart) traffic.evictedByOtherPartBytes.fetch_add(bytes, std::memory_order_relaxed);
+            m_evictedMeshPageMs[retiringKey] = SteadyMs();
+        }
+    }
     if (retiringKey != kInvalidCLodMeshPageKey) {
         auto pendingIt = m_pendingMeshPageToPhysicalPage.find(retiringKey);
         if (pendingIt != m_pendingMeshPageToPhysicalPage.end() && pendingIt->second == page) {
@@ -989,7 +1005,7 @@ std::vector<uint32_t> CLodStreamingSystem::PopFreePages(
     if (count == 0u || pool == nullptr) {
         return pages;
     }
-    const uint32_t desiredPageSize = pool->SelectStreamingPageSize(pageSizeBytes.front());
+    const uint32_t desiredPageSize = pool->SelectPageSize(pageSizeBytes.front());
     CLodPageLRU& pageLru =
         m_pageLrus[pool->SelectPageSizeClassIndex(desiredPageSize)];
 
@@ -1189,9 +1205,10 @@ std::vector<uint32_t> CLodStreamingSystem::PopFreePages(
         }
     };
 
-    // Cold pages first: evicting them costs nothing the views still use.
+    // Cold pages first. While the pool may still grow, only those that nothing came back to for a while: evicting a page that a turn
+    // of the camera brings back costs a read, a free slab costs nothing.
     uint32_t hotPages = 0u;
-    evictIdlePages(kPageColdIdleTicks, hotPages);
+    evictIdlePages(pool->CanGrow() ? kPageStaleIdleTicks : kPageColdIdleTicks, hotPages);
     if (pages.size() >= count || evictedThisCall != 0u || evictionBudgetExhausted || (hotPages == 0u && pageLru.Size() != 0u)) {
         // Enough, or pages are on their way back (evicted, retiring, uploading): no sign the class is too small.
         stampFinalStats();
@@ -1236,7 +1253,7 @@ std::vector<uint32_t> CLodStreamingSystem::PopFreePages(
 void CLodStreamingSystem::RequestSlabRebalance(uint32_t targetClassIndex, ICLodGeometryStorage* meshManager) {
     PagePool* pool = meshManager != nullptr ? meshManager->GetCLodPagePool() : nullptr;
     if (pool == nullptr || m_slabRebalance.active ||
-        m_streamingDiagnosticTick < m_lastSlabRebalanceTick + kPageColdIdleTicks / 2u) {
+        m_streamingDiagnosticTick < m_lastSlabRebalanceTick + kPageColdIdleTicks / 8u) {
         return;
     }
     m_lastSlabRebalanceTick = m_streamingDiagnosticTick;
@@ -1564,6 +1581,18 @@ CLodStreamingSystem::PreAllocatedPages CLodStreamingSystem::PreAllocatePagesForG
                 }
                 if (result.meshPageKeys[seg] != kInvalidCLodMeshPageKey) {
                     m_pendingMeshPageToPhysicalPage[result.meshPageKeys[seg]] = page;
+                }
+                if (pool != nullptr) {
+                    PagePool::Traffic& traffic = pool->GetTraffic();
+                    const uint64_t pageBytes = pool->GetPageSize(page);
+                    const uint64_t bytes = seg < meshPageBlobSizes.size() && meshPageBlobSizes[seg] != 0u ? meshPageBlobSizes[seg] : pageBytes;
+                    traffic.readBytes.fetch_add(bytes, std::memory_order_relaxed);
+                    traffic.readPageBytes.fetch_add(pageBytes, std::memory_order_relaxed);
+                    if (const auto evicted = m_evictedMeshPageMs.find(result.meshPageKeys[seg]); evicted != m_evictedMeshPageMs.end()) {
+                        traffic.rereadBytes.fetch_add(bytes, std::memory_order_relaxed);
+                        if (SteadyMs() - evicted->second <= 10000u) traffic.reread10sBytes.fetch_add(bytes, std::memory_order_relaxed);
+                        m_evictedMeshPageMs.erase(evicted);
+                    }
                 }
             }
         }

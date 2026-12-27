@@ -204,18 +204,17 @@ CLodGeometryStore::CLodGeometryStore() {
 	// Page pool
 	{
 		PagePool::Config ppConfig;
-		ppConfig.slabSize     = 64 * 1024 * 1024;   // The unit of growth and of rebalancing between classes
 		ppConfig.pinnedSlabSize = 4 * 1024 * 1024;  // Small per-class pinned growth
 		// A cap, not a size: each class starts at one slab and grows only when the pages it would evict are in use; at the
 		// cap, a slab of a class with a slab of slack changes class (CLodStreamingSystem::RequestSlabRebalance). A split
 		// fixed at startup thrashed: the path-traced merged r100 scene streamed 550 MiB/s through one full class.
-		ppConfig.numStreamingSlabs = 36;            // 2.25 GiB
-		ppConfig.initialStreamingSlabs = { 0u, 0u, 1u, 1u, 1u, 1u, 1u };
+		uint32_t poolMiB = 2304;
 		// Forced-leaf evaluation renders of one large asset can need more than the cap, and over it they evict their
 		// own pages and fall back to coarser groups without saying so. See docs/clod-evaluation.md.
-		if (const char* slabs = std::getenv("ORGCLOD_PAGE_POOL_SLABS")) {
-			ppConfig.numStreamingSlabs = std::max(8u, static_cast<uint32_t>(std::strtoul(slabs, nullptr, 10))); // fewer to test a full pool
+		if (const char* mib = std::getenv("ORGCLOD_PAGE_POOL_MIB")) {
+			poolMiB = std::max(256u, static_cast<uint32_t>(std::strtoul(mib, nullptr, 10))); // less to test a full pool
 		}
+		ppConfig.numStreamingSlabs = static_cast<uint32_t>((uint64_t{ poolMiB } << 20u) / ppConfig.slabSize);
 		ppConfig.debugName    = "CLodPagePool";
 		m_clodPagePool = std::make_shared<PagePool>(ppConfig);
 	}
