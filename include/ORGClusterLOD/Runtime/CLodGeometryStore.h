@@ -70,7 +70,6 @@ namespace org::clod {
 		size_t assemblyInstances = 0;
 		size_t assemblyBoneRemaps = 0;
 		size_t assemblyBoneRemapIndices = 0;
-		size_t groupChunks = 0;
 		size_t levelInfos = 0;
 		size_t meshMetadata = 0;
 		size_t pageMap = 0;
@@ -228,9 +227,7 @@ namespace org::clod {
 			uint32_t clodMeshMetadataIndex = 0;
 			uint32_t groupsBase = 0;
 			uint32_t groupCount = 0;
-			std::unique_ptr<org::BufferView> ownedGroupChunksView;
 			std::unique_ptr<org::BufferView> ownedAssemblyMaterialBasesView;
-			org::BufferView* groupChunksView = nullptr;
 			std::vector<ClusterLODGroupChunk> baselineGroupChunks;
 			std::vector<uint8_t> groupResidentFlags;
 			std::vector<ResidentGroupAllocations> residentGroupAllocations;
@@ -336,7 +333,6 @@ namespace org::clod {
 
 		std::shared_ptr<org::DynamicBuffer> m_meshTemplates;
 		std::shared_ptr<org::Buffer> m_frameConstants;  // CLod::Frame (AcquireCLodFrameConstantsBuffer)
-		std::shared_ptr<org::DynamicBuffer> m_clodSharedGroupChunks;
 		std::shared_ptr<org::DynamicBuffer> m_clodMeshMetadata;
 		std::shared_ptr<org::DynamicBuffer> m_clodHierarchyLevelInfos;
 		std::shared_ptr<org::DynamicBuffer> m_clusterLODGroups;
@@ -379,8 +375,7 @@ namespace org::clod {
 		PagePool::UploadFn m_clodStreamingUploadFn;
 
 		// Guards CLodSharedStreamingState interiors (groupResidentFlags,
-		// baselineGroupChunks, residentGroupAllocations),
-		// m_clodPagePool, and m_clodSharedGroupChunks UpdateView calls.
+		// baselineGroupChunks, residentGroupAllocations) and m_clodPagePool.
 		mutable std::mutex m_clodResidencyMutex;
 
 		// org::clod::ICLodDiskStreamingStorage (GetCLodPagePool is the public one above).
@@ -388,8 +383,6 @@ namespace org::clod {
 		std::unique_lock<std::mutex> LockCLodResidency() override { return std::unique_lock<std::mutex>(m_clodResidencyMutex); }
 		bool GetCLodCompletionTarget(uint32_t groupGlobalIndex, org::clod::CLodDiskCompletionTarget& out) override;
 
-		void UploadCLodGroupChunkTable(const CLodSharedStreamingState& state);
-		void UploadCLodGroupChunk(const CLodSharedStreamingState& state, uint32_t groupLocalIndex);
 		void UploadCLodGroupPageMapRange(
 			CLodSharedStreamingState& state,
 			uint32_t pageMapOffset,

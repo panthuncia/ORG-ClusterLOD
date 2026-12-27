@@ -8,6 +8,7 @@
 // ---- Scene build (rayTracingSceneBuild.hlsl)
 #define CLOD_RT_CLEAR_UAV UintRootConstant0
 #define CLOD_RT_CLEAR_WORD_COUNT UintRootConstant1
+#define CLOD_RT_CLEAR_STRIDE UintRootConstant2 // Of a structured view: 4, 8 or 16. 0: a raw view
 
 // Grouping selected clusters by instance
 #define CLOD_RT_SCENE_CLUSTERS_SRV UintRootConstant0

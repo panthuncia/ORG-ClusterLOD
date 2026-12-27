@@ -85,6 +85,7 @@ ClodCullingCamera ClodBuildCullingCamera(ClodCamera camera, ClodFrameConstants f
     cull.reyesDiceRatePixels = frame.reyesDiceRatePixels;
     cull.lodAppearanceWeight = CLOD_CULLING_SHADOW_VIEWS ? 0.0f : frame.lodAppearanceWeight;
     cull.lodGeometricChannel = frame.lodGeometricChannel;
+    cull.sunClipViewDistance = frame.sunClipViewDistance;
     cull.viewRightWorld = float4(camera.viewInverse[0].xyz, 0.0f);
     cull.viewUpWorld = float4(camera.viewInverse[1].xyz, 0.0f);
     cull.viewForwardWorld = float4(-camera.viewInverse[2].xyz, 0.0f);

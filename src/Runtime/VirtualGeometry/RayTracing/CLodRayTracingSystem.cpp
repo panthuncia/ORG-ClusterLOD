@@ -288,6 +288,7 @@ bool CLodRayTracingSystem::CreateBuffer(GraphBuffer& out, uint64_t bytes, rhi::H
     }
     out.buffer = std::move(buffer);
     out.bytes = bytes;
+    out.stride = view == View::Structured ? stride : 0u;
     out.address = m_device.GetBufferDeviceAddress({ out.Handle(), 0u });
     m_stats.totalMemoryBytes += bytes;
     m_allocations.emplace_back(name, bytes, heap);
@@ -1679,6 +1680,7 @@ void CLodRayTracingSystem::RecordSceneClear(org::RecordingContext& recording, co
     org::modules::record::MiscConstants constants{};
     constants[CLOD_RT_CLEAR_UAV] = buffer.uav;
     constants[CLOD_RT_CLEAR_WORD_COUNT] = words;
+    constants[CLOD_RT_CLEAR_STRIDE] = buffer.stride;
     recording.BindComputePipeline(pipelines.clear);
     org::modules::record::PushMiscConstants(recording, constants);
     recording.Commands().Dispatch((words + kUavClearDispatchWidth - 1u) / kUavClearDispatchWidth, 1u, 1u);
@@ -2031,6 +2033,7 @@ void CLodRayTracingSystem::RecordVisibilityBegin(org::RecordingContext& recordin
         org::modules::record::MiscConstants constants{};
         constants[CLOD_RT_CLEAR_UAV] = buffer.uav;
         constants[CLOD_RT_CLEAR_WORD_COUNT] = words;
+        constants[CLOD_RT_CLEAR_STRIDE] = buffer.stride;
         recording.BindComputePipeline(clearPipeline);
         org::modules::record::PushMiscConstants(recording, constants);
         commands.Dispatch((words + kUavClearDispatchWidth - 1u) / kUavClearDispatchWidth, 1u, 1u);

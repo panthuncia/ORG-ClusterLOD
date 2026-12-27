@@ -84,11 +84,13 @@ void ReyesClassifyCS(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(instanceID);
     const uint meshVertexFlags = CLodLoadDrawMeshMetadataForDraw(instanceID).vertexFlags;
-    const uint meshRasterMaterial = CLodTemplateMeshRasterMaterial(meshInstance);
     const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(instanceID);
     const CLodMeshMetadata metadata = clodMeshMetadataBuffer[clodMeshMetadataIndex];
-    // The raster material travels with the patch (materialIndex in the Reyes queues) to split, dice and raster.
-    const uint materialIndex = meshRasterMaterial;
+    StructuredBuffer<uint2> visibleClusterTransformIndices =
+        ResourceDescriptorHeap[CLOD_REYES_CLASSIFY_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
+    // The cluster's own raster material. It travels with the patch (materialIndex in the Reyes queues) to split, dice and raster.
+    const uint materialIndex = CLodClusterRasterMaterial(
+        meshInstance, CLodTemplateHasPalette(meshInstance) ? visibleClusterTransformIndices[clusterIndex].y : 0u);
     const bool skinned = (meshVertexFlags & VERTEX_SKINNED) != 0u;
     const bool displacementEnabled = ClodHostDisplacementEnabled(ClodHostLoadDisplacementMaterial(materialIndex));
     const bool hasMeaningfulDisplacement = ClodHostHasMeaningfulDisplacement(materialIndex);
@@ -102,12 +104,10 @@ void ReyesClassifyCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         const CLodMeshletDescriptor meshletDesc =
             LoadMeshletDescriptor(pageSlabDescriptorIndex, pageSlabByteOffset, pageHeader.descriptorOffset, localMeshletIndex);
         // The bounds of the cluster as it is drawn: posed and placed as its assembly part.
-        StructuredBuffer<uint2> visibleClusterTransformIndices =
-            ResourceDescriptorHeap[CLOD_REYES_CLASSIFY_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
         const uint assemblyTransformIndex = visibleClusterTransformIndices[clusterIndex].x;
         const uint skinningInstanceSlot = CLOD_REYES_CLASSIFY_MODE == REYES_CLASSIFY_MODE_SHADOW_FINE_DISPLACED_ONLY
-            ? CLodReyesShadowSkinningSlot(packedCluster, meshInstance.skinningInstanceSlot)
-            : meshInstance.skinningInstanceSlot;
+            ? CLodReyesShadowSkinningSlot(packedCluster, meshVertexFlags, meshInstance.skinningInstanceSlot)
+            : CLodReyesSkinningSlot(instanceID, meshVertexFlags, meshInstance.skinningInstanceSlot);
         const ClodBoundingSphere meshletBounds = CLodComputeMeshletBounds(
             meshletDesc,
             pageHeader,

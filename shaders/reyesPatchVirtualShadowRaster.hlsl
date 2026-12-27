@@ -380,16 +380,15 @@ void ReyesPatchVirtualShadowRasterCS(uint3 dispatchThreadId : SV_DispatchThreadI
     const CLodMeshletDescriptor meshletDesc = LoadMeshletDescriptor(pageSlabDescriptorIndex, pageSlabByteOffset, hdr.descriptorOffset, localMeshletIndex);
 
     const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(diceEntry.instanceID);
-    const uint skinningInstanceSlot = CLodReyesShadowSkinningSlot(packedCluster, meshInstance.skinningInstanceSlot);
     const CLodMeshMetadata clodMetadata = CLodLoadDrawMeshMetadataForDraw(diceEntry.instanceID);
     const uint meshVertexFlags = clodMetadata.vertexFlags;
-    const uint meshRasterMaterial = CLodTemplateMeshRasterMaterial(meshInstance);
+    const uint skinningInstanceSlot = CLodReyesShadowSkinningSlot(packedCluster, meshVertexFlags, meshInstance.skinningInstanceSlot);
     StructuredBuffer<uint2> visibleClusterTransformIndices = ResourceDescriptorHeap[
         CLOD_REYES_PATCH_RASTER_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
     const uint assemblyTransformIndex = visibleClusterTransformIndices[diceEntry.visibleClusterIndex].x;
     const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(diceEntry.instanceID, assemblyTransformIndex);
     const ClodCullingCamera camera = ClodLoadCullingCamera(diceEntry.viewID);
-    const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(meshRasterMaterial);
+    const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(diceEntry.materialIndex);
     const uint displacementUvSet = ClodHostDisplacementUvSet(displacementMaterial);
 
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pageSlabDescriptorIndex)];

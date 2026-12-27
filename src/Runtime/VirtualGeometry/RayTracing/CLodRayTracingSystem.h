@@ -204,6 +204,7 @@ private:
         uint64_t address = 0;
         uint32_t srv = 0;
         uint32_t uav = 0;
+        uint32_t stride = 0; // Of a structured view; 0 otherwise.
         uint8_t* mapped = nullptr;
         rhi::ResourceHandle Handle() const;
         explicit operator bool() const noexcept { return static_cast<bool>(buffer); }

@@ -43,7 +43,8 @@ struct ClodBoundingSphere
 struct ClodMeshTemplate
 {
     uint materialSlotBase;      // the first material slot: the mesh's own, or its palette's first row
-    uint materialSlotCount;     // a hierarchy root's palette rows from materialSlotBase; 0 or 1 for one material
+    uint materialSlotCount;     // a hierarchy root's palette rows from materialSlotBase; 0 or 1 for one material. One more record
+                                // follows a palette: the root's displacement bound (clodDrawMesh.hlsli)
     uint skinningInstanceSlot;  // the source skinning slot (CLodHost/clod_deformation.hlsli), CLOD_INVALID_INDEX when rigid
     uint clodMeshMetadataIndex; // the mesh's CLod::MeshMetadata row
     ClodBoundingSphere boundingSphere;
@@ -64,7 +65,7 @@ struct ClodFrameConstants
     float reyesDiceRatePixels; // the Reyes dice rate, in pixels
     float depthOffset;         // depth-offset buckets' view depth offset (world units, 0 none; ClodRasterDepthOffset)
     float depthOffsetNear;     // the view depth the offset holds to before it fades out
-    uint pad2;
+    float sunClipViewDistance; // the distance from the main camera a sun shadow clip's surfaces are seen at, per unit of the clip's half extent
 };
 
 // A view as culling and rasterization read it, built from the host's camera row and CLod's frame constants
@@ -82,6 +83,7 @@ struct ClodCullingCamera
     float reyesDiceRatePixels;
     float lodAppearanceWeight;        // the error channels' appearance weight, 0 unused
     uint lodGeometricChannel;         // CLOD_LOD_GEOMETRIC_CHANNEL_*
+    float sunClipViewDistance;        // ClodFrameConstants::sunClipViewDistance, for an orthographic view
     float4 viewRightWorld;            // the view's basis in world space (w 0)
     float4 viewUpWorld;
     float4 viewForwardWorld;

@@ -100,7 +100,7 @@ void CLodRtCompare(uint2 pixel, CLodRtHit hit, float hitDepth, CLodRtClasInfo in
     const uint rasterDraw = CLodVisibleClusterInstanceID(rasterRecord);
     const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(rasterDraw);
     const ClodMeshTemplate meshTemplate = ClodLoadMeshTemplate(drawRecord);
-    if (!CLodDrawIsRayTracingCovered(meshTemplate, CLodLoadDrawMeshMetadata(drawRecord))) {
+    if (!CLodDrawIsRayTracingCovered(meshTemplate, CLodLoadDrawMeshMetadata(drawRecord)) || CLodDrawMixesRayTracingCoverage(meshTemplate)) {
         CLodRtAddStat(CLOD_RT_STAT_RASTER_NOT_COVERED);
         return;
     }
@@ -119,7 +119,7 @@ void CLodRtCompare(uint2 pixel, CLodRtHit hit, float hitDepth, CLodRtClasInfo in
 
     if (rasterDraw != hit.drawRecord) {
         CLodRtAddStat(CLOD_RT_STAT_DIFFERENT_INSTANCE);
-        const uint rasterFlags = ClodHostRasterFlags(CLodTemplateMeshRasterMaterial(meshTemplate));
+        const uint rasterFlags = ClodHostRasterFlags(ClodHostRasterMaterial(meshTemplate.materialSlotBase));
         if ((rasterFlags & CLOD_RASTER_FLAG_ALPHA_TEST) != 0u) {
             CLodRtAddStat(CLOD_RT_STAT_DIFFERENT_INSTANCE_RASTER_ALPHA);
         }

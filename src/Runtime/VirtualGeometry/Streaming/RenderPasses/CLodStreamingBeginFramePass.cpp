@@ -45,6 +45,9 @@ namespace {
         const double depthOffsetNear = org::clod::CLodFloatSetting(CLodRasterDepthOffsetNearSettingName);
         constants.depthOffset = std::isfinite(depthOffset) && depthOffset > 0.0 ? static_cast<float>(depthOffset) : 0.0f;
         constants.depthOffsetNear = std::isfinite(depthOffsetNear) && depthOffsetNear > 0.0 ? static_cast<float>(depthOffsetNear) : 0.0f;
+        // Receivers read a clip from half its reach up to all of it; this is the middle of that octave.
+        constants.sunClipViewDistance = org::vsm::VsmClipReadReach(
+            CLodVirtualShadowBuildRuntimeResolutionConfig().directionalLodBias) * std::exp2(-0.5f);
         return constants;
     }
 }

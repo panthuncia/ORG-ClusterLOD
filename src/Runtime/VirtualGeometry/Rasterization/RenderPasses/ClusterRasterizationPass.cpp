@@ -88,7 +88,6 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
         org::clod::res::AssemblyMaterialBases,
         org::clod::res::MeshTemplates,
         org::clod::in::view::Cameras,
-        org::clod::res::GroupChunks,
         org::clod::res::Groups,
         org::clod::res::GroupPageMap,
         org::clod::res::Segments,

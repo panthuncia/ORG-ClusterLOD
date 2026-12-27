@@ -25,15 +25,11 @@ bool CLodReyesDisplacementFadeEnabled(float fadeStartDistance, float fadeEndDist
 // shadow clip) has no such distance: its eye stands far outside the clip, wherever the light puts it. The clip has one
 // distance for all its points, that of the surfaces looked up in it, so they cast the shape they are seen with. It depends on
 // the clip's size alone: following the main camera would leave cached pages with the fade they were drawn with.
-// Receivers read a clip of half extent h from h / 2^(1 + b) to h / 2^b away (VsmContinuousClipmapLevel, b the directional LOD
-// bias); the factor is the middle of that, 2^-(0.5 + b), at the default bias of 1.2.
-static const float CLOD_REYES_ORTHO_VIEW_DISTANCE_PER_HALF_EXTENT = 0.308f;
-
 float CLodReyesFadeDistance(ClodCullingCamera camera, float3 positionWorld)
 {
     if (camera.isOrtho != 0u)
     {
-        return CLOD_REYES_ORTHO_VIEW_DISTANCE_PER_HALF_EXTENT / max(abs(camera.projX), 1.0e-12f);
+        return camera.sunClipViewDistance / max(abs(camera.projX), 1.0e-12f);
     }
     return distance(positionWorld, camera.positionWorldSpace.xyz);
 }

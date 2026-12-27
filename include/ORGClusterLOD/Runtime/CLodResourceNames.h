@@ -29,7 +29,6 @@ namespace org::clod::res {
 	// from its frame source.
 	inline constexpr std::string_view Frame = "CLod::Frame";
 	inline constexpr std::string_view Groups = "CLod::Groups";
-	inline constexpr std::string_view GroupChunks = "CLod::GroupChunks";
 	inline constexpr std::string_view GroupPageMap = "CLod::GroupPageMap";
 	inline constexpr std::string_view Segments = "CLod::Segments";
 	inline constexpr std::string_view MeshMetadata = "CLod::MeshMetadata";

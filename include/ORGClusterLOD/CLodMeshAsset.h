@@ -63,6 +63,9 @@ namespace org::clod {
 		const std::vector<ClusterLODAssemblyBoneRemap>& AssemblyBoneRemaps() const { return m_assemblyBoneRemaps; }
 		const std::vector<uint32_t>& AssemblyBoneRemapIndices() const { return m_assemblyBoneRemapIndices; }
 		uint32_t MaterialSlotCount() const { return m_materialSlotCount; }
+		// Per material slot of a mesh with several, the largest scale its assembly transforms place the slot's clusters with, at least
+		// 1 (kept after the upload): how far an offset in a cluster's own space can reach in the mesh's. Empty with one slot.
+		const std::vector<float>& MaterialSlotScales() const { return m_materialSlotScales; }
 		// What a merged mesh's cache says its portals open and its palette slots take.
 		const std::vector<ClusterLODExternalPart>& ExternalParts() const { return m_externalParts; }
 		const std::vector<uint32_t>& PaletteParts() const { return m_paletteParts; }
@@ -119,6 +122,7 @@ namespace org::clod {
 		std::vector<ClusterLODAssemblyTransform> m_assemblyTransforms;
 		std::vector<uint32_t> m_assemblyTransformMaterialBases;
 		uint32_t m_materialSlotCount = 1;
+		std::vector<float> m_materialSlotScales;
 		std::vector<ClusterLODExternalPart> m_externalParts;
 		std::vector<uint32_t> m_paletteParts;
 		std::vector<ClusterLODAssemblyInstance> m_assemblyInstances;

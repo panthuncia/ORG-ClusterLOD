@@ -19,6 +19,7 @@
 #include "CLodShaders/include/clodReyesTransition.hlsli"
 #include "CLodHost/clod_material_displacement.hlsli"
 #include "CLodShaders/include/clodDrawMesh.hlsli"
+#include "CLodShaders/include/clodRayTracingCoverage.hlsli"
 
 #ifndef CLOD_WG_VOXEL_RASTER_QUEUE_DESCRIPTOR_BUFFER_ID
 #define CLOD_WG_VOXEL_RASTER_QUEUE_DESCRIPTOR_BUFFER_ID "CLod::VoxelRasterQueueDescriptors"
@@ -126,6 +127,13 @@ static const uint CLOD_MESHLET_BOUNDS_STATIC = 0u;
 static const uint CLOD_MESHLET_BOUNDS_SKINNED_LIVE = 1u;
 static const uint CLOD_MESHLET_BOUNDS_SKINNED_INVALID_SLOT_FALLBACK = 2u;
 static const uint CLOD_MESHLET_BOUNDS_SKINNED_NO_VALID_BONE_FALLBACK = 3u;
+
+// Whether a cluster's sphere holds it as posed. The fallbacks carry the bind pose's sphere, by which no test may reject it.
+bool CLodMeshletBoundsHoldPose(uint classification)
+{
+    return classification != CLOD_MESHLET_BOUNDS_SKINNED_INVALID_SLOT_FALLBACK &&
+        classification != CLOD_MESHLET_BOUNDS_SKINNED_NO_VALID_BONE_FALLBACK;
+}
 
 void CLodTelemetryExplicitNodeBoneCount(uint boneCount);
 
@@ -561,27 +569,6 @@ void CLodNoteVirtualShadowWorkDropped(uint count)
 #else
     (void)count;
 #endif
-}
-
-uint CLodWorkGraphSharedVisibleClusterWriteCapacity(
-    uint visibleClusterCapacity,
-    uint phase1HWBase,
-    uint phase1SWBase)
-{
-    if (!CLodWorkGraphIsPhase2())
-    {
-        return visibleClusterCapacity;
-    }
-
-    if (phase1HWBase >= visibleClusterCapacity)
-    {
-        return 0u;
-    }
-
-    const uint capacityAfterHW = visibleClusterCapacity - phase1HWBase;
-    return (phase1SWBase < capacityAfterHW)
-        ? (capacityAfterHW - phase1SWBase)
-        : 0u;
 }
 
 bool CLodWorkGraphUseComputeSWRaster()
@@ -1049,7 +1036,7 @@ bool CLodVirtualShadowBoundsTouchDirtyPages(float3 worldCenter, float radiusWorl
 float CLodVirtualShadowDisplacementReach(ClodMeshTemplate meshTemplate, uint viewId, float uniformScale)
 {
     const float magnitude =
-        ClodHostDisplacementMagnitude(ClodHostLoadDisplacementMaterial(CLodTemplateMeshRasterMaterial(meshTemplate)));
+        ClodHostDisplacementMagnitude(ClodHostLoadDisplacementMaterial(CLodTemplateDisplacementMaterial(meshTemplate)));
     if (!(magnitude > 0.0f))
     {
         return 0.0f;
@@ -1901,6 +1888,14 @@ void CLodAppendVoxelRasterClusterWork(
     {
         return;
     }
+#if CLOD_SKIP_RT_COVERED
+    // Rays draw this part of the root; only its displaced materials are raster's.
+    if (CLodDrawIsRayTracingCovered(voxelTemplate, clodMeshMetadata) &&
+        !ClodHostHasMeaningfulDisplacement(CLodClusterRasterMaterial(voxelTemplate, voxelPaletteIndex)))
+    {
+        return;
+    }
+#endif
 
     GroupPageMapEntry voxelPageEntry;
     CLodVoxelPageHeader voxelPageHeader;
@@ -1955,16 +1950,11 @@ void CLodAppendVoxelRasterClusterWork(
         ResourceDescriptorHeap[CLOD_WG_OCCLUSION_REPLAY_STATE_DESCRIPTOR_INDEX];
     StructuredBuffer<uint> phase1HWBaseCounter = ResourceDescriptorHeap[CLOD_WG_HW_WRITE_BASE_COUNTER_DESCRIPTOR_INDEX];
     const uint phase1HWBase = CLodWorkGraphIsPhase2() ? phase1HWBaseCounter.Load(0) : 0u;
-    StructuredBuffer<uint> phase1SWBaseCounter = ResourceDescriptorHeap[CLOD_WG_SW_WRITE_BASE_COUNTER_DESCRIPTOR_INDEX];
-    const uint phase1SWBase = CLodWorkGraphIsPhase2() ? phase1SWBaseCounter.Load(0) : 0u;
 
     uint appendedCount = 0u;
     uint droppedCount = 0u;
-    const uint visibleClusterCapacity = CLOD_WG_VISIBLE_CLUSTERS_CAPACITY;
-    const uint visibleClusterWriteCapacity = CLodWorkGraphSharedVisibleClusterWriteCapacity(
-        visibleClusterCapacity,
-        phase1HWBase,
-        phase1SWBase);
+    // visibleClusterCombinedCount runs over both phases, so its limit is the whole buffer (ClusterCullBody).
+    const uint visibleClusterWriteCapacity = CLOD_WG_VISIBLE_CLUSTERS_CAPACITY;
 
     for (uint clusterIndex = 0u; clusterIndex < voxelSegment.meshletCount; ++clusterIndex)
     {
@@ -2536,6 +2526,40 @@ bool CLodReplayRootOcclusionCandidate(
         CLodWorkGraphOcclusionEnabled();
 }
 
+// The largest offset a draw's materials displace its surface by, object units. 0 when none displaces.
+float CLodDisplacementBound(ClodMeshTemplate meshTemplate)
+{
+    return ClodHostDisplacementMagnitude(ClodHostLoadDisplacementMaterial(CLodTemplateDisplacementMaterial(meshTemplate)));
+}
+
+// The occlusion test of a draw's object or node sphere. The sphere holds the undisplaced mesh, but Reyes draws it displaced, so
+// a displaced draw's sphere is occluded only with the displacement added. Only an occluded sphere reads the material: what is
+// drawn pays nothing.
+bool CLodDrawSphereOccluded(
+    ClodMeshTemplate meshTemplate,
+    ClodCamera camera,
+    float3 viewSpaceCenter,
+    float radiusWorld,
+    float uniformScale,
+    uint depthMapDescriptorIndex,
+    row_major matrix projection)
+{
+    bool occluded = false;
+    OcclusionCullingPerspectiveTexture2D(
+        occluded, camera, viewSpaceCenter, -viewSpaceCenter.z, radiusWorld, depthMapDescriptorIndex, projection);
+    if (occluded)
+    {
+        const float displacementReach = CLodDisplacementBound(meshTemplate) * uniformScale;
+        if (displacementReach > 0.0f)
+        {
+            OcclusionCullingPerspectiveTexture2D(
+                occluded, camera, viewSpaceCenter, -viewSpaceCenter.z, radiusWorld + displacementReach,
+                depthMapDescriptorIndex, projection);
+        }
+    }
+    return occluded;
+}
+
 bool CLodReplayRootOccluded(
     TraverseNodeRecord rec,
     CLodMeshMetadata clodMeshMetadata,
@@ -2572,13 +2596,12 @@ bool CLodReplayRootOccluded(
         return false;
     }
 
-    bool occlusionCulled = false;
-    OcclusionCullingPerspectiveTexture2D(
-        occlusionCulled,
+    const bool occlusionCulled = CLodDrawSphereOccluded(
+        instanceData,
         cullCamera,
         viewSpaceCenter,
-        -viewSpaceCenter.z,
         worldRadius,
+        MaxAxisScale_RowVector(modelMatrix),
         depthMapDescriptorIndex,
         cullCamera.projection);
     if (occlusionCulled)
@@ -2858,8 +2881,6 @@ bool CLodInstanceRootWantsTraversal(
 
     return false;
 }
-
-#include "CLodShaders/include/clodRayTracingCoverage.hlsli"
 
 // Unified main view, per thread: whether the record being culled is of a draw the BVH covers, and whether its work may
 // touch and request groups. Off screen, as in the ray tracing view, it uses what raster keeps resident.
@@ -3436,6 +3457,7 @@ void CLodHandleRenderableLeaf(
             if (pageEntry.slabDescriptorIndex == 0u)
             {
                 WGTelemetryAdd(WG_COUNTER_RASTER_MESH_SHADER_INIT_FAILED_ZERO_PAGE_SLAB, 1);
+                CLodNoteVirtualShadowWorkDropped(1u);
                 emitBucket = false;
                 return;
             }
@@ -3610,14 +3632,13 @@ void WG_ObjectCull(
                     const row_major matrix prevModelMatrix = instanceTransform.prevModel;
                     const float3 prevViewSpaceCenter =
                         ToViewSpace(objectSpaceCenter, prevModelMatrix, camera.prevView);
-                    const float prevWorldRadius = coarseBounds.sphere.w * coarseBoundsScale *
-                        MaxAxisScale_RowVector(prevModelMatrix);
-                    OcclusionCullingPerspectiveTexture2D(
-                        occlusionCulled,
+                    const float prevUniformScale = MaxAxisScale_RowVector(prevModelMatrix);
+                    occlusionCulled = CLodDrawSphereOccluded(
+                        instanceData,
                         camera,
                         prevViewSpaceCenter,
-                        -prevViewSpaceCenter.z,
-                        prevWorldRadius,
+                        coarseBounds.sphere.w * coarseBoundsScale * prevUniformScale,
+                        prevUniformScale,
                         depthMapDescriptorIndex,
                         camera.prevUnjitteredProjection);
                 }
@@ -3947,12 +3968,12 @@ void WG_TraverseNodes(
                                 leafOcclusionBounds.sphere.xyz,
                                 leafOcclusionModel,
                                 leafOcclusionView);
-                            OcclusionCullingPerspectiveTexture2D(
-                                leafOcclusionCulled,
+                            leafOcclusionCulled = CLodDrawSphereOccluded(
+                                instanceData,
                                 cullCamera,
                                 leafOcclusionCenterView,
-                                -leafOcclusionCenterView.z,
                                 leafOcclusionBounds.sphere.w * leafOcclusionScale,
+                                leafOcclusionScale,
                                 depthMapDescriptorIndex,
                                 leafOcclusionProjection);
                         }
@@ -4053,13 +4074,14 @@ void WG_TraverseNodes(
                                 if (replaySource) {
                                     // Phase 2 replay: HZB is from this frame's Phase 1 depth,
                                     // so test current-frame bounding spheres.
-                                    OcclusionCullingPerspectiveTexture2D(
-                                        occlusionCulled,
+                                    occlusionCulled = CLodDrawSphereOccluded(
+                                        instanceData,
                                         cullCamera,
                                         nodeCenterViewSpace,
-                                        -nodeCenterViewSpace.z,
                                         nodeRadiusWorld,
-                                        depthMapDescriptorIndex);
+                                        cullUniformScale,
+                                        depthMapDescriptorIndex,
+                                        cullCamera.projection);
                                 } else {
                                     // Phase 1: HZB is from previous frame's depth,
                                     // so reproject bounding sphere into previous frame's camera space.
@@ -4067,12 +4089,12 @@ void WG_TraverseNodes(
                                     const float prevNodeCullScale = MaxAxisScale_RowVector(prevModelMatrix);
                                     const float3 prevNodeCenterViewSpace = ToViewSpace(nodeCullCenterObjectSpace, prevModelMatrix, cullCamera.prevView);
                                     const float prevNodeRadiusWorld = nodeCullRadiusObjectSpace * prevNodeCullScale;
-                                    OcclusionCullingPerspectiveTexture2D(
-                                        occlusionCulled,
+                                    occlusionCulled = CLodDrawSphereOccluded(
+                                        instanceData,
                                         cullCamera,
                                         prevNodeCenterViewSpace,
-                                        -prevNodeCenterViewSpace.z,
                                         prevNodeRadiusWorld,
+                                        prevNodeCullScale,
                                         depthMapDescriptorIndex,
                                         cullCamera.prevUnjitteredProjection);
                                 }
@@ -4510,7 +4532,7 @@ void WG_LeafNodes(
 groupshared uint gs_swBatchIndices[SW_BATCH_ACCUM_CAPACITY];
 #endif
 
-#define REYES_SEED_BATCH_MAX_CLUSTERS 8
+#define REYES_SEED_BATCH_MAX_CLUSTERS SW_BATCH_MAX_CLUSTERS
 #define REYES_SEED_BATCH_ACCUM_CAPACITY SW_BATCH_ACCUM_CAPACITY
 #if CLOD_WG_ENABLE_REYES_VISIBILITY
 groupshared uint gs_reyesSeedBatchIndices[REYES_SEED_BATCH_ACCUM_CAPACITY];
@@ -4647,6 +4669,9 @@ void ClusterCullBody(
     float ownGroupErrorOverDistance = 0.0f;
     CLodMeshMetadata clodMeshMetadata = (CLodMeshMetadata)0;
     bool reyesDisplacementCandidate = false;
+#if CLOD_SKIP_RT_COVERED
+    bool raysDrawUndisplaced = false; // a hierarchy root rays draw but for its displaced clusters
+#endif
     bool forceLodDecision = false;
     uint skinningInstanceSlot = 0xFFFFFFFFu;
     const bool dynamicWindBoundsCacheActive =
@@ -4755,7 +4780,10 @@ void ClusterCullBody(
 #endif
         }
 #endif
-        reyesDisplacementCandidate = ClodHostHasMeaningfulDisplacement(CLodTemplateMeshRasterMaterial(instanceData));
+        reyesDisplacementCandidate = ClodHostHasMeaningfulDisplacement(CLodTemplateDisplacementMaterial(instanceData));
+#if CLOD_SKIP_RT_COVERED
+        raysDrawUndisplaced = CLodDrawIsRayTracingCovered(instanceData, clodMeshMetadata);
+#endif
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
         shadowDisplacementReach = CLodVirtualShadowDisplacementReach(instanceData, b.viewId, cullUniformScale);
 #endif
@@ -4825,19 +4853,13 @@ void ClusterCullBody(
         ResourceDescriptorHeap[CLOD_WG_SW_VISIBLE_CLUSTERS_COUNTER_DESCRIPTOR_INDEX];
     StructuredBuffer<uint> swWriteBaseCounter = ResourceDescriptorHeap[CLOD_WG_SW_WRITE_BASE_COUNTER_DESCRIPTOR_INDEX];
     const uint swWriteBase = CLodWorkGraphIsPhase2() ? swWriteBaseCounter.Load(0) : 0u;
-    const uint phase1SWBase = swWriteBase;
-#else
-    StructuredBuffer<uint> phase1SWBaseCounter = ResourceDescriptorHeap[CLOD_WG_SW_WRITE_BASE_COUNTER_DESCRIPTOR_INDEX];
-    const uint phase1SWBase = CLodWorkGraphIsPhase2() ? phase1SWBaseCounter.Load(0) : 0u;
 #endif
 
-    const uint sharedVisibleClusterWriteCapacity = CLodWorkGraphSharedVisibleClusterWriteCapacity(
-        visibleClusterCapacity,
-        phase1HWBase,
-        phase1SWBase);
-    const uint hwVisibleClusterWriteCapacity = sharedVisibleClusterWriteCapacity;
+    // Hardware clusters fill the buffer from the bottom, software and Reyes ones from the top. They cannot meet while
+    // visibleClusterCombinedCount stays within the buffer: it counts both ends, and phase 2 goes on from phase 1's count.
+    const uint hwVisibleClusterWriteCapacity = visibleClusterCapacity;
 #if CLOD_WG_ENABLE_SW_CLASSIFICATION
-    const uint swVisibleClusterWriteCapacity = sharedVisibleClusterWriteCapacity;
+    const uint swVisibleClusterWriteCapacity = visibleClusterCapacity;
 #endif
 
     uint totalSurvivors = 0;
@@ -4880,7 +4902,16 @@ void ClusterCullBody(
                     clusterPaletteIndex = CLodAssemblyMaterialBase(b.assemblyTransformIndex) + (partHasMaterialSlots
                         ? CLodLoadMeshletMaterialSlot(pageSlabDesc, pageSlabOff, pageDescriptorOffset, localMeshlet)
                         : 0u);
+                    // Some of the root's materials displace: whether this cluster's does.
+                    if (reyesDisplacementCandidate) {
+                        meshletNeedsReyesDisplacement = ClodHostHasMeaningfulDisplacement(
+                            CLodClusterRasterMaterial(ClodLoadMeshTemplateForDraw(b.instanceIndex), clusterPaletteIndex));
+                    }
                 }
+#if CLOD_UNIFIED_RT || CLOD_SKIP_RT_COVERED || (CLOD_RT_VIEW && !CLOD_RT_VIEW_PATH_TRACED)
+                // Before the displacement's fade: the cluster is raster's at any distance, as a displaced draw is.
+                const bool clusterDisplaces = meshletNeedsReyesDisplacement;
+#endif
 
                 CLodClusterCullHeader clusterCullHeader;
                 CLodMeshletDescriptor desc = (CLodMeshletDescriptor)0;
@@ -4989,6 +5020,24 @@ void ClusterCullBody(
                 meshletCenterViewSpace = ToViewSpace(meshletBounds.sphere.xyz, objectModelMatrix, frustumCameras[b.viewId].view);
                 meshletCenterWorld = mul(float4(meshletBounds.sphere.xyz, 1.0f), objectModelMatrix).xyz;
                 meshletRadiusWorld = meshletBounds.sphere.w * cullUniformScale;
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+                if (!CLodMeshletBoundsHoldPose(meshletBoundsClassification))
+                {
+                    // The page tests and the page rectangle a record draws into need a sphere: the instance's, which holds
+                    // every pose.
+                    const ClodDrawRecord posedDrawRecord = ClodHostLoadDrawRecord(b.instanceIndex);
+                    const row_major matrix instanceModelMatrix =
+                        ClodLoadAssemblyInstanceTransform(posedDrawRecord, CLOD_ASSEMBLY_TRANSFORM_SENTINEL).model;
+                    float instanceBoundsScale = 1.0f;
+                    const ClodBoundingSphere instanceBounds = ClodHostLoadCoarseCullBounds(
+                        b.instanceIndex, ClodLoadMeshTemplate(posedDrawRecord), instanceBoundsScale);
+                    meshletCenterViewSpace =
+                        ToViewSpace(instanceBounds.sphere.xyz, instanceModelMatrix, frustumCameras[b.viewId].view);
+                    meshletCenterWorld = mul(float4(instanceBounds.sphere.xyz, 1.0f), instanceModelMatrix).xyz;
+                    meshletRadiusWorld =
+                        instanceBounds.sphere.w * instanceBoundsScale * MaxAxisScale_RowVector(instanceModelMatrix);
+                }
+#endif
                 if (meshletNeedsReyesDisplacement &&
                     CLodReyesSphereFullyBeyondCutoff(
                         ClodHostDisplacementFadeStart(),
@@ -5014,6 +5063,12 @@ void ClusterCullBody(
                     }
                     WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_FRUSTUM, 1);
                 }
+
+#if CLOD_SKIP_RT_COVERED
+                survives = survives && (clusterDisplaces || !raysDrawUndisplaced);
+#elif CLOD_RT_VIEW && !CLOD_RT_VIEW_PATH_TRACED
+                survives = survives && !clusterDisplaces;
+#endif
 
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
 #ifndef CLOD_VSM_DYNAMIC_MESHLET_HIERARCHY_CULL
@@ -5081,14 +5136,20 @@ void ClusterCullBody(
 #if CLOD_UNIFIED_RT
                 g_clodMayStream = true;
                 if (g_clodUnifiedRt && !replaySource) {
-                    unifiedRtEmit = survives;
+                    unifiedRtEmit = survives && !clusterDisplaces;
                     survives = survives && unifiedFrustumSurvives && !g_clodRtOnly;
                 }
 #endif
 
  #if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
-                if (survives && CLodWorkGraphOcclusionEnabled() && depthMapDescriptorIndex != 0) {
+                if (survives && CLodWorkGraphOcclusionEnabled() && depthMapDescriptorIndex != 0 &&
+                    CLodMeshletBoundsHoldPose(meshletBoundsClassification)) {
                     bool occlusionCulled = false;
+                    // How far the drawn surface leaves the sphere, object units.
+                    float displacementBound = 0.0f;
+                    if (meshletNeedsReyesDisplacement) {
+                        displacementBound = CLodDisplacementBound(ClodLoadMeshTemplateForDraw(b.instanceIndex));
+                    }
                     // Load only the occlusion-specific camera matrices when needed,
                     // keeping them out of registers during the main frustum/LOD loop.
                     StructuredBuffer<ClodCamera> occCameras =
@@ -5102,7 +5163,7 @@ void ClusterCullBody(
                             occCameras[b.viewId].projection,
                             meshletCenterViewSpace,
                             -meshletCenterViewSpace.z,
-                            meshletRadiusWorld,
+                            meshletRadiusWorld + displacementBound * cullUniformScale,
                             depthMapDescriptorIndex);
                     } else {
                         // Phase 1: HZB is from previous frame's depth,
@@ -5128,7 +5189,8 @@ void ClusterCullBody(
                             ClodHostLoadDrawRecord(b.instanceIndex).instanceTransformIndex, b.assemblyTransformIndex);
                         const float prevMeshletScale = MaxAxisScale_RowVector(prevModelMatrix);
                         const float3 prevMeshletCenterViewSpace = ToViewSpace(previousMeshletBounds.sphere.xyz, prevModelMatrix, occCameras[b.viewId].prevView);
-                        const float prevMeshletRadiusWorld = previousMeshletBounds.sphere.w * prevMeshletScale;
+                        const float prevMeshletRadiusWorld =
+                            (previousMeshletBounds.sphere.w + displacementBound) * prevMeshletScale;
                         OcclusionCullingPerspectiveTexture2D(
                             occlusionCulled,
                             depthRes, numDepthMips, hzbUVScale,
@@ -5743,8 +5805,10 @@ void ClusterCullBody(
 }
 
 #if CLOD_WG_ENABLE_SW_NODE_OUTPUT
+// SWRaster and ReyesSeed share the limit, and each rounds its clusters up to whole batches: together one record more than the
+// group's clusters fill.
 #define CLOD_CLUSTER_CULL_SW_PARAM(MAX_RECORDS) \
-    [NodeID("SWRaster")] [MaxRecords(MAX_RECORDS)] NodeOutput<SWRasterBatchRecord> swRasterOutput,
+    [NodeID("SWRaster")] [MaxRecords((MAX_RECORDS) + 1)] NodeOutput<SWRasterBatchRecord> swRasterOutput,
 
 #define CLOD_CLUSTER_CULL_SW_EPILOGUE() \
     GroupMemoryBarrierWithGroupSync(); \
@@ -6048,11 +6112,17 @@ bool WGReyesPatchHZBOccluded(
     return occluded;
 }
 
-uint WGReyesLoadAssemblyTransformIndex(uint visibleClusterIndex)
+// The visible cluster's side band: its assembly transform and palette index.
+uint2 WGReyesLoadSideBand(uint visibleClusterIndex)
 {
     globallycoherent RWStructuredBuffer<uint2> visibleClusterTransformIndices =
         ResourceDescriptorHeap[CLOD_WG_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
-    return visibleClusterTransformIndices[visibleClusterIndex].x;
+    return visibleClusterTransformIndices[visibleClusterIndex];
+}
+
+uint WGReyesLoadAssemblyTransformIndex(uint visibleClusterIndex)
+{
+    return WGReyesLoadSideBand(visibleClusterIndex).x;
 }
 
 // The source triangle as WG_ReyesRaster draws it.
@@ -6068,7 +6138,9 @@ CLodReyesSourceTriangle WGReyesLoadSourceTriangle(
     const CLodMeshMetadata clodMetadata = CLodLoadDrawMeshMetadataForDraw(instanceID);
     return CLodReyesLoadSourceTriangle(
         sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex,
-        clodMetadata.vertexFlags, ClodLoadMeshTemplateForDraw(instanceID).skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+        clodMetadata.vertexFlags,
+        CLodReyesSkinningSlot(instanceID, clodMetadata.vertexFlags, ClodLoadMeshTemplateForDraw(instanceID).skinningInstanceSlot),
+        clodMetadata, assemblyTransformIndex);
 }
 
 bool WGReyesDiceHZBOccluded(
@@ -6155,7 +6227,9 @@ void WG_ReyesSeed(
         triangleCount = min(CLodDescTriangleCount(meshletDesc), REYES_WG_MAX_SOURCE_TRIANGLES_PER_CLUSTER);
 
         const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(instanceID);
-        materialIndex = CLodTemplateMeshRasterMaterial(meshInstance);
+        // The cluster's own material, which travels with its patches to split, dice and raster.
+        materialIndex = CLodClusterRasterMaterial(
+            meshInstance, CLodTemplateHasPalette(meshInstance) ? WGReyesLoadSideBand(visibleClusterIndex).y : 0u);
         if ((CLodLoadDrawMeshMetadataForDraw(instanceID).vertexFlags & VERTEX_SKINNED) != 0u) {
             flags |= CLOD_REYES_FLAG_SKINNED;
         }
@@ -6527,7 +6601,7 @@ void WG_ReyesRaster(
     const CLodMeshMetadata clodMetadata = clodMetadataBuffer[ClodLoadMeshMetadataIndexForDraw(diceEntry.instanceID)];
     const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(diceEntry.instanceID, assemblyTransformIndex);
     const ClodCullingCamera camera = ClodLoadCullingCamera(diceEntry.viewID);
-    const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(CLodTemplateMeshRasterMaterial(meshInstance));
+    const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(diceEntry.materialIndex);
     const uint displacementUvSet = ClodHostDisplacementUvSet(displacementMaterial);
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pageSlabDescriptorIndex)];
     const uint sourceTriangleIndex = diceEntry.sourcePrimitiveAndSplitConfig & 0xFFFFu;
@@ -6536,9 +6610,11 @@ void WG_ReyesRaster(
     }
 
     const uint3 sourceTriangle = DecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset, meshletDesc.triangleByteOffset, sourceTriangleIndex);
+    const uint skinningInstanceSlot =
+        CLodReyesSkinningSlot(diceEntry.instanceID, meshVertexFlags, meshInstance.skinningInstanceSlot);
     const CLodReyesSourceTriangle source = CLodReyesLoadSourceTriangle(
         sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex,
-        meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+        meshVertexFlags, skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
     const float3 sourcePosition0 = source.position0;
     const float3 sourcePosition1 = source.position1;
     const float3 sourcePosition2 = source.position2;
@@ -6552,9 +6628,9 @@ void WG_ReyesRaster(
     float2 sourceUv1 = float2(0.0f, 0.0f);
     float2 sourceUv2 = float2(0.0f, 0.0f);
     if (displacementEnabled) {
-        sourceNormal0 = DecodeSkinnedNormal(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
-        sourceNormal1 = DecodeSkinnedNormal(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
-        sourceNormal2 = DecodeSkinnedNormal(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+        sourceNormal0 = DecodeSkinnedNormal(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+        sourceNormal1 = DecodeSkinnedNormal(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+        sourceNormal2 = DecodeSkinnedNormal(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
         sourceUv0 = DecodeCompressedUV(sourceTriangle.x, displacementUvSet, hdr, meshletDesc, diceEntry.localMeshletIndex, pageSlabByteOffset, pageSlabDescriptorIndex);
         sourceUv1 = DecodeCompressedUV(sourceTriangle.y, displacementUvSet, hdr, meshletDesc, diceEntry.localMeshletIndex, pageSlabByteOffset, pageSlabDescriptorIndex);
         sourceUv2 = DecodeCompressedUV(sourceTriangle.z, displacementUvSet, hdr, meshletDesc, diceEntry.localMeshletIndex, pageSlabByteOffset, pageSlabDescriptorIndex);

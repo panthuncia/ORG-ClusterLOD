@@ -559,21 +559,20 @@ void ReyesSplitCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(splitEntry.instanceID);
     const CLodMeshMetadata clodMetadata = CLodLoadDrawMeshMetadataForDraw(splitEntry.instanceID);
     const uint meshVertexFlags = clodMetadata.vertexFlags;
-    const uint meshRasterMaterial = CLodTemplateMeshRasterMaterial(meshInstance);
     StructuredBuffer<uint2> visibleClusterTransformIndices = ResourceDescriptorHeap[CLOD_REYES_SPLIT_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
     const uint assemblyTransformIndex = visibleClusterTransformIndices[splitEntry.visibleClusterIndex].x;
     const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(splitEntry.instanceID, assemblyTransformIndex);
     const ClodCullingCamera camera = ClodLoadCullingCamera(splitEntry.viewID);
     const ClodCamera sceneCamera = sceneCameras[splitEntry.viewID];
-    const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(meshRasterMaterial);
+    const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(splitEntry.materialIndex);
     const float displacementMagnitudeOS = ReyesPatchMaxDisplacementMagnitude(displacementMaterial);
     const float displacementMagnitudeWS = displacementMagnitudeOS * ReyesMaxAxisScale_RowVector(objectData.model);
     const uint clipmapIndex = CLodVisibleClusterShadowClipmapIndex(packedCluster);
 
     const uint routeKind = CLodReyesDecodeRouteKind(splitEntry.flags);
     const uint skinningInstanceSlot = routeKind == CLOD_REYES_ROUTE_FINE_MICROPOLY_VSM
-        ? CLodReyesShadowSkinningSlot(packedCluster, meshInstance.skinningInstanceSlot)
-        : meshInstance.skinningInstanceSlot;
+        ? CLodReyesShadowSkinningSlot(packedCluster, meshVertexFlags, meshInstance.skinningInstanceSlot)
+        : CLodReyesSkinningSlot(splitEntry.instanceID, meshVertexFlags, meshInstance.skinningInstanceSlot);
 
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pageSlabDescriptorIndex)];
     const uint3 sourceTriangle = CLodDecodeTriangle(

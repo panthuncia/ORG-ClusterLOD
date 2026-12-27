@@ -22,7 +22,9 @@ namespace org::clod {
 		// The template's first material record (a CLod material slot): its mesh's own, a material override's, or a
 		// hierarchy root's palette, whose materialSlotCount rows start here.
 		uint32_t materialSlotBase = 0u;
-		// Hierarchy roots: the palette's row count from materialSlotBase. 0 or 1 for a template with one material.
+		// Hierarchy roots: the palette's row count from materialSlotBase. 0 or 1 for a template with one material. The host keeps
+		// one more record behind a palette (slot materialSlotBase + materialSlotCount), whose displacement bound is the largest
+		// of the rows', each times the scale its clusters are placed with (CLodMeshAsset::MaterialSlotScales).
 		uint32_t materialSlotCount = 0u;
 		// The source skinning slot (the host deformation interface may redirect it), kCLodNoSkinSlot when rigid.
 		uint32_t skinningInstanceSlot = 0xFFFFFFFFu;
@@ -47,7 +49,9 @@ namespace org::clod {
 		float reyesDiceRatePixels = 1.0f;
 		float depthOffset = 0.0f;        // CLodRasterBucketTraitDepthOffset's offset (CLodRasterDepthOffsetSettingName), 0 none
 		float depthOffsetNear = 1024.0f; // the view depth it holds to (CLodRasterDepthOffsetNearSettingName)
-		uint32_t pad2 = 0u;
+		// The distance from the main camera a sun shadow clip's surfaces are seen at, per unit of the clip's half extent
+		// (org::vsm::VsmClipReadReach).
+		float sunClipViewDistance = 0.0f;
 	};
 
 	// A row of the host's camera buffer. HLSL: ClodCamera (OrgCamera).

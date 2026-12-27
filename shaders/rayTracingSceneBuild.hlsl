@@ -43,8 +43,25 @@ void CLodRtClearCS(uint3 id : SV_DispatchThreadID)
     if (id.x >= CLOD_RT_CLEAR_WORD_COUNT) {
         return;
     }
-    RWByteAddressBuffer target = ResourceDescriptorHeap[CLOD_RT_CLEAR_UAV];
-    target.Store(id.x * 4u, 0u);
+    // Through the kind of view the buffer has: any other is undefined.
+    const uint stride = CLOD_RT_CLEAR_STRIDE;
+    const uint element = id.x / max(stride / 4u, 1u);
+    if (stride == 4u) {
+        RWStructuredBuffer<uint> target = ResourceDescriptorHeap[CLOD_RT_CLEAR_UAV];
+        target[element] = 0u;
+    }
+    else if (stride == 8u) {
+        RWStructuredBuffer<uint2> target = ResourceDescriptorHeap[CLOD_RT_CLEAR_UAV];
+        if ((id.x & 1u) == 0u) target[element] = 0u.xx;
+    }
+    else if (stride == 16u) {
+        RWStructuredBuffer<uint4> target = ResourceDescriptorHeap[CLOD_RT_CLEAR_UAV];
+        if ((id.x & 3u) == 0u) target[element] = 0u.xxxx;
+    }
+    else {
+        RWByteAddressBuffer target = ResourceDescriptorHeap[CLOD_RT_CLEAR_UAV];
+        target.Store(id.x * 4u, 0u);
+    }
 }
 
 // ---- The CLAS cache (clodRayTracingCache.hlsli)

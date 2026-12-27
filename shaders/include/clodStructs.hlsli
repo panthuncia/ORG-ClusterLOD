@@ -461,7 +461,9 @@ struct CLodMultiNodeGpuInput
 // Broadcasting node: ClusterCull accumulates up to SW_BATCH_MAX_CLUSTERS
 // cluster indices per record. SWRaster reads full VisibleCluster data from
 // the visible clusters buffer via indirection.
-#define SW_BATCH_MAX_CLUSTERS 8
+// The largest cluster cull group has 32 x 64 clusters and may output 256 records (a D3D12 limit), its Reyes batches of the same
+// size included: 8 clusters per record would leave no room for the second output's partial batch.
+#define SW_BATCH_MAX_CLUSTERS 16
 
 struct SWRasterBatchRecord
 {

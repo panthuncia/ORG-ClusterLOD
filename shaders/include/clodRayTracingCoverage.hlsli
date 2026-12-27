@@ -8,8 +8,8 @@
 #include "CLodShaders/include/clodDrawMesh.hlsli"
 
 // Draws the ray tracing view can represent with rigid CLAS at their page positions. Everything else keeps
-// rasterizing. Must depend only on the draw, so the two views agree: the RT view keeps exactly what raster drops when
-// raytraced primary visibility is on.
+// rasterizing. Must depend only on the draw and, in a hierarchy root, on the cluster's material, so the two views agree: the RT
+// view keeps exactly what raster drops when raytraced primary visibility is on.
 // Assemblies trace: a merge hierarchy root's portal occurrences and a part-library asset's in-asset instances alike, each
 // (draw, assembly transform) its own instance (rayTracingSceneBuild.hlsl CLodRtInstanceKey).
 bool CLodMeshAssemblyTraceable(CLodMeshMetadata clodMeshMetadata)
@@ -30,7 +30,16 @@ bool CLodDrawIsRayTracingCovered(ClodMeshTemplate meshTemplate, CLodMeshMetadata
     {
         return false;
     }
-    return !ClodHostHasMeaningfulDisplacement(CLodTemplateMeshRasterMaterial(meshTemplate));
+    return CLodTemplateHasPalette(meshTemplate) ||
+        !ClodHostHasMeaningfulDisplacement(CLodTemplateDisplacementMaterial(meshTemplate));
+}
+
+// Whether a covered draw may still have clusters raster keeps: a hierarchy root with a displaced palette row. Its clusters are told
+// apart one by one, by whether their own material displaces (ClusterCullBody in workGraphCulling.hlsl).
+bool CLodDrawMixesRayTracingCoverage(ClodMeshTemplate meshTemplate)
+{
+    return CLodTemplateHasPalette(meshTemplate) &&
+        ClodHostHasMeaningfulDisplacement(CLodTemplateDisplacementMaterial(meshTemplate));
 }
 
 // Path tracing has no raster to agree with: displaced materials trace their base mesh rather than disappear.

@@ -159,6 +159,8 @@ private:
     bool IsGroupActive(uint32_t groupIndex) const;
     bool IsGroupResident(uint32_t groupIndex) const;
     bool UsesPinnedStorage(uint32_t groupIndex) const;
+    // Whether one of the group's pages is in pinned storage, also when the group that made it so is another one.
+    bool HoldsPinnedPage(uint32_t groupIndex) const;
     bool TryQueuePendingLoadRequest(
         const CLodStreamingRequest& req,
         uint32_t priority,

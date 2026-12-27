@@ -53,7 +53,6 @@ DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilde
         org::clod::res::AssemblyMaterialBases,
         org::clod::res::MeshTemplates,
         org::clod::in::view::Cameras,
-        org::clod::res::GroupChunks,
         org::clod::res::Groups,
         org::clod::res::MeshMetadata,
         org::clod::res::AssemblyTransforms,

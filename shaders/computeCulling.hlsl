@@ -421,7 +421,7 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
         return;
     }
 #elif CLOD_SKIP_RT_COVERED
-    if (CLodDrawIsRayTracingCovered(instanceData, clodMeshMetadata)) {
+    if (CLodDrawIsRayTracingCovered(instanceData, clodMeshMetadata) && !CLodDrawMixesRayTracingCoverage(instanceData)) {
         return;
     }
 #endif
@@ -542,14 +542,13 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
             const row_major matrix prevModelMatrix = instanceTransform.prevModel;
             const float3 prevViewSpaceCenter =
                 ToViewSpace(objectSpaceCenter, prevModelMatrix, camera.prevView);
-            const float prevWorldRadius = coarseBounds.sphere.w * coarseBoundsScale *
-                MaxAxisScale_RowVector(prevModelMatrix);
-            OcclusionCullingPerspectiveTexture2D(
-                occlusionCulled,
+            const float prevUniformScale = MaxAxisScale_RowVector(prevModelMatrix);
+            occlusionCulled = CLodDrawSphereOccluded(
+                instanceData,
                 camera,
                 prevViewSpaceCenter,
-                -prevViewSpaceCenter.z,
-                prevWorldRadius,
+                coarseBounds.sphere.w * coarseBoundsScale * prevUniformScale,
+                prevUniformScale,
                 depthMapDescriptorIndex,
                 camera.prevUnjitteredProjection);
         }
@@ -1064,24 +1063,25 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         const uint depthMapDescriptorIndex = viewDepthSRVIndices[cullViewId].linearDepthSRVIndex;
         if (depthMapDescriptorIndex != 0) {
             if (replaySource) {
-                OcclusionCullingPerspectiveTexture2D(
-                    occlusionCulled,
+                occlusionCulled = CLodDrawSphereOccluded(
+                    instanceData,
                     cullCamera,
                     nodeCenterViewSpace,
-                    -nodeCenterViewSpace.z,
                     nodeRadiusWorld,
-                    depthMapDescriptorIndex);
+                    cullUniformScale,
+                    depthMapDescriptorIndex,
+                    cullCamera.projection);
             } else {
                 const row_major matrix prevModelMatrix = ClodComposeAssemblyPrevModel(instanceTransformIndex, rec.assemblyTransformIndex);
                 const float prevNodeCullScale = MaxAxisScale_RowVector(prevModelMatrix);
                 const float3 prevNodeCenterViewSpace = ToViewSpace(nodeCullCenterObjectSpace, prevModelMatrix, cullCamera.prevView);
                 const float prevNodeRadiusWorld = nodeCullRadiusObjectSpace * prevNodeCullScale;
-                OcclusionCullingPerspectiveTexture2D(
-                    occlusionCulled,
+                occlusionCulled = CLodDrawSphereOccluded(
+                    instanceData,
                     cullCamera,
                     prevNodeCenterViewSpace,
-                    -prevNodeCenterViewSpace.z,
                     prevNodeRadiusWorld,
+                    prevNodeCullScale,
                     depthMapDescriptorIndex,
                     cullCamera.prevUnjitteredProjection);
             }

@@ -26,11 +26,19 @@ CLodMeshMetadata CLodLoadDrawMeshMetadataForDraw(uint drawRecordIndex)
     return CLodLoadDrawMeshMetadata(ClodHostLoadDrawRecord(drawRecordIndex));
 }
 
-// The raster material of a template's first slot (a hierarchy root's first palette row), whatever its palette: what ray
-// tracing coverage and Reyes take a draw's material to be.
-uint CLodTemplateMeshRasterMaterial(ClodMeshTemplate meshTemplate)
+// The raster material a draw's displacement bound comes from: an ordinary template's own, and for a hierarchy root the record the
+// host keeps behind its palette, which holds the largest displacement of the palette's rows in the root's space. For bounds and to
+// tell whether any of the draw's clusters may displace; which ones do is their own material's to say (CLodClusterRasterMaterial).
+uint CLodTemplateDisplacementMaterial(ClodMeshTemplate meshTemplate)
 {
-    return ClodHostRasterMaterial(meshTemplate.materialSlotBase);
+    return ClodHostRasterMaterial(
+        meshTemplate.materialSlotBase + (CLodTemplateHasPalette(meshTemplate) ? meshTemplate.materialSlotCount : 0u));
+}
+
+// The raster material one of the draw's clusters is drawn with, by its palette index (the side band's .y; unused without a palette).
+uint CLodClusterRasterMaterial(ClodMeshTemplate meshTemplate, uint paletteIndex)
+{
+    return ClodHostRasterMaterial(CLodResolveMaterialSlot(meshTemplate, paletteIndex));
 }
 
 #endif // CLOD_DRAW_MESH_HLSLI

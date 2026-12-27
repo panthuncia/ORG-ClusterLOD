@@ -203,7 +203,8 @@ class ICLodRayTracingSystem : public ICLodRayTracingScene {
 public:
     // Use the preprocessor's opacity micromaps for alpha-tested groups. Set before EnsureInitialized for the resources to exist.
     virtual void RequestOpacityMicromaps(bool enabled) noexcept = 0;
-    // Creates everything at its limits. Safe to call repeatedly; false when the device can't do clusters.
+    // Creates everything at its limits. Safe to call repeatedly; false when the device can't do clusters or a resource could not
+    // be made. What it made before that lives as long as the system, so a host that gives up drops the system.
     virtual bool EnsureInitialized(rhi::Device device, const RayTracingFeatureInfo& features) = 0;
     virtual bool IsInitialized() const noexcept = 0;
     virtual const CLodRayTracingLimits& GetLimits() const noexcept = 0;

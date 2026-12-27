@@ -236,17 +236,19 @@ void BuildReyesRasterWorkCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     const CLodReyesDiceQueueEntry diceEntry = diceQueue[diceIndex];
     const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(diceEntry.instanceID);
     const uint meshVertexFlags = CLodLoadDrawMeshMetadataForDraw(diceEntry.instanceID).vertexFlags;
-    const uint meshRasterMaterial = CLodTemplateMeshRasterMaterial(meshInstance);
     const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(diceEntry.instanceID);
     StructuredBuffer<CLodMeshMetadata> clodMetadataBuffer =
         ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
     const CLodMeshMetadata clodMetadata = clodMetadataBuffer[clodMeshMetadataIndex];
     uint assemblyTransformIndex = CLOD_ASSEMBLY_TRANSFORM_SENTINEL;
+    uint paletteIndex = 0u;
     if (CLOD_REYES_BUILD_RASTER_WORK_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX != 0xFFFFFFFFu)
     {
         StructuredBuffer<uint2> visibleClusterTransformIndices = ResourceDescriptorHeap[
             CLOD_REYES_BUILD_RASTER_WORK_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
-        assemblyTransformIndex = visibleClusterTransformIndices[diceEntry.visibleClusterIndex].x;
+        const uint2 sideBand = visibleClusterTransformIndices[diceEntry.visibleClusterIndex];
+        assemblyTransformIndex = sideBand.x;
+        paletteIndex = sideBand.y;
     }
     if (CLOD_REYES_BUILD_RASTER_WORK_ENABLE_PATCH_OCCLUSION != 0u &&
         CLOD_REYES_BUILD_RASTER_WORK_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX != 0xFFFFFFFFu)
@@ -263,10 +265,12 @@ void BuildReyesRasterWorkCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pageSlabDescriptorIndex)];
             const uint3 sourceTriangle = CLodDecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset + meshletDesc.triangleByteOffset, sourceTriangleIndex);
+            const uint skinningInstanceSlot =
+                CLodReyesSkinningSlot(diceEntry.instanceID, meshVertexFlags, meshInstance.skinningInstanceSlot);
             const CLodReyesSourceTriangle source = CLodReyesLoadSourceTriangle(
                 sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex,
-                meshVertexFlags, meshInstance.skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
-            const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(meshRasterMaterial);
+                meshVertexFlags, skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+            const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(diceEntry.materialIndex);
             const float displacementMagnitude = ClodHostDisplacementMagnitude(displacementMaterial);
             const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(
                 diceEntry.instanceID, assemblyTransformIndex);
@@ -315,8 +319,8 @@ void BuildReyesRasterWorkCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         InterlockedAdd(telemetryBuffer[0].rasterWorkOverflowBatchCount, rasterBatchCount - availableRasterWorkCount);
     }
 
-    // Patches rasterize in their template's first slot's raster bucket, not the cluster's palette row's.
-    const uint patchRasterBucket = ClodHostRasterBucket(meshInstance.materialSlotBase, CLOD_GEOMETRY_FEATURE_REYES_PATCH);
+    const uint patchRasterBucket =
+        ClodHostRasterBucket(CLodResolveMaterialSlot(meshInstance, paletteIndex), CLOD_GEOMETRY_FEATURE_REYES_PATCH);
     uint emittedMicroTriangleCount = 0u;
     [loop]
     for (uint batchIndex = 0u; batchIndex < availableRasterWorkCount; ++batchIndex)

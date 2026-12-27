@@ -192,12 +192,12 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
     TracyPlot("CLodStreaming.Domain.QueuedPinnedGroups", static_cast<int64_t>(queuedPinnedGroups));
 }
 
-// Gives back what a group that is no longer wanted holds outside the page LRU: pinned pages, pages waiting for their upload,
-// and its load. A read in flight can't be recalled and may write to its pages, so that load keeps its request and pages:
+// Gives back what a group that is no longer wanted holds outside the page LRU: pinned pages (its own, or one it shares with a pinned
+// group), pages waiting for their upload, and its load. A read in flight can't be recalled and may write to its pages, so that load keeps its request and pages:
 // its completion gives them back, or uses them if the group is wanted again by then.
 void CLodStreamingSystem::ReleaseUnwantedGroup(uint32_t groupIndex, ICLodGeometryStorage* meshManager) {
     const bool readInFlight = IsGroupReadInFlight(groupIndex);
-    if (UsesPinnedStorage(groupIndex) || m_pendingResidencyCommitGroups.contains(groupIndex)) {
+    if (UsesPinnedStorage(groupIndex) || HoldsPinnedPage(groupIndex) || m_pendingResidencyCommitGroups.contains(groupIndex)) {
         // With its bit, before its pages retire: they wait for the bit's upload, and a mesh that returns is drawn before its groups
         // are initialized again.
         ForceGroupNonResident(groupIndex, meshManager, true);

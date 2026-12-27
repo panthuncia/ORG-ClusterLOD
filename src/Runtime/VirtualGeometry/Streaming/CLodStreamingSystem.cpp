@@ -1129,9 +1129,9 @@ void CLodStreamingSystem::ResetStreamingStateForShutdown() {
     m_retainedUploadBatch.reset();
     m_outstandingUploadBatches.clear();
 
-    // Evict ALL resident groups so MeshManager clears groupResidentFlags,
-    // zeroes GroupChunks counts, and wipes GroupPageMap entries. Without this,
-    // the GPU reads stale chunk data with freed-page references after rebuild.
+    // Evict ALL resident groups so MeshManager clears groupResidentFlags
+    // and wipes GroupPageMap entries. Without this, the GPU reads stale
+    // entries with freed-page references after rebuild.
     std::vector<uint32_t> ownedGroups;
     ownedGroups.reserve(m_groupOwnedPages.size());
     for (const auto& [groupIndex, _] : m_groupOwnedPages) {
@@ -2164,6 +2164,12 @@ bool CLodStreamingSystem::SetGroupResidentBit(uint32_t groupIndex, bool resident
 
 bool CLodStreamingSystem::UsesPinnedStorage(uint32_t groupIndex) const {
     return m_groupsUsingPinnedStorage.count(groupIndex) != 0u;
+}
+
+bool CLodStreamingSystem::HoldsPinnedPage(uint32_t groupIndex) const {
+    const auto pagesIt = m_groupOwnedPages.find(groupIndex);
+    return pagesIt != m_groupOwnedPages.end() &&
+        std::any_of(pagesIt->second.begin(), pagesIt->second.end(), [this](uint32_t page) { return IsPhysicalPagePinnedStorage(page); });
 }
 
 void CLodStreamingSystem::InitializePageLru(ICLodGeometryStorage* meshManager) {

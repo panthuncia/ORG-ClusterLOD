@@ -326,6 +326,26 @@ void CLodMeshAsset::ReleaseGroupChunkMetadataCpuData()
 	m_groupChunks.shrink_to_fit();
 }
 
+namespace {
+	// CLodMeshAsset::MaterialSlotScales. A transform's part takes the slots from its base up to the next part's base.
+	std::vector<float> LargestSlotScales(const std::vector<ClusterLODAssemblyTransform>& transforms, const std::vector<uint32_t>& bases,
+		uint32_t slotCount)
+	{
+		std::vector<float> scales;
+		if (slotCount <= 1u) return scales;
+		scales.assign(slotCount, 0.0f); // 0: no part starts here
+		for (size_t t = 0; t < (std::min)(transforms.size(), bases.size()); ++t) {
+			if (bases[t] < slotCount) scales[bases[t]] = (std::max)({ scales[bases[t]], AssemblyTransformMaxScale(transforms[t]), 1.0f });
+		}
+		float current = 1.0f;
+		for (float& scale : scales) {
+			if (scale > 0.0f) current = scale;
+			scale = current;
+		}
+		return scales;
+	}
+}
+
 void CLodMeshAsset::ApplyPrebuiltData(const ClusterLODPrebuiltData& data)
 {
 	const bool hasDiskBackedStreamingSource = !data.pageDiskLocators.empty() && !data.cacheSource.containerFileName.empty();
@@ -361,6 +381,7 @@ void CLodMeshAsset::ApplyPrebuiltData(const ClusterLODPrebuiltData& data)
 	m_assemblyTransforms = data.assemblyTransforms;
 	m_assemblyTransformMaterialBases = data.assemblyTransformMaterialBases;
 	m_materialSlotCount = (std::max)(data.materialSlotCount, 1u);
+	m_materialSlotScales = LargestSlotScales(m_assemblyTransforms, m_assemblyTransformMaterialBases, m_materialSlotCount);
 	m_externalParts = data.externalParts;
 	m_paletteParts = data.paletteParts;
 	m_assemblyInstances = data.assemblyInstances;
