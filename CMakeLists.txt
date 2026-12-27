@@ -199,6 +199,7 @@ add_library(CLodBuildCore STATIC
     include/ORGClusterLOD/CLodMeshIngest.h
     include/ORGClusterLOD/ClusterLODMergeHierarchy.h
     include/ORGClusterLOD/ClusterLODMergedMesh.h
+    include/ORGClusterLOD/ClusterLODPiecewiseBuild.h
     include/ORGClusterLOD/ClusterLODUtilities.h
     include/ORGClusterLOD/SGGX.h
     include/ORGClusterLOD/VoxelGroupBuilder.h
@@ -226,6 +227,7 @@ add_library(CLodBuildCore STATIC
     src/Build/ClusterLODErrorChannels.cpp
     src/Build/ClusterLODHierarchy.cpp
     src/Build/ClusterLODPagePacking.cpp
+    src/Build/ClusterLODPiecewiseBuild.cpp
     src/Build/ClusterLODPagePackingTelemetry.cpp
     src/Build/ClusterLODOptimalSimplify.cpp
     src/Build/ClusterLODReplacementVertices.cpp
