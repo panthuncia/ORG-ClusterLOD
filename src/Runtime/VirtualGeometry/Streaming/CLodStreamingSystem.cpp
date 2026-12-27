@@ -1244,8 +1244,6 @@ void CLodStreamingSystem::ResetStreamingStateForShutdown() {
     ForgetGroupLoadFailures(0u, UINT32_MAX);
     m_usedGroupsWordsCpu.clear();
     m_recentlyUsedGroupsCpu.clear();
-    m_dependencyWaits.clear();
-    ForgetGroupDependencies();
     std::fill(m_parentGroupByGroup.begin(), m_parentGroupByGroup.end(), UINT32_MAX);
     m_pageLruInitialized = false;
     m_streamingResidentGroupsCount = 0u;
@@ -2120,20 +2118,6 @@ bool CLodStreamingSystem::SetGroupResidentBit(uint32_t groupIndex, bool resident
     const bool wasResident = (m_streamingNonResidentBitsCpu[wordAddress] & bitMask) == 0u;
     if (wasResident == resident) {
         return false;
-    }
-
-    if (!resident) {
-        // Before the bit of a dependency, those of the groups with portals that need it.
-        if (const auto dependentsIt = m_groupDependents.find(groupIndex); dependentsIt != m_groupDependents.end()) {
-            const std::vector<uint32_t> dependents = dependentsIt->second;
-            for (const uint32_t dependent : dependents) {
-                if (IsGroupResident(dependent)) {
-                    const bool outer = std::exchange(m_evictingForOtherPart, true);
-                    ForceGroupAndDescendantsNonResident(dependent, m_geometryStorage, false);
-                    m_evictingForOtherPart = outer;
-                }
-            }
-        }
     }
 
     ++m_streamingResidencyMutationEpoch;
@@ -3434,7 +3418,6 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
         }
         PruneStaleReadyStreamingCompletions(
             std::max<uint32_t>(budget, 256u));
-        PruneStaleDependencyWaits();
         LogStuckReadyStreamingCompletions();
         {
             ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::StreamingMaintenance::ReconcileStaleDiskIoRequests");
@@ -3527,9 +3510,6 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
         {
             ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::ProtectReferencedPages::PendingCommitGroups");
             for (uint32_t groupIndex : m_pendingResidencyCommitGroups) {
-                ProtectGroupAndAncestors(groupIndex);
-            }
-            for (const auto& [groupIndex, _] : m_dependencyWaits) {
                 ProtectGroupAndAncestors(groupIndex);
             }
         }
@@ -3650,18 +3630,6 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
                 continue;
             }
 
-            if (!GroupDependencies(groupIndex).empty()) {
-                if (const uint32_t missing = FindMissingGroupDependency(groupIndex, true); missing != UINT32_MAX) {
-                    ParkRequestForDependency(pending, missing);
-                    continue;
-                }
-                const auto info = meshManager->GetCLodGroupStreamingInfo(groupIndex);
-                if (info.valid && info.pageCount == 0u) {
-                    StageGroupWithoutPages(groupIndex, meshManager);
-                    continue;
-                }
-            }
-
             {
                 ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::BuildDiskIoCandidate");
                 const CLodCache::GroupPayloadLayoutMetadata* prefetchedLayout = nullptr;
@@ -3762,10 +3730,6 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
                     const bool queued = i < queuedByRequest.size() && queuedByRequest[i];
                     if (queued) {
                         MarkStreamingRequestDiskIo(groupIndex);
-                        continue;
-                    }
-                    if (const auto info = meshManager->GetCLodGroupStreamingInfo(groupIndex); info.valid && info.pageCount == 0u) {
-                        StageGroupWithoutPages(groupIndex, meshManager);
                         continue;
                     }
 

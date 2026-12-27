@@ -214,6 +214,15 @@ uint64_t MergeHierarchy::NodeTriangles() const
 	return total;
 }
 
+uint64_t MergeHierarchy::NodeClusters() const
+{
+	uint64_t total = 0;
+	for (const MergeNode& node : nodes) {
+		total += node.clusters;
+	}
+	return total;
+}
+
 uint64_t MergeHierarchy::InputTriangles() const
 {
 	uint64_t total = 0;
@@ -405,6 +414,15 @@ std::unique_ptr<MergeHierarchy> ReadMergeHierarchy(const CachedMesh& root, bool 
 		}
 	}
 
+	for (uint32_t g = 0; g < groups.size(); ++g) {
+		if ((groups[g].flags & CLOD_GROUP_FLAG_NO_STAND_IN) == 0u || (groups[g].flags & CLOD_GROUP_FLAG_USED_WITH_NEXT) != 0u || h->nodeOfGroup[g] >= 0) continue;
+		if (groups[g].parentGroupId < 0 || static_cast<size_t>(groups[g].parentGroupId) >= groups.size()) {
+			h->problems.push_back(std::format("group {} has nothing to stand in for it and names no parent", g));
+			continue;
+		}
+		addNode(static_cast<uint32_t>(groups[g].parentGroupId), static_cast<int32_t>(g));
+	}
+
 	for (const auto& [g, instanceIndex] : partView.GroupPortals()) {
 		MergePortal portal;
 		portal.group = g;
@@ -435,18 +453,18 @@ std::unique_ptr<MergeHierarchy> ReadMergeHierarchy(const CachedMesh& root, bool 
 		h->portals.push_back(portal);
 	}
 
-	// The node whose children group g belongs to: g itself, or for a voxel group the one it stands beside. -1 at the top.
+	// The node whose children group g belongs to: what refines into the last group of its set. -1 at the top.
 	const auto parentNodeOf = [&](uint32_t g) -> int32_t {
+		while ((groups[g].flags & CLOD_GROUP_FLAG_USED_WITH_NEXT) != 0u && g + 1u < groups.size()) ++g;
 		if (h->nodeOfGroup[g] >= 0) return h->nodeOfGroup[g];
-		const int32_t beside = groups[g].parentGroupId;
-		if (beside < 0) return -1;
-		return static_cast<size_t>(beside) < groups.size() && h->nodeOfGroup[static_cast<uint32_t>(beside)] >= 0 ? h->nodeOfGroup[static_cast<uint32_t>(beside)] : -2;
+		while (g > 0u && (groups[g - 1u].flags & CLOD_GROUP_FLAG_USED_WITH_NEXT) != 0u) --g;
+		return groups[g].parentGroupId < 0 ? -1 : -2;
 	};
 	for (uint32_t n = 0; n < h->nodes.size(); ++n) {
 		MergeNode& node = h->nodes[n];
 		node.parent = parentNodeOf(node.group);
 		if (node.parent == -2) {
-			h->problems.push_back(std::format("node group {} stands beside group {}, which nothing refines into", node.group, groups[node.group].parentGroupId));
+			h->problems.push_back(std::format("nothing refines into node group {}, which has a parent", node.group));
 			node.parent = -1;
 		}
 		if (node.parent >= 0) {

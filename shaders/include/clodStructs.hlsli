@@ -174,7 +174,7 @@ struct ClusterLODNodeRange
     uint kind; // CLOD_NODE_*
     uint indexOrOffset; // voxel leaf: group-local section index; segment-leaf: mesh-local segment index
                          // internal: childOffset (relative to lodNodesBase)
-    uint countMinusOne; // internal: childCountMinusOne; voxel leaf: refinedGroup+1, or 0 for terminal
+    uint countMinusOne; // internal: childCountMinusOne; leaf: refinedGroup+1, or 0 for terminal, and further segments (CLodLeafRefinedGroup)
     uint ownerGroupId;  // leaf: global group index (for page resolution + streaming)
 };
 
@@ -241,6 +241,8 @@ struct CLodRuntimeAssemblyTransform
 static const uint CLOD_GROUP_FLAG_IS_VOXEL = 1u << 0;
 static const uint CLOD_GROUP_FLAG_HAS_PORTALS = 1u << 1; // ClusterLODShaderTypes.h
 static const uint CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL = 1u << 2;
+static const uint CLOD_GROUP_FLAG_USED_WITH_NEXT = 1u << 3;
+static const uint CLOD_GROUP_FLAG_NO_STAND_IN = 1u << 12;
 // Forked DAGs (ClusterLODShaderTypes.h): branch-only groups, and the voxel-branch boundary records of shared groups.
 static const uint CLOD_GROUP_FLAG_BRANCH_TRIANGLE = 1u << 4;
 static const uint CLOD_GROUP_FLAG_BRANCH_VOXEL = 1u << 5;

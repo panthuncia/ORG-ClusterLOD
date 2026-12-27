@@ -18,12 +18,14 @@
 // describes what the builder wrote and not what any frame drew.
 //
 // The layout the builder writes, which this reverses:
-//   - A node N is what refines into one group, P_N, which carries (sphere(N), E(N)). P_N holds the clusters of N's child
-//     nodes, which refine into theirs, and N's portals. A node with no parent has its clusters in a group of its own, with
-//     FLT_MAX, as does a portal with no parent.
+//   - A merged node's clusters are in one piece per child (or per set of children that switch together), and each piece refines
+//     into a group of its own, P, with the merged node's sphere and error. A MergeNode here is one such piece: what refines into one
+//     group. P holds the child's clusters, or it is a link group with the child's portals and nothing else. What has no parent has its
+//     clusters in a group of its own, with FLT_MAX, as does a portal with no parent.
 //   - Folded nodes' clusters refine into nothing: those of one group are read as one node.
-//   - A node's voxel clusters are in groups of their own beside the parent's P, which carry its bounds and name it as their
-//     parent (parentGroupId).
+//   - The groups of a set that switches together follow each other (CLOD_GROUP_FLAG_USED_WITH_NEXT), and the piece refines into the
+//     last of them.
+//   - A child none of whose triangles are left in the merged node (CLOD_GROUP_FLAG_NO_STAND_IN) is a piece without triangles.
 //   - A portal's node names its group and its assembly instance, whose stackDepth is the part ordinal.
 namespace org::clod::eval {
 
@@ -114,6 +116,7 @@ struct MergeHierarchy {
 	std::vector<std::string> problems;  // where the cache breaks the rules above
 
 	uint64_t NodeTriangles() const;
+	uint64_t NodeClusters() const;
 	// Every portal's part at its coarsest: what the builder was given. Needs the parts.
 	uint64_t InputTriangles() const;
 	MergeCutCost CostAt(float cut) const;

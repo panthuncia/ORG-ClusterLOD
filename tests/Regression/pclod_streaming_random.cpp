@@ -5,9 +5,9 @@
 //   residency   the real CLodStreamingSystem and PagePool with a storage whose reads, failures and upload fences come at random. A
 //               model GPU applies the upload batches: a group it may draw has its parents, and its pages hold its own mesh pages
 //   cancelled   the same, with frames that give their upload batches back or lose them on the submission thread
-//   portals     both, with merged roots whose groups have portals into shared parts: what the GPU sees has a portal's part in as
-//               far as the group with the portal needs, and draws every surface once at any cut. A shadow page drawn without a group
-//               is given to the redraw when the group comes in, also when it has no pages and waited for its parts
+//   portals     both, with merged roots whose link groups have portals into shared parts: what the GPU sees draws every surface once
+//               at any cut, whichever parts are in, and enters a part only when it is in as far as the portal needs. A shadow page
+//               drawn without a group is given to the redraw when the group comes in
 //   smallpool   a root and parts larger than the pool, looked at without moving: what is drawn comes to rest
 //   lru         CLodPageLRU against a std::list
 //   budget      AllocateProportionalBudget: bounds, quanta, sums, flags and shares
@@ -245,8 +245,8 @@ struct FakeMesh {
 		uint32_t part = 0;         // the base of the mesh it enters
 		float entryError = 0.0f;   // in that mesh
 	};
-	std::map<uint32_t, std::vector<Portal>> portals; // by local group
-	std::set<uint32_t> tops;                         // local groups with portals that nothing stands in for
+	std::map<uint32_t, std::vector<Portal>> portals; // by local group: the link groups, which have no pages and no children
+	std::set<uint32_t> tops;                         // link groups that nothing stands in for
 	uint32_t Count() const { return static_cast<uint32_t>(groupPages.size()); }
 	bool Top(uint32_t local) const { return local == 0u || tops.contains(local); }
 	// Of what stands in for the group. A parent comes before its children.
@@ -306,7 +306,6 @@ public:
 		event.maxTraversalDepth = 8;
 		if (mesh.placed) {
 			event.baseRanges.push_back({ .groupsBase = mesh.base, .groupCount = 1u, .branches = 3u });
-			for (const uint32_t top : mesh.tops) event.topPortalRanges.push_back({ .groupsBase = mesh.base + top, .groupCount = 1u, .branches = 3u });
 		}
 		m_events.push_back(std::move(event));
 	}
@@ -350,18 +349,41 @@ public:
 			if (!mesh->Top(child)) out.push_back(mesh->base + child);
 		}
 	}
-	void GetCLodGroupDependencies(uint32_t group, std::vector<uint32_t>& out) const override {
-		out.clear();
-		const FakeMesh* mesh = MeshOf(group);
-		if (!mesh) return;
-		const auto portals = mesh->portals.find(group - mesh->base);
-		if (portals == mesh->portals.end()) return;
-		for (const FakeMesh::Portal& portal : portals->second) {
-			const FakeMesh& part = *MeshOf(portal.part);
-			for (uint32_t local = 0; local < part.Count(); ++local) {
-				if (part.Error(local) > portal.entryError || part.Top(local)) out.push_back(part.base + local);
-			}
+	// The groups a portal needs: all that are coarser than what it replaced.
+	std::set<uint32_t> Needed(const FakeMesh::Portal& portal) const {
+		const FakeMesh& part = *MeshOf(portal.part);
+		std::set<uint32_t> needed;
+		for (uint32_t local = 0; local < part.Count(); ++local) {
+			if (part.Error(local) > portal.entryError || part.Top(local)) needed.insert(part.base + local);
 		}
+		return needed;
+	}
+	// A link group's targets, as CLodGeometryStore::ResolveLinkTargets finds them: of those groups, the ones no other implies. Empty
+	// for any other group.
+	std::vector<uint32_t> Targets(uint32_t group) const {
+		std::vector<uint32_t> out;
+		const FakeMesh* mesh = MeshOf(group);
+		const auto portals = mesh ? mesh->portals.find(group - mesh->base) : decltype(mesh->portals.end()){};
+		if (!mesh || portals == mesh->portals.end()) return out;
+		for (const FakeMesh::Portal& portal : portals->second) {
+			std::set<uint32_t> needed = Needed(portal), implied;
+			for (const uint32_t each : needed) {
+				if (uint32_t parent = 0; TryGetCLodParentGroup(each, parent)) implied.insert(parent);
+			}
+			std::set_difference(needed.begin(), needed.end(), implied.begin(), implied.end(), std::back_inserter(out));
+		}
+		return out;
+	}
+	bool IsLink(uint32_t group) const {
+		const FakeMesh* mesh = MeshOf(group);
+		return mesh && mesh->portals.contains(group - mesh->base);
+	}
+	// What a view that wants a group asks for: the group, or a link group's targets and the group whose clusters stand for it.
+	std::vector<uint32_t> Asked(uint32_t group) const {
+		if (!IsLink(group)) return { group };
+		std::vector<uint32_t> out = Targets(group);
+		if (uint32_t parent = 0; TryGetCLodParentGroup(group, parent)) out.push_back(parent);
+		return out;
 	}
 	void SetCLodActiveBranches(uint32_t) override {}
 	clod::CLodStreamingDebugStats GetCLodStreamingDebugStats() const override {
@@ -559,16 +581,24 @@ private:
 		return {};
 	}
 	// How often a view that wants the groups with errors above wanted draws each surface, by the shaders' rule: a cluster hides when the
-	// group it refines into is wanted and usable (CLodRefinedChildSuppressesParent), and a group's clusters draw and its portals are entered
-	// when it is wanted and usable itself (CLodPrepareRenderableLeaf, CLodPortalWanted). A surface is a group's own finest clusters,
-	// here one per group, and is behind the clusters of every coarser group. The two sides are evaluated apart, as the shaders do.
-	bool Usable(uint32_t group, float error, float wanted) const { return error > wanted && Resident(group); }
+	// group it refines into is wanted and in, or for a link group its targets are (CLodRefinedGroupUsable). A group's clusters draw when it
+	// is wanted and in (CLodPrepareRenderableLeaf). A link group's portals open when it is wanted, its targets are in, and so is the group
+	// whose clusters stand for it (CLodPortalWanted). A surface is a group's own finest clusters, here one per group, or what a link
+	// group's portals enter, and is behind the clusters of every coarser group. The sides are evaluated apart, as the shaders do.
+	bool Usable(uint32_t group, float error, float wanted) const {
+		if (error <= wanted) return false;
+		if (!m_storage.IsLink(group)) return Resident(group);
+		const std::vector<uint32_t> targets = m_storage.Targets(group);
+		return std::all_of(targets.begin(), targets.end(), [this](uint32_t target) { return Resident(target); });
+	}
 	std::string Cover(const FakeMesh& mesh, float wanted, const std::string& path, float partWanted) const {
 		for (uint32_t local = 0; local < mesh.Count(); ++local) {
 			const auto usable = [&](uint32_t g) { return Usable(mesh.base + g, mesh.Error(g), wanted); };
 			const std::string name = path + "group " + std::to_string(mesh.base + local);
+			const auto portals = mesh.portals.find(local);
+			const bool open = usable(local) && (portals == mesh.portals.end() || mesh.Top(local) || Resident(mesh.base + (local - 1u) / mesh.branching));
 			// The clusters over the surface: the group's own, and in each coarser group those that refine into the next.
-			uint32_t draws = usable(local) ? 1u : 0u;
+			uint32_t draws = open ? 1u : 0u;
 			uint32_t child = local;
 			while (!mesh.Top(child)) {
 				const uint32_t parent = (child - 1u) / mesh.branching;
@@ -576,16 +606,13 @@ private:
 				child = parent;
 			}
 			// Nothing stands in for a group at the top before it is in; until then it is missing.
-			const bool missing = !Resident(mesh.base + child);
+			const bool missing = !usable(child);
 			if (draws != (missing ? 0u : 1u)) return "each surface drawn once, got " + std::to_string(draws) + " draws of that of " + name + " in a view that wants errors above " + std::to_string(wanted);
-			const auto portals = mesh.portals.find(local);
-			if (portals == mesh.portals.end() || !usable(local)) continue;
+			if (portals == mesh.portals.end() || !open) continue;
 			for (const FakeMesh::Portal& portal : portals->second) {
 				const FakeMesh& part = *m_storage.MeshOf(portal.part);
-				for (uint32_t needed = 0; needed < part.Count(); ++needed) {
-					if ((part.Error(needed) > portal.entryError || part.Top(needed)) && !Resident(part.base + needed)) {
-						return "a part no coarser than what the portal replaced, got group " + std::to_string(part.base + needed) + " missing behind a portal of " + name;
-					}
+				for (const uint32_t needed : m_storage.Needed(portal)) {
+					if (!Resident(needed)) return "a part no coarser than what the portal replaced, got group " + std::to_string(needed) + " missing behind a portal of " + name;
 				}
 				if (!Resident(part.base)) return "a portal's part to be there, got none behind " + name;
 				if (std::string error = Cover(part, partWanted, name + " > ", partWanted); !error.empty()) return error;
@@ -620,13 +647,6 @@ private:
 		const std::string name = "group " + std::to_string(group) + " (local " + std::to_string(group - mesh.base) + ")";
 		uint32_t parent = 0;
 		if (drawn.contains(mesh.base) && m_storage.TryGetCLodParentGroup(group, parent) && !Resident(parent)) return "the parent of a group the GPU sees resident to be resident, got " + name + " alone";
-		if (drawn.contains(mesh.base)) {
-			std::vector<uint32_t> dependencies;
-			m_storage.GetCLodGroupDependencies(group, dependencies);
-			for (const uint32_t needed : dependencies) {
-				if (!Resident(needed)) return "what a resident group's portals need to be resident, got " + name + " without group " + std::to_string(needed);
-			}
-		}
 		if (map == nullptr) return "a page map for a group the GPU sees resident, got none for " + name;
 		for (const MappedPage& page : *map) {
 			const auto& tags = m_tags[page.slab];
@@ -708,8 +728,8 @@ Scene MakeScene(uint64_t seed) {
 	return scene;
 }
 
-// Behind the scene's meshes, which become the parts, one to three roots: trees whose groups mix pages of their own with portals, some
-// without any page, some with nothing to stand in for them.
+// Behind the scene's meshes, which become the parts, one to three roots: trees of groups whose leaves are link groups in part, some with
+// nothing to stand in for them.
 void AddRoots(Scene& scene, uint64_t seed) {
 	Random random(seed ^ 0x90B7A15ull);
 	const uint32_t partCount = static_cast<uint32_t>(scene.meshes.size());
@@ -723,13 +743,12 @@ void AddRoots(Scene& scene, uint64_t seed) {
 		mesh.groupPages.push_back({ 0u });
 		const uint32_t groups = random.Range(3u, 16u);
 		for (uint32_t g = 1; g < groups; ++g) {
-			const bool portals = random.Chance(60);
 			mesh.groupPages.emplace_back();
-			if (!portals || random.Chance(40)) {
+			if (g * mesh.branching + 1u < groups || random.Chance(30)) {
 				mesh.groupPages.back().push_back(static_cast<uint32_t>(mesh.pageSizes.size()));
 				mesh.pageSizes.push_back(random.Range(16u, 16384u));
+				continue;
 			}
-			if (!portals) continue;
 			if (random.Chance(15)) mesh.tops.insert(g);
 			for (uint32_t i = random.Range(1u, 3u); i > 0u; --i) {
 				const FakeMesh& part = scene.meshes[random.Below(partCount)];
@@ -808,13 +827,16 @@ public:
 		for (uint32_t t = 0; t < 600u && !there; ++t) {
 			LookAround();
 			if (std::string error = Tick(); !error.empty()) return error;
-			there = IsResident(wanted) && gpu.Resident(wanted); // it may still have been there from before, until the first tick
+			const std::vector<uint32_t> asked = storage.Asked(wanted); // they may still have been there from before, until the first tick
+			there = std::all_of(asked.begin(), asked.end(), [this](uint32_t group) { return IsResident(group) && gpu.Resident(group); });
 		}
 		if (!there) {
 			std::string chain;
-			for (uint32_t group = wanted, parent = 0;; group = parent) {
-				chain += " " + Describe(group);
-				if (!storage.TryGetCLodParentGroup(group, parent)) break;
+			for (uint32_t group : storage.Asked(wanted)) {
+				for (uint32_t parent = 0;; group = parent) {
+					chain += " " + Describe(group);
+					if (!storage.TryGetCLodParentGroup(group, parent)) break;
+				}
 			}
 			return "a group asked for each tick to be resident within 600 ticks of a mesh's return, got its chain at" + chain + ", with " + std::to_string((system.*Get(PclodLruSize{}))()) +
 				" pages in the LRU, batches closed up to " + std::to_string(m_sealed) + " and there up to " + std::to_string(m_applied);
@@ -865,12 +887,13 @@ public:
 		uint32_t portalGroups = 0, portalGroupsIn = 0, roots = 0;
 		for (const FakeMesh& mesh : storage.Meshes()) {
 			for (const auto& [local, _] : mesh.portals) {
+				const std::vector<uint32_t> asked = storage.Asked(mesh.base + local);
 				++portalGroups;
-				portalGroupsIn += gpu.Resident(mesh.base + local) ? 1u : 0u;
+				portalGroupsIn += std::all_of(asked.begin(), asked.end(), [this](uint32_t group) { return gpu.Resident(group); }) ? 1u : 0u;
 			}
 			if (mesh.placed && !gpu.Resident(mesh.base)) ++roots;
 		}
-		text += ", " + std::to_string(portalGroupsIn) + " of " + std::to_string(portalGroups) + " with portals";
+		text += ", " + std::to_string(portalGroupsIn) + " of " + std::to_string(portalGroups) + " link groups open";
 		if (roots != 0u) return "the coarsest group of every mesh in, got " + std::to_string(roots) + " missing";
 		if (!changes.empty()) {
 			uint32_t total = 0;
@@ -902,14 +925,14 @@ private:
 			for (const FakeMesh::Portal& portal : portals) use(*const_cast<FakeMesh*>(storage.MeshOf(portal.part)));
 		}
 	}
-	// Whether all a root's groups with portals can need is at most half the pool.
+	// Whether all a root's link groups can need is at most half the pool.
 	bool FitsHalf(const FakeMesh& mesh) const {
 		std::set<uint32_t> needed;
-		std::vector<uint32_t> dependencies;
 		for (uint32_t group = mesh.base; group < mesh.base + mesh.Count(); ++group) {
-			needed.insert(group);
-			storage.GetCLodGroupDependencies(group, dependencies);
-			needed.insert(dependencies.begin(), dependencies.end());
+			if (!storage.IsLink(group)) needed.insert(group);
+		}
+		for (const auto& [_, portals] : mesh.portals) {
+			for (const FakeMesh::Portal& portal : portals) needed.merge(storage.Needed(portal));
 		}
 		uint64_t bytes = 0;
 		for (const uint32_t group : needed) {
@@ -930,7 +953,9 @@ private:
 				for (uint32_t i = m_random.Below(5u); i > 0u; --i) view.push_back(mesh.base + m_random.Below(mesh.Count()));
 			}
 			if (!mesh.active && !m_random.Chance(3)) continue; // a late report still names a mesh that is gone
-			for (const uint32_t wanted : view) {
+			std::vector<uint32_t> asked;
+			for (const uint32_t wanted : view) std::ranges::copy(storage.Asked(wanted), std::back_inserter(asked));
+			for (const uint32_t wanted : asked) {
 #if CLOD_WITH_VIRTUAL_SHADOWS
 				// The readback trails: the group may be in by now, and then the page is redrawn at once.
 				if (!gpu.Resident(wanted) && m_shadowPages.emplace(wanted, m_nextShadowPage).second) {
@@ -1129,13 +1154,7 @@ private:
 				const auto pages = ownedPages.find(group);
 				const auto keys = ownedKeys.find(group);
 				if (resident && (pages == ownedPages.end() || !storage.maps.contains(group))) return "a resident group to own its pages and have a page map, got " + Describe(group);
-				if (resident && storage.known.contains(mesh.base)) {
-					std::vector<uint32_t> dependencies;
-					storage.GetCLodGroupDependencies(group, dependencies);
-					for (const uint32_t needed : dependencies) {
-						if (!IsResident(needed)) return "what a resident group's portals need resident, got " + Describe(group) + " without " + Describe(needed);
-					}
-				}
+				if (resident && storage.IsLink(group)) return "a link group with no residency of its own, got " + Describe(group) + " resident";
 				if (pages == ownedPages.end()) continue;
 				if (keys == ownedKeys.end() || keys->second.size() != pages->second.size() || keys->second.size() != mesh.groupPages[group - mesh.base].size()) return "a key for every page " + name + " owns, got another count";
 				for (size_t slot = 0; slot < pages->second.size(); ++slot) {

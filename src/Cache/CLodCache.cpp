@@ -705,8 +705,11 @@ namespace CLodCache {
 		// Whether an older builder wrote the entry and today's would write another: such an entry is a miss.
 		bool OutdatedByBuilder(const CacheData& data)
 		{
-			if (data.builderRevision >= 6u) return false;
+			if (data.builderRevision >= 8u) return false;
 			const ClusterLODPrebuiltData& mesh = data.prebuiltData;
+			// Merged meshes: one group for all that a merged node's clusters refine into.
+			if (!mesh.externalParts.empty() || mesh.cacheSource.primPath == kMergedMeshPrimPath) return true;
+			if (data.builderRevision >= 6u) return false;
 			// Assemblies, and merged meshes (whose external parts may be rebuilt under them too).
 			if (!mesh.assemblyInstances.empty() || !mesh.externalParts.empty() || mesh.cacheSource.primPath == kMergedMeshPrimPath) return true;
 			if (data.builderRevision == 5u) return false;

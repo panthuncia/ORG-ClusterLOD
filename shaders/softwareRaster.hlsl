@@ -342,10 +342,6 @@ SWRasterDebug SWBuildRasterDebug(SWClusterWork work, SWClusterFlags flags)
         {
             color = max(ClodHostDebugHashColor(work.assemblyTransformIndex + 17u), 0.18f.xxx);
         }
-        else if ((flags.groupFlags & CLOD_GROUP_FLAG_HAS_PORTALS) != 0u)
-        {
-            color = float3(0.82f, 0.18f, 1.0f);
-        }
         debug.payload = ClodHostPackDebugFloat3(color);
     }
     else

@@ -85,10 +85,14 @@ struct ClusterLODGroup
 static_assert(sizeof(ClusterLODGroup) == 80, "ClusterLODGroup is stored in caches");
 
 static constexpr uint32_t CLOD_GROUP_FLAG_IS_VOXEL = 1u << 0;
-// Portals open from it, beside its clusters or without any. Its portals are entered when it is wanted and usable, as its clusters
-// are drawn, and it is usable once what the portals enter is in too (ClusterLODPrebuiltData::portalEntryErrors).
+// A link group: portals open from it, and it has no clusters and no pages. Clusters that refine into it stand for what its portals
+// enter. It has no residency of its own: the clusters hide, and the portals open, when it is wanted and what the portals enter is in
+// (ClusterLODPrebuiltData::portalEntryErrors); the portals only while the clusters' own group, its parent, is in too.
 static constexpr uint32_t CLOD_GROUP_FLAG_HAS_PORTALS = 1u << 1;
 static constexpr uint32_t CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL = 1u << 2;
+// Drawn only while the next group is resident too, whose parent it is: the groups in a row up to the first without this flag replace
+// the same clusters, which refine into that last one.
+static constexpr uint32_t CLOD_GROUP_FLAG_USED_WITH_NEXT = 1u << 3;
 // Forked DAGs (docs/merge_hierarchies.md, "Voxel forks"): a part whose coarse levels voxelize keeps both representations
 // above the fork, sharing the levels below it. A view takes one branch: raster views with voxel output take the voxel
 // branch, every other view the triangle branch. Untagged groups are in both.
@@ -119,6 +123,8 @@ inline constexpr uint32_t ClusterLODGroupSimplifyValidation(uint32_t groupFlags)
 // Build diagnostics, read by no shader: the clusters of the segments that refine into this group came from an update candidate
 // with replacement vertices (clodGroup::simplify_replaced). 0 unless ClusterLODBuilderSettings::simplifyUpdate is on.
 static constexpr uint32_t CLOD_GROUP_FLAG_SIMPLIFY_REPLACED = 1u << 11;
+// It has a parent, but no cluster refines into it: until it is in, nothing is drawn for it.
+static constexpr uint32_t CLOD_GROUP_FLAG_NO_STAND_IN = 1u << 12;
 // A voxel group is one material: its part-local material slot (palette index before the portal's material base) is in
 // the flags' top 16 bits. Triangle clusters name theirs in their descriptors.
 static constexpr uint32_t CLOD_GROUP_VOXEL_MATERIAL_SLOT_SHIFT = 16u;

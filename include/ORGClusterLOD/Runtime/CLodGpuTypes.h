@@ -188,6 +188,12 @@ inline constexpr uint32_t PackedVisibleClusterLocalMeshletBits = 14u;
 inline constexpr uint32_t PackedVisibleClusterGroupBits = 21u; // 20 in words 1-2, the 21st in word 3 bit 30
 // Global CLod index spaces, bounded by what the packed records hold.
 inline constexpr uint64_t CLodMaxGlobalGroups = 1ull << PackedVisibleClusterGroupBits;
+
+// CLod::LinkTargets: a link group's targets in a row from its firstSegment, a group each. clodPartAccess.hlsli reads them.
+inline constexpr uint32_t CLodLinkTargetGroupMask = (1u << 24) - 1u;
+inline constexpr uint32_t CLodLinkTargetBranchShift = 24u; // the CLOD_BRANCH_* of the views that need the target
+inline constexpr uint32_t CLodLinkTargetLastBit = 1u << 31;
+static_assert(CLodMaxGlobalGroups <= CLodLinkTargetGroupMask + 1ull);
 inline constexpr uint64_t CLodMaxGlobalNodes = 1ull << 29; // TraverseNodeRecord node id
 inline constexpr uint64_t CLodMaxGlobalPageMapEntries = 1ull << 20; // voxel clusters pack their page-map slot in 20 bits
 inline constexpr uint32_t PackedVisibleClusterPageDescriptorBits = 20u;

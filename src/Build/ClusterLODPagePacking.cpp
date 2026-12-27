@@ -847,6 +847,20 @@ namespace org::clod::clod_detail
 	{
 		std::vector<PagePackingSegmentRef> currentPage;
 		PageTraits currentTraits{};
+		// The segments of one leaf (ClusterLODLeafSegmentCount) stay together: they come from one page and go to one.
+		std::vector<uint8_t> joinsNext(state.segments.size(), 0u);
+		for (const ClusterLODNode& node : state.nodes)
+		{
+			if (node.range.kind != CLOD_NODE_SEGMENT_LEAF)
+			{
+				continue;
+			}
+			for (uint32_t s = 0u; s + 1u < ClusterLODLeafSegmentCount(node.range); ++s)
+			{
+				joinsNext.at(node.range.indexOrOffset + s) = 1u;
+			}
+		}
+		std::vector<PagePackingSegmentRef> unit;
 
 		auto flushPage = [&]()
 		{
@@ -930,9 +944,14 @@ namespace org::clod::clod_detail
 				candidate.sourcePageIndex = segment.pageIndex;
 				candidate.firstMeshletInPage = segment.firstMeshletInPage;
 				candidate.meshletCount = segment.meshletCount;
+				unit.push_back(candidate);
+				if (joinsNext[segmentIndex] != 0u)
+				{
+					continue;
+				}
 
 				std::vector<PagePackingSegmentRef> candidatePage = currentPage;
-				candidatePage.push_back(candidate);
+				candidatePage.insert(candidatePage.end(), unit.begin(), unit.end());
 				PageTraits candidateTraits = currentPage.empty() ? sourceTraits : currentTraits;
 				if (!currentPage.empty())
 				{
@@ -951,17 +970,18 @@ namespace org::clod::clod_detail
 					(candidateSize > targetPageSize && !currentPage.empty()))
 				{
 					flushPage();
-					candidatePage.clear();
-					candidatePage.push_back(candidate);
-					candidateTraits = sourceTraits;
 				}
 
-				currentPage.push_back(candidate);
-				currentTraits = currentPage.size() == 1u ? sourceTraits : currentTraits;
-				if (currentPage.size() != 1u)
+				if (currentPage.empty())
+				{
+					currentTraits = sourceTraits;
+				}
+				else
 				{
 					mergeTraits(currentTraits, sourceTraits);
 				}
+				currentPage.insert(currentPage.end(), unit.begin(), unit.end());
+				unit.clear();
 			}
 		}
 

@@ -69,7 +69,8 @@ namespace org::clod::clod_detail {
 	}
 
 
+// joinSegments: segments that are wanted alike share a leaf (ClusterLODLeafSegmentCount).
 void BuildClusterLODTraversalHierarchy(
-    ClusterLODBuildState& state, uint32_t preferredNodeWidth);
+    ClusterLODBuildState& state, uint32_t preferredNodeWidth, bool joinSegments = false);
 
 }

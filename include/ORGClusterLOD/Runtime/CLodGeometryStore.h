@@ -67,6 +67,7 @@ namespace org::clod {
 		size_t nodeBoneIndices = 0;
 		size_t assemblyTransforms = 0;
 		size_t assemblyMaterialBases = 0;
+		size_t linkTargets = 0;
 		size_t assemblyInstances = 0;
 		size_t assemblyBoneRemaps = 0;
 		size_t assemblyBoneRemapIndices = 0;
@@ -173,7 +174,6 @@ namespace org::clod {
 		void DrainCLodStreamingDomainEvents(std::vector<org::clod::CLodStreamingDomainEvent>& outEvents, uint64_t& outGeneration);
 		bool TryGetCLodParentGroup(uint32_t groupGlobalIndex, uint32_t& outParentGlobalIndex) const;
 		void GetCLodChildGroups(uint32_t parentGroupGlobalIndex, std::vector<uint32_t>& outChildGroups) const;
-		void GetCLodGroupDependencies(uint32_t groupGlobalIndex, std::vector<uint32_t>& outGroups) const;
 		void SetCLodActiveBranches(uint32_t branches) noexcept { m_clodActiveBranches.store(branches, std::memory_order_release); }
 		uint32_t GetCLodActiveBranches() const noexcept { return m_clodActiveBranches.load(std::memory_order_acquire); }
 		org::clod::CLodStreamingDebugStats GetCLodStreamingDebugStats() const;
@@ -229,6 +229,7 @@ namespace org::clod {
 			uint32_t groupsBase = 0;
 			uint32_t groupCount = 0;
 			std::unique_ptr<org::BufferView> ownedAssemblyMaterialBasesView;
+			std::unique_ptr<org::BufferView> ownedLinkTargetsView;
 			std::vector<ClusterLODGroupChunk> baselineGroupChunks;
 			std::vector<uint8_t> groupResidentFlags;
 			std::vector<ResidentGroupAllocations> residentGroupAllocations;
@@ -259,14 +260,13 @@ namespace org::clod {
 			std::vector<std::vector<uint32_t>> voxelChildrenByLocalParent;
 			std::vector<float> groupErrorByLocal;
 			std::vector<ClusterLODRuntimeSummary::GroupRange> baseRanges;
-			std::vector<ClusterLODRuntimeSummary::GroupRange> topPortalRanges;
 
-			// Per group with portals (a local index), what its portals need of the parts they enter.
-			struct GroupDependency {
+			// Per link group (a local index), the groups that must be in for its portals to open (CLod::LinkTargets).
+			struct LinkTarget {
 				uint32_t group = 0;    // global
 				uint32_t branches = 0; // the CLOD_BRANCH_* of the views that need it
 			};
-			std::unordered_map<uint32_t, std::vector<GroupDependency>> dependenciesByLocal;
+			std::unordered_map<uint32_t, std::vector<LinkTarget>> linkTargetsByLocal;
 
 			// GroupPageMap buffer view for this mesh's page map entries.
 			std::unique_ptr<org::BufferView> ownedPageMapView;
@@ -346,8 +346,8 @@ namespace org::clod {
 		// One more, or one fewer, template that draws the mesh.
 		void ActivatePortalParts(const CLodSharedStreamingState& mesh);
 		void DeactivatePortalParts(const CLodSharedStreamingState& mesh);
-		// Fills state.dependenciesByLocal. False when a portal names a part that isn't registered.
-		bool ResolveGroupDependencies(const CLodMeshRegistration& registration, CLodSharedStreamingState& state) const;
+		// Fills state.linkTargetsByLocal. False when a portal names a part that isn't registered.
+		bool ResolveLinkTargets(const CLodMeshRegistration& registration, CLodSharedStreamingState& state) const;
 
 		std::unordered_map<org::ResourceIdentifier, std::shared_ptr<org::Resource>, org::ResourceIdentifier::Hasher> m_resources;
 
@@ -366,6 +366,7 @@ namespace org::clod {
 		std::shared_ptr<org::DynamicBuffer> m_clusterLODAssemblyBoneRemapIndices;
 		std::shared_ptr<org::DynamicBuffer> m_clodGroupPageMap;
 		std::shared_ptr<org::DynamicBuffer> m_clodAssemblyMaterialBases; // uint per assembly transform
+		std::shared_ptr<org::DynamicBuffer> m_clodLinkTargets; // uint per target of a link group (PackCLodLinkTarget)
 		uint64_t m_activeMeshletCount = 0;
 
 		std::mutex m_preparedCLodContainersMutex;

@@ -4,15 +4,15 @@
 //
 // Nearby items merge into nodes whose geometry is their children's, simplified together. An item starts from a cut of its part
 // that is accurate for the item's size (ClusterLODMergeEntryError), not from the part's coarsest level, which may be crushed;
-// nodes merge again, up to the root. A node's clusters refine into all of its children at once. A leaf is a part
+// nodes merge again, up to the root. A node's clusters refine into the child they come from, each child by itself. A leaf is a part
 // portal: when the cut passes it, traversal opens the part (a registered mesh, never copied) through the item's
 // transform, and the part's own hierarchy takes over. The builder knows nothing about where items come from or how
 // they were grouped into a region.
 //
 // Voxel forks: an item whose part forks (CLOD_GROUP_FLAG_BRANCH_*) has a second representation for raster views with
 // voxel output. The hierarchy is then built twice, into one root: a triangle branch from every item's triangles, and a
-// voxel branch in which such items are voxels. A voxel-branch node voxelizes its voxel children together (beside its
-// triangle group for the others), so a stand of foliage becomes one voxel group at distance.
+// voxel branch in which such items are voxels. A voxel-branch node voxelizes its voxel children together, beside the
+// triangles of the others, so a stand of foliage becomes one voxel group at distance. Those children refine together.
 //
 // Nesting: an item may be a merged mesh (one this builder made). A portal cannot open it, because a portal replaces the
 // traversal's assembly transform instead of composing with it, so the root embeds it instead (flattens it): its groups,
@@ -71,8 +71,8 @@ struct ClusterLODMergeEmbeddedMesh
 	std::vector<std::vector<std::byte>> meshPageBlobs; // in mesh page order
 };
 
-// The most clusters a group of a merge hierarchy may hold, a node's children together: what a cluster acceleration structure group can
-// (CLOD_RT_CACHE_MAX_GROUP_CLUSTERS). A grouping with more is split.
+// The most clusters a group of a merge hierarchy may hold, all nodes of a member set together: what a cluster acceleration structure
+// group can (CLOD_RT_CACHE_MAX_GROUP_CLUSTERS). A grouping with more is split.
 inline constexpr uint32_t kMergeGroupMaxClusters = 512;
 
 struct ClusterLODMergeSettings
@@ -118,6 +118,9 @@ struct ClusterLODMergeSettings
 	bool sharedItemBorders = false;
 	uint32_t nodeVoxelCubeBudget = 512;
 	uint32_t voxelRaysPerCell = 8;
+	// Child nodes with few clusters refine together, as one member set, up to this many clusters: every set is a group to visit,
+	// request and load.
+	uint32_t memberSetClusters = 64;
 };
 
 struct ClusterLODMergeStats
@@ -136,6 +139,10 @@ struct ClusterLODMergeStats
 	uint32_t foldedItems = 0;     // items inside folded nodes: no portal
 	uint32_t rejectedNodes = 0;   // groupings whose node would have been over maxNodeError
 	uint32_t dissolvedNodes = 0;  // nodes whose parent switched too close to them (minNodeDrawWindow)
+	uint64_t nodeClusters = 0;    // of nodeTriangles
+	uint32_t memberSets = 0;      // of all nodes: what refines apart from the rest
+	uint32_t setsWithoutStandIn = 0; // both branches: member sets none of whose triangles are left in their node
+	uint32_t passThroughNodes = 0;   // both branches: nodes over one item, beside other nodes of a member set
 	// Voxel forks. The counts above are the triangle branch's; these are the voxel branch's.
 	uint32_t voxelItems = 0;            // items with a voxel branch
 	uint32_t voxelBranchNodes = 0;      // nodes of the voxel branch

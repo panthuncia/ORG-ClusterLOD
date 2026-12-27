@@ -63,21 +63,15 @@ void CLodHandleRenderableLeaf(
         WGTelemetryAdd(WG_COUNTER_ASSEMBLY_PART_VOXEL_LEAF_RECORDS, 1);
     }
 
-    if (!forceLodDecision && CLodRefinedChildSuppressesParent(
-        0u,
-        node.range.countMinusOne - 1u,
-        node.range.countMinusOne != 0u,
+    if (!forceLodDecision && CLodRefinedChildrenSuppressLeaf(
+        node,
         objectModelMatrix,
         lodUniformScale,
         lodCam,
         lodCameraIsOrtho,
         rec.drawRecordIndex,
         rec.viewId,
-        leaf.errorOverDistance,
-        0.0f.xxx,
-        -1.0f,
-        true,
-        false))
+        leaf.errorOverDistance))
     {
         WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_CONDITION2, 1);
         if ((leaf.group.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL) != 0u)

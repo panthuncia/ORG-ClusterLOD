@@ -185,7 +185,19 @@ namespace org::clod::clod_detail
 		}
 	}
 
-	void BuildClusterLODTraversalHierarchy(ClusterLODBuildState& state, uint32_t preferredNodeWidth)
+	// The smallest sphere around both, but for rounding.
+	static DirectX::XMFLOAT4 EncloseSpheres(const DirectX::XMFLOAT4& a, const DirectX::XMFLOAT4& b)
+	{
+		const float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+		const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+		if (dist + b.w <= a.w) return a;
+		if (dist + a.w <= b.w) return b;
+		const float radius = (dist + a.w + b.w) * 0.5f;
+		const float t = (radius - a.w) / std::max(dist, 1e-12f);
+		return DirectX::XMFLOAT4(a.x + dx * t, a.y + dy * t, a.z + dz * t, radius);
+	}
+
+	void BuildClusterLODTraversalHierarchy(ClusterLODBuildState& state, uint32_t preferredNodeWidth, bool joinSegments)
 	{
 		ZoneScopedN("ClusterLODUtilities::BuildClusterLODTraversalHierarchy");
 		if (state.groups.empty())
@@ -214,7 +226,14 @@ namespace org::clod::clod_detail
 		// Collect traversal leaves by depth. Voxelized groups replace their triangle
 		// representation at the group/section level; streaming pages are expanded only
 		// after the voxel section wins the normal LOD decision.
-		struct TraversalLeafInfo { uint32_t nodeKind; uint32_t indexOrOffset; uint32_t ownerGroupId; int32_t refinedGroup; };
+		struct TraversalLeafInfo { uint32_t nodeKind; uint32_t indexOrOffset; uint32_t ownerGroupId; int32_t refinedGroup; uint32_t moreSegments = 0u; };
+		const auto wantedAlike = [&](int32_t a, int32_t b)
+		{
+			if (a < 0 || b < 0) return false;
+			const clodBounds& x = state.groups[a].bounds;
+			const clodBounds& y = state.groups[b].bounds;
+			return std::ranges::equal(x.center, y.center) && x.radius == y.radius && x.error == y.error;
+		};
 		std::vector<std::vector<TraversalLeafInfo>> leavesByDepth(lodLevelCount);
 		for (uint32_t groupID = 0; groupID < uint32_t(state.groups.size()); ++groupID)
 		{
@@ -244,7 +263,21 @@ namespace org::clod::clod_detail
 
 			for (uint32_t s = 0; s < grp.segmentCount; ++s)
 			{
-				leavesByDepth[d].push_back({ 2u, grp.firstSegment + s, groupID, state.segments[grp.firstSegment + s].refinedGroup });
+				const uint32_t first = grp.firstSegment + s;
+				TraversalLeafInfo leaf{ 2u, first, groupID, state.segments[first].refinedGroup };
+				while (joinSegments && s + 1u < grp.segmentCount && leaf.moreSegments + 1u < (1u << (32u - CLOD_LEAF_MORE_SEGMENTS_SHIFT)))
+				{
+					const ClusterLODGroupSegment& last = state.segments[first + leaf.moreSegments];
+					const ClusterLODGroupSegment& next = state.segments[first + leaf.moreSegments + 1u];
+					if (next.pageIndex != last.pageIndex || next.firstMeshletInPage != last.firstMeshletInPage + last.meshletCount ||
+						!wantedAlike(leaf.refinedGroup, next.refinedGroup))
+					{
+						break;
+					}
+					++leaf.moreSegments;
+					++s;
+				}
+				leavesByDepth[d].push_back(leaf);
 			}
 		}
 
@@ -368,43 +401,25 @@ namespace org::clod::clod_detail
 				node.range.kind = info.nodeKind;
 				node.range.indexOrOffset = info.indexOrOffset;
 				node.range.countMinusOne = (info.refinedGroup >= 0)
-					? static_cast<uint32_t>(info.refinedGroup + 1)
+					? static_cast<uint32_t>(info.refinedGroup + 1) | (info.moreSegments << CLOD_LEAF_MORE_SEGMENTS_SHIFT)
 					: 0u;
 				node.range.ownerGroupId = info.ownerGroupId;
 
 				if (info.nodeKind == 2u)
 				{
-					const BoundingSphere& segBounds = state.segmentBounds[info.indexOrOffset];
 					// Expand the BVH leaf bounding sphere to enclose the owning
 					// group's bounding sphere for conservative frustum culling.
 					// TraverseNodes uses the actual group sphere for LOD checks.
-					const float sx = segBounds.sphere.x, sy = segBounds.sphere.y, sz = segBounds.sphere.z;
-					const float sr = segBounds.sphere.w;
-					const float gx = grp.bounds.center[0], gy = grp.bounds.center[1], gz = grp.bounds.center[2];
-					const float gr = grp.bounds.radius;
-
-					const float dx = gx - sx, dy = gy - sy, dz = gz - sz;
-					const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-
-					float cx, cy, cz, cr;
-					if (dist + gr <= sr) {
-						cx = sx; cy = sy; cz = sz; cr = sr;
+					DirectX::XMFLOAT4 sphere = state.segmentBounds[info.indexOrOffset].sphere;
+					for (uint32_t s = 1u; s <= info.moreSegments; ++s)
+					{
+						sphere = EncloseSpheres(sphere, state.segmentBounds[info.indexOrOffset + s].sphere);
 					}
-					else if (dist + sr <= gr) {
-						cx = gx; cy = gy; cz = gz; cr = gr;
-					}
-					else {
-						cr = (dist + sr + gr) * 0.5f;
-						const float t = (cr - sr) / std::max(dist, 1e-12f);
-						cx = sx + dx * t;
-						cy = sy + dy * t;
-						cz = sz + dz * t;
-					}
+					sphere = EncloseSpheres(sphere, DirectX::XMFLOAT4(grp.bounds.center[0], grp.bounds.center[1], grp.bounds.center[2], grp.bounds.radius));
 					// Pad for floating-point rounding in the minimal-enclosing
 					// sphere formula to guarantee strict enclosure.
-					cr *= (1.0f + 1e-5f);
-
-					node.traversalMetric.cullingSphere = DirectX::XMFLOAT4(cx, cy, cz, cr);
+					sphere.w *= (1.0f + 1e-5f);
+					node.traversalMetric.cullingSphere = sphere;
 				}
 				else
 				{

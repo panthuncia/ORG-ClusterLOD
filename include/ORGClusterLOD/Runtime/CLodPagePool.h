@@ -71,7 +71,6 @@ public:
 		std::atomic<uint64_t> reread10sBytes{ 0 };  // of rereadBytes: evicted at most 10 s before
 		std::atomic<uint64_t> evictedBytes{ 0 };    // page bytes evicted
 		std::atomic<uint64_t> evictedWithRoomBytes{ 0 }; // of evictedBytes: while the pool could still have grown
-		std::atomic<uint64_t> evictedByOtherPartBytes{ 0 }; // of evictedBytes: another part's page went, and the group needed it
 	};
 	Traffic& GetTraffic() { return m_traffic; }
 	const Traffic& GetTraffic() const { return m_traffic; }

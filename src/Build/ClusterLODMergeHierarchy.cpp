@@ -2,20 +2,27 @@
 //
 // Every entity (an item, or a node made of entities) has a representation: geometry in hierarchy space and the error
 // of that geometry against what it stands for. A node's representation is its children's, merged and simplified, and
-// its error is never below theirs. For node N, in the cut rules the renderer uses (a group's error is the error of whatever
-// replaces it):
-//   P_N  what replaces N: one group with sphere(N), error(N), which every cluster of N refines into. It holds the clusters of
-//        N's child nodes and the portals of N's child items, at most kMergeGroupMaxClusters clusters.
+// its error is never below theirs. N's children are its members. They refine apart: every cluster of N comes from one of them.
+// Where a surface crosses members (sharedItemBorders) or one voxel covers several, those members refine together, as one member set.
+// So do small child nodes (memberSetClusters).
+// For node N, in the cut rules the renderer uses (a group's error is the error of whatever replaces it):
+//   M_S  what replaces N's clusters of member set S: a group with sphere(N), error(N), which they refine into. It holds the
+//        clusters of a child node, or the portal of a child item (a link group: portals and nothing else).
 //   T    a node with no parent has its clusters in a group of its own, and an item with no parent has its portal in one, with the
 //        largest error: nothing replaces them.
-// So N draws while its parent is not good enough and it is, and all that replaces it is one group: it becomes usable, is
-// wanted and is dropped together, and no merged cluster ever stands for part of a child.
+// So N's clusters of S draw while N is good enough and wanted, and what replaces them is wanted, usable and dropped together. N's sets
+// are wanted together too, but arrive apart.
+//
+// A group's residency tells of its own part's pages only. A set of a node and an item would hold clusters whose use depends on
+// another part's pages, and so would everything finer than them. So a set is nodes or items, never both: the items of a mixed one
+// get a node of their own each, which stands for exactly what the portal under it enters (a pass-through node).
 //
 // With voxel items (forked parts) the levels are built twice into one root, a triangle pass and a voxel pass, whose
 // groups are tagged CLOD_GROUP_FLAG_BRANCH_TRIANGLE and _VOXEL. In the voxel pass a voxel item has no triangles: its
 // part's voxel source is voxelized, together with its voxel siblings', by the node above it, into voxel groups (one per
-// material slot). They stay groups of their own beside the P of the node's parent, with its bounds, and refine into the
-// node's own P_N like its triangle clusters.
+// material slot). All voxel children of a node are one member set. The groups of a set of nodes (triangles, then one per node and
+// slot) are used together: each but the last has CLOD_GROUP_FLAG_USED_WITH_NEXT and is the next one's parent, so that the last is
+// resident when all are, and what is finer than any of them has the last as its parent.
 //
 // An item may embed a merged mesh (the header's "Nesting"): its portal then leads to a non-portal instance whose target is
 // a copy of that mesh, appended after the root's own hierarchy is built (EmbedMergedMesh).
@@ -65,6 +72,7 @@ namespace
 		XMFLOAT2 uv;
 		XMFLOAT3 color;
 		uint32_t slot;
+		uint32_t item; // the leaf entity it is from; 0 with sharedItemBorders, where all of a node's members are one set
 	};
 
 	struct Representation
@@ -82,6 +90,7 @@ namespace
 		XMFLOAT4 sphere{ 0, 0, 0, 0 };
 		uint32_t vertexCount = 0;
 		uint32_t slot = 0;
+		uint32_t set = 0; // into the node's memberSets
 	};
 
 	struct Entity
@@ -92,18 +101,17 @@ namespace
 		Representation rep;
 		uint32_t level = 0;
 		uint32_t parent = UINT32_MAX;
-		bool folded = false;    // a node holding its children's exact triangles: no children group, no portals below
-		bool absorbed = false;  // not built: a folded node inside a folded node, or a node dissolved into its parent
+		bool folded = false;    // a node holding its children's exact triangles: no member sets, no portals below
+		bool absorbed = false;  // not built: a folded node inside a folded node, a node dissolved into its parent, or one given up
+		std::vector<std::vector<uint32_t>> memberSets; // the children, by what refines together
 		uint32_t rejected = 0;  // groupings of it that would have been over maxNodeError
-		std::vector<NodeCluster> clusters; // a node's triangles as clusters, single-material and sorted by slot
-		// Groups, once built.
-		uint32_t childrenGroup = UINT32_MAX; // P_N (nodes)
+		std::vector<NodeCluster> clusters; // a node's triangles as clusters, of one material and one member set
+		uint32_t heldBy = UINT32_MAX;      // the set of groups it is in, once built (nodes, and items with portals)
 		// Voxel pass.
 		bool voxel = false;          // a leaf drawn as voxels; its part's voxel source is voxelSource
 		Representation voxelSource;  // the source triangles of every voxel item below (leaves: the item's own)
 		std::vector<std::pair<uint32_t, clod_detail::MergeVoxelization>> voxels; // a node's voxels, by palette slot
-		uint32_t firstVoxelGroup = UINT32_MAX; // its voxel groups, consecutive
-		uint32_t voxelGroupCount = 0;
+		bool HasVoxels() const { return !voxelSource.indices.empty(); }
 	};
 
 	XMFLOAT4 MergeSpheres(XMFLOAT4 a, XMFLOAT4 b)
@@ -152,7 +160,7 @@ namespace
 		return t;
 	}
 
-	Representation LeafRepresentation(const ClusterLODMergeGeometry& g, const ClusterLODMergeItem& item)
+	Representation LeafRepresentation(const ClusterLODMergeGeometry& g, const ClusterLODMergeItem& item, uint32_t entity)
 	{
 		Representation rep;
 		const XMMATRIX m = XMLoadFloat4x4(&item.partToHierarchy);
@@ -182,6 +190,7 @@ namespace
 					v.uv = source < g.uvs.size() ? g.uvs[source] : XMFLOAT2(0, 0);
 					v.color = source < g.colors.size() ? g.colors[source] : XMFLOAT3(1, 1, 1);
 					v.slot = item.materialBase + slot;
+					v.item = entity;
 					rep.vertices.push_back(v);
 				}
 				rep.indices.push_back(it->second);
@@ -387,14 +396,15 @@ namespace
 		std::vector<uint32_t> remap(rep.vertices.size(), UINT32_MAX);
 		out.indices.reserve(simplified.size());
 		for (size_t t = 0; t + 2u < simplified.size(); t += 3u) {
-			// A triangle the sloppy fallback made across materials takes its first corner's.
-			const uint32_t slot = rep.vertices[simplified[t]].slot;
+			// A triangle the sloppy fallback made across materials or members takes its first corner's.
+			const uint32_t slot = rep.vertices[simplified[t]].slot, item = rep.vertices[simplified[t]].item;
 			for (uint32_t k = 0; k < 3u; ++k) {
 				const uint32_t source = simplified[t + k];
 				uint32_t& mapped = remap[source];
-				if (mapped == UINT32_MAX || out.vertices[mapped].slot != slot) {
+				if (mapped == UINT32_MAX || out.vertices[mapped].slot != slot || out.vertices[mapped].item != item) {
 					Vertex v = rep.vertices[source];
 					v.slot = slot;
+					v.item = item;
 					mapped = static_cast<uint32_t>(out.vertices.size());
 					out.vertices.push_back(v);
 				}
@@ -404,16 +414,18 @@ namespace
 		return out;
 	}
 
-	std::vector<NodeCluster> BuildNodeClusters(const Representation& rep)
+	// setOfItem: the member set of each leaf entity below the node; one set when empty.
+	std::vector<NodeCluster> BuildNodeClusters(const Representation& rep, const std::unordered_map<uint32_t, uint32_t>& setOfItem)
 	{
-		// Partition triangles by slot (each vertex has one), then cut each slot's triangles into meshlets.
-		std::map<uint32_t, std::vector<uint32_t>> bySlot;
+		// Partition triangles by member set and slot (each vertex has one of each), then cut each part into meshlets.
+		std::map<std::pair<uint32_t, uint32_t>, std::vector<uint32_t>> bySetAndSlot;
 		for (size_t t = 0; t + 2u < rep.indices.size(); t += 3u) {
-			auto& list = bySlot[rep.vertices[rep.indices[t]].slot];
+			const Vertex& v = rep.vertices[rep.indices[t]];
+			auto& list = bySetAndSlot[{ setOfItem.empty() ? 0u : setOfItem.at(v.item), v.slot }];
 			list.insert(list.end(), { rep.indices[t], rep.indices[t + 1u], rep.indices[t + 2u] });
 		}
 		std::vector<NodeCluster> clusters;
-		for (const auto& [slot, indices] : bySlot) {
+		for (const auto& [key, indices] : bySetAndSlot) {
 			const size_t maxMeshlets = meshopt_buildMeshletsBound(indices.size(), MS_MESHLET_SIZE, MS_MESHLET_SIZE);
 			std::vector<meshopt_Meshlet> meshlets(maxMeshlets);
 			std::vector<uint32_t> meshletVertices(maxMeshlets * MS_MESHLET_SIZE);
@@ -429,7 +441,8 @@ namespace
 				NodeCluster cluster;
 				cluster.sphere = XMFLOAT4(bounds.center[0], bounds.center[1], bounds.center[2], bounds.radius);
 				cluster.vertexCount = meshlet.vertex_count;
-				cluster.slot = slot;
+				cluster.set = key.first;
+				cluster.slot = key.second;
 				cluster.indices.reserve(meshlet.triangle_count * 3u);
 				for (uint32_t t = 0; t < meshlet.triangle_count * 3u; ++t) {
 					cluster.indices.push_back(meshletVertices[meshlet.vertex_offset + meshletTriangles[meshlet.triangle_offset + t]]);
@@ -547,7 +560,7 @@ namespace
 	// spatial clusters of `fanout`. Large items wait until the level of their own error; single leftovers pass up.
 	// Nothing merges over maxNodeError: what cannot merge under it is left at the top, as `active`.
 	void BuildLevels(std::vector<Entity>& entities, std::vector<uint32_t>& active, const ClusterLODMergeSettings& settings,
-		uint32_t& levelsOut, uint32_t& sloppyNodes, uint32_t& rejectedNodes, uint32_t& dissolvedNodes, uint64_t& keptVertices)
+		uint32_t& levelsOut, uint32_t& sloppyNodes, uint32_t& rejectedNodes, uint32_t& dissolvedNodes, uint32_t& passThroughNodes, uint64_t& keptVertices)
 	{
 		const SharedPositions shared = settings.sharedItemBorders ? FindSharedPositions(entities) : SharedPositions{};
 		const float cap = settings.maxNodeError;
@@ -560,18 +573,53 @@ namespace
 		const auto mergeable = [&](uint32_t e) {
 			return entities[e].rejected < kMaxRejections && (!capped || entities[e].rep.error * 1.0001f + 1e-7f <= cap);
 		};
+		// The children that refine together because one surface or one voxel crosses them; every other child is a set of its own.
+		const auto together = [&](const Entity& child) { return settings.sharedItemBorders || child.HasVoxels(); };
+		const auto mixed = [&](const std::vector<uint32_t>& children) {
+			bool leaves = false, nodes = false;
+			for (const uint32_t child : children) {
+				if (together(entities[child])) (entities[child].leaf ? leaves : nodes) = true;
+			}
+			return leaves && nodes;
+		};
+		std::vector<uint32_t> passThrough; // made for the node being built
+		// A node over one item, which stands for exactly what its portal enters. UINT32_MAX when it cannot be built.
+		const auto makePassThroughNode = [&](uint32_t item, float maxError) -> uint32_t {
+			Entity node;
+			node.leaf = false;
+			node.level = level;
+			node.children = { item };
+			node.memberSets = { { item } };
+			node.rep = entities[item].rep;
+			node.rep.error = (std::min)(node.rep.error * 1.0001f + 1e-7f, node.rep.error + (maxError - node.rep.error) * 0.5f); // below maxError
+			if (!VoxelizeNode(entities, node, settings)) return UINT32_MAX;
+			node.clusters = BuildNodeClusters(node.rep, {});
+			if (node.clusters.size() > kMergeGroupMaxClusters) return UINT32_MAX;
+			passThrough.push_back(static_cast<uint32_t>(entities.size()));
+			entities.push_back(std::move(node));
+			return passThrough.back();
+		};
+		const auto wrapLeaves = [&](std::vector<uint32_t>& children, float maxError) {
+			for (uint32_t& child : children) {
+				if (!entities[child].leaf || !together(entities[child])) continue;
+				const uint32_t wrapped = makePassThroughNode(child, maxError);
+				if (wrapped == UINT32_MAX) return false;
+				child = wrapped;
+			}
+			return true;
+		};
 		const auto makeNode = [&](std::vector<uint32_t> children, uint32_t budget) -> uint32_t {
-			float childError = 0.0f;
-			for (const uint32_t child : children) childError = (std::max)(childError, entities[child].rep.error);
+			passThrough.clear();
 			const auto reject = [&]() {
+				for (const uint32_t e : passThrough) entities[e].absorbed = true;
 				++rejectedNodes;
 				return UINT32_MAX;
 			};
+			// The voxels of a mixed set's items come first: their width can be over what the node's would have been.
+			if (!settings.sharedItemBorders && mixed(children) && !wrapLeaves(children, (std::numeric_limits<float>::max)())) return reject();
+			float childError = 0.0f;
+			for (const uint32_t child : children) childError = (std::max)(childError, entities[child].rep.error);
 			if (capped && childError * 1.0001f + 1e-7f > cap) return reject();
-			// The children become one group.
-			size_t childClusters = 0;
-			for (const uint32_t child : children) childClusters += entities[child].clusters.size();
-			if (childClusters > kMergeGroupMaxClusters) return reject();
 			Entity node;
 			node.leaf = false;
 			node.level = level;
@@ -580,41 +628,90 @@ namespace
 			uint32_t kept = 0;
 			node.rep = BuildNodeRepresentation(entities, node.children, budget, settings, shared, sloppy, kept);
 			if (!VoxelizeNode(entities, node, settings) || (capped && node.rep.error > cap)) return reject();
-			node.clusters = BuildNodeClusters(node.rep);
-			if (node.clusters.size() > kMergeGroupMaxClusters) return reject();
-			sloppyNodes += sloppy ? 1u : 0u;
-			keptVertices += kept;
-			// Children that would draw over too narrow a range of cut dissolve into this node, recursively, while what is left
-			// fits the group.
-			{
-				std::vector<uint32_t> kept, pending = node.children;
+			// Children that would draw over too narrow a range of cut dissolve into this node, recursively. Those of a set of nodes stay
+			// when that would mix it with items or give it too many clusters.
+			std::vector<uint32_t> dissolved;
+			const auto dissolve = [&](bool sets) {
+				std::vector<uint32_t> left, pending = node.children;
+				dissolved.clear();
 				while (!pending.empty()) {
 					const uint32_t child = pending.back();
 					pending.pop_back();
-					Entity& c = entities[child];
-					size_t dissolvedClusters = childClusters - c.clusters.size();
-					for (const uint32_t grandchild : c.children) dissolvedClusters += entities[grandchild].clusters.size();
+					const Entity& c = entities[child];
 					if (!c.leaf && !c.folded && c.rep.error > 0.0f && node.rep.error < c.rep.error * settings.minNodeDrawWindow &&
-						dissolvedClusters <= kMergeGroupMaxClusters) {
-						c.absorbed = true;
-						childClusters = dissolvedClusters;
-						++dissolvedNodes;
+						(sets || !together(c)) && std::ranges::find(passThrough, child) == passThrough.end()) {
+						dissolved.push_back(child);
 						pending.insert(pending.end(), c.children.begin(), c.children.end());
 						continue;
 					}
-					kept.push_back(child);
+					left.push_back(child);
 				}
-				node.children = std::move(kept);
-			}
+				return left;
+			};
+			std::vector<uint32_t> left = dissolve(true);
+			size_t clustersTogether = 0;
+			for (const uint32_t child : left) clustersTogether += together(entities[child]) ? entities[child].clusters.size() : 0u;
+			if (clustersTogether > kMergeGroupMaxClusters || (!settings.sharedItemBorders && mixed(left))) left = dissolve(false);
+			node.children = std::move(left);
 			bool exactChildren = true;
 			for (const uint32_t child : node.children) {
 				const Entity& c = entities[child];
 				exactChildren &= c.leaf ? c.rep.error <= 0.0f : c.folded;
 			}
 			node.folded = exactChildren && node.rep.error <= 0.0f;
+			std::unordered_map<uint32_t, uint32_t> setOfItem;
+			if (!node.folded) {
+				// Triangles only, so such a node's error is never over this one's.
+				if (settings.sharedItemBorders && mixed(node.children) && !wrapLeaves(node.children, node.rep.error)) return reject();
+				uint32_t shared = UINT32_MAX;
+				uint32_t open = UINT32_MAX; // the set of nodes that takes the next one, and its clusters
+				size_t openClusters = 0;
+				for (const uint32_t child : node.children) {
+					if (!together(entities[child])) {
+						const size_t clusters = entities[child].clusters.size();
+						if (entities[child].leaf) {
+							node.memberSets.push_back({ child });
+						} else if (open != UINT32_MAX && openClusters + clusters <= settings.memberSetClusters) {
+							node.memberSets[open].push_back(child);
+							openClusters += clusters;
+						} else {
+							open = static_cast<uint32_t>(node.memberSets.size());
+							openClusters = clusters;
+							node.memberSets.push_back({ child });
+						}
+						continue;
+					}
+					if (shared == UINT32_MAX) {
+						shared = static_cast<uint32_t>(node.memberSets.size());
+						node.memberSets.emplace_back();
+					}
+					node.memberSets[shared].push_back(child);
+				}
+				for (uint32_t s = 0; s < node.memberSets.size(); ++s) {
+					size_t setClusters = 0;
+					std::vector<uint32_t> pending = node.memberSets[s];
+					for (const uint32_t child : pending) setClusters += entities[child].clusters.size();
+					if (setClusters > kMergeGroupMaxClusters) return reject();
+					while (!settings.sharedItemBorders && !pending.empty()) {
+						const uint32_t e = pending.back();
+						pending.pop_back();
+						if (entities[e].leaf) setOfItem.emplace(e, s);
+						pending.insert(pending.end(), entities[e].children.begin(), entities[e].children.end());
+					}
+				}
+			}
+			node.clusters = BuildNodeClusters(node.rep, setOfItem);
+			if (node.clusters.size() > kMergeGroupMaxClusters) return reject();
+			// It is built.
+			sloppyNodes += sloppy ? 1u : 0u;
+			keptVertices += kept;
+			dissolvedNodes += static_cast<uint32_t>(dissolved.size());
+			for (const uint32_t child : dissolved) entities[child].absorbed = true;
 			if (node.folded) {
 				for (const uint32_t child : node.children) entities[child].absorbed = !entities[child].leaf;
 			}
+			for (const uint32_t e : passThrough) entities[entities[e].children[0]].parent = e;
+			passThroughNodes += static_cast<uint32_t>(passThrough.size());
 			const uint32_t index = static_cast<uint32_t>(entities.size());
 			for (const uint32_t child : node.children) entities[child].parent = index;
 			entities.push_back(std::move(node));
@@ -975,27 +1072,28 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 			if (pass.voxel && item.voxelGeometry != UINT32_MAX) {
 				// No triangles: the node above voxelizes the part's voxel source with its voxel siblings'.
 				leaf.voxel = true;
-				leaf.voxelSource = LeafRepresentation(geometries[item.voxelGeometry], item);
+				leaf.voxelSource = LeafRepresentation(geometries[item.voxelGeometry], item, settings.sharedItemBorders ? 0u : i);
 				leaf.rep.error = leaf.voxelSource.error;
 				leaf.rep.sphere = leaf.voxelSource.sphere;
 				if (!settings.voxelNodes) leaf.rejected = UINT32_MAX; // stays a portal
 			} else {
-				leaf.rep = LeafRepresentation(geometries[item.geometry], item);
+				leaf.rep = LeafRepresentation(geometries[item.geometry], item, settings.sharedItemBorders ? 0u : i);
 				if (!pass.voxel) localStats.inputTriangles += leaf.rep.indices.size() / 3u;
 			}
 			active.push_back(static_cast<uint32_t>(pass.entities.size()));
 			pass.entities.push_back(std::move(leaf));
 		}
-		uint32_t sloppy = 0u, rejected = 0u, dissolved = 0u;
+		uint32_t sloppy = 0u, rejected = 0u, dissolved = 0u, passThrough = 0u;
 		uint64_t kept = 0u;
-		BuildLevels(pass.entities, active, settings, pass.levels, sloppy, rejected, dissolved, kept);
+		BuildLevels(pass.entities, active, settings, pass.levels, sloppy, rejected, dissolved, passThrough, kept);
+		localStats.passThroughNodes += passThrough;
 		if (!pass.voxel) {
 			localStats.sloppyNodes = sloppy;
 			localStats.rejectedNodes = rejected;
 			localStats.dissolvedNodes = dissolved;
 			localStats.keptBorderVertices = kept;
 		}
-		pass.anyNode = std::ranges::any_of(pass.entities, [](const Entity& e) { return !e.leaf; });
+		pass.anyNode = std::ranges::any_of(pass.entities, [](const Entity& e) { return !e.leaf && !e.absorbed; });
 	}
 	if (!std::ranges::any_of(passes, [](const Pass& pass) { return pass.anyNode; })) {
 		// Nothing merges under the cap: the items are better left as they are.
@@ -1023,8 +1121,20 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 	uint32_t& cumulativeMeshlets = tables.cumulativeMeshlets;
 	uint32_t& cumulativeGroupVertices = tables.cumulativeGroupVertices;
 
+	// The groups that hold a member set's clusters or portals, in a row: a cluster that refines into the set names the last.
+	struct HeldSet
+	{
+		std::vector<uint32_t> members; // entities: nodes or items
+		uint32_t parent = UINT32_MAX;  // the entity they are members of
+		uint32_t firstGroup = 0;
+		uint32_t groupCount = 0;
+		uint32_t Lead() const { return firstGroup + groupCount - 1u; }
+	};
+	std::vector<std::vector<HeldSet>> setsByPass;
+
 	for (Pass& pass : passes) {
 		std::vector<Entity>& entities = pass.entities;
+		std::vector<HeldSet>& sets = setsByPass.emplace_back();
 		// An item inside a folded node has no portal: the node's exact triangles stand for it at every distance.
 		const auto hasPortal = [&](const Entity& e) {
 			return e.leaf && (e.parent == UINT32_MAX || !entities[e.parent].folded);
@@ -1036,17 +1146,38 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 			}
 			localStats.levels = static_cast<uint32_t>(levels.size());
 		}
-		auto parentBounds = [&](const Entity& e) {
-			if (e.parent == UINT32_MAX) return MakeBounds(e.rep.sphere, (std::numeric_limits<float>::max)());
-			const Entity& p = entities[e.parent];
-			return MakeBounds(p.rep.sphere, p.rep.error);
-		};
 		const uint32_t passFirstGroup = static_cast<uint32_t>(state.groups.size());
 
 		// The groups first, so that clusters can name them. A folded node has none below it: its clusters are terminal.
-		for (Entity& e : entities) {
-			if (!e.leaf && !e.folded && !e.absorbed) e.childrenGroup = appendGroup(ClusterLODGroup{}, true);
+		const auto addSet = [&](std::vector<uint32_t> members, uint32_t parent) {
+			HeldSet set;
+			set.parent = parent;
+			set.firstGroup = static_cast<uint32_t>(state.groups.size());
+			bool triangles = entities[members[0]].leaf;
+			for (const uint32_t member : members) triangles |= !entities[member].clusters.empty();
+			set.groupCount = triangles ? 1u : 0u;
+			for (const uint32_t member : members) {
+				set.groupCount += static_cast<uint32_t>(entities[member].voxels.size());
+				entities[member].heldBy = static_cast<uint32_t>(sets.size());
+			}
+			for (uint32_t g = 0; g < set.groupCount; ++g) (void)appendGroup(ClusterLODGroup{}, true);
+			set.members = std::move(members);
+			sets.push_back(std::move(set));
+		};
+		for (uint32_t index = 0; index < entities.size(); ++index) {
+			if (entities[index].absorbed) continue;
+			if (!entities[index].leaf && entities[index].clusters.empty() && entities[index].voxels.empty()) {
+				throw std::runtime_error("merge hierarchy: a node has neither triangles nor voxels");
+			}
+			if (entities[index].parent == UINT32_MAX) addSet({ index }, UINT32_MAX);
+			if (entities[index].leaf || entities[index].folded) continue;
+			for (const std::vector<uint32_t>& members : entities[index].memberSets) addSet(members, index);
 		}
+		if (state.groups.size() >= 0xFFFFu) throw std::runtime_error("merge hierarchy: over 65535 groups, past what a cluster's refined group holds");
+		// Where the clusters of the node's member set refine into.
+		const auto refinedGroup = [&](const Entity& e, uint32_t set) {
+			return e.folded ? -1 : static_cast<int32_t>(sets[entities[e.memberSets[set][0]].heldBy].Lead());
+		};
 		// Adds a node's clusters to the group that is being captured.
 		const auto appendClusters = [&](clod_detail::MergeCapturedGroup& captured, const Entity& e) {
 			const uint32_t vertexBase = static_cast<uint32_t>(vertexBytes.size() / stride);
@@ -1062,7 +1193,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 			}
 			for (const NodeCluster& source : e.clusters) {
 				clod_detail::MergeCapturedCluster cluster{};
-				cluster.refinedGroup = e.folded ? -1 : static_cast<int32_t>(e.childrenGroup);
+				cluster.refinedGroup = refinedGroup(e, source.set);
 				cluster.bounds = MakeBounds(source.sphere, e.rep.error);
 				cluster.indicesOffset = static_cast<uint32_t>(captured.flattenedIndices.size());
 				cluster.indexCount = static_cast<uint32_t>(source.indices.size());
@@ -1119,26 +1250,54 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 			return captured;
 		};
 
-		for (uint32_t index = 0; index < entities.size(); ++index) {
-			Entity& e = entities[index];
-			if (!hasPortal(e) && e.leaf) {
-				if (!pass.voxel) localStats.foldedItems++;
-				continue;
+		for (const HeldSet& set : sets) {
+			// All of a node's sets have the node's sphere and error, so they are wanted together, and one test culls them in the
+			// traversal. They still arrive and leave apart.
+			const Entity& held = entities[set.parent == UINT32_MAX ? set.members[0] : set.parent];
+			const clodBounds bounds = MakeBounds(held.rep.sphere, set.parent == UINT32_MAX ? (std::numeric_limits<float>::max)() : held.rep.error);
+			clod_detail::MergeCapturedGroup captured = capture(bounds); // depth 0 for portals; nodes' levels count from 1
+			std::vector<uint32_t> portalItems;
+			for (const uint32_t member : set.members) {
+				const Entity& e = entities[member];
+				if (e.leaf) {
+					portalItems.push_back(e.item);
+					continue;
+				}
+				captured.depth = (std::max)(captured.depth, static_cast<int>(e.level));
+				appendClusters(captured, e);
 			}
-			if (e.parent == UINT32_MAX && !e.absorbed) {
-				// Nothing stands in for it.
-				clod_detail::MergeCapturedGroup captured = capture(parentBounds(e));
-				if (e.leaf) { // depth 0; nodes' levels count from 1
-					(pass.voxel ? localStats.voxelBranchTopPortals : localStats.topPortals) += 1u;
-					const uint32_t item[1] = { e.item };
-					writeGroup(appendGroup(ClusterLODGroup{}, true), captured, item);
-				} else if (!e.clusters.empty()) {
-					captured.depth = static_cast<int>(e.level);
-					appendClusters(captured, e);
-					writeGroup(appendGroup(ClusterLODGroup{}, true), captured, {});
+			uint32_t group = set.firstGroup;
+			if (!captured.clusters.empty() || !portalItems.empty()) writeGroup(group++, captured, portalItems);
+			for (const uint32_t member : set.members) {
+				const Entity& e = entities[member];
+				for (const auto& [slot, voxelization] : e.voxels) {
+					// A node's voxels come from all its voxel members, which are one set.
+					uint32_t voxelSet = 0u;
+					while (!entities[e.memberSets[voxelSet][0]].HasVoxels()) ++voxelSet;
+					clod_detail::MergeGroupOutput built = clod_detail::AppendMergeVoxelGroup(state, voxelization, group, refinedGroup(e, voxelSet));
+					ClusterLODGroup& written = state.groups[group];
+					written = built.group;
+					written.bounds = bounds;
+					written.depth = static_cast<int32_t>(e.level);
+					written.firstSegment = static_cast<uint32_t>(state.segments.size());
+					written.flags |= pass.branchFlags | (slot << CLOD_GROUP_VOXEL_MATERIAL_SLOT_SHIFT);
+					localStats.voxelCubes += voxelization.cubes;
+					state.segments.insert(state.segments.end(), built.segments.begin(), built.segments.end());
+					state.segmentBounds.insert(state.segmentBounds.end(), built.segmentBounds.begin(), built.segmentBounds.end());
+					state.groupPageBlobs[group] = std::move(built.pageBlobs);
+					++group;
 				}
 			}
-			if (e.leaf || e.absorbed) continue;
+			for (uint32_t g = set.firstGroup; g < set.Lead(); ++g) state.groups[g].flags |= CLOD_GROUP_FLAG_USED_WITH_NEXT;
+			localStats.memberSets += set.parent != UINT32_MAX && !pass.voxel ? 1u : 0u;
+			if (set.parent == UINT32_MAX && entities[set.members[0]].leaf) (pass.voxel ? localStats.voxelBranchTopPortals : localStats.topPortals) += 1u;
+		}
+		for (const Entity& e : entities) {
+			if (e.leaf) {
+				localStats.foldedItems += !pass.voxel && !hasPortal(e) ? 1u : 0u;
+				continue;
+			}
+			if (e.absorbed) continue;
 			if (pass.voxel) {
 				localStats.voxelBranchNodes++;
 				localStats.voxelBranchNodeTriangles += e.rep.indices.size() / 3u;
@@ -1148,38 +1307,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 				localStats.foldedNodes += e.folded ? 1u : 0u;
 				localStats.topNodes += e.parent == UINT32_MAX ? 1u : 0u;
 				localStats.nodeTriangles += e.rep.indices.size() / 3u;
-			}
-			if (e.clusters.empty() && e.voxels.empty()) throw std::runtime_error("merge hierarchy: a node has neither triangles nor voxels");
-			if (!e.folded) {
-				clod_detail::MergeCapturedGroup captured = capture(MakeBounds(e.rep.sphere, e.rep.error));
-				std::vector<uint32_t> portalItems;
-				for (const uint32_t child : e.children) {
-					const Entity& c = entities[child];
-					if (c.leaf) {
-						portalItems.push_back(c.item);
-						continue;
-					}
-					captured.depth = (std::max)(captured.depth, static_cast<int>(c.level));
-					if (!c.clusters.empty()) appendClusters(captured, c);
-				}
-				writeGroup(e.childrenGroup, captured, portalItems);
-			}
-			for (const auto& [slot, voxelization] : e.voxels) {
-				const uint32_t groupIndex = static_cast<uint32_t>(state.groups.size());
-				clod_detail::MergeGroupOutput built =
-					clod_detail::AppendMergeVoxelGroup(state, voxelization, groupIndex, static_cast<int32_t>(e.childrenGroup));
-				ClusterLODGroup group = built.group;
-				group.bounds = parentBounds(e);
-				group.depth = static_cast<int32_t>(e.level);
-				group.firstSegment = static_cast<uint32_t>(state.segments.size());
-				group.flags |= pass.branchFlags | (slot << CLOD_GROUP_VOXEL_MATERIAL_SLOT_SHIFT);
-				localStats.voxelCubes += voxelization.cubes;
-				state.segments.insert(state.segments.end(), built.segments.begin(), built.segments.end());
-				state.segmentBounds.insert(state.segmentBounds.end(), built.segmentBounds.begin(), built.segmentBounds.end());
-				(void)appendGroup(group, true);
-				state.groupPageBlobs[groupIndex] = std::move(built.pageBlobs);
-				if (e.firstVoxelGroup == UINT32_MAX) e.firstVoxelGroup = groupIndex;
-				++e.voxelGroupCount;
+				localStats.nodeClusters += e.clusters.size();
 			}
 		}
 
@@ -1207,17 +1335,29 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 
 	state.voxelGroupMapping.groupToPayloadIndex.resize(state.groups.size(), -1);
 	state.voxelGroupMapping.groupToPackedMetadataIndex.resize(state.groups.size(), -1);
-	clod_detail::BuildClusterLODTraversalHierarchy(state, settings.traversalNodeWidth);
-	// The traversal hierarchy derives parents from refinement. No cluster refines into a voxel group below the top: it goes with the
-	// group it stands beside, the parent's P, so it is never drawn while the parent still draws. Nothing makes that group wait for it.
-	for (const Pass& pass : passes) {
-		for (const Entity& e : pass.entities) {
-			if (e.parent == UINT32_MAX || e.absorbed) continue;
-			const Entity& parent = pass.entities[e.parent];
-			for (uint32_t g = e.firstVoxelGroup; g < e.firstVoxelGroup + e.voxelGroupCount; ++g) {
-				state.groups[g].parentGroupId = static_cast<int32_t>(parent.childrenGroup);
-				state.groups[g].maxParentError = parent.rep.error;
+	clod_detail::BuildClusterLODTraversalHierarchy(state, settings.traversalNodeWidth, true);
+	// The traversal hierarchy derives parents from refinement, and knows neither the order in a set nor members that nothing refines
+	// into: their node kept none of their triangles.
+	for (size_t p = 0; p < passes.size(); ++p) {
+		std::vector<uint8_t> refinedInto(state.groups.size(), 0u);
+		for (const HeldSet& set : setsByPass[p]) {
+			for (uint32_t g = set.firstGroup; g <= set.Lead(); ++g) {
+				const ClusterLODGroup& group = state.groups[g];
+				for (uint32_t s = 0; s < group.segmentCount; ++s) {
+					if (const int32_t refined = state.segments[group.firstSegment + s].refinedGroup; refined >= 0) refinedInto[static_cast<uint32_t>(refined)] = 1u;
+				}
 			}
+		}
+		for (const HeldSet& set : setsByPass[p]) {
+			int32_t parentGroup = set.parent == UINT32_MAX ? -1 : static_cast<int32_t>(setsByPass[p][passes[p].entities[set.parent].heldBy].Lead());
+			const float parentError = parentGroup < 0 ? (std::numeric_limits<float>::max)() : state.groups[static_cast<uint32_t>(parentGroup)].bounds.error;
+			for (uint32_t g = set.firstGroup; g <= set.Lead(); ++g) {
+				state.groups[g].parentGroupId = parentGroup;
+				state.groups[g].maxParentError = parentError;
+				if (set.parent != UINT32_MAX && refinedInto[set.Lead()] == 0u) state.groups[g].flags |= CLOD_GROUP_FLAG_NO_STAND_IN;
+				parentGroup = static_cast<int32_t>(g);
+			}
+			localStats.setsWithoutStandIn += set.parent != UINT32_MAX && refinedInto[set.Lead()] == 0u ? 1u : 0u;
 		}
 	}
 

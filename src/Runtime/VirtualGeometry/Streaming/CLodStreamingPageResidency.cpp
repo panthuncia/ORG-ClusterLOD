@@ -571,7 +571,6 @@ void CLodStreamingSystem::RetirePhysicalPage(uint32_t page, ICLodGeometryStorage
             const uint64_t bytes = pool->GetPageSize(page);
             traffic.evictedBytes.fetch_add(bytes, std::memory_order_relaxed);
             if (pool->CanGrow()) traffic.evictedWithRoomBytes.fetch_add(bytes, std::memory_order_relaxed);
-            if (m_evictingForOtherPart) traffic.evictedByOtherPartBytes.fetch_add(bytes, std::memory_order_relaxed);
             m_evictedMeshPageMs[retiringKey] = SteadyMs();
         }
     }
@@ -910,13 +909,6 @@ void CLodStreamingSystem::ProtectGroupAndAncestors(uint32_t groupIndex) {
     if (!protectOne(groupIndex)) {
         return;
     }
-    // A group with portals keeps what they enter for as long as it is of use itself.
-    const auto protectDependencies = [this](uint32_t g) {
-        for (const uint32_t needed : GroupDependencies(g)) {
-            ProtectGroupAndAncestors(needed);
-        }
-    };
-    protectDependencies(groupIndex);
     uint32_t current = groupIndex;
     for (size_t hop = 0; hop < m_streamingStorageGroupCapacity; ++hop) {
         uint32_t parent = 0;
@@ -926,7 +918,6 @@ void CLodStreamingSystem::ProtectGroupAndAncestors(uint32_t groupIndex) {
         if (!protectOne(parent)) {
             break;
         }
-        protectDependencies(parent);
         current = parent;
     }
 }

@@ -306,7 +306,8 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
         org::clod::res::GroupPageMap,
         org::clod::res::StreamingRuntimeState,
         org::clod::in::view::Cameras,
-        org::clod::res::AssemblyMaterialBases);
+        org::clod::res::AssemblyMaterialBases,
+        org::clod::res::LinkTargets);
     org::clod::DeclareCLodSceneImports(builder);
     org::clod::DeclareCLodDeformationImports(builder);
     org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialRaster });

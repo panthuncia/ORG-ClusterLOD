@@ -6,7 +6,7 @@ endif()
 
 set(_tables
     AssemblyBoneRemapIndices AssemblyBoneRemaps AssemblyInstances AssemblyMaterialBases AssemblyTransforms GroupPageMap Groups
-    LevelInfos MeshMetadata NodeBoneIndices NodeSkinningInfos Nodes Segments StreamingNonResidentBits StreamingRuntimeState)
+    LevelInfos LinkTargets MeshMetadata NodeBoneIndices NodeSkinningInfos Nodes Segments StreamingNonResidentBits StreamingRuntimeState)
 list(JOIN _tables "|" _names)
 
 set(_violations "")

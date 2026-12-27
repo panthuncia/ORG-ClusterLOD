@@ -199,8 +199,8 @@ uint CLodStreamedGroupCount()
     return runtimeState[0].activeGroupScanCount;
 }
 
-// Whether a group can be used: its pages are in, its coarser group is resident, and so is what its portals enter
-// (CLodStreamingSystem). Groups without pages have a bit like any other.
+// Whether a group's pages are in, and its coarser group is resident (CLodStreamingSystem). Not for link groups, which have no
+// pages: what they stand for is in when all their targets are (CLodLoadLinkTarget).
 bool CLodGroupIsResident(uint groupIndex)
 {
     if (groupIndex >= CLodStreamedGroupCount())
@@ -211,6 +211,29 @@ bool CLodGroupIsResident(uint groupIndex)
     return (nonResidentBits.Load((groupIndex >> 5u) * 4u) & (1u << (groupIndex & 31u))) == 0u;
 }
 
+// The groups that must be in for a link group's portals to open (CLOD_GROUP_FLAG_HAS_PORTALS), by number up to the one
+// CLodLinkTargetIsLast says is the last. A view needs those of its branch (CLodLinkTargetBranches).
+uint CLodLoadLinkTarget(CLodGpuGroup link, uint target)
+{
+    StructuredBuffer<uint> targets = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::LinkTargets)];
+    return targets[link.firstSegment + target];
+}
+
+uint CLodLinkTargetGroup(uint linkTarget)
+{
+    return linkTarget & 0xffffffu; // CLodLinkTargetGroupMask
+}
+
+uint CLodLinkTargetBranches(uint linkTarget)
+{
+    return (linkTarget >> 24u) & 3u; // CLodLinkTargetBranchShift: bit 0 triangle, bit 1 voxel
+}
+
+bool CLodLinkTargetIsLast(uint linkTarget)
+{
+    return (linkTarget >> 31u) != 0u;
+}
+
 // ---- Runs (segments): a group's clusters within one page
 
 ClusterLODGroupSegment CLodLoadSegment(uint segmentIndex)
@@ -219,10 +242,31 @@ ClusterLODGroupSegment CLodLoadSegment(uint segmentIndex)
     return segments[segmentIndex];
 }
 
-// The run a triangle leaf draws.
+// A triangle leaf's segments after its first (CLOD_LEAF_MORE_SEGMENTS_SHIFT): they follow it, in the table and in the page.
+uint CLodLeafMoreSegments(ClusterLODNode node)
+{
+    return node.range.countMinusOne >> 24u;
+}
+
+// What a leaf's segment refines into, numbered from 0 to CLodLeafMoreSegments, or -1.
+int CLodLeafRefinedGroup(ClusterLODNode node, uint segment)
+{
+    return segment == 0u
+        ? int(node.range.countMinusOne & 0xffffffu) - 1 // CLOD_LEAF_REFINED_GROUP_MASK
+        : CLodLoadSegment(node.range.indexOrOffset + segment).refinedGroup;
+}
+
+// The run a triangle leaf draws: its segments as one, with the first one's refined group.
 ClusterLODGroupSegment CLodLoadNodeSegment(ClusterLODNode node)
 {
-    return CLodLoadSegment(node.range.indexOrOffset);
+    ClusterLODGroupSegment run = CLodLoadSegment(node.range.indexOrOffset);
+    const uint more = CLodLeafMoreSegments(node);
+    if (more != 0u)
+    {
+        const ClusterLODGroupSegment last = CLodLoadSegment(node.range.indexOrOffset + more);
+        run.meshletCount = last.firstMeshletInPage + last.meshletCount - run.firstMeshletInPage;
+    }
+    return run;
 }
 
 // A group's run, by its number below group.segmentCount.

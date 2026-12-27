@@ -360,8 +360,19 @@ bool CLodRtGroupUsable(CLodGpuGroup group)
 }
 #endif
 
-// Whether a group the cut wants is usable, asking for it if it isn't. The clusters that refine into the group hide, and its own
-// clusters draw and its portals are entered, on this one answer, so nothing is drawn twice or missing while groups stream.
+// Whether this view can draw a resident group. A group it can't draw counts as missing, so its coarser parent stands in.
+bool CLodViewCanDrawGroup(uint groupGlobalIndex)
+{
+#if CLOD_RT_VIEW
+    return CLodRtGroupUsable(CLodLoadGroup(groupGlobalIndex));
+#elif CLOD_UNIFIED_RT
+    return !g_clodUnifiedRt || CLodRtGroupUsable(CLodLoadGroup(groupGlobalIndex));
+#else
+    return true;
+#endif
+}
+
+// Whether a group the cut wants is in, asking for it if it isn't.
 bool CLodTouchAndRequestGroupResident(
     uint groupGlobalIndex,
     uint drawRecordIndex,
@@ -378,17 +389,6 @@ bool CLodTouchAndRequestGroupResident(
     if (CLodGroupIsResident(groupGlobalIndex))
     {
         WGTelemetryAdd(WG_COUNTER_STREAM_RESIDENT_HITS, 1u);
-#if CLOD_RT_VIEW
-        if (!CLodRtGroupUsable(CLodLoadGroup(groupGlobalIndex)))
-        {
-            return false;
-        }
-#elif CLOD_UNIFIED_RT
-        if (g_clodUnifiedRt && !CLodRtGroupUsable(CLodLoadGroup(groupGlobalIndex)))
-        {
-            return false;
-        }
-#endif
         return true;
     }
 
@@ -401,6 +401,48 @@ bool CLodTouchAndRequestGroupResident(
         requestPriorityErrorOverDistance);
 #endif
     return false;
+}
+
+// Whether what a cluster refines into, and wants, can take its place, asking for what isn't in. A cluster hides on this answer, and
+// the portals of a link group open on it (CLodPortalWanted), so nothing is drawn twice or missing while groups stream.
+// missingGroup: one that isn't in, for CLodRecordShadowRedrawForGroup.
+bool CLodRefinedGroupUsable(
+    uint groupGlobalIndex,
+    CLodGpuGroup group,
+    uint drawRecordIndex,
+    uint viewId,
+    float requestPriorityErrorOverDistance,
+    out uint missingGroup)
+{
+#if CLOD_VIEW_BRANCH_VOXEL
+    const uint viewBranch = 2u;
+#else
+    const uint viewBranch = 1u;
+#endif
+    const bool link = (group.flags & CLOD_GROUP_FLAG_HAS_PORTALS) != 0u;
+    missingGroup = groupGlobalIndex;
+    bool usable = true;
+    bool last = false;
+    for (uint target = 0u; !last; ++target)
+    {
+        uint needed = groupGlobalIndex;
+        bool inView = true;
+        last = true;
+        if (link)
+        {
+            const uint linkTarget = CLodLoadLinkTarget(group, target);
+            needed = CLodLinkTargetGroup(linkTarget);
+            inView = (CLodLinkTargetBranches(linkTarget) & viewBranch) != 0u;
+            last = CLodLinkTargetIsLast(linkTarget);
+        }
+        if (inView && !CLodTouchAndRequestGroupResident(needed, drawRecordIndex, viewId, requestPriorityErrorOverDistance))
+        {
+            usable = false;
+            missingGroup = needed;
+        }
+    }
+    // Behind a portal, what a view can't draw is for the part's own groups to replace.
+    return usable && (link || CLodViewCanDrawGroup(groupGlobalIndex));
 }
 
 // The pages this shadow view draws around the bounds lack a group that is not in yet: they are drawn again when it arrives
@@ -449,8 +491,9 @@ bool CLodRecordShadowRedrawForGroup(
     return false;
 }
 
-// Whether a portal is wanted, on the terms its group's clusters are drawn on (CLodPrepareRenderableLeaf). Its part is drawn if
-// the group is usable too; if not, the part may still be traversed to ask for what it needs (g_clodRequestOnly). alwaysWanted is
+// Whether a portal is wanted, on the terms a group's clusters are drawn on (CLodPrepareRenderableLeaf). Its part is drawn if
+// it is usable too, which is when the clusters it replaces hide: what it enters is in, and so are those clusters, because without
+// them something coarser is drawn, which hides for their group alone. If not, the part may still be traversed to ask for what it needs (g_clodRequestOnly). alwaysWanted is
 // for portals whose bounds say nothing about where their part is (animated parts).
 bool CLodPortalWanted(
     ClusterLODNode node,
@@ -497,10 +540,30 @@ bool CLodPortalWanted(
     {
         return false;
     }
-    usable = CLodTouchAndRequestGroupResident(node.range.ownerGroupId, drawRecordIndex, viewId, errorOverDistance);
-    // With a coarser group, the clusters that refine into this one stand in, and record it.
-    if (!usable && group.parentGroupId < 0 && !CLodRecordShadowRedrawForGroup(node.range.ownerGroupId, groupWorldCenter, groupWorldRadius,
-        errorOverDistance, groupWorldCenter, groupWorldRadius, lodCam, drawRecordIndex, viewId))
+    uint missingGroup = 0u;
+    const bool targetsUsable =
+        CLodRefinedGroupUsable(node.range.ownerGroupId, group, drawRecordIndex, viewId, errorOverDistance, missingGroup);
+    bool sourceUsable = true;
+    if (group.parentGroupId >= 0)
+    {
+        const uint sourceGroup = uint(group.parentGroupId);
+        sourceUsable = CLodTouchAndRequestGroupResident(sourceGroup, drawRecordIndex, viewId, errorOverDistance);
+#if CLOD_RT_VIEW || CLOD_UNIFIED_RT
+        // Rays draw no voxels, neither these nor anything coarser.
+        const bool sourceIsVoxel = (CLodLoadGroup(sourceGroup).flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u;
+#if !CLOD_RT_VIEW
+        if (g_clodUnifiedRt)
+#endif
+        {
+            sourceUsable = sourceIsVoxel || (sourceUsable && CLodViewCanDrawGroup(sourceGroup));
+        }
+#endif
+    }
+    usable = targetsUsable && sourceUsable;
+    // Clusters that stand in record what is missing, and those of a coarser group record the source.
+    const bool nothingStandsIn = group.parentGroupId < 0 || (group.flags & CLOD_GROUP_FLAG_NO_STAND_IN) != 0u;
+    if (sourceUsable && !targetsUsable && nothingStandsIn && !CLodRecordShadowRedrawForGroup(missingGroup, groupWorldCenter,
+        groupWorldRadius, errorOverDistance, groupWorldCenter, groupWorldRadius, lodCam, drawRecordIndex, viewId))
     {
         CLodNoteVirtualShadowWorkDropped(1u);
     }
@@ -558,11 +621,14 @@ bool CLodRefinedChildSuppressesParent(
         return false;
     }
 
-    if (CLodTouchAndRequestGroupResident(
+    uint missingGroup = childGroupGlobalIndex;
+    if (CLodRefinedGroupUsable(
         childGroupGlobalIndex,
+        childGroup,
         drawRecordIndex,
         viewId,
-        requestPriorityErrorOverDistance))
+        requestPriorityErrorOverDistance,
+        missingGroup))
     {
         return true;
     }
@@ -574,7 +640,7 @@ bool CLodRefinedChildSuppressesParent(
 
     const bool useChildPredictiveBounds = predictiveRadiusWorld < 0.0f;
     CLodRecordShadowRedrawForGroup(
-        childGroupGlobalIndex,
+        missingGroup,
         childWorldCenter,
         childWorldRadius,
         childBoundaryEOD,
@@ -585,6 +651,41 @@ bool CLodRefinedChildSuppressesParent(
         viewId);
 
     return false;
+}
+
+// Whether everything a leaf's clusters refine into takes their place. If not, each cluster is decided by itself.
+bool CLodRefinedChildrenSuppressLeaf(
+    ClusterLODNode node,
+    float4x4 objectModelMatrix,
+    float lodUniformScale,
+    ClodCullingCamera lodCam,
+    bool lodCameraIsOrtho,
+    uint drawRecordIndex,
+    uint viewId,
+    float errorOverDistance)
+{
+    const uint more = CLodLeafMoreSegments(node);
+    bool suppressed = true;
+    for (uint segment = 0u; segment <= more && suppressed; ++segment)
+    {
+        const int refinedGroup = CLodLeafRefinedGroup(node, segment);
+        suppressed = CLodRefinedChildSuppressesParent(
+            0u,
+            uint(refinedGroup),
+            refinedGroup >= 0,
+            objectModelMatrix,
+            lodUniformScale,
+            lodCam,
+            lodCameraIsOrtho,
+            drawRecordIndex,
+            viewId,
+            errorOverDistance,
+            0.0f.xxx,
+            -1.0f,
+            true,
+            false);
+    }
+    return suppressed;
 }
 
 struct CLodRenderableLeaf
@@ -668,7 +769,22 @@ bool CLodPrepareRenderableLeaf(
         leaf.groupGlobalIndex,
         drawRecordIndex,
         viewId,
-        leaf.errorOverDistance);
+        leaf.errorOverDistance) && CLodViewCanDrawGroup(leaf.groupGlobalIndex);
+    // The clusters it replaces hide once the last of its set is in, and that one's parents are the rest of the set.
+    uint missingGroup = leaf.groupGlobalIndex;
+    if ((leaf.group.flags & CLOD_GROUP_FLAG_USED_WITH_NEXT) != 0u)
+    {
+        uint lastOfSet = leaf.groupGlobalIndex + 1u;
+        while ((CLodLoadGroup(lastOfSet).flags & CLOD_GROUP_FLAG_USED_WITH_NEXT) != 0u)
+        {
+            ++lastOfSet;
+        }
+        if (!CLodTouchAndRequestGroupResident(lastOfSet, drawRecordIndex, viewId, leaf.errorOverDistance))
+        {
+            leaf.canRender = false;
+            missingGroup = lastOfSet;
+        }
+    }
     if (!leaf.canRender)
     {
         if (leaf.isVoxel)
@@ -683,6 +799,13 @@ bool CLodPrepareRenderableLeaf(
         // the caster is missing from the pages this frame renders. One that can never load is not waited for: its pages would
         // stay dirty and be rendered every frame.
         if (!g_clodRequestOnly && leaf.group.parentGroupId < 0 && !CLodGroupIsUnloadable(leaf.group))
+        {
+            CLodNoteVirtualShadowWorkDropped(1u);
+        }
+        else if ((leaf.group.flags & CLOD_GROUP_FLAG_NO_STAND_IN) != 0u &&
+            !CLodRecordShadowRedrawForGroup(missingGroup, groupWorldCenter, groupWorldRadius, leaf.errorOverDistance,
+                groupWorldCenter, groupWorldRadius, lodCam, drawRecordIndex, viewId) &&
+            !CLodGroupIsUnloadable(leaf.group))
         {
             CLodNoteVirtualShadowWorkDropped(1u);
         }

@@ -48,9 +48,6 @@ void CLodStreamingSystem::CommitPendingResidencyPromotions(ICLodGeometryStorage*
         if (TryGetCachedParentGroup(group, parent)) {
             depth = self(self, parent);
         }
-        for (const uint32_t needed : GroupDependencies(group)) {
-            depth = std::max(depth, self(self, needed));
-        }
         groupDepths.emplace(group, depth + 1u);
         return depth + 1u;
     };
@@ -112,11 +109,9 @@ void CLodStreamingSystem::CommitPendingResidencyPromotions(ICLodGeometryStorage*
                 continue;
             }
 
-            const uint32_t missingDependency = FindMissingGroupDependency(groupIndex, false);
-            if (missingDependency != UINT32_MAX || !IsGroupSelectedParentResident(groupIndex, meshManager)) {
+            if (!IsGroupSelectedParentResident(groupIndex, meshManager)) {
                 ZoneScopedN("CLodStreamingSystem::CommitPendingResidencyPromotions::ApplyPromotions::DeferForParents");
-                if (IsGroupUnloadable(groupIndex) ||
-                    (missingDependency != UINT32_MAX && !IsStreamingRequestInProgress(missingDependency))) {
+                if (IsGroupUnloadable(groupIndex)) {
                     // What it waits for never comes: give the pages back instead of holding them for it.
                     ReleaseGroupResidency(groupIndex, meshManager, true);
                     ClearStreamingRequestInProgress(groupIndex);
@@ -140,9 +135,8 @@ void CLodStreamingSystem::CommitPendingResidencyPromotions(ICLodGeometryStorage*
                     m_pendingResidencyUploadFenceByGroup.find(groupIndex);
                 hasUploadFence =
                     resolvedUploadFenceIt != m_pendingResidencyUploadFenceByGroup.end();
-                // Without pages there is no upload to wait for.
-                uploadBatchReady = ownedPagesIt->second.empty() || (hasUploadFence &&
-                    completedUploadFence >= resolvedUploadFenceIt->second);
+                uploadBatchReady = hasUploadFence &&
+                    completedUploadFence >= resolvedUploadFenceIt->second;
             }
 
             bool pagesReady = false;
@@ -502,15 +496,12 @@ void CLodStreamingSystem::ValidateResidency(ICLodGeometryStorage* meshManager) {
         while (bits != 0u) {
             const uint32_t groupIndex = (word << 5u) | static_cast<uint32_t>(std::countr_zero(bits));
             bits &= bits - 1u;
-            const bool parentMissing = !IsGroupSelectedParentResident(groupIndex, meshManager);
-            const uint32_t missing = FindMissingGroupDependency(groupIndex, false);
-            if (!parentMissing && missing == UINT32_MAX) {
+            if (IsGroupSelectedParentResident(groupIndex, meshManager)) {
                 continue;
             }
             ++violations;
             if (m_residencyViolationCount++ < 32u) {
-                spdlog::error("CLod streaming invariant: group {} is resident without {} (tick {})", groupIndex,
-                    parentMissing ? std::string("its coarser group") : "its dependency " + std::to_string(missing), m_streamingDiagnosticTick);
+                spdlog::error("CLod streaming invariant: group {} is resident without its coarser group (tick {})", groupIndex, m_streamingDiagnosticTick);
             }
         }
     }

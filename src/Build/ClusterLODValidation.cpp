@@ -326,15 +326,26 @@ bool ValidateClusterLODPageRepresentations(
 			const uint64_t ownerSegmentEnd =
 				static_cast<uint64_t>(ownerGroup.firstSegment) + ownerGroup.segmentCount;
 			if (node.range.indexOrOffset < ownerGroup.firstSegment ||
-				node.range.indexOrOffset >= ownerSegmentEnd)
+				node.range.indexOrOffset + ClusterLODLeafSegmentCount(node.range) > ownerSegmentEnd)
 			{
 				return fail(std::format(
-					"segment leaf node {} references segment {} outside owner group {} range [{}, {})",
+					"segment leaf node {} references segment {} and {} more outside owner group {} range [{}, {})",
 					nodeIndex,
 					node.range.indexOrOffset,
+					ClusterLODLeafSegmentCount(node.range) - 1u,
 					node.range.ownerGroupId,
 					ownerGroup.firstSegment,
 					ownerSegmentEnd));
+			}
+			for (uint32_t s = 0; s < ClusterLODLeafSegmentCount(node.range); ++s)
+			{
+				const ClusterLODGroupSegment& segment = part.Segments()[node.range.indexOrOffset + s];
+				const ClusterLODGroupSegment& before = part.Segments()[node.range.indexOrOffset + (s == 0u ? 0u : s - 1u)];
+				if (s == 0u ? segment.refinedGroup != ClusterLODLeafRefinedGroup(node.range)
+					: segment.pageIndex != before.pageIndex || segment.firstMeshletInPage != before.firstMeshletInPage + before.meshletCount)
+				{
+					return fail(std::format("segment leaf node {} disagrees with its segment {}", nodeIndex, node.range.indexOrOffset + s));
+				}
 			}
 			if (meshPageBlobs == nullptr || (part.NodeSkinningInfos()[nodeIndex].flags & CLOD_NODE_SKINNING_FALLBACK_FLAGS) != 0u)
 			{

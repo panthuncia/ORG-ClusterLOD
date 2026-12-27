@@ -287,7 +287,8 @@ org::ResourceBindingToken WorkGraphCullingPass::DeclareSceneInputs(org::PassBuil
         org::clod::res::LevelInfos,
         org::clod::res::GroupPageMap,
         org::clod::in::view::Cameras,
-        org::clod::res::AssemblyMaterialBases);
+        org::clod::res::AssemblyMaterialBases,
+        org::clod::res::LinkTargets);
     org::clod::DeclareCLodSceneImports(builder);
     org::clod::DeclareCLodDeformationImports(builder);
     // The host's material data: the alpha tests', and with Reyes the displacement's.

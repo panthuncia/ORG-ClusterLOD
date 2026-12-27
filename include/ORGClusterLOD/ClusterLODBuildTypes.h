@@ -16,6 +16,7 @@
 #include <directxmath.h>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -99,9 +100,25 @@ struct ClusterLODNodeRange
 {
 	uint32_t kind = 0;           // CLOD_NODE_*
 	uint32_t indexOrOffset = 0;  // segment-leaf: mesh-local segment index; internal: child offset
-	uint32_t countMinusOne = 0;  // internal: childCount-1; leaf: unused
+	uint32_t countMinusOne = 0;  // internal: childCount-1; leaf: ClusterLODLeafRefinement
 	uint32_t ownerGroupId = 0;   // segment-leaf: mesh-local group index (for page resolution + streaming)
 };
+
+// What a leaf's clusters refine into, in countMinusOne: the group + 1 in the low bits, or 0 for the finest geometry. A segment leaf
+// can span several segments, for groups with the same bounds and error: one behind the other in one page, the first one's group in
+// the low bits, and the number of further ones above. clodPartAccess.hlsli reads them.
+static constexpr uint32_t CLOD_LEAF_MORE_SEGMENTS_SHIFT = 24;
+static constexpr uint32_t CLOD_LEAF_REFINED_GROUP_MASK = (1u << CLOD_LEAF_MORE_SEGMENTS_SHIFT) - 1u;
+
+[[nodiscard]] constexpr uint32_t ClusterLODLeafSegmentCount(const ClusterLODNodeRange& leaf)
+{
+	return (leaf.countMinusOne >> CLOD_LEAF_MORE_SEGMENTS_SHIFT) + 1u;
+}
+
+[[nodiscard]] constexpr int32_t ClusterLODLeafRefinedGroup(const ClusterLODNodeRange& leaf)
+{
+	return static_cast<int32_t>(leaf.countMinusOne & CLOD_LEAF_REFINED_GROUP_MASK) - 1;
+}
 
 struct ClusterLODNode
 {
@@ -839,9 +856,17 @@ struct ClusterLODRuntimeSummary
 	std::vector<float> groupErrorByLocal;
 	std::vector<uint32_t> firstGroupVertexByLocal;
 	std::vector<GroupRange> baseRanges;
-	// Groups with portals that nothing stands in for: not in the base, but read early, because until they are in, what they hold is
-	// missing.
-	std::vector<GroupRange> topPortalRanges;
 };
+
+// The first of the groups that are only used together (CLOD_GROUP_FLAG_USED_WITH_NEXT) up to this one, or the group itself: the one
+// whose parent and errors are those of all of them. parents: ClusterLODRuntimeSummary's, of the branch asked about.
+inline uint32_t ClusterLODFirstUsedWith(std::span<const ClusterLODGroup> groups, std::span<const int32_t> parents, uint32_t group)
+{
+	while (group < parents.size() && parents[group] >= 0 && static_cast<size_t>(parents[group]) < groups.size() &&
+		(groups[static_cast<size_t>(parents[group])].flags & CLOD_GROUP_FLAG_USED_WITH_NEXT) != 0u) {
+		group = static_cast<uint32_t>(parents[group]);
+	}
+	return group;
+}
 
 } // namespace org::clod

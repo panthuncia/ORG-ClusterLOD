@@ -10,13 +10,18 @@ Names go as the code they belong to is replaced (BasicRenderer `docs/clod-unifie
 | **Root** | A part the host loads and draws itself. A *role*, not a kind of part: the same part can be a root and also be reached through portals | `ClodMeshTemplate`'s mesh |
 | **Part instance** | Another part (or a subtree of this one), a transform and a material base | `ClusterLODAssemblyTransform`, `assemblyTransformMaterialBases` |
 | **Portal** | A member of a group that opens a part instance at a target node | `CLOD_NODE_PORTAL` nodes, `ClusterLODAssemblyInstance` |
+| **Link group** | A group of portals and nothing else. Clusters that refine into it stand for what the portals enter | `CLOD_GROUP_FLAG_HAS_PORTALS` |
+| **Link target** | A group of another part that must be in for a link group's portals to open | `CLodLoadLinkTarget`, `CLodGeometryStore::ResolveLinkTargets` |
+| **Source** | The group whose clusters refine into a link group: its parent | `parentGroupId` |
+| **Member**, **member set** | A child of a merged node; the children that switch together because they share a surface or voxels, or are small nodes, usually one | `ClusterLODMergeHierarchy.cpp` |
 | **Placement** | One part as reached through one portal under one draw | (draw, assembly transform) |
 | **Merged part** | A part whose geometry was simplified from other parts. Matters to the builder only | merged mesh |
 | **Base** | What must be in memory before a part can draw at all | `baseRanges`, pinned groups |
 | **Top node** | Where traversal of a part starts | `topNode`; `RootNodeIndex()` and `lodLevelRoots` on the CPU |
 | **Group** | The unit of level-of-detail choice: what appears and disappears together | `ClusterLODGroup` in caches, `CLodGpuGroup` on the GPU |
 | **Wanted** | A group whose error on screen is above the view's threshold | `CLodPortalWanted`, `CLodPrepareRenderableLeaf` |
-| **Usable** | A group that may be drawn and entered: its pages are in, its coarser group is usable, and so is what its portals need. One bit answers for the clusters that refine into it, its own clusters and its portals | the residency bit, `CLodGroupIsResident` |
+| **Resident** | A group whose pages are in, and those of its coarser groups | `CLodGroupIsResident` |
+| **Usable** | What can take the place of the clusters that refine into it: a resident group, or a link group whose targets are all resident | `CLodRefinedGroupUsable` |
 | **Run** | One group's clusters within one page | `ClusterLODGroupSegment` |
 | **Cluster** | The unit of culling and raster | meshlet |
 | **Entry** | What says whether a page or group is in memory, and where | `GroupPageMapEntry`, the non-resident bits |

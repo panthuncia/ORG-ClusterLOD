@@ -290,6 +290,7 @@ namespace {
 			sink.Emit("merge.parts", static_cast<double>(h->parts.size()), Unit::Count, Better::Neutral, {}, Rollup::Sum);
 			sink.Emit("merge.levels", static_cast<double>(h->levels), Unit::Count, Better::Lower, {}, Rollup::Max);
 			sink.Emit("merge.node_triangles", static_cast<double>(h->NodeTriangles()), Unit::Count, Better::Lower, {}, Rollup::Sum);
+			sink.Emit("merge.node_clusters", static_cast<double>(h->NodeClusters()), Unit::Count, Better::Lower, {}, Rollup::Sum);
 			sink.Emit("merge.problems", static_cast<double>(h->problems.size()), Unit::Count, Better::Lower, {}, Rollup::Sum);
 			if (h->root >= 0) {
 				double topTriangles = 0.0;

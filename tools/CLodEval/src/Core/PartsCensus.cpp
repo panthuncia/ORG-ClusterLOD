@@ -55,7 +55,7 @@ PartsCounts CountParts(const CLodPartView& part)
 		const ClusterLODGroup& group = part.Groups()[index];
 		if ((group.flags & CLOD_GROUP_FLAG_BRANCH_SHADOW) != 0u || refinedInto[index] != 0u) continue;
 		if (group.parentGroupId >= 0) {
-			// No run refines into it: it names the group it goes with (a merged node's voxel groups).
+			// No run refines into it: it names the group that must be in before it.
 			parentPages[index].insert(groupPages[static_cast<uint32_t>(group.parentGroupId)].begin(), groupPages[static_cast<uint32_t>(group.parentGroupId)].end());
 		}
 		else if (!groupPages[index].empty()) {

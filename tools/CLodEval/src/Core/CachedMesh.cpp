@@ -146,7 +146,8 @@ std::unique_ptr<CachedMesh> CachedMesh::BranchView(uint32_t branch, std::string 
 			continue;
 		}
 		node.range.ownerGroupId = static_cast<uint32_t>(owner);
-		if (node.range.countMinusOne != 0u) node.range.countMinusOne = static_cast<uint32_t>(rename(static_cast<int32_t>(node.range.countMinusOne) - 1) + 1);
+		node.range.countMinusOne = (node.range.countMinusOne & ~CLOD_LEAF_REFINED_GROUP_MASK) |
+			static_cast<uint32_t>(rename(ClusterLODLeafRefinedGroup(node.range)) + 1);
 	}
 	for (ClusterLODPartRecord& part : out.partRecords) {
 		part.groupBase = 0u;

@@ -584,7 +584,7 @@ int CommandMergeCensus(const Arguments& arguments)
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
 
 	// One row per root: untagged metrics and the issues.
-	const std::vector<std::string> columns = { "merge.portals", "merge.parts", "merge.nodes", "merge.levels", "merge.node_triangles",
+	const std::vector<std::string> columns = { "merge.portals", "merge.parts", "merge.nodes", "merge.levels", "merge.node_triangles", "merge.node_clusters",
 		"merge.input_triangles", "merge.root_error", "merge.problems", "merge.issue.unreachable_nodes", "merge.issue.unreachable_triangles",
 		"merge.issue.unreachable_levels", "merge.issue.root_draws", "merge.issue.reach_nodes", "merge.issue.reach_portals",
 		"merge.issue.reach_coarsest_portals", "merge.issue.reach_triangles", "merge.issue.reach_node_triangles", "merge.issue.reach_part_triangles", "merge.issue.always_open_portals",

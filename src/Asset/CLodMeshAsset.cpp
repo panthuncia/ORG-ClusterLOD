@@ -150,17 +150,20 @@ namespace
 		}
 
 		// The coarsest groups of each branch: the groups in it with no parent in it. Shadow records are in no branch.
+		const auto isTop = [&](const std::vector<int32_t>& parents, uint32_t group) {
+			return parents[ClusterLODFirstUsedWith(groups, parents, group)] < 0;
+		};
 		std::vector<uint32_t> rootBranches(localGroupCount, 0u);
 		for (uint32_t groupLocalIndex = 0u; groupLocalIndex < localGroupCount; ++groupLocalIndex) {
 			if (!forked) {
-				rootBranches[groupLocalIndex] = summary.parentGroupByLocal[groupLocalIndex] < 0 ? CLOD_BRANCH_ALL : 0u;
+				rootBranches[groupLocalIndex] = isTop(summary.parentGroupByLocal, groupLocalIndex) ? CLOD_BRANCH_ALL : 0u;
 				continue;
 			}
 			const uint32_t branches = ClusterLODGroupBranches(groups[groupLocalIndex].flags);
-			if ((branches & CLOD_BRANCH_TRIANGLE) != 0u && summary.parentGroupByLocal[groupLocalIndex] < 0) {
+			if ((branches & CLOD_BRANCH_TRIANGLE) != 0u && isTop(summary.parentGroupByLocal, groupLocalIndex)) {
 				rootBranches[groupLocalIndex] |= CLOD_BRANCH_TRIANGLE;
 			}
-			if ((branches & CLOD_BRANCH_VOXEL) != 0u && summary.voxelParentGroupByLocal[groupLocalIndex] < 0) {
+			if ((branches & CLOD_BRANCH_VOXEL) != 0u && isTop(summary.voxelParentGroupByLocal, groupLocalIndex)) {
 				rootBranches[groupLocalIndex] |= CLOD_BRANCH_VOXEL;
 			}
 		}
@@ -195,18 +198,15 @@ namespace
 				}
 			}
 		}
-		// What a group with portals enters may be large, so it is never part of the base.
-		const auto hasPortals = [&](uint32_t group) { return (groups[group].flags & CLOD_GROUP_FLAG_HAS_PORTALS) != 0u; };
-		const auto appendRanges = [&](std::vector<ClusterLODRuntimeSummary::GroupRange>& out, bool portals) {
-			for (uint32_t group = 0u; group < localGroupCount; ++group) {
-				const uint32_t branches = reached[group] != 0u && hasPortals(group) == portals ? rootBranches[group] : 0u;
-				if (branches == 0u) continue;
-				if (!out.empty() && out.back().firstGroup + out.back().groupCount == group && out.back().branches == branches) ++out.back().groupCount;
-				else out.push_back({ group, 1u, branches });
-			}
-		};
-		appendRanges(summary.baseRanges, false);
-		appendRanges(summary.topPortalRanges, true);
+		auto& ranges = summary.baseRanges;
+		for (uint32_t group = 0u; group < localGroupCount; ++group) {
+			// A link group has nothing to load.
+			const bool link = (groups[group].flags & CLOD_GROUP_FLAG_HAS_PORTALS) != 0u;
+			const uint32_t branches = reached[group] != 0u && !link ? rootBranches[group] : 0u;
+			if (branches == 0u) continue;
+			if (!ranges.empty() && ranges.back().firstGroup + ranges.back().groupCount == group && ranges.back().branches == branches) ++ranges.back().groupCount;
+			else ranges.push_back({ group, 1u, branches });
+		}
 
 		return summary;
 	}
