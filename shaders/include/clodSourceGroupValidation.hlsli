@@ -12,6 +12,7 @@
 
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
+#include "CLodShaders/include/clodPartAccess.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 
@@ -75,14 +76,8 @@ bool CLodValidateSourceGroup(
     const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(instanceId);
     const ClodMeshTemplate meshTemplate = ClodLoadMeshTemplate(drawRecord);
     const uint expectedTemplateMeshMetadataIndex = meshTemplate.clodMeshMetadataIndex;
-    StructuredBuffer<CLodMeshMetadata> metadataBuffer =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-    const CLodMeshMetadata metadata = metadataBuffer[clodMeshMetadataIndex];
-    StructuredBuffer<ClusterLODGroup> groups =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Groups)];
-    StructuredBuffer<ClusterLODGroupSegment> segments =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Segments)];
-    const ClusterLODGroup expectedGroup = groups[expectedGroupGlobalIndex];
+    const CLodMeshMetadata metadata = CLodLoadMeshMetadata(clodMeshMetadataIndex);
+    const CLodGpuGroup expectedGroup = CLodLoadGroup(expectedGroupGlobalIndex);
     // Page descriptors name their group mesh-locally.
     const uint expectedGroupLocalIndex = expectedGroupGlobalIndex - metadata.groupsBase;
 
@@ -98,14 +93,14 @@ bool CLodValidateSourceGroup(
         segmentIndex < expectedGroup.firstSegment + expectedGroup.segmentCount;
         ++segmentIndex)
     {
-        const ClusterLODGroupSegment segment = segments[segmentIndex];
+        const ClusterLODGroupSegment segment = CLodLoadSegment(segmentIndex);
         if (pageLocalMeshletIndex < segment.firstMeshletInPage ||
             pageLocalMeshletIndex >= segment.firstMeshletInPage + segment.meshletCount)
         {
             continue;
         }
 
-        const GroupPageMapEntry entry = LoadGroupPageMapEntry(0u, segment.pageIndex);
+        const GroupPageMapEntry entry = CLodLoadPageMapEntry(segment.pageIndex);
         if (entry.slabDescriptorIndex != pageSlabDescriptorIndex || entry.slabByteOffset != pageSlabByteOffset)
         {
             continue;

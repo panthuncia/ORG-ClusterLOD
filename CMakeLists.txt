@@ -141,6 +141,7 @@ add_library(CLodCacheFormat STATIC
     include/ORGClusterLOD/CLodCache.h
     include/ORGClusterLOD/CLodCacheIdentity.h
     include/ORGClusterLOD/CLodMeshAsset.h
+    include/ORGClusterLOD/CLodPartView.h
     include/ORGClusterLOD/CLodOpacityMicromapCache.h
     include/ORGClusterLOD/CLodPageDecoder.h
     include/ORGClusterLOD/CLodSourceTypes.h
@@ -301,8 +302,14 @@ set(CLOD_SHADER_INCLUDE_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodAssembly.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodAssemblyTransforms.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodBarycentrics.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodClusterCull.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodClusterFormat.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodClusterTypes.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodCullingBounds.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodCullingConfig.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodCullingRecords.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodCullingShadows.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodCullingTelemetry.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodDrawMesh.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodFetch.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodFetchPathHit.hlsli"
@@ -315,6 +322,7 @@ set(CLOD_SHADER_INCLUDE_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodOpacityMicromap.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodPageAccess.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodPageVertexDecode.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodPartAccess.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRasterCluster.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRasterSample.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRasterTypes.hlsli"
@@ -342,9 +350,11 @@ set(CLOD_SHADER_INCLUDE_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodStructs.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSurface.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSwRasterVirtualShadow.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodTraversal.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodTransparentSurface.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodUvRemap.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodVisKeySpace.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodVoxelRasterWork.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/sggxCommon.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/vertex.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/vertexFlags.hlsli"
@@ -566,4 +576,9 @@ if(ORGCLUSTERLOD_BUILD_TESTS)
         COMMAND "${CMAKE_COMMAND}"
             "-DCLOD_MODULE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
             -P "${CMAKE_CURRENT_LIST_DIR}/cmake/CLodModuleBoundaryAudit.cmake")
+    # A part is read only through shaders/include/clodPartAccess.hlsli. A host runs the same script on its own shaders.
+    add_test(NAME CLodPartAccessAudit
+        COMMAND "${CMAKE_COMMAND}"
+            "-DCLOD_SHADER_ROOTS=${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+            -P "${CMAKE_CURRENT_LIST_DIR}/cmake/CLodPartAccessAudit.cmake")
 endif()

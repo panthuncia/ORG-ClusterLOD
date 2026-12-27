@@ -35,6 +35,7 @@
 #include <condition_variable>
 #include <exception>
 #include <memory>
+#include <ORGClusterLOD/CLodPartView.h>
 #include <ORGClusterLOD/CLodVertexFormat.h>
 #include <ORGClusterLOD/SGGX.h>
 #include <ORGClusterLOD/VoxelGroupBuilder.h>
@@ -49,6 +50,7 @@ bool ValidateClusterLODPageRepresentations(
 	const std::vector<std::vector<std::byte>>* meshPageBlobs,
 	std::string* outError)
 {
+	const CLodPartView part(prebuiltData);
 	auto fail = [&](std::string message) -> bool
 		{
 			if (outError != nullptr)
@@ -63,49 +65,49 @@ bool ValidateClusterLODPageRepresentations(
 		return fail(std::format("node bone limit {} is outside supported range [1, {}]",
 			prebuiltData.nodeBoneLimit, CLOD_NODE_BONE_LIMIT_HARD_MAX));
 	}
-	if (prebuiltData.nodeSkinningInfos.size() != prebuiltData.nodes.size())
+	if (part.NodeSkinningInfos().size() != part.Nodes().size())
 	{
 		return fail(std::format("node skinning info count {} does not match node count {}",
-			prebuiltData.nodeSkinningInfos.size(), prebuiltData.nodes.size()));
+			part.NodeSkinningInfos().size(), part.Nodes().size()));
 	}
-	for (size_t nodeIndex = 0; nodeIndex < prebuiltData.nodeSkinningInfos.size(); ++nodeIndex)
+	for (size_t nodeIndex = 0; nodeIndex < part.NodeSkinningInfos().size(); ++nodeIndex)
 	{
-		const ClusterLODNodeSkinningInfo& info = prebuiltData.nodeSkinningInfos[nodeIndex];
+		const ClusterLODNodeSkinningInfo& info = part.NodeSkinningInfos()[nodeIndex];
 		if (!ClusterLODNodeSkinningInfoIsConsistent(info) || info.boneCount > prebuiltData.nodeBoneLimit)
 		{
 			return fail(std::format("node {} has invalid skinning metadata (count={}, flags=0x{:X}, limit={})",
 				nodeIndex, info.boneCount, info.flags, prebuiltData.nodeBoneLimit));
 		}
 		const uint64_t boneEnd = static_cast<uint64_t>(info.boneListOffset) + info.boneCount;
-		if (boneEnd > prebuiltData.nodeBoneIndices.size())
+		if (boneEnd > part.NodeBoneIndices().size())
 		{
 			return fail(std::format("node {} bone range [{}, {}) exceeds bone index count {}",
-					nodeIndex, info.boneListOffset, boneEnd, prebuiltData.nodeBoneIndices.size()));
+					nodeIndex, info.boneListOffset, boneEnd, part.NodeBoneIndices().size()));
 		}
-		const auto boneBeginIt = prebuiltData.nodeBoneIndices.begin() + info.boneListOffset;
-		const auto boneEndIt = prebuiltData.nodeBoneIndices.begin() + static_cast<size_t>(boneEnd);
+		const auto boneBeginIt = part.NodeBoneIndices().begin() + info.boneListOffset;
+		const auto boneEndIt = part.NodeBoneIndices().begin() + static_cast<size_t>(boneEnd);
 		if (!std::is_sorted(boneBeginIt, boneEndIt) || std::adjacent_find(boneBeginIt, boneEndIt) != boneEndIt)
 		{
 			return fail(std::format("node {} explicit bone list is not sorted and unique", nodeIndex));
 		}
 	}
-	for (size_t nodeIndex = 0; nodeIndex < prebuiltData.nodes.size(); ++nodeIndex)
+	for (size_t nodeIndex = 0; nodeIndex < part.Nodes().size(); ++nodeIndex)
 	{
-		const ClusterLODNode& node = prebuiltData.nodes[nodeIndex];
-		if (node.range.isGroup != CLOD_NODE_INTERNAL) continue;
+		const ClusterLODNode& node = part.Nodes()[nodeIndex];
+		if (node.range.kind != CLOD_NODE_INTERNAL) continue;
 		const uint32_t childCount = node.range.countMinusOne + 1u;
-		if (node.range.indexOrOffset > prebuiltData.nodes.size() ||
-			childCount > prebuiltData.nodes.size() - node.range.indexOrOffset)
+		if (node.range.indexOrOffset > part.Nodes().size() ||
+			childCount > part.Nodes().size() - node.range.indexOrOffset)
 		{
 			return fail(std::format("internal node {} has invalid child range", nodeIndex));
 		}
-		const ClusterLODNodeSkinningInfo& parentInfo = prebuiltData.nodeSkinningInfos[nodeIndex];
+		const ClusterLODNodeSkinningInfo& parentInfo = part.NodeSkinningInfos()[nodeIndex];
 		const bool parentListsBones = (parentInfo.flags & CLOD_NODE_SKINNING_FALLBACK_FLAGS) == 0u;
 		std::vector<uint32_t> expectedUnion;
 		for (uint32_t childOffset = 0u; childOffset < childCount; ++childOffset)
 		{
 			const ClusterLODNodeSkinningInfo& childInfo =
-				prebuiltData.nodeSkinningInfos[node.range.indexOrOffset + childOffset];
+				part.NodeSkinningInfos()[node.range.indexOrOffset + childOffset];
 			if ((childInfo.flags & CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK) != 0u &&
 				(parentInfo.flags & CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK) == 0u)
 			{
@@ -124,15 +126,15 @@ bool ValidateClusterLODPageRepresentations(
 			{
 				expectedUnion.insert(
 					expectedUnion.end(),
-					prebuiltData.nodeBoneIndices.begin() + childInfo.boneListOffset,
-					prebuiltData.nodeBoneIndices.begin() + childInfo.boneListOffset + childInfo.boneCount);
+					part.NodeBoneIndices().begin() + childInfo.boneListOffset,
+					part.NodeBoneIndices().begin() + childInfo.boneListOffset + childInfo.boneCount);
 			}
 		}
 		if (parentListsBones)
 		{
 			std::ranges::sort(expectedUnion);
 			expectedUnion.erase(std::unique(expectedUnion.begin(), expectedUnion.end()), expectedUnion.end());
-			const auto parentBegin = prebuiltData.nodeBoneIndices.begin() + parentInfo.boneListOffset;
+			const auto parentBegin = part.NodeBoneIndices().begin() + parentInfo.boneListOffset;
 			const auto parentEnd = parentBegin + parentInfo.boneCount;
 			if (!std::equal(expectedUnion.begin(), expectedUnion.end(), parentBegin, parentEnd))
 			{
@@ -162,19 +164,19 @@ bool ValidateClusterLODPageRepresentations(
 			meshPageBlobs->size(),
 			totalPageCount));
 	}
-	if (prebuiltData.groupPageReferenceOffsets.size() != prebuiltData.groups.size() + 1ull)
+	if (part.GroupPageReferenceOffsets().size() != part.Groups().size() + 1ull)
 	{
 		return fail(std::format(
 			"group page reference offset count {} does not equal group count + 1 ({})",
-			prebuiltData.groupPageReferenceOffsets.size(),
-			prebuiltData.groups.size() + 1ull));
+			part.GroupPageReferenceOffsets().size(),
+			part.Groups().size() + 1ull));
 	}
 
 	// Descriptor `meshlet` of a triangle segment whose page-map index has been checked. False when it lies outside the page.
 	const auto readSegmentDescriptor = [&](uint32_t groupIndex, const ClusterLODGroupSegment& segment, uint32_t meshlet, CLodMeshletDescriptor& out) -> bool
 		{
-			const uint32_t reference = prebuiltData.groupPageReferenceOffsets[groupIndex] + segment.pageIndex - prebuiltData.groups[groupIndex].pageMapBase;
-			const std::vector<std::byte>& blob = (*meshPageBlobs)[prebuiltData.groupPageReferences[reference]];
+			const uint32_t reference = part.GroupPageReferenceOffsets()[groupIndex] + segment.pageIndex - part.Groups()[groupIndex].pageMapBase;
+			const std::vector<std::byte>& blob = (*meshPageBlobs)[part.GroupPageReferences()[reference]];
 			CLodPageHeader header{};
 			if (blob.size() < sizeof(header)) return false;
 			std::memcpy(&header, blob.data(), sizeof(header));
@@ -185,17 +187,17 @@ bool ValidateClusterLODPageRepresentations(
 			return true;
 		};
 
-	for (uint32_t groupIndex = 0; groupIndex < static_cast<uint32_t>(prebuiltData.groups.size()); ++groupIndex)
+	for (uint32_t groupIndex = 0; groupIndex < static_cast<uint32_t>(part.Groups().size()); ++groupIndex)
 	{
-		const ClusterLODGroup& group = prebuiltData.groups[groupIndex];
+		const ClusterLODGroup& group = part.Groups()[groupIndex];
 		const bool expectVoxel = (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u;
-		const uint32_t refBegin = prebuiltData.groupPageReferenceOffsets[groupIndex];
-		const uint32_t refEnd = prebuiltData.groupPageReferenceOffsets[groupIndex + 1u];
-		if (refBegin > refEnd || refEnd > prebuiltData.groupPageReferences.size())
+		const uint32_t refBegin = part.GroupPageReferenceOffsets()[groupIndex];
+		const uint32_t refEnd = part.GroupPageReferenceOffsets()[groupIndex + 1u];
+		if (refBegin > refEnd || refEnd > part.GroupPageReferences().size())
 		{
 			return fail(std::format(
 				"group {} has invalid page reference range [{}, {}) of {}",
-				groupIndex, refBegin, refEnd, prebuiltData.groupPageReferences.size()));
+				groupIndex, refBegin, refEnd, part.GroupPageReferences().size()));
 		}
 		if (refEnd - refBegin != group.pageCount)
 		{
@@ -206,7 +208,7 @@ bool ValidateClusterLODPageRepresentations(
 
 		for (uint32_t refIndex = refBegin; refIndex < refEnd; ++refIndex)
 		{
-			const uint32_t meshPageIndex = prebuiltData.groupPageReferences[refIndex];
+			const uint32_t meshPageIndex = part.GroupPageReferences()[refIndex];
 			if (meshPageIndex >= totalPageCount)
 			{
 				return fail(std::format(
@@ -248,14 +250,14 @@ bool ValidateClusterLODPageRepresentations(
 
 		const uint32_t segmentEnd = std::min<uint32_t>(
 			group.firstSegment + group.segmentCount,
-			static_cast<uint32_t>(prebuiltData.segments.size()));
+			static_cast<uint32_t>(part.Segments().size()));
 		if (segmentEnd != group.firstSegment + group.segmentCount)
 		{
 			return fail(std::format("group {} segment range is out of bounds", groupIndex));
 		}
 		for (uint32_t segmentIndex = group.firstSegment; segmentIndex < segmentEnd; ++segmentIndex)
 		{
-			const ClusterLODGroupSegment& segment = prebuiltData.segments[segmentIndex];
+			const ClusterLODGroupSegment& segment = part.Segments()[segmentIndex];
 			if (segment.meshletCount == 0u)
 			{
 				continue;
@@ -293,34 +295,34 @@ bool ValidateClusterLODPageRepresentations(
 		}
 	}
 
-	for (uint32_t nodeIndex = 0; nodeIndex < static_cast<uint32_t>(prebuiltData.nodes.size()); ++nodeIndex)
+	for (uint32_t nodeIndex = 0; nodeIndex < static_cast<uint32_t>(part.Nodes().size()); ++nodeIndex)
 	{
-		const ClusterLODNode& node = prebuiltData.nodes[nodeIndex];
-		if (node.range.isGroup != CLOD_NODE_VOXEL_LEAF && node.range.isGroup != CLOD_NODE_SEGMENT_LEAF)
+		const ClusterLODNode& node = part.Nodes()[nodeIndex];
+		if (node.range.kind != CLOD_NODE_VOXEL_LEAF && node.range.kind != CLOD_NODE_SEGMENT_LEAF)
 		{
 			continue;
 		}
-		if (node.range.ownerGroupId >= prebuiltData.groups.size())
+		if (node.range.ownerGroupId >= part.Groups().size())
 		{
 			return fail(std::format(
 				"node {} owns group {} outside group count {}",
-				nodeIndex, node.range.ownerGroupId, prebuiltData.groups.size()));
+				nodeIndex, node.range.ownerGroupId, part.Groups().size()));
 		}
 		const bool groupIsVoxel =
-			(prebuiltData.groups[node.range.ownerGroupId].flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u;
-		const bool nodeIsVoxel = node.range.isGroup == CLOD_NODE_VOXEL_LEAF;
+			(part.Groups()[node.range.ownerGroupId].flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u;
+		const bool nodeIsVoxel = node.range.kind == CLOD_NODE_VOXEL_LEAF;
 		if (groupIsVoxel != nodeIsVoxel)
 		{
 			return fail(std::format(
 				"node {} type {} disagrees with owner group {} flags=0x{:08x}",
 				nodeIndex,
-				node.range.isGroup,
+				node.range.kind,
 				node.range.ownerGroupId,
-				prebuiltData.groups[node.range.ownerGroupId].flags));
+				part.Groups()[node.range.ownerGroupId].flags));
 		}
-		if (node.range.isGroup == CLOD_NODE_SEGMENT_LEAF)
+		if (node.range.kind == CLOD_NODE_SEGMENT_LEAF)
 		{
-			const ClusterLODGroup& ownerGroup = prebuiltData.groups[node.range.ownerGroupId];
+			const ClusterLODGroup& ownerGroup = part.Groups()[node.range.ownerGroupId];
 			const uint64_t ownerSegmentEnd =
 				static_cast<uint64_t>(ownerGroup.firstSegment) + ownerGroup.segmentCount;
 			if (node.range.indexOrOffset < ownerGroup.firstSegment ||
@@ -334,11 +336,11 @@ bool ValidateClusterLODPageRepresentations(
 					ownerGroup.firstSegment,
 					ownerSegmentEnd));
 			}
-			if (meshPageBlobs == nullptr || (prebuiltData.nodeSkinningInfos[nodeIndex].flags & CLOD_NODE_SKINNING_FALLBACK_FLAGS) != 0u)
+			if (meshPageBlobs == nullptr || (part.NodeSkinningInfos()[nodeIndex].flags & CLOD_NODE_SKINNING_FALLBACK_FLAGS) != 0u)
 			{
 				continue;
 			}
-			const ClusterLODGroupSegment& segment = prebuiltData.segments[node.range.indexOrOffset];
+			const ClusterLODGroupSegment& segment = part.Segments()[node.range.indexOrOffset];
 			for (uint32_t meshlet = 0; meshlet < segment.meshletCount; ++meshlet)
 			{
 				CLodMeshletDescriptor descriptor{};

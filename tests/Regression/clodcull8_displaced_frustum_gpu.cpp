@@ -1,7 +1,7 @@
 // The frustum tests against a displaced surface that reaches into the view from outside it. The view has a 90 degree field; a sphere 10
 // away lies past its right plane, and its material displaces the surface by up to 1 object unit, which takes it into the view. No test may
 // reject it.
-// The kernels are production text of workGraphCulling.hlsl: the test of ClusterCullBody, the node test (CLodNodeBoundsOutsideFrustum, for
+// The kernels are production text of the culling shaders: the test of ClusterCullBody, the node test (CLodNodeBoundsOutsideFrustum, for
 // a resolved sphere and for the bind pose of an animated node) and the object test (CLodDrawSphereOutsideFrustum).
 // Cases: past the plane by less than the displacement, the same with a model scale of 2 (which scales the displacement), and past it by
 // more.
@@ -13,6 +13,7 @@
 #include <string>
 
 #include "limits_args_kernel.h"
+#include "clodculling_shader_text.h"
 #include "vsm6_shader_text.h"
 
 namespace {
@@ -128,7 +129,7 @@ std::string Kernel(const std::string& culling) {
 int Run() {
 	Gpu gpu;
 	gpu.MakeWords(1, 27);
-	const auto pipeline = gpu.Compile("clodcull_displaced_frustum", "CSMain", Kernel(ReadText(CULLING_SHADER)), {});
+	const auto pipeline = gpu.Compile("clodcull_displaced_frustum", "CSMain", Kernel(clodcull_test::CullingText()), {});
 	gpu.Run(pipeline.Get(), {}, { 1u, 1u, 1u });
 	const auto kept = gpu.Read(1);
 

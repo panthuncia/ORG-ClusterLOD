@@ -893,9 +893,9 @@ namespace org::clod::clod_detail
 				continue;
 			}
 			const ClusterLODGroup& group = state.groups[groupIndex];
-			const bool isRootGroup =
+			const bool isBaseGroup =
 				groupIndex < rootGroups.size() && rootGroups[groupIndex];
-			const size_t targetPageSize = isRootGroup
+			const size_t targetPageSize = isBaseGroup
 				? 16u * 1024u
 				: CLOD_STREAMING_PAGE_SIZE_BYTES;
 			const bool isVoxelGroup = (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u;
@@ -943,11 +943,11 @@ namespace org::clod::clod_detail
 					state,
 					std::span<const PagePackingSegmentRef>(candidatePage.data(), candidatePage.size()),
 					candidateTraits);
-				const bool currentPageIsRoot =
+				const bool currentPageIsBase =
 					!currentPage.empty() &&
 					currentPage.front().groupIndex < rootGroups.size() &&
 					rootGroups[currentPage.front().groupIndex];
-				if ((!currentPage.empty() && currentPageIsRoot != isRootGroup) ||
+				if ((!currentPage.empty() && currentPageIsBase != isBaseGroup) ||
 					(candidateSize > targetPageSize && !currentPage.empty()))
 				{
 					flushPage();

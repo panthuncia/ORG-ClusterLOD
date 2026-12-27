@@ -210,6 +210,7 @@ namespace {
 		{
 			const CachedMesh& mesh = context.mesh;
 			const ClusterLODPrebuiltData& prebuilt = mesh.Prebuilt();
+			const CLodPartView partView = mesh.Part();
 			std::vector<double> widths;
 			std::vector<double> representationOverError;
 			std::vector<double> predictedFootprint;
@@ -221,13 +222,13 @@ namespace {
 			uint64_t voxelChildrenOfTriangles = 0;
 			int32_t firstVoxelDepth = -1;
 
-			for (uint32_t groupIndex = 0; groupIndex < prebuilt.groups.size(); ++groupIndex) {
-				const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+			for (uint32_t groupIndex = 0; groupIndex < partView.Groups().size(); ++groupIndex) {
+				const ClusterLODGroup& group = partView.Groups()[groupIndex];
 				const bool isVoxel = (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u;
 				if (!isVoxel) {
 					for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-						const int32_t refined = prebuilt.segments[segmentIndex].refinedGroup;
-						if (refined >= 0 && (prebuilt.groups[static_cast<size_t>(refined)].flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) {
+						const int32_t refined = partView.Segments()[segmentIndex].refinedGroup;
+						if (refined >= 0 && (partView.Groups()[static_cast<size_t>(refined)].flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) {
 							++voxelChildrenOfTriangles;
 						}
 					}
@@ -237,7 +238,7 @@ namespace {
 
 				float groupWidth = 0.0f;
 				for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-					const ClusterLODGroupSegment& segment = prebuilt.segments[segmentIndex];
+					const ClusterLODGroupSegment& segment = partView.Segments()[segmentIndex];
 					uint32_t meshPage = 0;
 					CLodCache::VoxelPage page;
 					if (segment.meshletCount == 0u || !CLodCache::ResolveSegmentMeshPage(prebuilt, groupIndex, segment, meshPage) ||
@@ -263,12 +264,12 @@ namespace {
 				bool refinesToTriangles = false;
 				bool hasTerminal = false;
 				for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-					const int32_t refined = prebuilt.segments[segmentIndex].refinedGroup;
+					const int32_t refined = partView.Segments()[segmentIndex].refinedGroup;
 					if (refined < 0) {
 						hasTerminal = true;
 						continue;
 					}
-					const ClusterLODGroup& child = prebuilt.groups[static_cast<size_t>(refined)];
+					const ClusterLODGroup& child = partView.Groups()[static_cast<size_t>(refined)];
 					if (child.bounds.error < 1.0e19f) {
 						maxChildError = std::max(maxChildError, child.bounds.error);
 					}

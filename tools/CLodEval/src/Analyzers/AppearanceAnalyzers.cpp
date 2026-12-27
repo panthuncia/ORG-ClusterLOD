@@ -95,6 +95,7 @@ namespace {
 				return;
 			}
 			const ClusterLODPrebuiltData& prebuilt = mesh.Prebuilt();
+			const CLodPartView partView = mesh.Part();
 
 			std::vector<ShadedTriangle> triangles;
 			std::vector<Segment> segments;
@@ -102,14 +103,14 @@ namespace {
 			// A cut is only modelled for plain triangle hierarchies: voxel groups draw something this cannot measure, and
 			// merge-hierarchy proxies draw parts from other caches.
 			bool cutsModelled = true;
-			for (uint32_t groupIndex = 0; groupIndex < prebuilt.groups.size(); ++groupIndex) {
-				const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+			for (uint32_t groupIndex = 0; groupIndex < partView.Groups().size(); ++groupIndex) {
+				const ClusterLODGroup& group = partView.Groups()[groupIndex];
 				if ((group.flags & (CLOD_GROUP_FLAG_IS_VOXEL | CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY | CLOD_GROUP_FLAG_MERGE_CHILD)) != 0u) {
 					cutsModelled = false;
 					continue;
 				}
 				for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-					const ClusterLODGroupSegment& stored = prebuilt.segments[segmentIndex];
+					const ClusterLODGroupSegment& stored = partView.Segments()[segmentIndex];
 					Segment segment;
 					segment.group = groupIndex;
 					segment.refined = stored.refinedGroup;
@@ -117,11 +118,11 @@ namespace {
 					segment.leaf = stored.refinedGroup < 0;
 					segment.leave = ErrorOf(group);
 					if (!segment.leaf) {
-						if (static_cast<size_t>(stored.refinedGroup) >= prebuilt.groups.size()) {
+						if (static_cast<size_t>(stored.refinedGroup) >= partView.Groups().size()) {
 							cutsModelled = false;
 							continue;
 						}
-						const ClusterLODGroup& refined = prebuilt.groups[static_cast<size_t>(stored.refinedGroup)];
+						const ClusterLODGroup& refined = partView.Groups()[static_cast<size_t>(stored.refinedGroup)];
 						segment.enter = ErrorOf(refined);
 						segment.method = ClusterLODGroupSimplifyMethod(refined.flags);
 						if ((refined.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) {
@@ -223,7 +224,7 @@ namespace {
 			const GroupErrorChannels channels = ReadGroupErrorChannels(prebuilt);
 			if (channels.present) {
 				double violations = 0.0, measuredAboveQuadric = 0.0, simplifiedGroups = 0.0;
-				std::vector<bool> refinedInto(prebuilt.groups.size(), false);
+				std::vector<bool> refinedInto(partView.Groups().size(), false);
 				for (const Segment& segment : segments) {
 					if (segment.leaf) {
 						continue;
@@ -232,10 +233,10 @@ namespace {
 					refinedInto[child] = true;
 					violations += channels.measured[segment.group] < channels.measured[child] || channels.appearance[segment.group] < channels.appearance[child] ? 1.0 : 0.0;
 				}
-				for (size_t group = 0; group < prebuilt.groups.size(); ++group) {
+				for (size_t group = 0; group < partView.Groups().size(); ++group) {
 					if (refinedInto[group]) {
 						simplifiedGroups += 1.0;
-						measuredAboveQuadric += channels.measured[group] > prebuilt.groups[group].bounds.error ? 1.0 : 0.0;
+						measuredAboveQuadric += channels.measured[group] > partView.Groups()[group].bounds.error ? 1.0 : 0.0;
 					}
 				}
 				sink.Emit("appearance.channels.meshes", 1.0, Unit::Count, Better::Neutral, {}, Rollup::Sum);
@@ -247,7 +248,7 @@ namespace {
 			}
 			for (const CutRule& rule : *context.cutRules) {
 				const auto selection = [&](uint32_t group) {
-					const float error = SelectionError(prebuilt.groups[group].bounds.error, channels.measured[group], channels.appearance[group], rule);
+					const float error = SelectionError(partView.Groups()[group].bounds.error, channels.measured[group], channels.appearance[group], rule);
 					return std::isfinite(error) && error < kSentinelError ? error : std::numeric_limits<float>::infinity();
 				};
 				std::vector<Segment> ruled = segments;

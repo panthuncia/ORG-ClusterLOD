@@ -18,9 +18,9 @@ namespace
 		return next.fetch_add(1u, std::memory_order_relaxed);
 	}
 
-	uint32_t ComputeCLodTraversalDepth(const std::vector<ClusterLODNode>& nodes, uint32_t rootNodeIndex)
+	uint32_t ComputeCLodTraversalDepth(const std::vector<ClusterLODNode>& nodes, uint32_t topNodeIndex)
 	{
-		if (rootNodeIndex >= nodes.size()) {
+		if (topNodeIndex >= nodes.size()) {
 			return 0u;
 		}
 
@@ -30,7 +30,7 @@ namespace
 			}
 
 			const ClusterLODNode& node = nodes[nodeIndex];
-			if (node.range.isGroup != 0u) {
+			if (node.range.kind != 0u) {
 				return 1u;
 			}
 
@@ -43,17 +43,17 @@ namespace
 			return 1u + maxChildDepth;
 		};
 
-		return computeNodeDepth(rootNodeIndex);
+		return computeNodeDepth(topNodeIndex);
 	}
 
-	BoundingSphere BuildObjectBoundingSphereFromRootNode(const std::vector<ClusterLODNode>& nodes, uint32_t rootNodeIndex)
+	BoundingSphere BuildObjectBoundingSphereFromTopNode(const std::vector<ClusterLODNode>& nodes, uint32_t topNodeIndex)
 	{
 		BoundingSphere sphere{};
-		if (rootNodeIndex >= nodes.size()) {
+		if (topNodeIndex >= nodes.size()) {
 			return sphere;
 		}
 
-		const ClusterLODTraversalMetric& metric = nodes[rootNodeIndex].traversalMetric;
+		const ClusterLODTraversalMetric& metric = nodes[topNodeIndex].traversalMetric;
 		sphere.sphere = metric.cullingSphere;
 		return sphere;
 	}
@@ -196,7 +196,7 @@ namespace
 		for (uint32_t groupLocalIndex = rootGroupBegin; groupLocalIndex < rootGroupEnd; ++groupLocalIndex) {
 			const uint32_t branches = rootBranches[groupLocalIndex];
 			if (runStart != std::numeric_limits<uint32_t>::max() && branches != runBranches) {
-				summary.coarsestRanges.push_back({ runStart, groupLocalIndex - runStart, runBranches });
+				summary.baseRanges.push_back({ runStart, groupLocalIndex - runStart, runBranches });
 				runStart = std::numeric_limits<uint32_t>::max();
 			}
 			if (branches != 0u && runStart == std::numeric_limits<uint32_t>::max()) {
@@ -206,7 +206,7 @@ namespace
 		}
 
 		if (runStart != std::numeric_limits<uint32_t>::max()) {
-			summary.coarsestRanges.push_back({
+			summary.baseRanges.push_back({
 				runStart,
 				rootGroupEnd - runStart,
 				runBranches });
@@ -222,7 +222,7 @@ namespace
 		uint32_t nodeCount,
 		uint32_t transformCount,
 		uint32_t instanceCount,
-		uint32_t rootNode)
+		uint32_t topNode)
 	{
 		if (partRecords.empty()) {
 			ClusterLODPartRecord rootPart{};
@@ -234,7 +234,7 @@ namespace
 			rootPart.transformCount = transformCount;
 			rootPart.instanceBase = 0u;
 			rootPart.instanceCount = instanceCount;
-			rootPart.rootNode = rootNode;
+			rootPart.topNode = topNode;
 			rootPart.flags = CLOD_PART_RECORD_FLAG_ROOT;
 			partRecords.push_back(rootPart);
 			rootPartIndex = 0u;
@@ -389,7 +389,7 @@ void CLodMeshAsset::ApplyPrebuiltData(const ClusterLODPrebuiltData& data)
 	m_assemblyBoneRemapIndices = data.assemblyBoneRemapIndices;
 	m_partRecords = data.partRecords;
 	m_rootPartIndex = data.rootPartIndex;
-	m_topRootNode = 0;
+	m_topNode = 0;
 	EnsureRootPartRecord(
 		m_partRecords,
 		m_rootPartIndex,
@@ -397,7 +397,7 @@ void CLodMeshAsset::ApplyPrebuiltData(const ClusterLODPrebuiltData& data)
 		static_cast<uint32_t>(m_nodes.size()),
 		static_cast<uint32_t>(m_assemblyTransforms.size()),
 		static_cast<uint32_t>(m_assemblyInstances.size()),
-		m_topRootNode);
+		m_topNode);
 	m_runtimeSummary = BuildRuntimeSummary(
 		m_groups,
 		m_segments,
@@ -442,13 +442,13 @@ void CLodMeshAsset::ApplyPrebuiltData(const ClusterLODPrebuiltData& data)
 		m_lodNodeRanges.resize(m_lodLevelRoots.size());
 	}
 	if (m_maxTraversalDepth == 0u && !m_nodes.empty()) {
-		m_maxTraversalDepth = ComputeCLodTraversalDepth(m_nodes, m_topRootNode);
+		m_maxTraversalDepth = ComputeCLodTraversalDepth(m_nodes, m_topNode);
 	}
 
 	
 	if (m_objectBounds.sphere.w <= 0.0f && !m_nodes.empty())
 	{
-		m_objectBounds = BuildObjectBoundingSphereFromRootNode(m_nodes, m_topRootNode);
+		m_objectBounds = BuildObjectBoundingSphereFromTopNode(m_nodes, m_topNode);
 	}
 }
 
@@ -475,7 +475,7 @@ void CLodMeshAsset::AdoptDiskStreamingMetadata(const ClusterLODPrebuiltData& dat
 		static_cast<uint32_t>(m_nodes.size()),
 		static_cast<uint32_t>(m_assemblyTransforms.size()),
 		static_cast<uint32_t>(m_assemblyInstances.size()),
-		m_topRootNode);
+		m_topNode);
 	if (m_prebuilt.has_value()) {
 		m_prebuilt->groupDiskLocators = data.groupDiskLocators;
 		m_prebuilt->pageDiskLocators = data.pageDiskLocators;
@@ -505,6 +505,26 @@ void CLodMeshAsset::AdoptDiskStreamingMetadata(const ClusterLODPrebuiltData& dat
 		m_rootPartIndex);
 
 	ClearCacheBuildChunkData(false);
+}
+
+CLodPartView CLodMeshAsset::Part() const {
+	CLodPartView part;
+	part.m_groups = m_groups;
+	part.m_segments = m_segments;
+	part.m_nodes = m_nodes;
+	part.m_nodeSkinningInfos = m_nodeSkinningInfos;
+	part.m_nodeBoneIndices = m_nodeBoneIndices;
+	part.m_portals = m_assemblyInstances;
+	part.m_transforms = m_assemblyTransforms;
+	part.m_transformMaterialBases = m_assemblyTransformMaterialBases;
+	part.m_boneRemaps = m_assemblyBoneRemaps;
+	part.m_boneRemapIndices = m_assemblyBoneRemapIndices;
+	part.m_levelTopNodes = m_lodLevelRoots;
+	part.m_groupPageReferences = m_groupPageReferences;
+	part.m_groupPageReferenceOffsets = m_groupPageReferenceOffsets;
+	part.m_externalParts = m_externalParts;
+	part.m_topNode = m_topNode;
+	return part;
 }
 
 ClusterLODPrebuiltData CLodMeshAsset::GetPrebuiltData() const

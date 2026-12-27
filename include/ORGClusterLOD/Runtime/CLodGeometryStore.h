@@ -253,7 +253,7 @@ namespace org::clod {
 			std::vector<int32_t> voxelParentGroupByLocal;
 			std::vector<std::vector<uint32_t>> voxelChildrenByLocalParent;
 			std::vector<float> groupErrorByLocal;
-			std::vector<ClusterLODRuntimeSummary::GroupRange> coarsestRanges;
+			std::vector<ClusterLODRuntimeSummary::GroupRange> baseRanges;
 
 			// GroupPageMap buffer view for this mesh's page map entries.
 			std::unique_ptr<org::BufferView> ownedPageMapView;
@@ -314,7 +314,7 @@ namespace org::clod {
 		};
 
 		struct CLodStreamingInstanceState {
-			uint32_t meshInstanceIndex = 0;
+			uint32_t meshTemplateIndex = 0;
 			uint32_t groupsBase = 0;
 			uint32_t groupCount = 0;
 			std::shared_ptr<CLodSharedStreamingState> sharedMeshState;
@@ -353,7 +353,7 @@ namespace org::clod {
 		std::mutex m_preparedCLodContainersMutex;
 		std::unordered_map<const CLodMeshAsset*, PreparedCLodContainer> m_preparedCLodContainers;
 
-		std::unordered_map<uint32_t, CLodStreamingInstanceState> m_clodStreamingStateByInstanceIndex;
+		std::unordered_map<uint32_t, CLodStreamingInstanceState> m_clodStreamingStateByTemplate;
 		// By CLodMeshAsset::Id: an entry stays when its asset is freed, and a new asset may get the freed one's address.
 		std::unordered_map<uint64_t, RegisteredMesh> m_registeredMeshes;
 		// Serializes the mutable authoring registry. Render consumers never acquire

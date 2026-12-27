@@ -45,7 +45,7 @@ void CLodStreamingSystem::RebuildStreamingDomainFromSnapshot(ICLodGeometryStorag
             m_streamingActiveGroupsBitsCpu[BitWordAddress(groupIndex)] |= BitMask(groupIndex);
         }
     }
-    for (const auto& range : snapshot.coarsestRanges) {
+    for (const auto& range : snapshot.baseRanges) {
         if ((range.branches & m_activeBranches) == 0u) {
             continue;
         }
@@ -158,7 +158,7 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
         case org::clod::CLodStreamingDomainEventKind::ActiveRangeAdded:
             ++activeRangesAdded;
             setBitRange(m_streamingActiveGroupsBitsCpu, event.groupsBase, event.groupCount, true);
-            for (const auto& pinnedRange : event.coarsestRanges) {
+            for (const auto& pinnedRange : event.baseRanges) {
                 if ((pinnedRange.branches & m_activeBranches) != 0u) {
                     setBitRange(m_streamingPinnedGroupsBitsCpu, pinnedRange.groupsBase, pinnedRange.groupCount, true);
                 }
@@ -174,7 +174,7 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
         case org::clod::CLodStreamingDomainEventKind::ActiveRangeRemoved:
             ++activeRangesRemoved;
             setBitRange(m_streamingActiveGroupsBitsCpu, event.groupsBase, event.groupCount, false);
-            for (const auto& pinnedRange : event.coarsestRanges) {
+            for (const auto& pinnedRange : event.baseRanges) {
                 setBitRange(m_streamingPinnedGroupsBitsCpu, pinnedRange.groupsBase, pinnedRange.groupCount, false);
             }
             MarkStreamingActiveGroupsBitsDirty();
@@ -225,7 +225,7 @@ void CLodStreamingSystem::ApplyActiveBranches(ICLodGeometryStorage* meshManager,
     uint32_t pinned = 0u;
     uint32_t unpinned = 0u;
     std::vector<uint32_t> reinitialize;
-    for (const auto& range : snapshot.coarsestRanges) {
+    for (const auto& range : snapshot.baseRanges) {
         const bool wantPinned = (range.branches & branches) != 0u;
         const uint32_t end = std::min(range.groupsBase + range.groupCount, m_streamingStorageGroupCapacity);
         for (uint32_t groupIndex = range.groupsBase; groupIndex < end; ++groupIndex) {

@@ -31,11 +31,11 @@
 #define CLOD_RT_SCENE_CACHE_TRANSIENT_SRV UintRootConstant32 // uint2 per group: this frame's transient CLAS IDs.
 #define CLOD_RT_SCENE_CACHE_CTRL_UAV UintRootConstant31 // Raw: the cache's control words: the frame, and what placing counts.
 #define CLOD_RT_SCENE_CLAS_ADDRESSES_UAV UintRootConstant15
-// Part portals (docs/merge_hierarchies.md): a cluster reached through a portal belongs to that occurrence's instance, not
-// its draw's. The side band names the occurrence's assembly transform; its instance key is DRAW_KEYS + transform.
+// Part portals (docs/merge_hierarchies.md): a cluster reached through a portal belongs to that placement's instance, not
+// its draw's. The side band names the placement's assembly transform; its instance key is DRAW_KEYS + transform.
 #define CLOD_RT_SCENE_CLUSTER_SIDE_BAND_SRV UintRootConstant16
 #define CLOD_RT_SCENE_INSTANCE_ROWS_UAV UintRootConstant17 // Per instance row: uint4(draw, assembly transform, a cluster's group, 0).
-#define CLOD_RT_SCENE_DRAW_KEYS UintRootConstant30 // Instance keys below this are draws; above, DRAW_KEYS + a (draw, assembly transform) occurrence slot.
+#define CLOD_RT_SCENE_DRAW_KEYS UintRootConstant30 // Instance keys below this are draws; above, DRAW_KEYS + a (draw, assembly transform) placement slot.
 #define CLOD_RT_SCENE_BLAS_ADDRESSES_SRV UintRootConstant18
 #define CLOD_RT_SCENE_TLAS_INSTANCES_UAV UintRootConstant19
 #define CLOD_RT_SCENE_TLAS_INSTANCE_COUNT UintRootConstant20
@@ -317,7 +317,7 @@
 #define CLOD_RT_INSTANCE_BLAS_VIA_ROW 0x40000000u // The rest is another instance row.
 #define CLOD_RT_INSTANCE_BLAS_NONE 0xFFFFFFFFu
 
-// InstanceID(): the draw record, with this bit on a part portal occurrence's row, whose assembly transform is then in
+// InstanceID(): the draw record, with this bit on a placement through a part portal's row, whose assembly transform is then in
 // the instance rows at InstanceIndex().
 #define CLOD_RT_INSTANCE_ID_PORTAL 0x800000u
 #define CLOD_RT_INSTANCE_ID_DRAW_MASK 0x7FFFFFu

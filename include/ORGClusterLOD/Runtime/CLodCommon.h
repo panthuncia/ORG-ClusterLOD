@@ -622,7 +622,7 @@ inline constexpr uint32_t CLodMaxViewDepthIndices = 512u;
 inline constexpr uint32_t CLodStreamingInitialGroupCapacity = 1u << 17u;
 inline constexpr uint32_t CLodStreamingRequestCapacity = (1u << 16);
 inline constexpr uint32_t CLodUsedGroupsCapacity = (1u << 17); // 128K entries for GPU used-groups append buffer
-// Groups the per-frame touched bitset covers (CLOD_TOUCHED_GROUP_BIT_GROUPS in workGraphCulling.hlsl); groups past it
+// Groups the per-frame touched bitset covers (CLOD_TOUCHED_GROUP_BIT_GROUPS in clodTraversal.hlsli); groups past it
 // are appended on every touch, as before the bitset.
 inline constexpr uint32_t CLodTouchedGroupBitsGroups = (1u << 24);
 inline constexpr uint32_t CLodTouchedGroupBitsWordCount = CLodTouchedGroupBitsGroups / 32u;

@@ -2,6 +2,7 @@
 #define CLOD_RESOLVE_MESHLET_HLSLI
 
 #include "CLodShaders/include/clodScene.hlsli"
+#include "CLodShaders/include/clodPartAccess.hlsli"
 
 // Everything a resolve reads from a visible cluster's page: stream addresses, vertices, skinning
 // and triangles.
@@ -200,11 +201,9 @@ void ApplyClodSkinningToFrame(
 
     SkinningInfluences skinning = DecodePackedJoints(meshletLocalVertex, d);
     skinning = DecodePackedWeights(meshletLocalVertex, d, skinning);
-    StructuredBuffer<CLodMeshMetadata> metadataBuffer =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
     skinning = ResolveAssemblySkinningInfluences(
         skinning,
-        metadataBuffer[d.objAndMesh.y],
+        CLodLoadMeshMetadata(d.objAndMesh.y),
         assemblyTransformIndex);
     float4x4 skinMatrix = BuildAssemblyLocalSkinMatrix(
         d.skinningInstanceSlot, skinning, assemblyTransformIndex);
@@ -254,10 +253,8 @@ MeshletResolveData LoadMeshletResolveData(uint clusterIndex)
 #else
     resolveTransformIndex = g_clodRtHitTransformIndex;
 #endif
-    StructuredBuffer<CLodMeshMetadata> metadataBuffer =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-    const CLodMeshMetadata geometryMesh = metadataBuffer[CLodClusterGeometryMetadataIndex(
-        d.objAndMesh.y, CLodVisibleClusterGroupID(packedCluster), resolveTransformIndex)];
+    const CLodMeshMetadata geometryMesh = CLodLoadMeshMetadata(CLodClusterGeometryMetadataIndex(
+        d.objAndMesh.y, CLodVisibleClusterGroupID(packedCluster), resolveTransformIndex));
 
     const uint pageSlabDesc = CLodVisibleClusterPageSlabDescriptorIndex(packedCluster);
     const uint pageSlabOff = CLodVisibleClusterPageSlabByteOffset(packedCluster);
@@ -324,11 +321,9 @@ void ApplyPreviousClodSkinningToPosition(
 
     SkinningInfluences skinning = DecodePackedJoints(meshletLocalVertex, d);
     skinning = DecodePackedWeights(meshletLocalVertex, d, skinning);
-    StructuredBuffer<CLodMeshMetadata> metadataBuffer =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
     skinning = ResolveAssemblySkinningInfluences(
         skinning,
-        metadataBuffer[d.objAndMesh.y],
+        CLodLoadMeshMetadata(d.objAndMesh.y),
         assemblyTransformIndex);
     const float4x4 previousSkinMatrix = BuildPreviousAssemblyLocalSkinMatrix(
         d.skinningInstanceSlot, skinning, assemblyTransformIndex);

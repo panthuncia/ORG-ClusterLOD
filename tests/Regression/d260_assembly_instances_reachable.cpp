@@ -86,12 +86,12 @@ void CheckRoots(const ClusterLODPrebuiltData& data, uint32_t nodeIndex, uint32_t
 		return;
 	}
 	const ClusterLODNode& node = data.nodes[nodeIndex];
-	if (node.range.isGroup == CLOD_NODE_INTERNAL) {
+	if (node.range.kind == CLOD_NODE_INTERNAL) {
 		error = (std::min)(error, node.traversalMetric.maxQuadricError);
 		for (uint32_t c = 0; c <= node.range.countMinusOne; ++c) CheckRoots(data, node.range.indexOrOffset + c, kind, error, depth + 1u, check);
 		return;
 	}
-	if (node.range.isGroup != kind) return;
+	if (node.range.kind != kind) return;
 	if (node.range.ownerGroupId >= data.groups.size()) {
 		check.ok = false;
 		return;
@@ -118,7 +118,7 @@ int Run()
 	for (size_t i = 0; i < instances.size(); ++i) instances[i].transform.row0.w = 2.0f * static_cast<float>(i);
 	const ClusterLODPrebuildArtifacts assembly = BuildClusterLODAssemblyArtifactsPreservingTriangleOnly(parts, instances, settings, 8u);
 	RootCheck placed;
-	CheckRoots(assembly.prebuiltData, 0u, CLOD_NODE_INSTANCE_ROOT, 1.0e30f, 0u, placed);
+	CheckRoots(assembly.prebuiltData, 0u, CLOD_NODE_PORTAL, 1.0e30f, 0u, placed);
 	if (!placed.ok || placed.leaves != instances.size()) return Broken("the assembly's root leads to its three instances");
 	std::printf("CONTROL ok\n");
 	if (placed.rejectable != 0u) {

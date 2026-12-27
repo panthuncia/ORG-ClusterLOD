@@ -5,6 +5,7 @@
 // cache's state: culling uses CLodRtGroupBuildable to keep groups no CLAS can be built from out of the BVH.
 
 #include "CLodShaders/CLod/RootConstants/clodRayTracingSetupRootConstants.h"
+#include "CLodShaders/include/clodPartAccess.hlsli"
 
 // Where a group's pages are now: its first page with clusters (slab and byte offset), and a signature of which group it is
 // and where every one of its pages is. False when it has none.
@@ -17,7 +18,7 @@
 // The cache finds entries by the group's index in the geometry table, so the places alone aren't enough: a mesh that takes
 // a freed index range can also get the freed pages. The group's bounds and errors stand for its content, since the table
 // has no identity of its own. firstSegment and the like are left out: ranges may move while the content stays.
-bool CLodRtGroupPlacement(ClusterLODGroup group, out uint slabDescriptor, out uint slabByteOffset, out uint signature)
+bool CLodRtGroupPages(CLodGpuGroup group, out uint slabDescriptor, out uint slabByteOffset, out uint signature)
 {
     slabDescriptor = 0u;
     slabByteOffset = 0u;
@@ -31,12 +32,11 @@ bool CLodRtGroupPlacement(ClusterLODGroup group, out uint slabDescriptor, out ui
         signature = (signature ^ identity[i]) * 16777619u;
     }
     bool any = false;
-    StructuredBuffer<ClusterLODGroupSegment> segments = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Segments)];
     [loop]
     for (uint s = 0u; s < group.segmentCount; ++s) {
-        const ClusterLODGroupSegment segment = segments[group.firstSegment + s];
+        const ClusterLODGroupSegment segment = CLodLoadGroupSegment(group, s);
         if (segment.meshletCount == 0u) continue;
-        const GroupPageMapEntry page = LoadGroupPageMapEntry(0u, segment.pageIndex);
+        const GroupPageMapEntry page = CLodLoadPageMapEntry(segment.pageIndex);
         if (!any) {
             any = true;
             slabDescriptor = page.slabDescriptorIndex;
@@ -49,28 +49,18 @@ bool CLodRtGroupPlacement(ClusterLODGroup group, out uint slabDescriptor, out ui
 }
 
 // The group's placement as the cache compares it: its first page's slab, and the signature of all its pages.
-bool CLodRtGroupLocation(ClusterLODGroup group, out uint slabDescriptor, out uint signature)
+bool CLodRtGroupLocation(CLodGpuGroup group, out uint slabDescriptor, out uint signature)
 {
     uint slabByteOffset;
-    return CLodRtGroupPlacement(group, slabDescriptor, slabByteOffset, signature);
+    return CLodRtGroupPages(group, slabDescriptor, slabByteOffset, signature);
 }
 
-// Whether streaming has the group's pages in, as culling's CLodGroupIsResident.
-bool CLodRtGroupResident(uint groupGlobalIndex)
+uint CLodRtGroupClusterCount(CLodGpuGroup group)
 {
-    StructuredBuffer<CLodStreamingRuntimeState> runtimeState = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::StreamingRuntimeState)];
-    if (groupGlobalIndex >= runtimeState[0].activeGroupScanCount) return false;
-    ByteAddressBuffer nonResidentBits = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::StreamingNonResidentBits)];
-    return (nonResidentBits.Load((groupGlobalIndex >> 5u) * 4u) & (1u << (groupGlobalIndex & 31u))) == 0u;
-}
-
-uint CLodRtGroupClusterCount(ClusterLODGroup group)
-{
-    StructuredBuffer<ClusterLODGroupSegment> segments = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Segments)];
     uint count = 0u;
     [loop]
     for (uint s = 0u; s < group.segmentCount; ++s) {
-        count += segments[group.firstSegment + s].meshletCount;
+        count += CLodLoadGroupSegment(group, s).meshletCount;
     }
     return count;
 }
@@ -78,14 +68,14 @@ uint CLodRtGroupClusterCount(ClusterLODGroup group)
 // What can be built at all: not voxels, float positions, at most 512 clusters, with pages. A property of the group, not
 // of the cache: the RT view's culling treats any other group as not resident, so its parent is used instead. Gives the
 // group's location as CLodRtGroupLocation does.
-bool CLodRtGroupBuildable(ClusterLODGroup group, uint clusters, out uint slab, out uint signature)
+bool CLodRtGroupBuildable(CLodGpuGroup group, uint clusters, out uint slab, out uint signature)
 {
     slab = 0u;
     signature = 0u;
     if (clusters == 0u || clusters > CLOD_RT_CACHE_MAX_GROUP_CLUSTERS) return false;
     if ((group.flags & (CLOD_GROUP_FLAG_IS_VOXEL | CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL)) != 0u) return false;
     uint offset = 0u;
-    if (!CLodRtGroupPlacement(group, slab, offset, signature)) return false;
+    if (!CLodRtGroupPages(group, slab, offset, signature)) return false;
     const CLodPageHeader header = LoadPageHeader(slab, offset);
     return header.formatAndKind == CLOD_TRIANGLE_PAGE_MAGIC && header.positionFormat == CLOD_POSITION_FORMAT_FLOAT3;
 }

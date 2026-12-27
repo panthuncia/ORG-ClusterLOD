@@ -46,14 +46,14 @@ namespace {
 	std::vector<std::array<XMFLOAT3, 3>> CollectLeafTriangles(const CachedMesh& mesh)
 	{
 		std::vector<std::array<XMFLOAT3, 3>> triangles;
-		const ClusterLODPrebuiltData& prebuilt = mesh.Prebuilt();
-		for (uint32_t groupIndex = 0; groupIndex < prebuilt.groups.size(); ++groupIndex) {
-			const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+		const CLodPartView partView = mesh.Part();
+		for (uint32_t groupIndex = 0; groupIndex < partView.Groups().size(); ++groupIndex) {
+			const ClusterLODGroup& group = partView.Groups()[groupIndex];
 			if (IsVoxel(group)) {
 				continue;
 			}
 			for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-				const ClusterLODGroupSegment& segment = prebuilt.segments[segmentIndex];
+				const ClusterLODGroupSegment& segment = partView.Segments()[segmentIndex];
 				if (segment.refinedGroup != -1) {
 					continue;
 				}
@@ -82,6 +82,7 @@ namespace {
 			constexpr uint64_t kCellsPerMesh = 20000u;
 			const CachedMesh& mesh = context.mesh;
 			const ClusterLODPrebuiltData& prebuilt = mesh.Prebuilt();
+			const CLodPartView partView = mesh.Part();
 			const TriangleGrid grid(CollectLeafTriangles(mesh));
 			if (grid.Empty()) {
 				return;
@@ -91,8 +92,8 @@ namespace {
 			std::vector<double> groupDistance;
 			uint64_t groupsMeasured = 0;
 			uint64_t groupsOverError = 0;
-			for (uint32_t groupIndex = 0; groupIndex < prebuilt.groups.size(); ++groupIndex) {
-				const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+			for (uint32_t groupIndex = 0; groupIndex < partView.Groups().size(); ++groupIndex) {
+				const ClusterLODGroup& group = partView.Groups()[groupIndex];
 				if (IsVoxel(group) || !HasMeasuredError(group)) {
 					continue;
 				}
@@ -102,7 +103,7 @@ namespace {
 				// children to a cut boundary, larger than the simplification error, so a ratio there flatters.
 				std::vector<Vec> vertices;
 				for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-					mesh.VisitSegmentMeshlets(groupIndex, prebuilt.segments[segmentIndex], [&](const CLodCache::TrianglePage& page, const CLodCache::TriangleMeshlet& meshlet) {
+					mesh.VisitSegmentMeshlets(groupIndex, partView.Segments()[segmentIndex], [&](const CLodCache::TrianglePage& page, const CLodCache::TriangleMeshlet& meshlet) {
 						for (uint32_t triangle = 0; triangle < meshlet.triangleCount; ++triangle) {
 							const auto corners = page.Triangle(meshlet, triangle);
 							const Vec sum = ToVec(page.Position(meshlet, corners[0])) + ToVec(page.Position(meshlet, corners[1])) + ToVec(page.Position(meshlet, corners[2]));
@@ -205,6 +206,7 @@ namespace {
 		{
 			const CachedMesh& mesh = context.mesh;
 			const ClusterLODPrebuiltData& prebuilt = mesh.Prebuilt();
+			const CLodPartView partView = mesh.Part();
 
 			std::vector<double> boundaries, width, widthOverBoundary, edgeOverWidth, cellsPerTriangle, triangleCountOverLeaf, childDepth, voxelLevelWidthRatio, parentBoundaryRatio;
 			uint64_t firstVoxelGroups = 0, assemblyVoxelGroups = 0, mixedChildren = 0;
@@ -212,13 +214,13 @@ namespace {
 			double assemblyMaxWidth = 0.0;
 
 			const auto groupVoxelStats = [&](uint32_t groupIndex, double& outWidth, double& outCells, double& outBytes) {
-				const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+				const ClusterLODGroup& group = partView.Groups()[groupIndex];
 				outWidth = 0.0;
 				outCells = 0.0;
 				outBytes = 0.0;
 				std::vector<uint32_t> seenPages;
 				for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-					const ClusterLODGroupSegment& segment = prebuilt.segments[segmentIndex];
+					const ClusterLODGroupSegment& segment = partView.Segments()[segmentIndex];
 					uint32_t meshPage = 0;
 					CLodCache::VoxelPage page;
 					if (segment.meshletCount == 0u || !CLodCache::ResolveSegmentMeshPage(prebuilt, groupIndex, segment, meshPage) || !CLodCache::VoxelPage::Parse(mesh.Page(meshPage), page)) {
@@ -241,14 +243,14 @@ namespace {
 			double leafTrianglesPerGroup = 0.0;
 			{
 				uint64_t leafTriangles = 0, leafGroups = 0;
-				for (uint32_t groupIndex = 0; groupIndex < prebuilt.groups.size(); ++groupIndex) {
-					const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+				for (uint32_t groupIndex = 0; groupIndex < partView.Groups().size(); ++groupIndex) {
+					const ClusterLODGroup& group = partView.Groups()[groupIndex];
 					if (IsVoxel(group)) {
 						continue;
 					}
 					bool terminal = false;
 					for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-						const ClusterLODGroupSegment& segment = prebuilt.segments[segmentIndex];
+						const ClusterLODGroupSegment& segment = partView.Segments()[segmentIndex];
 						if (segment.refinedGroup != -1) {
 							continue;
 						}
@@ -260,8 +262,8 @@ namespace {
 				leafTrianglesPerGroup = leafGroups != 0u ? static_cast<double>(leafTriangles) / static_cast<double>(leafGroups) : 0.0;
 			}
 
-			for (uint32_t groupIndex = 0; groupIndex < prebuilt.groups.size(); ++groupIndex) {
-				const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+			for (uint32_t groupIndex = 0; groupIndex < partView.Groups().size(); ++groupIndex) {
+				const ClusterLODGroup& group = partView.Groups()[groupIndex];
 				if (!IsVoxel(group)) {
 					continue;
 				}
@@ -277,11 +279,11 @@ namespace {
 				double triangles = 0.0, edges = 0.0, edgeCount = 0.0;
 				double boundary = 0.0;
 				for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-					const int32_t refined = prebuilt.segments[segmentIndex].refinedGroup;
-					if (refined < 0 || static_cast<size_t>(refined) >= prebuilt.groups.size()) {
+					const int32_t refined = partView.Segments()[segmentIndex].refinedGroup;
+					if (refined < 0 || static_cast<size_t>(refined) >= partView.Groups().size()) {
 						continue;
 					}
-					const ClusterLODGroup& child = prebuilt.groups[static_cast<size_t>(refined)];
+					const ClusterLODGroup& child = partView.Groups()[static_cast<size_t>(refined)];
 					if (IsVoxel(child)) {
 						hasVoxelChild = true;
 						double childWidth = 0.0, childCells = 0.0, ignoredBytes = 0.0;
@@ -297,7 +299,7 @@ namespace {
 					}
 					childDepth.push_back(child.depth);
 					for (uint32_t childSegment = child.firstSegment; childSegment < child.firstSegment + child.segmentCount; ++childSegment) {
-						mesh.VisitSegmentMeshlets(static_cast<uint32_t>(refined), prebuilt.segments[childSegment], [&](const CLodCache::TrianglePage& page, const CLodCache::TriangleMeshlet& meshlet) {
+						mesh.VisitSegmentMeshlets(static_cast<uint32_t>(refined), partView.Segments()[childSegment], [&](const CLodCache::TrianglePage& page, const CLodCache::TriangleMeshlet& meshlet) {
 							triangles += meshlet.triangleCount;
 							for (uint32_t triangle = 0; triangle < meshlet.triangleCount; ++triangle) {
 								const auto corners = page.Triangle(meshlet, triangle);

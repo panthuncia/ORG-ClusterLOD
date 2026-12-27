@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include <ORGClusterLOD/CLodPartView.h>
 #include <ORGClusterLOD/ClusterLODBuildTypes.h>
 
 namespace org::clod::CLodCache {
@@ -120,7 +121,7 @@ private:
 // page references translate that slot to an index into pageDiskLocators. Returns false if the
 // metadata is inconsistent.
 bool ResolveSegmentMeshPage(
-	const ClusterLODPrebuiltData& prebuiltData,
+	const CLodPartView& part,
 	uint32_t groupIndex,
 	const ClusterLODGroupSegment& segment,
 	uint32_t& outMeshPageIndex);

@@ -18,7 +18,7 @@ struct CLodRtHit
 {
     bool hit;
     uint drawRecord;
-    uint transformIndex; // The part portal occurrence's assembly transform, or sentinel.
+    uint transformIndex; // The placement's assembly transform, or sentinel.
     uint clasSlot;
     uint primitive;
     float2 barycentrics;

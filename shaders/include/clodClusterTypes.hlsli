@@ -10,8 +10,8 @@ struct ClusterCandidateNode
 {
     uint viewIndex;
 
-    uint perMeshBufferIndex;
-    uint perMeshInstanceBufferIndex;
+    uint meshTemplateIndex;
+    uint drawRecordIndex;
     uint perObjectBufferIndex;
 
     uint rootGroupGlobal; // absolute group index in global groups buffer

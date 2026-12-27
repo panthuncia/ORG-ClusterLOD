@@ -1,5 +1,5 @@
 #pragma once
-// The occlusion test of ClusterCullBody (workGraphCulling.hlsl), cut at run time, with stand-ins for what it reads from the scene.
+// The occlusion test of ClusterCullBody (clodClusterCull.hlsli), cut at run time, with stand-ins for what it reads from the scene.
 // Shared by the clodcull_*_occlusion_gpu.cpp tests. Each supplies the depth test (OcclusionCullingPerspectiveTexture2D), the cluster's
 // sphere and the material's displacement bound.
 #include <string>
@@ -19,7 +19,7 @@ struct ClodCamera
 };
 struct ClodBoundingSphere { float4 sphere; };
 struct ClodMeshTemplate { uint materialSlotBase; float displacementBound; };
-struct TestCluster { uint viewId; uint instanceIndex; uint assemblyTransformIndex; uint groupIdPacked; };
+struct TestCluster { uint viewId; uint drawRecordIndex; uint assemblyTransformIndex; uint groupIdPacked; };
 struct TestHeader { float4 bounds; };
 struct TestDescriptor { float4 bounds; uint boneCount; };
 struct TestDrawRecord { uint instanceTransformIndex; };

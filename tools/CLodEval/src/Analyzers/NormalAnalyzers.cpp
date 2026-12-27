@@ -102,19 +102,20 @@ namespace {
 		{
 			const CachedMesh& mesh = context.mesh;
 			const ClusterLODPrebuiltData& prebuilt = mesh.Prebuilt();
+			const CLodPartView partView = mesh.Part();
 			const auto isVoxel = [](const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u; };
 
 			// Visits every triangle of every triangle group: (groupIndex, refinedGroup, triangle). Pages without normals
 			// are skipped, and so is a mesh where none have them.
 			bool anyNormals = false;
 			const auto forEachTriangle = [&](auto&& visit) {
-				for (uint32_t groupIndex = 0; groupIndex < prebuilt.groups.size(); ++groupIndex) {
-					const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+				for (uint32_t groupIndex = 0; groupIndex < partView.Groups().size(); ++groupIndex) {
+					const ClusterLODGroup& group = partView.Groups()[groupIndex];
 					if (isVoxel(group)) {
 						continue;
 					}
 					for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-						const ClusterLODGroupSegment& segment = prebuilt.segments[segmentIndex];
+						const ClusterLODGroupSegment& segment = partView.Segments()[segmentIndex];
 						mesh.VisitSegmentMeshlets(groupIndex, segment, [&](const CLodCache::TrianglePage& page, const CLodCache::TriangleMeshlet& meshlet) {
 							if (!page.HasNormals()) {
 								return;
@@ -165,7 +166,7 @@ namespace {
 			Totals leaf, simplified;
 			std::map<int32_t, Totals> byDepth;
 			std::map<uint32_t, Totals> byMethod;
-			std::vector<Totals> byGroup(prebuilt.groups.size());
+			std::vector<Totals> byGroup(partView.Groups().size());
 			std::vector<double> deviations;
 			std::vector<DumpedTriangle> dumped;
 			const bool dump = std::getenv("CLOD_EVAL_NORMALS_DUMP") != nullptr;
@@ -200,9 +201,9 @@ namespace {
 					}
 					return;
 				}
-				const int32_t depth = prebuilt.groups[groupIndex].depth;
-				const uint32_t method = refinedGroup >= 0 && static_cast<size_t>(refinedGroup) < prebuilt.groups.size()
-					? ClusterLODGroupSimplifyMethod(prebuilt.groups[static_cast<size_t>(refinedGroup)].flags)
+				const int32_t depth = partView.Groups()[groupIndex].depth;
+				const uint32_t method = refinedGroup >= 0 && static_cast<size_t>(refinedGroup) < partView.Groups().size()
+					? ClusterLODGroupSimplifyMethod(partView.Groups()[static_cast<size_t>(refinedGroup)].flags)
 					: 0u;
 				Totals& depthTotals = byDepth[depth];
 				Totals& methodTotals = byMethod[method];
@@ -344,7 +345,7 @@ namespace {
 		static void WriteDump(
 			const char* directory,
 			const AnalysisContext& context,
-			const ClusterLODPrebuiltData& prebuilt,
+			const CLodPartView& partView,
 			const std::vector<Totals>& byGroup,
 			const std::vector<DumpedTriangle>& triangles)
 		{
@@ -370,13 +371,13 @@ namespace {
 					}
 					// The method is per segment; name the methods seen among this group's simplified segments.
 					std::string methods;
-					const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+					const ClusterLODGroup& group = partView.Groups()[groupIndex];
 					for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-						const int32_t refined = prebuilt.segments[segmentIndex].refinedGroup;
-						if (refined < 0 || static_cast<size_t>(refined) >= prebuilt.groups.size()) {
+						const int32_t refined = partView.Segments()[segmentIndex].refinedGroup;
+						if (refined < 0 || static_cast<size_t>(refined) >= partView.Groups().size()) {
 							continue;
 						}
-						const std::string name = MethodName(ClusterLODGroupSimplifyMethod(prebuilt.groups[static_cast<size_t>(refined)].flags));
+						const std::string name = MethodName(ClusterLODGroupSimplifyMethod(partView.Groups()[static_cast<size_t>(refined)].flags));
 						if (methods.find(name) == std::string::npos) {
 							methods += (methods.empty() ? "" : "+") + name;
 						}
@@ -395,7 +396,7 @@ namespace {
 				}
 				if (entry.group != currentGroup) {
 					currentGroup = entry.group;
-					obj << "g group" << currentGroup << "_depth" << prebuilt.groups[currentGroup].depth << "\n";
+					obj << "g group" << currentGroup << "_depth" << partView.Groups()[currentGroup].depth << "\n";
 				}
 				for (int corner = 0; corner < 3; ++corner) {
 					const Vec& p = entry.triangle.position[corner];
@@ -409,7 +410,7 @@ namespace {
 			std::ofstream csv(root / (stem + ".triangles.csv"));
 			csv << "group,depth,leaf,inverted,sampled,flipped,ax,ay,az,bx,by,bz,cx,cy,cz,nax,nay,naz,nbx,nby,nbz,ncx,ncy,ncz\n";
 			for (const DumpedTriangle& entry : triangles) {
-				csv << entry.group << "," << prebuilt.groups[entry.group].depth << "," << entry.leaf << "," << entry.inverted << "," << entry.sampled << ","
+				csv << entry.group << "," << partView.Groups()[entry.group].depth << "," << entry.leaf << "," << entry.inverted << "," << entry.sampled << ","
 					<< entry.flipped;
 				for (const auto* corners : { &entry.triangle.position, &entry.triangle.normal }) {
 					for (const Vec& value : *corners) {

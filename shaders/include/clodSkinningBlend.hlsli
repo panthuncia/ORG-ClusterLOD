@@ -6,6 +6,7 @@
 // loads, included before this part, may declare it and call it.
 
 #include "CLodHost/clod_deformation.hlsli"
+#include "CLodShaders/include/clodPartAccess.hlsli"
 
 void AddWeightedBoneSkinMatrix(
     inout float4x4 skinMatrix,
@@ -118,9 +119,7 @@ float4x4 ConvertExpandedSkinMatrixToAssemblyLocal(
         return expandedSkinMatrix;
     }
 
-    StructuredBuffer<ClusterLODAssemblyTransform> assemblyTransforms =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyTransforms)];
-    const ClusterLODAssemblyTransform assemblyTransform = assemblyTransforms[assemblyTransformIndex];
+    const ClusterLODAssemblyTransform assemblyTransform = CLodLoadAssemblyTransform(assemblyTransformIndex);
     const row_major float4x4 localToAssembly = CLodAssemblyTransformToMatrix(assemblyTransform);
     const row_major float4x4 assemblyToLocal =
         CLodAssemblyTransformToMatrix(CLodInvertAssemblyTransform(assemblyTransform));

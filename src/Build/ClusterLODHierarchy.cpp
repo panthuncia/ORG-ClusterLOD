@@ -227,7 +227,7 @@ namespace org::clod::clod_detail
 			const uint32_t d = uint32_t(grp.depth);
 			if ((grp.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY) != 0u)
 			{
-				leavesByDepth[d].push_back({ CLOD_NODE_INSTANCE_ROOT, grp.firstMeshlet, groupID, -1 });
+				leavesByDepth[d].push_back({ CLOD_NODE_PORTAL, grp.firstMeshlet, groupID, -1 });
 				continue;
 			}
 
@@ -366,7 +366,7 @@ namespace org::clod::clod_detail
 				ClusterLODNode& node = (leafCount == 1) ? state.nodes[1 + depth] : state.nodes[writeOffset++];
 
 				node = {};
-				node.range.isGroup = info.nodeKind;
+				node.range.kind = info.nodeKind;
 				node.range.indexOrOffset = info.indexOrOffset;
 				node.range.countMinusOne = (info.refinedGroup >= 0)
 					? static_cast<uint32_t>(info.refinedGroup + 1)
@@ -485,7 +485,7 @@ namespace org::clod::clod_detail
 					ClusterLODNode* children = &lastNodes[childBegin];
 
 					node = {};
-					node.range.isGroup = 0;
+					node.range.kind = 0;
 					node.range.indexOrOffset = lastLayerOffset + childBegin;
 					node.range.countMinusOne = childCount - 1;
 
@@ -536,7 +536,7 @@ namespace org::clod::clod_detail
 					throw std::runtime_error("Cluster LOD: internal node with zero children");
 
 				ClusterLODNode node{};
-				node.range.isGroup = 0;
+				node.range.kind = 0;
 				node.range.indexOrOffset = childOffset;
 				node.range.countMinusOne = childCount - 1;
 
@@ -626,22 +626,22 @@ namespace org::clod::clod_detail
 			ClusterLODNode& root = state.nodes[0];
 			root = BuildInternalNode(rootChildOffset, rootChildCount, true);
 
-			state.topRootNode = 0;
-			state.maxTraversalDepth = ComputeCLodTraversalDepth(state.nodes, state.topRootNode);
+			state.topNode = 0;
+			state.maxTraversalDepth = ComputeCLodTraversalDepth(state.nodes, state.topNode);
 
 			uint32_t internalNodes = 0;
 			uint32_t voxelLeafNodes = 0;
 			uint32_t segmentLeafNodes = 0;
-			uint32_t instanceRootNodes = 0;
+			uint32_t portalNodes = 0;
 			uint32_t invalidNodeKindCount = 0;
 			for (const ClusterLODNode& node : state.nodes)
 			{
-				switch (node.range.isGroup)
+				switch (node.range.kind)
 				{
 				case 0u: ++internalNodes; break;
 				case 1u: ++voxelLeafNodes; break;
 				case 2u: ++segmentLeafNodes; break;
-				case 3u: ++instanceRootNodes; break;
+				case 3u: ++portalNodes; break;
 				default: ++invalidNodeKindCount; break;
 				}
 			}
@@ -772,7 +772,7 @@ namespace org::clod::clod_detail
 			uint32_t internalMaxErrorViolations = 0u;
 			std::vector<uint8_t> reachableNodes(state.nodes.size(), 0u);
 			std::vector<uint32_t> nodeStack;
-			nodeStack.push_back(state.topRootNode);
+			nodeStack.push_back(state.topNode);
 			while (!nodeStack.empty())
 			{
 				const uint32_t nodeIndex = nodeStack.back();
@@ -784,7 +784,7 @@ namespace org::clod::clod_detail
 
 				reachableNodes[nodeIndex] = 1u;
 				const ClusterLODNode& node = state.nodes[nodeIndex];
-				if (node.range.isGroup == 0u)
+				if (node.range.kind == 0u)
 				{
 					const uint32_t childCount = node.range.countMinusOne + 1u;
 					if (childCount == 0u || childCount > preferredNodeWidth || node.range.indexOrOffset + childCount > state.nodes.size())
@@ -814,21 +814,21 @@ namespace org::clod::clod_detail
 				}
 
 				const ClusterLODGroup& ownerGroup = state.groups[node.range.ownerGroupId];
-				if (node.range.isGroup == 1u)
+				if (node.range.kind == 1u)
 				{
 					if ((ownerGroup.flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u || node.range.indexOrOffset >= ownerGroup.segmentCount)
 					{
 						invalidLeafPayloads++;
 					}
 				}
-				else if (node.range.isGroup == 2u)
+				else if (node.range.kind == 2u)
 				{
 					if (node.range.indexOrOffset >= state.segments.size())
 					{
 						invalidLeafPayloads++;
 					}
 				}
-				else if (node.range.isGroup == 3u)
+				else if (node.range.kind == 3u)
 				{
 					if ((ownerGroup.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY) == 0u)
 					{
@@ -923,16 +923,16 @@ namespace org::clod::clod_detail
 					segmentLeavesAtDepth += (leaf.nodeKind == 2u) ? 1u : 0u;
 				}
 
-				const uint32_t rootNodeId = state.lodLevelRoots[depth];
-				const ClusterLODNode& rootNode = state.nodes[rootNodeId];
+				const uint32_t topNodeId = state.lodLevelRoots[depth];
+				const ClusterLODNode& topNode = state.nodes[topNodeId];
 				const ClusterLODNodeRangeAlloc range = state.lodNodeRanges[depth];
 				spdlog::debug(
 					"ClusterLOD runtime hierarchy level: depth={} root={} root_kind={} root_children={} root_error={} range_offset={} range_count={} groups={} voxel_groups={} triangle_groups={} refined_edges={} leaves={} voxel_leaves={} segment_leaves={} min_group_error={} max_group_error={}",
 					depth,
-					rootNodeId,
-					rootNode.range.isGroup,
-					(rootNode.range.isGroup == 0u) ? (rootNode.range.countMinusOne + 1u) : 0u,
-					rootNode.traversalMetric.maxQuadricError,
+					topNodeId,
+					topNode.range.kind,
+					(topNode.range.kind == 0u) ? (topNode.range.countMinusOne + 1u) : 0u,
+					topNode.traversalMetric.maxQuadricError,
 					range.offset,
 					range.count,
 					groupsAtDepth,
@@ -955,15 +955,15 @@ namespace org::clod::clod_detail
 				"ClusterLOD traversal hierarchy: nodes={} levels={} top_root={} max_depth={} max_traversal_depth={} internal_nodes={} voxel_leaf_nodes={} segment_leaf_nodes={} instance_root_nodes={}",
 				state.nodes.size(),
 				lodLevelCount,
-				state.topRootNode,
+				state.topNode,
 				state.maxDepth,
 				state.maxTraversalDepth,
 				internalNodes,
 				voxelLeafNodes,
 				segmentLeafNodes,
-				instanceRootNodes);
+				portalNodes);
 
-			const ClusterLODNode& topRoot = state.nodes[state.topRootNode];
+			const ClusterLODNode& topRoot = state.nodes[state.topNode];
 			const uint32_t topRootChildCount = topRoot.range.countMinusOne + 1u;
 			spdlog::debug(
 				"ClusterLOD traversal top root: child_offset={} child_count={} max_error={} lod_radius={}",
@@ -979,18 +979,18 @@ namespace org::clod::clod_detail
 					"ClusterLOD traversal top root child: index={} node_id={} kind={} child_count={} max_error={} lod_radius={} owner_group={}",
 					childIndex,
 					childNodeId,
-					childNode.range.isGroup,
-					(childNode.range.isGroup == 0u) ? (childNode.range.countMinusOne + 1u) : 0u,
+					childNode.range.kind,
+					(childNode.range.kind == 0u) ? (childNode.range.countMinusOne + 1u) : 0u,
 					childNode.traversalMetric.maxQuadricError,
 					childNode.traversalMetric.lodBoundingSphere.w,
-					(childNode.range.isGroup == 0u) ? -1 : static_cast<int32_t>(childNode.range.ownerGroupId));
+					(childNode.range.kind == 0u) ? -1 : static_cast<int32_t>(childNode.range.ownerGroupId));
 			}
 
 			for (uint32_t depth = 0; depth < lodLevelCount; ++depth)
 			{
 				const uint32_t nodeId = state.lodLevelRoots[depth];
 				const ClusterLODNode& depthRoot = state.nodes[nodeId];
-				const uint32_t nodeKind = depthRoot.range.isGroup;
+				const uint32_t nodeKind = depthRoot.range.kind;
 				const uint32_t childCount = (nodeKind == 0u) ? (depthRoot.range.countMinusOne + 1u) : 0u;
 				int32_t ownerGroupId = -1;
 				float ownerGroupError = -1.0f;

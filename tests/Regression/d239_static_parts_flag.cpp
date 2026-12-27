@@ -91,7 +91,7 @@ bool HoldsStaticLeaf(const ClusterLODPrebuiltData& data, uint32_t nodeIndex, Nod
 	}
 	const ClusterLODNode& node = data.nodes[nodeIndex];
 	const ClusterLODNodeSkinningInfo& info = data.nodeSkinningInfos[nodeIndex];
-	if (node.range.isGroup != CLOD_NODE_INTERNAL) return (info.flags == 0u && info.boneCount == 0u) || info.flags == kStaticPartsFlag;
+	if (node.range.kind != CLOD_NODE_INTERNAL) return (info.flags == 0u && info.boneCount == 0u) || info.flags == kStaticPartsFlag;
 	bool holds = false;
 	for (uint32_t c = 0; c <= node.range.countMinusOne; ++c) holds = HoldsStaticLeaf(data, node.range.indexOrOffset + c, check, depth + 1u) || holds;
 	if (info.boneCount == 0u) return holds;

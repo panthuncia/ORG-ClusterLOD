@@ -1,4 +1,4 @@
-// clodcull-F1. The visible-cluster allocation of ClusterCullBody (workGraphCulling.hlsl, both culling backends) in phase 1 and then in
+// clodcull-F1. The visible-cluster allocation of ClusterCullBody (clodClusterCull.hlsli, both culling backends) in phase 1 and then in
 // phase 2 of a frame. The buffer has room for all clusters of both phases, so phase 2 must write every one of its clusters.
 // The kernel is the production text of the allocation, cut at run time, around thread inputs. As in the culling passes, the replay state
 // is not reset between the phases (only the first pass calls ResetOcclusionReplayState): a fix that resets its counter in C++ needs the
@@ -9,6 +9,7 @@
 #include <exception>
 
 #include "limits_args_kernel.h"
+#include "clodculling_shader_text.h"
 #include "vsm6_shader_text.h"
 
 namespace {
@@ -20,7 +21,7 @@ constexpr uint32_t kReplayStateWords = 10; // CLodReplayBufferState
 constexpr uint32_t kThreads = 32;
 
 std::string Kernel() {
-	const std::string culling = ReadText(CULLING_SHADER);
+	const std::string culling = clodcull_test::CullingText();
 	std::string text = "#define CLOD_WG_FLAGS UintRootConstant0\n#define WGTelemetryAdd(counter, value)\n";
 	text += vsm_review::Line(ReadText(CLOD_WG_ROOT_CONSTANTS), "#define CLOD_WG_FLAG_PHASE2");
 	text += vsm_review::Block(ReadText(CLOD_STRUCTS), "struct CLodReplayBufferState");

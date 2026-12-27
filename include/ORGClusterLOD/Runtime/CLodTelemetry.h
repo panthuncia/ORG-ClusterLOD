@@ -100,7 +100,7 @@ enum class CLodWorkGraphCounterIndex : uint32_t {
     ClassifyRoutedSW,
     ClassifySwDisabled,
 
-    // Keep these appended at the end to match workGraphCulling.hlsl.
+    // Keep these appended at the end to match clodCullingTelemetry.hlsli.
     ClusterCullBucketRecordsDispatched,
     ClusterCullDenseExpansionBuckets,
     ClusterCullDenseClustersDispatched,
@@ -159,8 +159,8 @@ enum class CLodWorkGraphCounterIndex : uint32_t {
     VoxelObjectTraverseRecords,
     VoxelRootInternalRecords,
     VoxelRootLeafRecords,
-    AssemblyInstanceRootRecords,
-    AssemblyPartInstanceRootRecords,
+    PortalRecords,
+    PartPortalRecords,
     AssemblyVoxelLeafRecords,
     ReservedAssemblyVoxelLeafDepth1,
     ReservedAssemblyVoxelLeafDepth2,

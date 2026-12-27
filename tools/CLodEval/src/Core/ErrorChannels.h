@@ -4,11 +4,12 @@
 #include <string>
 #include <vector>
 
+#include <ORGClusterLOD/CLodPartView.h>
 #include <ORGClusterLOD/ClusterLODBuildTypes.h>
 
 // Error channels and the runtime's LOD selection rule (docs/clod-simplification-validation.md, "Stage 3"). The builder stores
 // each group's measured geometric and appearance errors in the traversal nodes (ClusterLODTraversalMetric); the runtime
-// selects with CLodSelectionError (workGraphCulling.hlsl). This reads them the way MeshManager::AddMesh uploads them and
+// selects with CLodSelectionError (clodTraversal.hlsli). This reads them the way MeshManager::AddMesh uploads them and
 // applies the same rule, so quality.appearance's cut sweep can evaluate it.
 namespace org::clod::eval {
 
@@ -28,7 +29,7 @@ struct GroupErrorChannels {
 	std::vector<float> measured;
 	std::vector<float> appearance;
 };
-GroupErrorChannels ReadGroupErrorChannels(const ClusterLODPrebuiltData& data);
+GroupErrorChannels ReadGroupErrorChannels(const CLodPartView& part);
 
 // CLodSelectionError, in the same float arithmetic.
 float SelectionError(float quadricError, float measuredError, float appearanceError, const CutRule& rule);

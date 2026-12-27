@@ -9,7 +9,7 @@ struct CLodMeshMetadata
     uint groupsBase;
     uint segmentsBase;
     uint lodNodesBase;
-    uint rootNode; // global node index to start traversal from
+    uint topNode; // global node index to start traversal from
     uint groupChunkTableBase;
     uint groupChunkTableCount;
     uint pageMapBase; // global offset into GroupPageMap buffer for this mesh
@@ -57,7 +57,7 @@ uint CLodNodeSkinningFlags(ClusterLODNodeSkinningInfo info) { return info.boneCo
 
 struct CLodHierarchyLevelInfo
 {
-    uint rootNode;
+    uint topNode;
     uint nodeRangeOffset;
     uint nodeRangeCount;
     uint pad0;
@@ -117,7 +117,7 @@ static const uint CLOD_PAGE_MAP_UNLOADABLE_BYTE_OFFSET = 0xFFFFFFFFu;
 struct CLodStreamingRequest
 {
     uint groupGlobalIndex;
-    uint meshInstanceIndex;
+    uint drawRecordIndex;
     uint reserved; // zero
     uint viewId; // low 16 bits: viewId, high 16 bits: quantized priority
 };
@@ -143,36 +143,63 @@ struct ClusterLODGroupSegment
     uint pageIndex; // mesh-local page-map index
 };
 
-struct ClusterLODGroup
+// Runtime/CLodGpuTypes.h has the same layout. The builder's record (ClusterLODGroup) is another one.
+struct CLodGpuGroup
 {
     ClodBounds bounds; // center/radius/error
-    
+
     uint firstMeshlet;
     uint meshletCount;
     int depth;
 
-    uint partIndex; // GPU copy: the CLodMeshMetadata row of the part that owns this group (CPU: firstGroupVertex)
-    // GPU copy: the group's measured geometric error channel, mesh units (CPU: groupVertexCount). bounds.error when the mesh has
-    // no error channels. See CLodGroupSelectionError and docs/clod-simplification-validation.md, "Stage 3".
+    uint partIndex; // the CLodMeshMetadata row of the part that owns this group
+    // The group's measured geometric error channel, mesh units: bounds.error when the part has no error channels. See CLodGroupSelectionError and docs/clod-simplification-validation.md, "Stage 3".
     float measuredGeometricError;
     uint firstSegment;
     uint segmentCount;
 
-    // GPU copy: the group's appearance error channel, mesh units (CPU: terminalSegmentCount). 0 without error channels.
+    // The group's appearance error channel, mesh units: 0 when the part has no error channels.
     float appearanceError;
     uint flags;
-    uint pageMapBase; // first mesh-local page-map slot owned by this group
+    uint pageMapBase; // first page map entry owned by this group
     uint pageCount;   // number of group-owned page-map slots / streamable pages
-    int parentGroupId; // mesh-local group index of the parent group (-1 for root)
+    int parentGroupId; // the parent group (-1 at the top of the part)
     float maxParentError; // max error of any parent group that refines into this group
     float representationError; // voxel payload quality/diagnostic error; builder uses it to derive cut boundaries
-    int branchGroupId; // shared group of a forked DAG: its voxel-branch shadow record (GPU copy: global), or -1
+    int branchGroupId; // shared group of a forked DAG: its voxel-branch shadow record, or -1
+};
+
+struct ClusterLODNodeRange
+{
+    uint kind; // CLOD_NODE_*
+    uint indexOrOffset; // voxel leaf: group-local section index; segment-leaf: mesh-local segment index
+                         // internal: childOffset (relative to lodNodesBase)
+    uint countMinusOne; // internal: childCountMinusOne; voxel leaf: refinedGroup+1, or 0 for terminal
+    uint ownerGroupId;  // leaf: global group index (for page resolution + streaming)
+};
+
+struct ClusterLODTraversalMetric
+{
+    float4 cullCenterAndRadius; // xyz center (mesh space), w radius (mesh space)
+    float4 lodCenterAndRadius; // xyz center (mesh space), w radius (mesh space)
+    float maxQuadricError; // mesh-space conservative error bound for this subtree/leaf
+    // Error channels (docs/clod-simplification-validation.md, "Stage 3"): the subtree's largest measured geometric and appearance
+    // errors, mesh units. Without channels the upload sets them to maxQuadricError and 0. See CLodNodeSelectionError.
+    float maxMeasuredGeometricError;
+    float maxAppearanceError;
+    uint channelFlags;
+};
+
+struct ClusterLODNode
+{
+    ClusterLODNodeRange range;
+    ClusterLODTraversalMetric metric;
 };
 
 static const uint CLOD_NODE_INTERNAL = 0u;
 static const uint CLOD_NODE_VOXEL_LEAF = 1u;
 static const uint CLOD_NODE_SEGMENT_LEAF = 2u;
-static const uint CLOD_NODE_INSTANCE_ROOT = 3u;
+static const uint CLOD_NODE_PORTAL = 3u;
 static const uint CLOD_ASSEMBLY_TRANSFORM_SENTINEL = 0xFFFFFFFFu;
 static const uint CLOD_ASSEMBLY_BONE_REMAP_SENTINEL = 0xFFFFFFFFu;
 static const uint CLOD_ASSEMBLY_MAX_STACK_DEPTH = 8u;
@@ -187,7 +214,7 @@ struct ClusterLODAssemblyTransform
 
 struct ClusterLODAssemblyInstance
 {
-    uint targetRootNode;
+    uint targetNode;
     uint transformIndex;
     uint flags;
     uint stackDepth;
@@ -246,7 +273,7 @@ struct CLodVoxelRasterQueueDescriptors
 struct CLodVoxelRasterWorkRecord
 {
     uint visibleClusterIndex;
-    uint instanceIndex;
+    uint drawRecordIndex;
     uint viewId;
     uint assemblyTransformIndex;
     uint skinningInstanceSlot;
@@ -267,12 +294,6 @@ struct CLodVoxelRasterDispatchCommand
     uint dispatchY;
     uint dispatchZ;
 };
-
-GroupPageMapEntry CLodLoadVoxelPageMapEntry(CLodMeshMetadata metadata, ClusterLODGroup group, uint pageIndex)
-{
-    StructuredBuffer<GroupPageMapEntry> pageMap = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::GroupPageMap)];
-    return pageMap[pageIndex]; // segments and groups name page-map slots globally
-}
 
 CLodVoxelPageHeader CLodLoadVoxelPageHeader(uint slabDescriptorIndex, uint pageByteOffset)
 {
@@ -307,34 +328,6 @@ CLodClusterCullHeader CLodVoxelCullHeader(CLodVoxelClusterRecord cluster)
     header.boneListOffset = cluster.boneListOffset;
     header.kindFlagsAndBoneCount = cluster.kindFlagsAndBoneCount;
     return header;
-}
-
-bool CLodTryLoadVoxelPageForSegment(
-    CLodMeshMetadata metadata,
-    ClusterLODGroup group,
-    ClusterLODGroupSegment segment,
-    out GroupPageMapEntry pageEntry,
-    out CLodVoxelPageHeader pageHeader)
-{
-    pageEntry = (GroupPageMapEntry)0;
-    pageHeader = (CLodVoxelPageHeader)0;
-    if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u ||
-        group.pageCount == 0u ||
-        segment.meshletCount == 0u ||
-        segment.pageIndex < group.pageMapBase ||
-        segment.pageIndex >= group.pageMapBase + group.pageCount)
-    {
-        return false;
-    }
-
-    pageEntry = CLodLoadVoxelPageMapEntry(metadata, group, segment.pageIndex);
-    pageHeader = CLodLoadVoxelPageHeader(pageEntry.slabDescriptorIndex, pageEntry.slabByteOffset);
-    if (pageHeader.formatAndKind != CLOD_VOXEL_PAGE_MAGIC)
-    {
-        return false;
-    }
-
-    return segment.firstMeshletInPage + segment.meshletCount <= pageHeader.clusterCount;
 }
 
 CLodVoxelAttributeSample CLodLoadVoxelAttributeSampleFromPage(GroupPageMapEntry pageEntry, CLodVoxelPageHeader pageHeader, CLodVoxelCubeRecord cube, uint localCellIndex)

@@ -8,19 +8,19 @@
 
 namespace org::clod::eval {
 
-PartsCounts CountParts(const ClusterLODPrebuiltData& mesh)
+PartsCounts CountParts(const CLodPartView& part)
 {
 	PartsCounts counts;
-	const uint32_t groupCount = static_cast<uint32_t>(mesh.groups.size());
+	const uint32_t groupCount = static_cast<uint32_t>(part.Groups().size());
 
 	std::map<uint32_t, std::set<uint32_t>> pageGroups;  // page -> groups with clusters in it
 	std::vector<std::set<uint32_t>> groupPages(groupCount);
 	std::vector<std::set<uint32_t>> parentPages(groupCount);  // pages with clusters that refine into the group
 	std::vector<uint8_t> refinedInto(groupCount, 0u);
 	const auto visitRuns = [&](uint32_t index, const auto& visit) {
-		const ClusterLODGroup& group = mesh.groups[index];
+		const ClusterLODGroup& group = part.Groups()[index];
 		for (uint32_t s = 0; s < group.segmentCount; ++s) {
-			const ClusterLODGroupSegment& segment = mesh.segments[group.firstSegment + s];
+			const ClusterLODGroupSegment& segment = part.Segments()[group.firstSegment + s];
 			if (segment.meshletCount != 0u) visit(segment);
 		}
 	};
@@ -28,7 +28,7 @@ PartsCounts CountParts(const ClusterLODPrebuiltData& mesh)
 		visitRuns(index, [&](const ClusterLODGroupSegment& segment) {
 			if (segment.refinedGroup >= 0) refinedInto[static_cast<uint32_t>(segment.refinedGroup)] = 1u;
 			uint32_t page = 0;
-			if (!CLodCache::ResolveSegmentMeshPage(mesh, index, segment, page)) {
+			if (!CLodCache::ResolveSegmentMeshPage(part, index, segment, page)) {
 				++counts.problems;
 				return;
 			}
@@ -41,17 +41,17 @@ PartsCounts CountParts(const ClusterLODPrebuiltData& mesh)
 	std::map<int64_t, std::pair<uint32_t, std::set<uint32_t>>> portalGroups;  // parent node (or ~proxy) -> portals, parts
 	std::set<uint32_t> parts, coarsestPages;
 	for (uint32_t index = 0; index < groupCount; ++index) {
-		const ClusterLODGroup& group = mesh.groups[index];
+		const ClusterLODGroup& group = part.Groups()[index];
 		if ((group.flags & CLOD_GROUP_FLAG_BRANCH_SHADOW) != 0u) continue;
 		const bool mergeChild = (group.flags & CLOD_GROUP_FLAG_MERGE_CHILD) != 0u && group.parentGroupId >= 0;
 		if ((group.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY) != 0u) {
-			if (group.firstMeshlet >= mesh.assemblyInstances.size()) {
+			if (group.firstMeshlet >= part.Portals().size()) {
 				++counts.problems;
 				continue;
 			}
-			const ClusterLODAssemblyInstance& instance = mesh.assemblyInstances[group.firstMeshlet];
-			// A portal names another mesh's part by its ordinal; an instance within the mesh, by the node it enters.
-			const uint32_t part = (instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u ? instance.stackDepth : instance.targetRootNode;
+			const ClusterLODAssemblyInstance& instance = part.Portals()[group.firstMeshlet];
+			// A portal names another mesh's part by its ordinal; an instance within the part, by the node it enters.
+			const uint32_t part = (instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u ? instance.stackDepth : instance.targetNode;
 			++counts.portals;
 			counts.topPortals += mergeChild || refinedInto[index] != 0u ? 0u : 1u;
 			parts.insert(part);
@@ -81,7 +81,7 @@ PartsCounts CountParts(const ClusterLODPrebuiltData& mesh)
 		std::set<int32_t> parents;
 		for (const uint32_t group : groups) {
 			dependencies.insert(parentPages[group].begin(), parentPages[group].end());
-			parents.insert(mesh.groups[group].parentGroupId);
+			parents.insert(part.Groups()[group].parentGroupId);
 		}
 		dependencies.erase(page);
 		counts.dependenciesPerPage.push_back(static_cast<uint32_t>(dependencies.size()));

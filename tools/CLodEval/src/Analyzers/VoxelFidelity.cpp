@@ -189,10 +189,11 @@ namespace {
 	{
 		GroupCells out;
 		const ClusterLODPrebuiltData& prebuilt = mesh.Prebuilt();
-		const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+		const CLodPartView partView = mesh.Part();
+		const ClusterLODGroup& group = partView.Groups()[groupIndex];
 		bool hasOrigin = false;
 		for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-			const ClusterLODGroupSegment& segment = prebuilt.segments[segmentIndex];
+			const ClusterLODGroupSegment& segment = partView.Segments()[segmentIndex];
 			uint32_t meshPage = 0;
 			CLodCache::VoxelPage page;
 			if (segment.meshletCount == 0u || !CLodCache::ResolveSegmentMeshPage(prebuilt, groupIndex, segment, meshPage) || !CLodCache::VoxelPage::Parse(mesh.Page(meshPage), page)) {
@@ -229,8 +230,8 @@ namespace {
 
 	VoxelGroupFidelity MeasureGroup(const CachedMesh& mesh, uint32_t groupIndex, const std::vector<int32_t>& levels, const std::vector<std::vector<uint32_t>>& children, const std::vector<std::vector<Triangle>>& leaves)
 	{
-		const ClusterLODPrebuiltData& prebuilt = mesh.Prebuilt();
-		const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+		const CLodPartView partView = mesh.Part();
+		const ClusterLODGroup& group = partView.Groups()[groupIndex];
 		VoxelGroupFidelity out;
 		out.group = groupIndex;
 		out.depth = group.depth;
@@ -238,7 +239,7 @@ namespace {
 		out.leaveError = group.bounds.error;
 		float enter = std::numeric_limits<float>::max();
 		for (const uint32_t child : children[groupIndex]) {
-			enter = std::min(enter, prebuilt.groups[child].bounds.error);
+			enter = std::min(enter, partView.Groups()[child].bounds.error);
 		}
 		out.enterError = children[groupIndex].empty() ? 0.0f : enter;
 
@@ -250,7 +251,7 @@ namespace {
 		}
 
 		// The triangles this group stands for: every leaf below it.
-		std::vector<uint8_t> visited(prebuilt.groups.size(), 0u);
+		std::vector<uint8_t> visited(partView.Groups().size(), 0u);
 		std::vector<uint32_t> stack{ groupIndex };
 		std::vector<const std::vector<Triangle>*> sources;
 		while (!stack.empty()) {
@@ -482,14 +483,14 @@ namespace {
 
 std::vector<VoxelGroupFidelity> MeasureVoxelFidelity(const CachedMesh& mesh)
 {
-	const ClusterLODPrebuiltData& prebuilt = mesh.Prebuilt();
-	const size_t groupCount = prebuilt.groups.size();
+	const CLodPartView partView = mesh.Part();
+	const size_t groupCount = partView.Groups().size();
 	std::vector<std::vector<uint32_t>> children(groupCount);
 	std::vector<std::vector<Triangle>> leaves(groupCount);
 	for (uint32_t groupIndex = 0; groupIndex < groupCount; ++groupIndex) {
-		const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+		const ClusterLODGroup& group = partView.Groups()[groupIndex];
 		for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-			const ClusterLODGroupSegment& segment = prebuilt.segments[segmentIndex];
+			const ClusterLODGroupSegment& segment = partView.Segments()[segmentIndex];
 			if (segment.refinedGroup >= 0 && static_cast<size_t>(segment.refinedGroup) < groupCount) {
 				const auto child = static_cast<uint32_t>(segment.refinedGroup);
 				if (std::ranges::find(children[groupIndex], child) == children[groupIndex].end()) {
@@ -510,16 +511,16 @@ std::vector<VoxelGroupFidelity> MeasureVoxelFidelity(const CachedMesh& mesh)
 	// Steps above triangles. Children have lower depth, so one pass in depth order settles it.
 	std::vector<uint32_t> order;
 	for (uint32_t groupIndex = 0; groupIndex < groupCount; ++groupIndex) {
-		if (IsVoxel(prebuilt.groups[groupIndex])) {
+		if (IsVoxel(partView.Groups()[groupIndex])) {
 			order.push_back(groupIndex);
 		}
 	}
-	std::ranges::sort(order, {}, [&](uint32_t groupIndex) { return prebuilt.groups[groupIndex].depth; });
+	std::ranges::sort(order, {}, [&](uint32_t groupIndex) { return partView.Groups()[groupIndex].depth; });
 	std::vector<int32_t> levels(groupCount, -1);
 	for (const uint32_t groupIndex : order) {
 		int32_t level = 0;
 		for (const uint32_t child : children[groupIndex]) {
-			if (IsVoxel(prebuilt.groups[child])) {
+			if (IsVoxel(partView.Groups()[child])) {
 				level = std::max(level, levels[child] + 1);
 			}
 		}
@@ -547,9 +548,10 @@ std::vector<VoxelSegmentCells> ReadVoxelSegmentCells(const CachedMesh& mesh, uin
 {
 	std::vector<VoxelSegmentCells> out;
 	const ClusterLODPrebuiltData& prebuilt = mesh.Prebuilt();
-	const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+	const CLodPartView partView = mesh.Part();
+	const ClusterLODGroup& group = partView.Groups()[groupIndex];
 	for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-		const ClusterLODGroupSegment& segment = prebuilt.segments[segmentIndex];
+		const ClusterLODGroupSegment& segment = partView.Segments()[segmentIndex];
 		VoxelSegmentCells cells;
 		cells.refinedGroup = segment.refinedGroup;
 		uint32_t meshPage = 0;

@@ -89,19 +89,4 @@ uint LoadPageMeshletCount(uint slabDescriptorIndex, uint pageByteOffset)
     return slab.Load(pageByteOffset + CLOD_PAGE_HEADER_MESHLET_COUNT_BYTE_OFFSET);
 }
 
-// Resolve a group-local page index to a physical slab location via the GroupPageMap buffer.
-GroupPageMapEntry LoadGroupPageMapEntry(uint pageMapBase, uint pageIndex)
-{
-    StructuredBuffer<GroupPageMapEntry> pageMap =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::GroupPageMap)];
-    return pageMap[pageMapBase + pageIndex];
-}
-
-// Whether streaming gave up loading a group that is not resident and has pages: nothing more of it will arrive.
-bool CLodGroupIsUnloadable(ClusterLODGroup group)
-{
-    const GroupPageMapEntry entry = LoadGroupPageMapEntry(group.pageMapBase, 0u);
-    return entry.slabDescriptorIndex == 0u && entry.slabByteOffset == CLOD_PAGE_MAP_UNLOADABLE_BYTE_OFFSET;
-}
-
 #endif // CLOD_PAGE_ACCESS_HLSLI

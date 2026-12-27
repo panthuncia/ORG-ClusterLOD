@@ -29,6 +29,7 @@
 #include "CLodShaders/include/vertexLayout.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
+#include "CLodShaders/include/clodPartAccess.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/visibilityPacking.hlsli"
@@ -77,7 +78,7 @@ struct ClodGeometrySample
     uint geometryGroupIndex;
     uint drawRecordIndex;         // The instance draw record (ClodMeshTemplate row).
     uint instanceTransformIndex;  // Vis keys only: the instance's PerInstanceTransformBuffer row (ClodFetchStableSceneId).
-    uint assemblyTransformIndex;  // The part portal occurrence's assembly transform, or CLOD_ASSEMBLY_TRANSFORM_SENTINEL.
+    uint assemblyTransformIndex;  // The placement's assembly transform, or CLOD_ASSEMBLY_TRANSFORM_SENTINEL.
     uint featureFlags;            // CLOD_GEOMETRY_FEATURE_*.
     bool isBackface;              // The key was resolved as a back face: triangle corners 1 and 2 are swapped.
     bool derivativesBackFacing;   // The barycentric derivatives see the triangle's back (double-sided resolve).
@@ -596,9 +597,8 @@ bool ClodFetchVoxel(
     ClodCamera cam,
     inout ClodGeometrySample geo)
 {
-    StructuredBuffer<CLodMeshMetadata> metadataBuffer = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
 
-    const uint instanceIndex = CLodVisibleClusterInstanceID(packedCluster);
+    const uint drawRecordIndex = CLodVisibleClusterInstanceID(packedCluster);
     const uint localGroupId = CLodVisibleClusterGroupID(packedCluster);
     const uint localPageIndex = CLodVisibleClusterVoxelPageIndex(packedCluster);
     const uint pageLocalClusterIndex = CLodVisibleClusterLocalMeshletIndex(packedCluster);
@@ -611,17 +611,16 @@ bool ClodFetchVoxel(
         ResourceDescriptorHeap[VISBUF_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
     const uint assemblyTransformIndex = visibleClusterTransformIndices[visibleClusterIndex].x;
 
-    ClodMeshTemplate instanceData = ClodLoadMeshTemplateForDraw(instanceIndex);
+    ClodMeshTemplate instanceData = ClodLoadMeshTemplateForDraw(drawRecordIndex);
     // Match voxel rasterization: reconstruct the hit using the same transient
     // procedural-wind palette that positioned the cube in the visibility pass.
     instanceData.skinningInstanceSlot = ClodHostResolveSkinningSlot(
-        instanceIndex, instanceData.skinningInstanceSlot);
-    const ClodInstanceTransform obj = ClodLoadAssemblyInstanceTransformForDraw(instanceIndex, assemblyTransformIndex);
-    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(instanceIndex);
-    const CLodMeshMetadata metadata = metadataBuffer[clodMeshMetadataIndex];
+        drawRecordIndex, instanceData.skinningInstanceSlot);
+    const ClodInstanceTransform obj = ClodLoadAssemblyInstanceTransformForDraw(drawRecordIndex, assemblyTransformIndex);
+    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(drawRecordIndex);
+    const CLodMeshMetadata metadata = CLodLoadMeshMetadata(clodMeshMetadataIndex);
 
-    StructuredBuffer<ClusterLODGroup> groups = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Groups)];
-    const ClusterLODGroup group = groups[localGroupId];
+    const CLodGpuGroup group = CLodLoadClusterGroup(localGroupId);
     if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u ||
         localPageIndex < group.pageMapBase ||
         localPageIndex >= group.pageMapBase + group.pageCount)
@@ -629,7 +628,7 @@ bool ClodFetchVoxel(
         return false;
     }
 
-    GroupPageMapEntry pageEntry = CLodLoadVoxelPageMapEntry(metadata, group, localPageIndex);
+    GroupPageMapEntry pageEntry = CLodLoadPageMapEntry(localPageIndex);
     CLodVoxelPageHeader pageHeader = CLodLoadVoxelPageHeader(pageEntry.slabDescriptorIndex, pageEntry.slabByteOffset);
     if (pageHeader.formatAndKind != CLOD_VOXEL_PAGE_MAGIC ||
         pageLocalClusterIndex >= pageHeader.clusterCount)
@@ -760,7 +759,7 @@ bool ClodFetchVoxel(
     geo.triangleIndex = cubeLocalIndex;
     geo.meshletIndex = pageLocalClusterIndex;
     geo.geometryGroupIndex = localGroupId;
-    geo.drawRecordIndex = instanceIndex;
+    geo.drawRecordIndex = drawRecordIndex;
     geo.assemblyTransformIndex = assemblyTransformIndex;
     geo.featureFlags |= CLOD_GEOMETRY_FEATURE_VOXEL;
     geo.materialSlot = materialSlot;

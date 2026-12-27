@@ -4,7 +4,7 @@
 // Hierarchy-root material palettes (docs/merge_hierarchies.md).
 //
 // Every cluster names a part-local material slot in its page descriptor (word 15). A cluster reached through a portal
-// adds that portal occurrence's material base (CLod::AssemblyMaterialBases, one per assembly transform), and
+// adds that placement's material base (CLod::AssemblyMaterialBases, one per assembly transform), and
 // the drawing root's palette (ClodMeshTemplate::materialSlotBase/Count) maps the sum to a material. Culling
 // writes the sum into the visible cluster's side band (.y), so later passes never touch the page for it.
 //
@@ -15,6 +15,7 @@
 // (clod/clodMaterialSlot.hlsli), and the host's CLodHost/clod_material.hlsli interprets it.
 
 #include "CLodShaders/include/clodMaterialSlot.hlsli"
+#include "CLodShaders/include/clodPartAccess.hlsli"
 #include "CLodShaders/include/generated/clodPageLayout.hlsli"
 
 // The visible cluster carries no palette index (a ray hit): read the slot from the page.
@@ -37,20 +38,14 @@ uint CLodAssemblyMaterialBase(uint assemblyTransformIndex)
     {
         return 0u;
     }
-    StructuredBuffer<uint> bases = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyMaterialBases)];
-    uint count = 0u;
-    uint stride = 0u;
-    bases.GetDimensions(count, stride);
-    return assemblyTransformIndex < count ? bases[assemblyTransformIndex] : 0u;
+    return CLodLoadAssemblyMaterialBase(assemblyTransformIndex);
 }
 
 // Whether the part owning a group has material slots. A part with one slot stores 0 in word 15, so its slot is 0 with or
 // without this check; it stays as a guard.
 bool CLodGroupPartHasMaterialSlots(uint globalGroupIndex)
 {
-    StructuredBuffer<ClusterLODGroup> groups = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Groups)];
-    StructuredBuffer<CLodMeshMetadata> metadata = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-    return metadata[groups[globalGroupIndex].partIndex].materialSlotCount > 1u;
+    return CLodLoadClusterPart(globalGroupIndex).materialSlotCount > 1u;
 }
 
 // A cluster's palette index from its descriptor's materialSlot, for passes without culling's
@@ -74,8 +69,7 @@ uint CLodClusterGeometryMetadataIndex(uint drawMetadataIndex, uint globalGroupIn
     {
         return drawMetadataIndex;
     }
-    StructuredBuffer<ClusterLODGroup> groups = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Groups)];
-    return groups[globalGroupIndex].partIndex;
+    return CLodLoadClusterGroup(globalGroupIndex).partIndex;
 }
 
 // The material slot a cluster of meshTemplate draws with: its palette row for paletteIndex, or the template's one slot

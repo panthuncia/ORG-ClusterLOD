@@ -6,6 +6,7 @@
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
+#include "CLodShaders/include/clodPartAccess.hlsli"
 #include "CLodShaders/include/clodPageVertexDecode.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodVirtualShadowBlockExpandRootConstants.h"
@@ -114,9 +115,7 @@ void VsmLoadClusterScreenCoverage(
         ? ClodHostResolveSkinningSlot(instanceID, meshInst.skinningInstanceSlot)
         : 0xFFFFFFFFu;
     const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(instanceID);
-    StructuredBuffer<CLodMeshMetadata> metadataBuffer =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-    const CLodMeshMetadata metadata = metadataBuffer[clodMeshMetadataIndex];
+    const CLodMeshMetadata metadata = CLodLoadMeshMetadata(clodMeshMetadataIndex);
 #endif
 
     outHasClipmapInfo = false;

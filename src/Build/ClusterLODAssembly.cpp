@@ -418,7 +418,7 @@ namespace
 		}
 
 		ClusterLODNode node{};
-		node.range.isGroup = CLOD_NODE_INTERNAL;
+		node.range.kind = CLOD_NODE_INTERNAL;
 		node.range.indexOrOffset = childOffset;
 		node.range.countMinusOne = childCount - 1u;
 
@@ -750,7 +750,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 		for (uint32_t localNodeIndex = 0u; localNodeIndex < static_cast<uint32_t>(part.nodes.size()); ++localNodeIndex)
 		{
 			ClusterLODNode node = part.nodes[localNodeIndex];
-			switch (node.range.isGroup)
+			switch (node.range.kind)
 			{
 			case CLOD_NODE_INTERNAL:
 				node.range.indexOrOffset += nodeBases[partIndex];
@@ -775,7 +775,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 				}
 				node.range.ownerGroupId += groupBases[partIndex];
 				break;
-			case CLOD_NODE_INSTANCE_ROOT:
+			case CLOD_NODE_PORTAL:
 				node.range.indexOrOffset += instanceBases[partIndex];
 				break;
 			default:
@@ -829,7 +829,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 		}
 		for (ClusterLODAssemblyInstance instance : part.assemblyInstances)
 		{
-			instance.targetRootNode += nodeBases[partIndex];
+			instance.targetNode += nodeBases[partIndex];
 			if (instance.transformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
 			{
 				instance.transformIndex += transformBases[partIndex];
@@ -849,7 +849,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 				record.nodeBase += nodeBases[partIndex];
 				record.transformBase += transformBases[partIndex];
 				record.instanceBase += instanceBases[partIndex];
-				record.rootNode += nodeBases[partIndex];
+				record.topNode += nodeBases[partIndex];
 				record.flags &= ~CLOD_PART_RECORD_FLAG_ROOT;
 				copiedPartRecords.push_back(record);
 			}
@@ -865,7 +865,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 			record.transformCount = static_cast<uint32_t>(part.assemblyTransforms.size());
 			record.instanceBase = instanceBases[partIndex];
 			record.instanceCount = static_cast<uint32_t>(part.assemblyInstances.size());
-			record.rootNode = nodeBases[partIndex];
+			record.topNode = nodeBases[partIndex];
 			record.flags = 0u;
 			copiedPartRecords.push_back(record);
 		}
@@ -1162,10 +1162,10 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 		? assemblyInstanceLongestExtent / static_cast<float>(std::max(2u, settings.voxelGridBaseResolution))
 		: 0.0f;
 
-	auto collectVoxelTailChain = [&](uint32_t globalRootGroupIndex)
+	auto collectVoxelTailChain = [&](uint32_t globalBaseGroupIndex)
 	{
 		std::vector<uint32_t> chain;
-		uint32_t groupIndex = globalRootGroupIndex;
+		uint32_t groupIndex = globalBaseGroupIndex;
 		std::unordered_set<uint32_t> visited;
 		while (groupIndex < state.groups.size() && visited.insert(groupIndex).second)
 		{
@@ -1249,7 +1249,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 		assemblyBoneRemaps.push_back(boneRemap);
 
 		ClusterLODAssemblyInstance assemblyInstance{};
-		assemblyInstance.targetRootNode = targetRoot;
+		assemblyInstance.targetNode = targetRoot;
 		assemblyInstance.transformIndex = transformIndex;
 		assemblyInstance.flags = spec.flags;
 		assemblyInstance.stackDepth = 1u;
@@ -1533,21 +1533,21 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 		rootPart.transformCount = static_cast<uint32_t>(assemblyTransforms.size());
 		rootPart.instanceBase = 0u;
 		rootPart.instanceCount = static_cast<uint32_t>(assemblyInstances.size());
-		rootPart.rootNode = state.topRootNode;
+		rootPart.topNode = state.topNode;
 		rootPart.flags = CLOD_PART_RECORD_FLAG_ROOT;
 		partRecords.push_back(rootPart);
 
 		for (ClusterLODPartRecord record : copiedPartRecords)
 		{
 			record.nodeBase += libraryNodeBase;
-			record.rootNode += libraryNodeBase;
+			record.topNode += libraryNodeBase;
 			record.flags &= ~CLOD_PART_RECORD_FLAG_ROOT;
 			partRecords.push_back(record);
 		}
 	}
 	for (ClusterLODNode node : libraryNodes)
 	{
-		if (node.range.isGroup == CLOD_NODE_INTERNAL)
+		if (node.range.kind == CLOD_NODE_INTERNAL)
 		{
 			node.range.indexOrOffset += libraryNodeBase;
 		}
@@ -1568,15 +1568,15 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 
 	for (ClusterLODAssemblyInstance& instance : assemblyInstances)
 	{
-		instance.targetRootNode += libraryNodeBase;
+		instance.targetNode += libraryNodeBase;
 	}
-	const uint32_t topAssemblyTraversalDepth = ComputeCLodTraversalDepth(state.nodes, state.topRootNode);
+	const uint32_t topAssemblyTraversalDepth = ComputeCLodTraversalDepth(state.nodes, state.topNode);
 	uint32_t maxAssemblyTargetTraversalDepth = 0u;
 	for (const ClusterLODAssemblyInstance& instance : assemblyInstances)
 	{
 		maxAssemblyTargetTraversalDepth = std::max(
 			maxAssemblyTargetTraversalDepth,
-			ComputeCLodTraversalDepth(state.nodes, instance.targetRootNode));
+			ComputeCLodTraversalDepth(state.nodes, instance.targetNode));
 	}
 	state.maxTraversalDepth = topAssemblyTraversalDepth + maxAssemblyTargetTraversalDepth;
 	std::vector<ClusterLODNodeSkinningInfo> nodeSkinningInfos;
@@ -1608,7 +1608,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 	out.prebuiltData.groups = std::move(state.groups);
 	out.prebuiltData.segments = std::move(state.segments);
 	out.prebuiltData.segmentBounds = std::move(state.segmentBounds);
-	out.prebuiltData.objectBoundingSphere = BuildObjectBoundingSphereFromRootNode(state.nodes, state.topRootNode);
+	out.prebuiltData.objectBoundingSphere = BuildObjectBoundingSphereFromTopNode(state.nodes, state.topNode);
 	out.prebuiltData.groupChunks = std::move(state.groupChunks);
 	out.prebuiltData.groupPageReferences = std::move(groupPageReferences);
 	out.prebuiltData.groupPageReferenceOffsets = std::move(groupPageReferenceOffsets);

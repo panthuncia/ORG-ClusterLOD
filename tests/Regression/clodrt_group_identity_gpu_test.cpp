@@ -1,5 +1,5 @@
 // Two things the ray tracing view must tell apart.
-//   CLAS reuse: CLodRtGroupPlacement (clodRayTracingGroups.hlsli) validates cached CLAS. A group that took another group's
+//   CLAS reuse: CLodRtGroupPages (clodRayTracingGroups.hlsli) validates cached CLAS. A group that took another group's
 //   index and pages must not match what the other left in the cache.
 //   Visibility records: CLOD_RT_VIS_KEY (clodRayTracingSetupRootConstants.h) must differ for every (draw, transform, CLAS ID)
 //   the system can make, and never be the hash table's empty 0.
@@ -25,15 +25,21 @@ using limits_test::Gpu;
 using limits_test::ReadText;
 
 constexpr char kResources[] = R"(
-namespace CLod { static const uint Segments = 2u; }
-#define ResourceDescriptorIndex(name) (name)
 struct GroupPageMapEntry { uint slabDescriptorIndex; uint slabByteOffset; };
-GroupPageMapEntry LoadGroupPageMapEntry(uint base, uint index)
+GroupPageMapEntry CLodLoadPageMapEntry(uint index)
 {
     StructuredBuffer<uint2> pages = ResourceDescriptorHeap[4];
-    const uint2 page = pages[base + index];
+    const uint2 page = pages[index];
     GroupPageMapEntry entry = { page.x, page.y };
     return entry;
+}
+)";
+
+constexpr char kSegments[] = R"(
+ClusterLODGroupSegment CLodLoadGroupSegment(CLodGpuGroup group, uint segment)
+{
+    StructuredBuffer<ClusterLODGroupSegment> segments = ResourceDescriptorHeap[2];
+    return segments[group.firstSegment + segment];
 }
 )";
 
@@ -42,13 +48,13 @@ constexpr char kEntry[] = R"(
 void CSMain()
 {
     RWStructuredBuffer<uint> results = ResourceDescriptorHeap[7];
-    StructuredBuffer<ClusterLODGroup> groups = ResourceDescriptorHeap[0];
+    StructuredBuffer<CLodGpuGroup> groups = ResourceDescriptorHeap[0];
     uint count, stride;
     groups.GetDimensions(count, stride);
     for (uint g = 0u; g < count; ++g)
     {
         uint slab, offset, signature;
-        const bool found = CLodRtGroupPlacement(groups[g], slab, offset, signature);
+        const bool found = CLodRtGroupPages(groups[g], slab, offset, signature);
         results[g * 4u + 0u] = found ? 1u : 0u;
         results[g * 4u + 1u] = slab;
         results[g * 4u + 2u] = offset;
@@ -57,7 +63,7 @@ void CSMain()
 }
 )";
 
-constexpr uint32_t kGroupWords = 20; // ClusterLODGroup, clodStructs.hlsli
+constexpr uint32_t kGroupWords = 20; // CLodGpuGroup, clodStructs.hlsli
 constexpr uint32_t kSegmentWords = 4;
 
 std::vector<uint32_t> Group(float x, float radius, float error, uint32_t clusters, uint32_t firstSegment, uint32_t segments) {
@@ -78,8 +84,8 @@ int Placement() {
 	// Rows of the segment table below: refinedGroup, first meshlet, meshlet count, page.
 	const size_t refined = segment.find("refinedGroup"), count = segment.find("meshletCount"), page = segment.find("pageIndex");
 	limits_test::Require(refined != std::string::npos && refined < count && count < page, "ClusterLODGroupSegment changed its layout");
-	const std::string kernel = kResources + vsm_review::Block(structs, "struct ClodBounds") + segment + vsm_review::Block(structs, "struct ClusterLODGroup\n") +
-		vsm_review::Block(ReadText(CLOD_RT_GROUPS), "bool CLodRtGroupPlacement(") + kEntry;
+	const std::string kernel = kResources + vsm_review::Block(structs, "struct ClodBounds") + segment + vsm_review::Block(structs, "struct CLodGpuGroup") + kSegments +
+		vsm_review::Block(ReadText(CLOD_RT_GROUPS), "bool CLodRtGroupPages(") + kEntry;
 
 	std::vector<uint32_t> groups;
 	const auto add = [&](const std::vector<uint32_t>& g) { groups.insert(groups.end(), g.begin(), g.end()); };

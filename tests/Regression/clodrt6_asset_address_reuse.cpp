@@ -145,7 +145,7 @@ ClusterLODPrebuiltData OneGroupData() {
 	data.segments = { segment };
 	data.groupChunks.resize(1);
 	ClusterLODNode node{};
-	node.range.isGroup = CLOD_NODE_SEGMENT_LEAF;
+	node.range.kind = CLOD_NODE_SEGMENT_LEAF;
 	data.nodes = { node };
 	data.lodNodeRanges = { { 0u, 1u } };
 	data.lodLevelRoots = { 0u };

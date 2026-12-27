@@ -4,20 +4,20 @@
 
 namespace org::clod::eval {
 
-GroupErrorChannels ReadGroupErrorChannels(const ClusterLODPrebuiltData& data)
+GroupErrorChannels ReadGroupErrorChannels(const CLodPartView& part)
 {
 	GroupErrorChannels channels;
-	channels.measured.resize(data.groups.size());
-	channels.appearance.assign(data.groups.size(), 0.0f);
-	for (size_t index = 0; index < data.groups.size(); ++index) {
-		channels.measured[index] = data.groups[index].bounds.error;
+	channels.measured.resize(part.Groups().size());
+	channels.appearance.assign(part.Groups().size(), 0.0f);
+	for (size_t index = 0; index < part.Groups().size(); ++index) {
+		channels.measured[index] = part.Groups()[index].bounds.error;
 	}
 	// As MeshManager::AddMesh: boundaries that voxels, forks, merges or assemblies set have no channels.
-	bool present = data.assemblyInstances.empty() && data.externalParts.empty() &&
-		std::any_of(data.nodes.begin(), data.nodes.end(), [](const ClusterLODNode& node) {
+	bool present = part.Portals().empty() && part.ExternalParts().empty() &&
+		std::any_of(part.Nodes().begin(), part.Nodes().end(), [](const ClusterLODNode& node) {
 			return (node.traversalMetric.channelFlags & CLOD_NODE_CHANNELS_PRESENT) != 0u;
 		});
-	for (const ClusterLODGroup& group : data.groups) {
+	for (const ClusterLODGroup& group : part.Groups()) {
 		if ((group.flags & (CLOD_GROUP_FLAG_IS_VOXEL | CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY | CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL |
 				CLOD_GROUP_FLAG_MERGE_CHILD | CLOD_GROUP_BRANCH_FLAGS)) != 0u) {
 			present = false;
@@ -27,8 +27,8 @@ GroupErrorChannels ReadGroupErrorChannels(const ClusterLODPrebuiltData& data)
 		return channels;
 	}
 	channels.present = true;
-	for (const ClusterLODNode& node : data.nodes) {
-		if (node.range.isGroup == CLOD_NODE_SEGMENT_LEAF && node.range.ownerGroupId < data.groups.size() &&
+	for (const ClusterLODNode& node : part.Nodes()) {
+		if (node.range.kind == CLOD_NODE_SEGMENT_LEAF && node.range.ownerGroupId < part.Groups().size() &&
 			(node.traversalMetric.channelFlags & CLOD_NODE_CHANNELS_PRESENT) != 0u) {
 			channels.measured[node.range.ownerGroupId] = node.traversalMetric.maxMeasuredGeometricError;
 			channels.appearance[node.range.ownerGroupId] = node.traversalMetric.maxAppearanceError;

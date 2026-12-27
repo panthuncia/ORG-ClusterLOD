@@ -111,7 +111,7 @@ LeafCheck CheckLeaves(const ClusterLODPrebuildArtifacts& mesh)
 	if (data.nodeSkinningInfos.size() != data.nodes.size()) check.ok = false;
 	for (size_t n = 0; check.ok && n < data.nodes.size(); ++n) {
 		const ClusterLODNode& node = data.nodes[n];
-		if (node.range.isGroup != CLOD_NODE_SEGMENT_LEAF) continue;
+		if (node.range.kind != CLOD_NODE_SEGMENT_LEAF) continue;
 		CLodCache::TrianglePage page;
 		if (node.range.indexOrOffset >= data.segments.size() || !SegmentPage(mesh, node.range.ownerGroupId, node.range.indexOrOffset, page)) {
 			check.ok = false;

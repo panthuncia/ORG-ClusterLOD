@@ -6,6 +6,7 @@
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
+#include "CLodShaders/include/clodPartAccess.hlsli"
 #include "CLodShaders/include/clodClusterFormat.hlsli"
 #include "CLodShaders/include/clodReyesSourceTriangle.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
@@ -568,9 +569,7 @@ void ReyesPatchRasterCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         CLOD_REYES_PATCH_RASTER_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
     const uint assemblyTransformIndex = visibleClusterTransformIndices[diceEntry.visibleClusterIndex].x;
     const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(diceEntry.instanceID);
-    StructuredBuffer<CLodMeshMetadata> clodMetadataBuffer =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-    const CLodMeshMetadata clodMetadata = clodMetadataBuffer[clodMeshMetadataIndex];
+    const CLodMeshMetadata clodMetadata = CLodLoadMeshMetadata(clodMeshMetadataIndex);
     const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(
         diceEntry.instanceID, assemblyTransformIndex);
     const ClodCullingCamera camera = ClodLoadCullingCamera(diceEntry.viewID);

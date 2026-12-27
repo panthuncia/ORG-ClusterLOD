@@ -5,6 +5,7 @@
 #include "CLodShaders/include/vertexFlags.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
+#include "CLodShaders/include/clodPartAccess.hlsli"
 #include "CLodShaders/include/clodReyesSourceTriangle.hlsli"
 #include "CLodShaders/include/clodReyesTransition.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
@@ -79,13 +80,11 @@ void ReyesClassifyCS(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     const uint instanceID = CLodVisibleClusterInstanceID(packedCluster);
 
-    StructuredBuffer<CLodMeshMetadata> clodMeshMetadataBuffer =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
 
     const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(instanceID);
     const uint meshVertexFlags = CLodLoadDrawMeshMetadataForDraw(instanceID).vertexFlags;
     const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(instanceID);
-    const CLodMeshMetadata metadata = clodMeshMetadataBuffer[clodMeshMetadataIndex];
+    const CLodMeshMetadata metadata = CLodLoadMeshMetadata(clodMeshMetadataIndex);
     StructuredBuffer<uint2> visibleClusterTransformIndices =
         ResourceDescriptorHeap[CLOD_REYES_CLASSIFY_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
     // The cluster's own raster material. It travels with the patch (materialIndex in the Reyes queues) to split, dice and raster.

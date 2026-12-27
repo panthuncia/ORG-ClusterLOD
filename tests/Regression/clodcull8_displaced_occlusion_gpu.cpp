@@ -12,6 +12,7 @@
 #include <exception>
 
 #include "clodcull8_cluster_occlusion.h"
+#include "clodculling_shader_text.h"
 
 namespace {
 
@@ -53,7 +54,7 @@ void CSMain()
 )";
 
 int Run() {
-	const std::string culling = ReadText(CULLING_SHADER);
+	const std::string culling = clodcull_test::CullingText();
 	std::string depthTests = ReadText(OCCLUSION_CULLING);
 	const std::string texture = "Texture2D<float> depthBuffer = ResourceDescriptorHeap[depthMapDescriptorIndex];";
 	for (size_t at; (at = depthTests.find(texture)) != std::string::npos;) depthTests.replace(at, texture.size(), "TestDepth depthBuffer;");

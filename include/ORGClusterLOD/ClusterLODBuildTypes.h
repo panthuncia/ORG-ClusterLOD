@@ -92,12 +92,12 @@ struct ClusterLODTraversalMetric
 	float maxAppearanceError = 0;
 	uint32_t channelFlags = 0;
 };
-static_assert(sizeof(ClusterLODTraversalMetric) == 48, "ClusterLODTraversalMetric layout is shared with workGraphCulling.hlsl");
+static_assert(sizeof(ClusterLODTraversalMetric) == 48, "ClusterLODTraversalMetric layout is shared with clodStructs.hlsli");
 static constexpr uint32_t CLOD_NODE_CHANNELS_PRESENT = 1u << 0;
 
 struct ClusterLODNodeRange
 {
-	uint32_t isGroup = 0;        // 0=internal, 1=voxel-group-leaf, 2=segment-leaf
+	uint32_t kind = 0;           // CLOD_NODE_*
 	uint32_t indexOrOffset = 0;  // segment-leaf: mesh-local segment index; internal: child offset
 	uint32_t countMinusOne = 0;  // internal: childCount-1; leaf: unused
 	uint32_t ownerGroupId = 0;   // segment-leaf: mesh-local group index (for page resolution + streaming)
@@ -226,7 +226,7 @@ struct ClusterLODPartRecord
 	uint32_t transformCount = 0;
 	uint32_t instanceBase = 0;
 	uint32_t instanceCount = 0;
-	uint32_t rootNode = 0;
+	uint32_t topNode = 0;
 	uint32_t flags = 0;
 };
 
@@ -830,7 +830,7 @@ struct ClusterLODRuntimeSummary
 	std::vector<int32_t> voxelParentGroupByLocal;
 	std::vector<float> groupErrorByLocal;
 	std::vector<uint32_t> firstGroupVertexByLocal;
-	std::vector<GroupRange> coarsestRanges;
+	std::vector<GroupRange> baseRanges;
 };
 
 } // namespace org::clod

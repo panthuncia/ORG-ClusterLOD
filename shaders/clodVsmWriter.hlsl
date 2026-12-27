@@ -8,7 +8,7 @@
 // One moved instance whose shadow pages are invalidated (CLodVirtualShadowInvalidateMovedInstancesPass.h).
 struct CLodMovedInstanceInvalidationInput
 {
-    uint perMeshInstanceBufferIndex;
+    uint drawRecordIndex;
     uint flags;
     uint clipmapMask;
     float boundsPadding; // object units: how far displacement can take the surface out of the mesh's bounds
@@ -66,8 +66,8 @@ void CLodVirtualShadowInvalidatePagesCSMain(uint3 dispatchThreadId : SV_Dispatch
     }
 
     const CLodMovedInstanceInvalidationInput input = invalidationInputs[inputIndex];
-    const ClodMeshTemplate instanceData = ClodLoadMeshTemplateForDraw(input.perMeshInstanceBufferIndex);
-    const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(input.perMeshInstanceBufferIndex);
+    const ClodMeshTemplate instanceData = ClodLoadMeshTemplateForDraw(input.drawRecordIndex);
+    const ClodInstanceTransform objectData = ClodLoadInstanceTransformForDraw(input.drawRecordIndex);
     const float baseRadius = instanceData.boundingSphere.sphere.w + input.boundsPadding;
     const uint clipmapCount = min(VSM_INVALIDATE_CLIPMAP_COUNT, kVsmClipmapCount);
     // CasterMobility::Rigid (VsmTypes.h) for every caster: the input does not say which are skinned, and rigid always invalidates.

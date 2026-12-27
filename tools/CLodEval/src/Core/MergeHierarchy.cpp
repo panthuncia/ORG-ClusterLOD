@@ -43,8 +43,8 @@ namespace {
 
 	void MeasurePart(MergePart& part)
 	{
-		const ClusterLODPrebuiltData& prebuilt = part.cache->Prebuilt();
-		const auto& groups = prebuilt.groups;
+		const CLodPartView partView = part.cache->Part();
+		const auto& groups = partView.Groups();
 		for (uint32_t g = 0; g < groups.size(); ++g) {
 			const ClusterLODGroup& group = groups[g];
 			if (IsProxy(group)) {
@@ -55,7 +55,7 @@ namespace {
 			const bool top = !voxel && (group.parentGroupId < 0 || static_cast<size_t>(group.parentGroupId) >= groups.size() ||
 				IsVoxel(groups[static_cast<uint32_t>(group.parentGroupId)]));
 			for (uint32_t s = group.firstSegment; s < group.firstSegment + group.segmentCount; ++s) {
-				const ClusterLODGroupSegment& segment = prebuilt.segments[s];
+				const ClusterLODGroupSegment& segment = partView.Segments()[s];
 				MergePart::Span span;
 				span.voxel = voxel;
 				span.leave = ErrorOf(group);
@@ -202,9 +202,9 @@ namespace {
 	}
 }
 
-bool IsMergeRoot(const ClusterLODPrebuiltData& prebuilt)
+bool IsMergeRoot(const CLodPartView& part)
 {
-	return std::ranges::any_of(prebuilt.assemblyInstances, [](const ClusterLODAssemblyInstance& instance) {
+	return std::ranges::any_of(part.Portals(), [](const ClusterLODAssemblyInstance& instance) {
 		return (instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u;
 	});
 }
@@ -352,12 +352,13 @@ size_t MergePartLibrary::Size() const
 std::unique_ptr<MergeHierarchy> ReadMergeHierarchy(const CachedMesh& root, bool loadParts, MergePartLibrary* library)
 {
 	const ClusterLODPrebuiltData& prebuilt = root.Prebuilt();
+	const CLodPartView partView = root.Part();
 	if (!IsMergeRoot(prebuilt)) {
 		return nullptr;
 	}
 	auto h = std::make_unique<MergeHierarchy>();
 	h->materialSlots = prebuilt.materialSlotCount;
-	const auto& groups = prebuilt.groups;
+	const auto& groups = partView.Groups();
 	h->nodeOfGroup.assign(groups.size(), -1);
 	h->portalOfGroup.assign(groups.size(), -1);
 
@@ -370,11 +371,11 @@ std::unique_ptr<MergeHierarchy> ReadMergeHierarchy(const CachedMesh& root, bool 
 		int32_t children = -1;
 		uint32_t terminal = 0;
 		for (uint32_t s = group.firstSegment; s < group.firstSegment + group.segmentCount; ++s) {
-			terminal += prebuilt.segments[s].refinedGroup < 0 ? 1u : 0u;
+			terminal += partView.Segments()[s].refinedGroup < 0 ? 1u : 0u;
 		}
 		const bool folded = terminal == group.segmentCount;
 		for (uint32_t s = group.firstSegment; s < group.firstSegment + group.segmentCount && !folded; ++s) {
-			const int32_t refined = prebuilt.segments[s].refinedGroup;
+			const int32_t refined = partView.Segments()[s].refinedGroup;
 			if (refined < 0 || static_cast<size_t>(refined) >= groups.size() || groups[static_cast<uint32_t>(refined)].segmentCount != 0u) {
 				children = -2;
 				break;
@@ -408,8 +409,8 @@ std::unique_ptr<MergeHierarchy> ReadMergeHierarchy(const CachedMesh& root, bool 
 			node.level = static_cast<uint32_t>(std::max(childrenGroup.depth, 0));
 		}
 		for (uint32_t s = group.firstSegment; s < group.firstSegment + group.segmentCount; ++s) {
-			node.clusters += prebuilt.segments[s].meshletCount;
-			root.VisitSegmentMeshlets(g, prebuilt.segments[s], [&](const CLodCache::TrianglePage&, const CLodCache::TriangleMeshlet& meshlet) {
+			node.clusters += partView.Segments()[s].meshletCount;
+			root.VisitSegmentMeshlets(g, partView.Segments()[s], [&](const CLodCache::TrianglePage&, const CLodCache::TriangleMeshlet& meshlet) {
 				node.triangles += meshlet.triangleCount;
 			});
 		}
@@ -429,20 +430,20 @@ std::unique_ptr<MergeHierarchy> ReadMergeHierarchy(const CachedMesh& root, bool 
 		MergePortal portal;
 		portal.group = g;
 		portal.instance = group.firstMeshlet;
-		if (portal.instance >= prebuilt.assemblyInstances.size()) {
-			h->problems.push_back(std::format("proxy {} names instance {} of {}", g, portal.instance, prebuilt.assemblyInstances.size()));
+		if (portal.instance >= partView.Portals().size()) {
+			h->problems.push_back(std::format("proxy {} names instance {} of {}", g, portal.instance, partView.Portals().size()));
 			continue;
 		}
-		const ClusterLODAssemblyInstance& instance = prebuilt.assemblyInstances[portal.instance];
+		const ClusterLODAssemblyInstance& instance = partView.Portals()[portal.instance];
 		if ((instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) == 0u) {
 			h->problems.push_back(std::format("proxy {}: instance {} is not a part portal", g, portal.instance));
 			continue;
 		}
 		portal.part = instance.stackDepth;
 		portal.transform = instance.transformIndex;
-		portal.materialBase = portal.transform < prebuilt.assemblyTransformMaterialBases.size() ? prebuilt.assemblyTransformMaterialBases[portal.transform] : 0u;
-		if (portal.transform < prebuilt.assemblyTransforms.size()) {
-			const ClusterLODAssemblyTransform& t = prebuilt.assemblyTransforms[portal.transform];
+		portal.materialBase = portal.transform < partView.TransformMaterialBases().size() ? partView.TransformMaterialBases()[portal.transform] : 0u;
+		if (portal.transform < partView.Transforms().size()) {
+			const ClusterLODAssemblyTransform& t = partView.Transforms()[portal.transform];
 			// Rows of the column-vector 3x4: an axis's scale is the length of its column.
 			const float sx = std::sqrt(t.row0.x * t.row0.x + t.row1.x * t.row1.x + t.row2.x * t.row2.x);
 			const float sy = std::sqrt(t.row0.y * t.row0.y + t.row1.y * t.row1.y + t.row2.y * t.row2.y);
@@ -451,7 +452,7 @@ std::unique_ptr<MergeHierarchy> ReadMergeHierarchy(const CachedMesh& root, bool 
 			portal.position = { t.row0.w, t.row1.w, t.row2.w };
 		}
 		else {
-			h->problems.push_back(std::format("proxy {}: transform {} of {}", g, portal.transform, prebuilt.assemblyTransforms.size()));
+			h->problems.push_back(std::format("proxy {}: transform {} of {}", g, portal.transform, partView.Transforms().size()));
 		}
 		h->portalOfGroup[g] = static_cast<int32_t>(h->portals.size());
 		h->portals.push_back(portal);
@@ -614,16 +615,16 @@ std::unique_ptr<MergeHierarchy> ReadMergeHierarchy(const CachedMesh& root, bool 
 			if (!part.cache) {
 				continue;
 			}
-			const ClusterLODAssemblyInstance& instance = prebuilt.assemblyInstances[portal.instance];
-			part.rootNode = instance.targetRootNode;
-			const auto& nodes = part.cache->Prebuilt().nodes;
-			if (instance.targetRootNode >= nodes.size()) {
-				h->problems.push_back(std::format("proxy {} opens node {} of a part with {}", portal.group, instance.targetRootNode, nodes.size()));
+			const ClusterLODAssemblyInstance& instance = partView.Portals()[portal.instance];
+			part.topNode = instance.targetNode;
+			const auto& nodes = part.cache->Part().Nodes();
+			if (instance.targetNode >= nodes.size()) {
+				h->problems.push_back(std::format("proxy {} opens node {} of a part with {}", portal.group, instance.targetNode, nodes.size()));
 				continue;
 			}
-			part.lodSphere = nodes[instance.targetRootNode].traversalMetric.lodBoundingSphere;
-			if (portal.transform < prebuilt.assemblyTransforms.size()) {
-				const ClusterLODAssemblyTransform& t = prebuilt.assemblyTransforms[portal.transform];
+			part.lodSphere = nodes[instance.targetNode].traversalMetric.lodBoundingSphere;
+			if (portal.transform < partView.Transforms().size()) {
+				const ClusterLODAssemblyTransform& t = partView.Transforms()[portal.transform];
 				const DirectX::XMFLOAT4& s = part.lodSphere;
 				portal.sphere = {
 					t.row0.x * s.x + t.row0.y * s.y + t.row0.z * s.z + t.row0.w,

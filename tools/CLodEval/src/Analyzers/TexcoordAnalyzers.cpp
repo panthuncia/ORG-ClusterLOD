@@ -73,16 +73,17 @@ namespace {
 		{
 			const CachedMesh& mesh = context.mesh;
 			const ClusterLODPrebuiltData& prebuilt = mesh.Prebuilt();
+			const CLodPartView partView = mesh.Part();
 
 			// Every triangle of every triangle group with UVs: (groupIndex, refinedGroup, triangle).
 			const auto forEachTriangle = [&](auto&& visit) {
-				for (uint32_t groupIndex = 0; groupIndex < prebuilt.groups.size(); ++groupIndex) {
-					const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+				for (uint32_t groupIndex = 0; groupIndex < partView.Groups().size(); ++groupIndex) {
+					const ClusterLODGroup& group = partView.Groups()[groupIndex];
 					if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) {
 						continue;
 					}
 					for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-						const ClusterLODGroupSegment& segment = prebuilt.segments[segmentIndex];
+						const ClusterLODGroupSegment& segment = partView.Segments()[segmentIndex];
 						if (segment.meshletCount == 0u) {
 							continue;
 						}
@@ -188,9 +189,9 @@ namespace {
 				}
 				const double area = 0.5 * doubleArea;
 				const Vec faceNormal = cross * (1.0 / doubleArea);
-				const int32_t depth = prebuilt.groups[groupIndex].depth;
-				const uint32_t method = refinedGroup >= 0 && static_cast<size_t>(refinedGroup) < prebuilt.groups.size()
-					? ClusterLODGroupSimplifyMethod(prebuilt.groups[static_cast<size_t>(refinedGroup)].flags)
+				const int32_t depth = partView.Groups()[groupIndex].depth;
+				const uint32_t method = refinedGroup >= 0 && static_cast<size_t>(refinedGroup) < partView.Groups().size()
+					? ClusterLODGroupSimplifyMethod(partView.Groups()[static_cast<size_t>(refinedGroup)].flags)
 					: 0u;
 				Totals* totals[] = { &all, &byDepth[depth], &byMethod[method] };
 

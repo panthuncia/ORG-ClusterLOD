@@ -102,7 +102,7 @@ struct CLodDiskStreamingCompletion {
 
 struct CLodStreamingDomainSnapshot {
 	std::vector<CLodActiveGroupRange> activeRanges;
-	std::vector<CLodActiveGroupRange> coarsestRanges;
+	std::vector<CLodActiveGroupRange> baseRanges;
 	uint32_t maxGroupIndex = 0;
 };
 
@@ -118,7 +118,7 @@ struct CLodStreamingDomainEvent {
 	uint32_t groupsBase = 0;
 	uint32_t groupCount = 0;
 	uint32_t maxTraversalDepth = 0;
-	std::vector<CLodActiveGroupRange> coarsestRanges;
+	std::vector<CLodActiveGroupRange> baseRanges;
 };
 
 struct CLodGroupDiskIOBatchRequest {

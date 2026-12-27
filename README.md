@@ -1,6 +1,6 @@
 # ORGClusterLOD
 
-Cluster level-of-detail geometry for OpenRenderGraph hosts. The part that needs no GPU:
+Cluster level-of-detail geometry for OpenRenderGraph hosts. Its terms are in [docs/glossary.md](docs/glossary.md). What needs no GPU:
 
 - `CLodCacheFormat`: the `.clodmeta`/`.clodbin`/`.clodomm` cache format, its page decoder, the cache pack, and the cache
   root (`ORGClusterLOD/CachePaths.h`).

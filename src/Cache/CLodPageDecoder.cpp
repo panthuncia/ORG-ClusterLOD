@@ -458,23 +458,23 @@ std::vector<PageStream> VoxelPage::Streams() const
 }
 
 bool ResolveSegmentMeshPage(
-	const ClusterLODPrebuiltData& prebuiltData,
+	const CLodPartView& part,
 	uint32_t groupIndex,
 	const ClusterLODGroupSegment& segment,
 	uint32_t& outMeshPageIndex)
 {
-	if (groupIndex >= prebuiltData.groups.size() || groupIndex + 1u >= prebuiltData.groupPageReferenceOffsets.size()) {
+	if (groupIndex >= part.Groups().size() || groupIndex + 1u >= part.GroupPageReferenceOffsets().size()) {
 		return false;
 	}
-	const ClusterLODGroup& group = prebuiltData.groups[groupIndex];
+	const ClusterLODGroup& group = part.Groups()[groupIndex];
 	if (segment.pageIndex < group.pageMapBase || segment.pageIndex - group.pageMapBase >= group.pageCount) {
 		return false;
 	}
-	const uint64_t reference = static_cast<uint64_t>(prebuiltData.groupPageReferenceOffsets[groupIndex]) + (segment.pageIndex - group.pageMapBase);
-	if (reference >= prebuiltData.groupPageReferenceOffsets[groupIndex + 1u] || reference >= prebuiltData.groupPageReferences.size()) {
+	const uint64_t reference = static_cast<uint64_t>(part.GroupPageReferenceOffsets()[groupIndex]) + (segment.pageIndex - group.pageMapBase);
+	if (reference >= part.GroupPageReferenceOffsets()[groupIndex + 1u] || reference >= part.GroupPageReferences().size()) {
 		return false;
 	}
-	outMeshPageIndex = prebuiltData.groupPageReferences[static_cast<size_t>(reference)];
+	outMeshPageIndex = part.GroupPageReferences()[static_cast<size_t>(reference)];
 	return true;
 }
 

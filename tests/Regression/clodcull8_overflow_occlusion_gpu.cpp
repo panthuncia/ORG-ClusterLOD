@@ -1,4 +1,4 @@
-// clodcull-F2. The occlusion test of ClusterCullBody (workGraphCulling.hlsl, both culling backends) for a skinned cluster with more bones
+// clodcull-F2. The occlusion test of ClusterCullBody (clodClusterCull.hlsli, both culling backends) for a skinned cluster with more bones
 // than the limit. Such a cluster has no posed bounds, only its bind pose's sphere, so no test may reject it by that sphere (the frustum
 // test beside it does not).
 // The kernel is the production text of the test (clodcull8_cluster_occlusion.h). The depth test is a stand-in that hides exactly the bind
@@ -9,6 +9,7 @@
 #include <exception>
 
 #include "clodcull8_cluster_occlusion.h"
+#include "clodculling_shader_text.h"
 
 namespace {
 
@@ -42,7 +43,7 @@ int Run() {
 	Gpu gpu;
 	gpu.MakeWords(0, 53, 53); // one camera, unread
 	gpu.MakeWords(1, 6);
-	const auto pipeline = gpu.Compile("clodcull_overflow_occlusion", "CSMain", ClusterOcclusion(ReadText(CULLING_SHADER), kDepthTest) + kEntry, {});
+	const auto pipeline = gpu.Compile("clodcull_overflow_occlusion", "CSMain", ClusterOcclusion(clodcull_test::CullingText(), kDepthTest) + kEntry, {});
 	gpu.Run(pipeline.Get(), {}, { 1u, 1u, 1u });
 	const auto survives = gpu.Read(1);
 

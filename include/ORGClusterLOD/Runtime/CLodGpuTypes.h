@@ -6,6 +6,8 @@
 
 #include <DirectXMath.h>
 
+#include <ORGClusterLOD/ClusterLODShaderTypes.h>
+
 // CLod's GPU structures and packed-record constants. Each layout matches its HLSL mirror byte for byte; BasicRenderer's
 // ShaderBuffers.h includes this header, so the names stay where its users find them.
 
@@ -41,7 +43,7 @@ struct CLodMeshMetadata
     uint32_t groupsBase;
     uint32_t segmentsBase;
     uint32_t lodNodesBase;
-    uint32_t rootNode; // node index (relative to lodNodesBase) to start traversal from
+    uint32_t topNode; // global node index to start traversal from
     uint32_t groupChunkTableBase;
     uint32_t groupChunkTableCount;
     uint32_t pageMapBase; // global offset into GroupPageMap buffer for this mesh
@@ -75,9 +77,32 @@ static_assert(sizeof(CLodMeshMetadata) == 144, "CLodMeshMetadata must match the 
 // A hierarchy root: its portals open other meshes (parts) with transforms, which ray tracing places per row.
 inline constexpr uint32_t CLOD_MESH_FLAG_PART_PORTAL_ROOT = 1u << 0;
 
+// A group as shaders read it, in global indices. The builder's record is ClusterLODGroup; CLodGeometryStore makes this from it at
+// registration.
+struct CLodGpuGroup
+{
+    clodBounds bounds; // center/radius/error
+    uint32_t firstMeshlet = 0;
+    uint32_t meshletCount = 0;
+    int32_t depth = 0;
+    uint32_t partIndex = 0; // the CLodMeshMetadata row of the part that owns the group
+    float measuredGeometricError = 0.0f; // mesh units; bounds.error when the part has no error channels
+    uint32_t firstSegment = 0;
+    uint32_t segmentCount = 0;
+    float appearanceError = 0.0f; // mesh units; 0 when the part has no error channels
+    uint32_t flags = 0; // CLOD_GROUP_FLAG_*
+    uint32_t pageMapBase = 0;
+    uint32_t pageCount = 0;
+    int32_t parentGroupId = -1; // -1 at the top of the part
+    float maxParentError = 0.0f;
+    float representationError = 0.0f;
+    int32_t branchGroupId = -1;
+};
+static_assert(sizeof(CLodGpuGroup) == 80, "CLodGpuGroup must match clodStructs.hlsli");
+
 struct CLodHierarchyLevelInfo
 {
-    uint32_t rootNode = 0;
+    uint32_t topNode = 0;
     uint32_t nodeRangeOffset = 0;
     uint32_t nodeRangeCount = 0;
     uint32_t pad0 = 0;
@@ -86,7 +111,7 @@ struct CLodHierarchyLevelInfo
 struct CLodStreamingRequest
 {
     uint32_t groupGlobalIndex = 0;
-    uint32_t meshInstanceIndex = 0;
+    uint32_t drawRecordIndex = 0;
     uint32_t reserved = 0; // zero; keeps the 16-byte request layout
     uint32_t viewId = 0; // low 16 bits: viewId, high 16 bits: quantized priority
 };

@@ -144,7 +144,7 @@ public:
         bindings.clusterCapacity = m_clusterCapacity;
         if (m_stage != Stage::Tlas) { // Count and place read the cluster list; the TLAS stage doesn't.
             bindings.clusters = builder.ShaderResource(m_clusters).View();
-            bindings.sideBand = builder.ShaderResource(m_sideBand).View(); // Which part portal occurrence reached each cluster.
+            bindings.sideBand = builder.ShaderResource(m_sideBand).View(); // Which placement reached each cluster.
             bindings.counter = builder.ShaderResource(m_counter).View();
         }
         // What each stage reads and writes, and nothing else: the graph orders the stages, and makes the barriers between

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <vector>
 
+#include <ORGClusterLOD/CLodPartView.h>
 #include <ORGClusterLOD/ClusterLODBuildTypes.h>
 
 // What the plan for paged parts (BasicRenderer's docs/clod-unified-parts-plan.md) sizes its tables and streaming by, counted on a
@@ -29,6 +30,6 @@ struct PartsCounts {
 	uint32_t problems = 0;          // runs whose page the metadata does not name
 };
 
-PartsCounts CountParts(const ClusterLODPrebuiltData& mesh);
+PartsCounts CountParts(const CLodPartView& part);
 
 }

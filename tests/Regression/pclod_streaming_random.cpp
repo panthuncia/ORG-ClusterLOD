@@ -285,7 +285,7 @@ public:
 		event.groupsBase = mesh.base;
 		event.groupCount = mesh.Count();
 		event.maxTraversalDepth = 8;
-		event.coarsestRanges.push_back({ .groupsBase = mesh.base, .groupCount = 1u, .branches = 3u });
+		event.baseRanges.push_back({ .groupsBase = mesh.base, .groupCount = 1u, .branches = 3u });
 		m_events.push_back(std::move(event));
 	}
 	bool Idle() const { return m_reads.empty() && m_completions.empty(); }

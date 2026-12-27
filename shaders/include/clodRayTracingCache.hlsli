@@ -5,7 +5,7 @@
 //
 // It is driven by the RT view's cluster list, after culling: whatever groups the list references are the scene. Per
 // group, 16 bytes of state: [entry + 1 (0: none, UNCACHEABLE), the group's first page's slab descriptor and the signature
-// of all its pages when its CLAS were built (CLodRtGroupPlacement), frame mark]. The frame mark is the last frame the list
+// of all its pages when its CLAS were built (CLodRtGroupPages), frame mark]. The frame mark is the last frame the list
 // used the group, with REQUESTED when it had no current CLAS then. A group any of whose pages has moved since it was built
 // is stale: its CLAS describe the right triangles, but their hit information names the old pages, so they are not used.
 //
@@ -18,6 +18,7 @@
 // be taken again only once the frames that might still trace it are done.
 
 #include "CLodShaders/include/clodRayTracingGroups.hlsli"
+#include "CLodShaders/include/clodPartAccess.hlsli"
 
 // The entry a state's first word names. Entries are only named by the group they hold, so the caller checks the group.
 bool CLodRtCacheStateEntry(uint entryPlusOne, uint entryCapacity, out uint entry)
@@ -41,16 +42,14 @@ uint CLodRtCacheFindSlot(ByteAddressBuffer state, ByteAddressBuffer entries, Str
     uint stateBytes = 0u;
     state.GetDimensions(stateBytes);
     if (groupGlobal >= stateBytes / CLOD_RT_CACHE_STATE_BYTES) return CLOD_RT_CACHE_INVALID;
-    StructuredBuffer<ClusterLODGroup> groups = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Groups)];
-    StructuredBuffer<ClusterLODGroupSegment> segments = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Segments)];
-    const ClusterLODGroup group = groups[groupGlobal];
+    const CLodGpuGroup group = CLodLoadGroup(groupGlobal);
     uint ordinal = 0u;
     bool found = false;
     [loop]
     for (uint s = 0u; s < group.segmentCount && !found; ++s) {
-        const ClusterLODGroupSegment segment = segments[group.firstSegment + s];
+        const ClusterLODGroupSegment segment = CLodLoadGroupSegment(group, s);
         if (segment.meshletCount == 0u) continue;
-        const GroupPageMapEntry page = LoadGroupPageMapEntry(0u, segment.pageIndex);
+        const GroupPageMapEntry page = CLodLoadPageMapEntry(segment.pageIndex);
         if (localMeshlet >= segment.firstMeshletInPage && localMeshlet - segment.firstMeshletInPage < segment.meshletCount
             && page.slabDescriptorIndex == slabDescriptor
             && (page.slabByteOffset >> CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_SHIFT) == pageOffsetUnits) {
@@ -75,7 +74,7 @@ uint CLodRtCacheFindSlot(ByteAddressBuffer state, ByteAddressBuffer entries, Str
     if (entries.Load(entry * CLOD_RT_CACHE_ENTRY_BYTES) != groupGlobal) return CLOD_RT_CACHE_INVALID;
     uint slab = 0u;
     uint signature = 0u;
-    // Stale: some page of the group isn't where its CLAS were built from (see CLodRtGroupPlacement).
+    // Stale: some page of the group isn't where its CLAS were built from (see CLodRtGroupPages).
     if (!CLodRtGroupLocation(group, slab, signature) || groupState.y != slab || groupState.z != signature) return CLOD_RT_CACHE_INVALID;
     return CLodRtCacheEntryId(entries, entry, ordinal);
 }

@@ -305,7 +305,7 @@ ClusterLODPrebuildArtifacts BuildVoxelOnlyClusterLODArtifactsFromPayload(
 	artifacts.prebuiltData.groups = std::move(state.groups);
 	artifacts.prebuiltData.segments = std::move(state.segments);
 	artifacts.prebuiltData.segmentBounds = std::move(state.segmentBounds);
-	artifacts.prebuiltData.objectBoundingSphere = BuildObjectBoundingSphereFromRootNode(state.nodes, state.topRootNode);
+	artifacts.prebuiltData.objectBoundingSphere = BuildObjectBoundingSphereFromTopNode(state.nodes, state.topNode);
 	artifacts.prebuiltData.groupChunks = std::move(state.groupChunks);
 	artifacts.prebuiltData.groupPageReferences = std::move(groupPageReferences);
 	artifacts.prebuiltData.groupPageReferenceOffsets = std::move(groupPageReferenceOffsets);
@@ -320,7 +320,7 @@ ClusterLODPrebuildArtifacts BuildVoxelOnlyClusterLODArtifactsFromPayload(
 	artifacts.prebuiltData.lodLevelRoots = std::move(state.lodLevelRoots);
 	artifacts.prebuiltData.maxDepth = state.maxDepth;
 	artifacts.prebuiltData.maxTraversalDepth = state.maxTraversalDepth;
-	AssignSingleRootPartRecord(artifacts.prebuiltData, state.topRootNode);
+	AssignSingleRootPartRecord(artifacts.prebuiltData, state.topNode);
 	artifacts.cacheBuildData.groupPageBlobs = std::move(state.groupPageBlobs);
 	artifacts.cacheBuildData.voxelGroupMapping = std::move(state.voxelGroupMapping);
 	artifacts.cacheBuildData.meshPageBlobs = std::move(meshPageBlobs);
@@ -596,7 +596,7 @@ ClusterLODPrebuildArtifacts BuildVoxelOnlyClusterLODArtifactsFromGeometry(
 	artifacts.prebuiltData.groups = std::move(state.groups);
 	artifacts.prebuiltData.segments = std::move(state.segments);
 	artifacts.prebuiltData.segmentBounds = std::move(state.segmentBounds);
-	artifacts.prebuiltData.objectBoundingSphere = BuildObjectBoundingSphereFromRootNode(state.nodes, state.topRootNode);
+	artifacts.prebuiltData.objectBoundingSphere = BuildObjectBoundingSphereFromTopNode(state.nodes, state.topNode);
 	artifacts.prebuiltData.groupChunks = std::move(state.groupChunks);
 	artifacts.prebuiltData.groupPageReferences = std::move(groupPageReferences);
 	artifacts.prebuiltData.groupPageReferenceOffsets = std::move(groupPageReferenceOffsets);
@@ -611,7 +611,7 @@ ClusterLODPrebuildArtifacts BuildVoxelOnlyClusterLODArtifactsFromGeometry(
 	artifacts.prebuiltData.lodLevelRoots = std::move(state.lodLevelRoots);
 	artifacts.prebuiltData.maxDepth = state.maxDepth;
 	artifacts.prebuiltData.maxTraversalDepth = state.maxTraversalDepth;
-	AssignSingleRootPartRecord(artifacts.prebuiltData, state.topRootNode);
+	AssignSingleRootPartRecord(artifacts.prebuiltData, state.topNode);
 	artifacts.cacheBuildData.groupPageBlobs = std::move(state.groupPageBlobs);
 	artifacts.cacheBuildData.voxelGroupMapping = std::move(state.voxelGroupMapping);
 	artifacts.cacheBuildData.meshPageBlobs = std::move(meshPageBlobs);

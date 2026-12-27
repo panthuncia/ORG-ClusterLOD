@@ -3773,13 +3773,13 @@ namespace org::clod::clod_detail
 			const bool hasNonVoxelParent =
 				groupIndex < nonVoxelParentRefCounts.size() &&
 				nonVoxelParentRefCounts[groupIndex] != 0u;
-			const bool isRootGroup =
+			const bool isBaseGroup =
 				groupIndex < parentRefCounts.size() &&
 				parentRefCounts[groupIndex] == 0u;
 
 			if (!hasVoxelParentBoundary)
 			{
-				if (isRootGroup &&
+				if (isBaseGroup &&
 					(group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u &&
 					IsTerminalErrorSentinel(group.bounds.error))
 				{
@@ -3788,7 +3788,7 @@ namespace org::clod::clod_detail
 				continue;
 			}
 
-			if (isRootGroup && IsTerminalErrorSentinel(group.bounds.error))
+			if (isBaseGroup && IsTerminalErrorSentinel(group.bounds.error))
 			{
 				voxelTraversalRootSentinelsPreserved++;
 				continue;

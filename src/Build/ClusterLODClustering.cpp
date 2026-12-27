@@ -71,7 +71,7 @@ namespace
 	using clod_detail::BuildVoxelFallbackCandidates;
 	using clod_detail::BuildClusterLODTraversalHierarchy;
 	using clod_detail::ComputeCLodTraversalDepth;
-	using clod_detail::BuildObjectBoundingSphereFromRootNode;
+	using clod_detail::BuildObjectBoundingSphereFromTopNode;
 	using clod_detail::AssignSingleRootPartRecord;
 	using clod_detail::NodeBoneSet;
 	using clod_detail::BuildNodeSkinningSidecar;
@@ -3262,7 +3262,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 
 	for (const ClusterLODNode& node : state.nodes)
 	{
-		if (node.range.isGroup != 0)
+		if (node.range.kind != 0)
 			continue;
 
 		const uint32_t childCount = uint32_t(node.range.countMinusOne) + 1u;
@@ -3297,7 +3297,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 	artifacts.prebuiltData.groups = std::move(state.groups);
 	artifacts.prebuiltData.segments = std::move(state.segments);
 	artifacts.prebuiltData.segmentBounds = std::move(state.segmentBounds);
-	artifacts.prebuiltData.objectBoundingSphere = BuildObjectBoundingSphereFromRootNode(state.nodes, state.topRootNode);
+	artifacts.prebuiltData.objectBoundingSphere = BuildObjectBoundingSphereFromTopNode(state.nodes, state.topNode);
 	artifacts.prebuiltData.groupChunks = std::move(state.groupChunks);
 	artifacts.prebuiltData.groupPageReferences = std::move(groupPageReferences);
 	artifacts.prebuiltData.groupPageReferenceOffsets = std::move(groupPageReferenceOffsets);
@@ -3318,7 +3318,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 	artifacts.prebuiltData.normalSpreadClusters = state.normalSpreadClustersWritten;
 	artifacts.prebuiltData.normalSpreadBytes = state.normalSpreadBytesWritten;
 	std::vector<std::vector<std::vector<std::byte>>>().swap(state.meshletNormalSpreads);
-	AssignSingleRootPartRecord(artifacts.prebuiltData, state.topRootNode);
+	AssignSingleRootPartRecord(artifacts.prebuiltData, state.topNode);
 
 	artifacts.cacheBuildData.groupPageBlobs = std::move(state.groupPageBlobs);
 	artifacts.cacheBuildData.voxelGroupMapping = std::move(state.voxelGroupMapping);

@@ -256,7 +256,7 @@ private:
         shared[CLOD_WG_VISIBLE_CLUSTERS_BUFFER_DESCRIPTOR_INDEX] = Uav(b.visibleClusters);
         shared[CLOD_WG_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX] = Uav(b.visibleClusterTransformIndices);
         shared[CLOD_WG_VISIBLE_CLUSTERS_COUNTER_DESCRIPTOR_INDEX] = Uav(b.visibleClustersCounter);
-        shared[CLOD_WG_FORCED_TRAVERSAL_DEPTH_ROOT] = m_frame.settings.forcedTraversalDepth;
+        shared[CLOD_WG_FORCED_LEVEL] = m_frame.settings.forcedTraversalDepth;
         shared[CLOD_WG_SW_VISIBLE_CLUSTERS_COUNTER_DESCRIPTOR_INDEX] = UavOrZero(b.swVisibleClustersCounter);
         shared[CLOD_WG_TELEMETRY_DESCRIPTOR_INDEX] = Uav(b.telemetry);
         shared[CLOD_WG_OCCLUSION_REPLAY_BUFFER_DESCRIPTOR_INDEX] = Uav(b.replay);

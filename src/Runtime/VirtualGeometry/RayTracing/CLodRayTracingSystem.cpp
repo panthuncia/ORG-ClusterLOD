@@ -465,9 +465,9 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
     ok = ok && CreateBuffer(m_requests, uint64_t(m_limits.requestCapacity) * kRequestBytes, local, uavFlag, "CLod RT CLAS requests", View::Structured, kRequestBytes);
     ok = ok && CreateBuffer(m_demand, CLOD_RT_DEMAND_BYTES, local, uavFlag, "CLod RT CLAS demand", View::Raw);
     ok = ok && CreateBuffer(m_blasOmmKeys, uint64_t(m_limits.maxBlases) * 4u, local, uavFlag, "CLod RT BLAS micromap keys", View::Structured, 4u, true);
-    // The entries (16 B per key), then the occurrence table's owners (8 B per occurrence slot, rayTracingSceneBuild.hlsl
+    // The entries (16 B per key), then the placement table's owners (8 B per placement slot, rayTracingSceneBuild.hlsl
     // CLodRtInstanceKey).
-    ok = ok && CreateBuffer(m_drawTable, (uint64_t(m_limits.maxDrawRecords) + m_limits.maxPortalOccurrences) * 16u + uint64_t(m_limits.maxPortalOccurrences) * 8u,
+    ok = ok && CreateBuffer(m_drawTable, (uint64_t(m_limits.maxDrawRecords) + m_limits.maxPlacements) * 16u + uint64_t(m_limits.maxPlacements) * 8u,
         local, uavFlag, "CLod RT draw table", View::Raw, 0u, true);
     ok = ok && CreateBuffer(m_instanceBlas, uint64_t(m_limits.maxInstances) * 4u, local, uavFlag, "CLod RT instance BLAS index", View::Structured, 4u, true);
     ok = ok && CreateBuffer(m_shareTable, uint64_t(m_limits.blasShareEntries) * 16u, local, uavFlag, "CLod RT BLAS sharing", View::Raw, 0u, true);
@@ -566,7 +566,7 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
         // Write arguments, then update arguments, each up to the instance capacity (clodRayTracingSetupRootConstants.h).
         m_tlasInstances = CreateAliasedUnmaterializedRawBuffer(uint64_t(m_limits.maxInstances) * (tlasRowBytes + sizeof(rhi::PackedRayTracingPartitionedTlasUpdateInstanceData)), true);
         ok = ok && CreateBuffer(m_tlasOps, CLOD_RT_PTLAS_CTRL_BYTES, local, uavFlag, "CLod RT TLAS operations", View::Raw, 0u, true);
-        const uint64_t keys = uint64_t(m_limits.maxDrawRecords) + m_limits.maxPortalOccurrences;
+        const uint64_t keys = uint64_t(m_limits.maxDrawRecords) + m_limits.maxPlacements;
         ok = ok && CreateBuffer(m_ptlasKeySlots, keys * 4u, local, uavFlag, "CLod RT TLAS key slots", View::Structured, 4u, true);
         ok = ok && CreateBuffer(m_ptlasSlots, uint64_t(m_limits.maxInstances) * CLOD_RT_PTLAS_SLOT_BYTES, local, uavFlag, "CLod RT TLAS slots", View::Raw, 0u, true);
         ok = ok && CreateBuffer(m_ptlasSlotRows, uint64_t(m_limits.maxInstances) * 16u, local, uavFlag, "CLod RT TLAS slot rows", View::Structured, 16u, true);
@@ -1635,7 +1635,7 @@ org::modules::record::MiscConstants CLodRayTracingSystem::SceneConstants(const S
     scene[CLOD_RT_SCENE_REFERENCE_CAPACITY] = m_limits.maxClusterReferences;
     scene[CLOD_RT_SCENE_BLAS_CAPACITY] = m_limits.maxBlases;
     scene[CLOD_RT_SCENE_DRAW_TABLE_UAV] = m_drawTable.uav;
-    scene[CLOD_RT_SCENE_DRAW_TABLE_ENTRIES] = m_limits.maxDrawRecords + m_limits.maxPortalOccurrences;
+    scene[CLOD_RT_SCENE_DRAW_TABLE_ENTRIES] = m_limits.maxDrawRecords + m_limits.maxPlacements;
     scene[CLOD_RT_SCENE_DRAW_KEYS] = m_limits.maxDrawRecords;
     scene[CLOD_RT_SCENE_CLUSTER_SIDE_BAND_SRV] = inputs.sideBandSrv;
     scene[CLOD_RT_SCENE_INSTANCE_ROWS_UAV] = m_instanceRows.uav;

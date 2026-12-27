@@ -1305,7 +1305,7 @@ bool VoxelRasterTryLoadWorkInputs(
     const ClodCullingCamera camera = ClodLoadCullingCamera(work.viewId);
     const ClodViewRasterInfo rasterInfo = viewRasterInfoBuffer[work.viewId];
     const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(
-        work.instanceIndex,
+        work.drawRecordIndex,
         work.assemblyTransformIndex);
     objectInputs.model = objectData.model;
 #if !PSO_SKINNED || !CLOD_VOXEL_RASTER_DEFER_TRACE_BASIS_ACTIVE
@@ -1951,7 +1951,7 @@ void VoxelRasterBuildDeferredTraceBases(
     uint batchCubeCount,
     uint cubeMask,
     bool loadDeferredObjectInputs,
-    uint instanceIndex,
+    uint drawRecordIndex,
     ClodMeshTemplate meshInstance,
     uint assemblyTransformIndex,
     ClodCullingCamera camera)
@@ -1960,7 +1960,7 @@ void VoxelRasterBuildDeferredTraceBases(
     {
         gs_voxelRasterDeferredModelInverse =
             ClodLoadAssemblyInstanceTransformForDraw(
-                instanceIndex,
+                drawRecordIndex,
                 assemblyTransformIndex).modelInverse;
     }
     GroupMemoryBarrierWithGroupSync();
@@ -2092,7 +2092,7 @@ void VoxelRasterRasterizeClusterQueued(
     CLodVoxelClusterRecord voxelCluster,
     VoxelRasterVoxelSetup voxelSetup,
 #if PSO_SKINNED
-    uint instanceIndex,
+    uint drawRecordIndex,
     ClodMeshTemplate meshInstance,
     ClodInstanceTransform objectData,
     CLodMeshMetadata metadata,
@@ -2193,7 +2193,7 @@ void VoxelRasterRasterizeClusterQueued(
                     batchCubeCount,
                     newTraceCubeMask,
                     !deferredObjectInputsLoaded,
-                    instanceIndex,
+                    drawRecordIndex,
                     meshInstance,
                     assemblyTransformIndex,
                     camera);
@@ -2458,7 +2458,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
         voxelCluster,
         voxelSetup,
 #if PSO_SKINNED
-        work.instanceIndex,
+        work.drawRecordIndex,
         meshInstance,
         objectData,
         metadata,

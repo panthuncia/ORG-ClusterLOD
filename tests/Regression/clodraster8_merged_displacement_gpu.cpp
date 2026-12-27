@@ -1,7 +1,7 @@
 // clodraster-F3. Merged roots (one draw, a material per cluster) of which some materials displace: one root whose first material is flat
 // and later ones displace, and the reverse. Each cluster has to be displaced, and left to raster by ray tracing, as its own material says,
 // and the root's culling bound has to hold the largest displacement among its materials.
-// The kernel is production text: the material of reyesClassify.hlsl, the per-cluster test of workGraphCulling.hlsl,
+// The kernel is production text: the material of reyesClassify.hlsl, the per-cluster test of clodClusterCull.hlsli,
 // CLodDrawIsRayTracingCovered and the palette helpers. Stand-ins: a slot's raster material is the slot, and a table
 // gives its displacement. Behind each palette is the record the host keeps for the root's bound (MeshManager::AcquireMaterialPaletteRows).
 // Controls: an ordinary flat and an ordinary displaced mesh, and a merged root without displacement.
@@ -13,6 +13,7 @@
 #include <exception>
 
 #include "limits_args_kernel.h"
+#include "clodculling_shader_text.h"
 #include "vsm6_shader_text.h"
 #if __has_include("Integrations/Materials/Programs/BrPaletteDisplacement.h")
 #include "Integrations/Materials/Programs/BrPaletteDisplacement.h"
@@ -80,7 +81,7 @@ bool ClodHostHasMeaningfulDisplacement(uint material) { return kDisplacement[mat
 constexpr uint32_t kWords = 5;
 
 std::string Kernel() {
-	const std::string culling = ReadText(CULLING_SHADER);
+	const std::string culling = clodcull_test::CullingText();
 	const std::string types = ReadText(SCENE_TYPES);
 	const std::string palette = ReadText(MATERIAL_PALETTE);
 	const std::string drawMesh = ReadText(DRAW_MESH);
@@ -100,16 +101,17 @@ std::string Kernel() {
 				  "    return ClodHostDisplacementMagnitude(ClodHostLoadDisplacementMaterial(CLodTemplateDisplacementMaterial(meshTemplate)));\n}\n";
 	text += vsm_review::Block(ReadText(COVERAGE), "bool CLodDrawIsRayTracingCovered(");
 
-	text += "void Classify(uint instanceID, uint clusterIndex, out float displacement, out bool displaced)\n{\n"
-			"    StructuredBuffer<CLodMeshMetadata> clodMeshMetadataBuffer = ResourceDescriptorHeap[2];\n    " +
+	text += "CLodMeshMetadata CLodLoadMeshMetadata(uint index)\n{\n"
+			"    StructuredBuffer<CLodMeshMetadata> rows = ResourceDescriptorHeap[2];\n    return rows[index];\n}\n"
+			"void Classify(uint instanceID, uint clusterIndex, out float displacement, out bool displaced)\n{\n    " +
 		Between(ReadText(REYES_CLASSIFY), "const ClodMeshTemplate meshInstance =", "bool fullyBeyondReyesCutoff") +
 		"    displacement = ClodHostDisplacementMagnitude(ClodHostLoadDisplacementMaterial(materialIndex));\n"
 		"    displaced = hasMeaningfulDisplacement && displacementEnabled;\n}\n";
 
 	const std::string clusterTest = "if (reyesDisplacementCandidate)";
-	text += "struct TestRecord { uint instanceIndex; };\n"
+	text += "struct TestRecord { uint drawRecordIndex; };\n"
 			"bool CulledToReyes(TestRecord b, uint clusterPaletteIndex)\n{\n"
-			"    const ClodMeshTemplate instanceData = ClodLoadMeshTemplateForDraw(b.instanceIndex);\n"
+			"    const ClodMeshTemplate instanceData = ClodLoadMeshTemplateForDraw(b.drawRecordIndex);\n"
 			"    bool reyesDisplacementCandidate;\n    " +
 		vsm_review::Line(culling, "reyesDisplacementCandidate = ClodHostHasMeaningfulDisplacement(") +
 		"    bool meshletNeedsReyesDisplacement = reyesDisplacementCandidate;\n";

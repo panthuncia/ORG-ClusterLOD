@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <ORGClusterLOD/CLodPageDecoder.h>
+#include <ORGClusterLOD/CLodPartView.h>
 #include <ORGClusterLOD/CLodCache.h>
 
 namespace org::clod::eval {
@@ -24,6 +25,8 @@ public:
 	static std::unique_ptr<CachedMesh> Open(const std::filesystem::path& metadataPath, std::string& outError);
 
 	const ClusterLODPrebuiltData& Prebuilt() const { return m_opened.data.prebuiltData; }
+	// How to read the hierarchy; Prebuilt() is for the rest of the entry (its pages' locators, chunks and cache source).
+	CLodPartView Part() const { return Prebuilt(); }
 	uint64_t BuildConfigHash() const { return m_opened.data.buildConfigHash; }
 	const std::filesystem::path& MetadataPath() const { return m_metadataPath; }
 	const std::filesystem::path& ContainerPath() const { return m_opened.containerPath; }

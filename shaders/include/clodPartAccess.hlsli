@@ -1,0 +1,277 @@
+#ifndef CLOD_PART_ACCESS_HLSLI
+#define CLOD_PART_ACCESS_HLSLI
+
+// The one way shaders read a part (docs/glossary.md): its record, nodes, portals, transforms, bone lists, groups, runs, and where
+// its pages are. No other shader names the tables below (CLodPartAccessAudit), so that these reads can move from the tables into
+// the part's pages without touching their callers (BasicRenderer docs/clod-unified-parts-plan.md, stages 5 to 7).
+//
+// Call the function that says how the caller reached the data, even where two do the same today. In the page format they differ:
+//   CLodLoadNodeGroup      a node's own group: in the node and its page
+//   CLodLoadRefinedGroup   the group a cluster refines into: in the links of the cluster's page
+//   CLodLoadClusterGroup   the group a visible cluster is in: in the header of the cluster's page
+//   CLodLoadGroup          a group by its index alone: for what keeps state by group index (streaming, the CLAS cache)
+//
+// Reads that a caller must bound against a table's size have a CLodTry form, false outside it.
+
+#include "CLodShaders/include/clodStructs.hlsli"
+
+// ---- Part records
+
+CLodMeshMetadata CLodLoadMeshMetadata(uint partIndex)
+{
+    StructuredBuffer<CLodMeshMetadata> metadata = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
+    return metadata[partIndex];
+}
+
+// The node traversal starts from when it is forced to one level (level < metadata.lodLevelCount).
+uint CLodLoadLevelTopNode(CLodMeshMetadata metadata, uint level)
+{
+    StructuredBuffer<CLodHierarchyLevelInfo> levelInfos = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::LevelInfos)];
+    return levelInfos[metadata.lodLevelInfoBase + level].topNode;
+}
+
+// ---- Nodes. A node's name is what traversal records carry (metadata.topNode, a portal's targetNode, CLodNodeChild).
+
+ClusterLODNode CLodLoadNode(uint node)
+{
+    StructuredBuffer<ClusterLODNode> nodes = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Nodes)];
+    return nodes[node];
+}
+
+// The name of an internal node's child, below its child count.
+uint CLodNodeChild(ClusterLODNode node, uint child)
+{
+    return node.range.indexOrOffset + child;
+}
+
+// A node's place in its part's bone lists; false when it has none.
+bool CLodTryLoadNodeSkinningInfo(CLodMeshMetadata metadata, uint partNode, out ClusterLODNodeSkinningInfo info)
+{
+    info = (ClusterLODNodeSkinningInfo)0;
+    if (partNode >= metadata.nodeSkinningInfoCount || metadata.nodeSkinningInfoCount == 0u)
+    {
+        return false;
+    }
+    StructuredBuffer<ClusterLODNodeSkinningInfo> infos = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::NodeSkinningInfos)];
+    uint count = 0u;
+    uint stride = 0u;
+    infos.GetDimensions(count, stride);
+    if (metadata.nodeSkinningInfoBase > count || partNode >= count - metadata.nodeSkinningInfoBase)
+    {
+        return false;
+    }
+    info = infos[metadata.nodeSkinningInfoBase + partNode];
+    return true;
+}
+
+// Where a node's bone list starts, for CLodLoadNodeBone; false when the list is not all there.
+bool CLodTryFindNodeBones(CLodMeshMetadata metadata, ClusterLODNodeSkinningInfo info, uint boneCount, out uint firstBone)
+{
+    StructuredBuffer<uint> bones = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::NodeBoneIndices)];
+    uint count = 0u;
+    uint stride = 0u;
+    bones.GetDimensions(count, stride);
+    firstBone = metadata.nodeBoneIndexBase + info.boneListOffset;
+    return firstBone >= metadata.nodeBoneIndexBase && firstBone <= count && boneCount <= count - firstBone;
+}
+
+uint CLodLoadNodeBone(uint bone)
+{
+    StructuredBuffer<uint> bones = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::NodeBoneIndices)];
+    return bones[bone];
+}
+
+// ---- Portals and part instances
+
+// The portal a portal node opens; false when it is not one of the part's.
+bool CLodTryLoadPortal(CLodMeshMetadata metadata, ClusterLODNode node, out ClusterLODAssemblyInstance portal)
+{
+    portal = (ClusterLODAssemblyInstance)0;
+    if (node.range.indexOrOffset - metadata.assemblyInstanceBase >= metadata.assemblyInstanceCount)
+    {
+        return false;
+    }
+    StructuredBuffer<ClusterLODAssemblyInstance> portals = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyInstances)];
+    portal = portals[node.range.indexOrOffset];
+    return true;
+}
+
+ClusterLODAssemblyTransform CLodLoadAssemblyTransform(uint assemblyTransformIndex)
+{
+    StructuredBuffer<ClusterLODAssemblyTransform> transforms = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyTransforms)];
+    return transforms[assemblyTransformIndex];
+}
+
+// The first palette row of the part a transform places; 0 without one.
+uint CLodLoadAssemblyMaterialBase(uint assemblyTransformIndex)
+{
+    StructuredBuffer<uint> bases = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyMaterialBases)];
+    uint count = 0u;
+    uint stride = 0u;
+    bases.GetDimensions(count, stride);
+    return assemblyTransformIndex < count ? bases[assemblyTransformIndex] : 0u;
+}
+
+// The bone remap of the part's localTransformIndex-th transform (below metadata.assemblyBoneRemapCount).
+ClusterLODAssemblyBoneRemap CLodLoadAssemblyBoneRemap(CLodMeshMetadata metadata, uint localTransformIndex)
+{
+    StructuredBuffer<ClusterLODAssemblyBoneRemap> remaps = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyBoneRemaps)];
+    return remaps[metadata.assemblyBoneRemapBase + localTransformIndex];
+}
+
+bool CLodTryLoadAssemblyBoneRemap(CLodMeshMetadata metadata, uint localTransformIndex, out ClusterLODAssemblyBoneRemap remap)
+{
+    remap = (ClusterLODAssemblyBoneRemap)0;
+    if (localTransformIndex >= metadata.assemblyBoneRemapCount)
+    {
+        return false;
+    }
+    StructuredBuffer<ClusterLODAssemblyBoneRemap> remaps = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyBoneRemaps)];
+    uint count = 0u;
+    uint stride = 0u;
+    remaps.GetDimensions(count, stride);
+    const uint remapIndex = metadata.assemblyBoneRemapBase + localTransformIndex;
+    if (remapIndex < metadata.assemblyBoneRemapBase || remapIndex >= count)
+    {
+        return false;
+    }
+    remap = remaps[remapIndex];
+    return true;
+}
+
+// The host joint a remap gives a part's joint, by index from the remap's remapIndexBase.
+uint CLodLoadAssemblyBoneRemapIndex(uint remapIndex)
+{
+    StructuredBuffer<uint> remapIndices = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyBoneRemapIndices)];
+    return remapIndices[remapIndex];
+}
+
+uint CLodAssemblyBoneRemapIndexCount()
+{
+    StructuredBuffer<uint> remapIndices = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyBoneRemapIndices)];
+    uint count = 0u;
+    uint stride = 0u;
+    remapIndices.GetDimensions(count, stride);
+    return count;
+}
+
+// ---- Groups
+
+CLodGpuGroup CLodLoadGroup(uint groupIndex)
+{
+    StructuredBuffer<CLodGpuGroup> groups = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Groups)];
+    return groups[groupIndex];
+}
+
+// The group of a leaf's clusters, or the group a portal node is a member of.
+CLodGpuGroup CLodLoadNodeGroup(ClusterLODNode node)
+{
+    return CLodLoadGroup(node.range.ownerGroupId);
+}
+
+// The index of a cluster's refined group (its descriptor's, below groupsBase's part).
+uint CLodRefinedGroupIndex(uint groupsBase, uint refinedGroup)
+{
+    return groupsBase + refinedGroup;
+}
+
+CLodGpuGroup CLodLoadRefinedGroup(uint groupsBase, uint refinedGroup)
+{
+    return CLodLoadGroup(CLodRefinedGroupIndex(groupsBase, refinedGroup));
+}
+
+// clusterGroupIndex: CLodVisibleClusterGroupID, or a cluster run record's group.
+CLodGpuGroup CLodLoadClusterGroup(uint clusterGroupIndex)
+{
+    return CLodLoadGroup(clusterGroupIndex);
+}
+
+// The record of the part a visible cluster is in, which a portal may have reached: not always its draw's.
+CLodMeshMetadata CLodLoadClusterPart(uint clusterGroupIndex)
+{
+    return CLodLoadMeshMetadata(CLodLoadClusterGroup(clusterGroupIndex).partIndex);
+}
+
+// The groups streaming tracks: any other index is a stale or invalid one.
+uint CLodStreamedGroupCount()
+{
+    StructuredBuffer<CLodStreamingRuntimeState> runtimeState = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::StreamingRuntimeState)];
+    return runtimeState[0].activeGroupScanCount;
+}
+
+// Whether a group's pages are in. Groups without pages read as resident.
+bool CLodGroupIsResident(uint groupIndex)
+{
+    if (groupIndex >= CLodStreamedGroupCount())
+    {
+        return false;
+    }
+    ByteAddressBuffer nonResidentBits = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::StreamingNonResidentBits)];
+    return (nonResidentBits.Load((groupIndex >> 5u) * 4u) & (1u << (groupIndex & 31u))) == 0u;
+}
+
+// ---- Runs (segments): a group's clusters within one page
+
+ClusterLODGroupSegment CLodLoadSegment(uint segmentIndex)
+{
+    StructuredBuffer<ClusterLODGroupSegment> segments = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Segments)];
+    return segments[segmentIndex];
+}
+
+// The run a triangle leaf draws.
+ClusterLODGroupSegment CLodLoadNodeSegment(ClusterLODNode node)
+{
+    return CLodLoadSegment(node.range.indexOrOffset);
+}
+
+// A group's run, by its number below group.segmentCount.
+ClusterLODGroupSegment CLodLoadGroupSegment(CLodGpuGroup group, uint segment)
+{
+    return CLodLoadSegment(group.firstSegment + segment);
+}
+
+// ---- Pages
+
+// Where a page is. Runs and groups name page map entries globally (pageIndex, pageMapBase).
+GroupPageMapEntry CLodLoadPageMapEntry(uint pageMapIndex)
+{
+    StructuredBuffer<GroupPageMapEntry> pageMap = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::GroupPageMap)];
+    return pageMap[pageMapIndex];
+}
+
+// Whether streaming gave up loading a group that is not resident and has pages: nothing more of it will arrive.
+bool CLodGroupIsUnloadable(CLodGpuGroup group)
+{
+    const GroupPageMapEntry entry = CLodLoadPageMapEntry(group.pageMapBase);
+    return entry.slabDescriptorIndex == 0u && entry.slabByteOffset == CLOD_PAGE_MAP_UNLOADABLE_BYTE_OFFSET;
+}
+
+// The page of a voxel group's run; false when the run or its page is not a voxel one.
+bool CLodTryLoadVoxelPageForSegment(
+    CLodGpuGroup group,
+    ClusterLODGroupSegment segment,
+    out GroupPageMapEntry pageEntry,
+    out CLodVoxelPageHeader pageHeader)
+{
+    pageEntry = (GroupPageMapEntry)0;
+    pageHeader = (CLodVoxelPageHeader)0;
+    if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u ||
+        group.pageCount == 0u ||
+        segment.meshletCount == 0u ||
+        segment.pageIndex < group.pageMapBase ||
+        segment.pageIndex >= group.pageMapBase + group.pageCount)
+    {
+        return false;
+    }
+
+    pageEntry = CLodLoadPageMapEntry(segment.pageIndex);
+    pageHeader = CLodLoadVoxelPageHeader(pageEntry.slabDescriptorIndex, pageEntry.slabByteOffset);
+    if (pageHeader.formatAndKind != CLOD_VOXEL_PAGE_MAGIC)
+    {
+        return false;
+    }
+
+    return segment.firstMeshletInPage + segment.meshletCount <= pageHeader.clusterCount;
+}
+
+#endif // CLOD_PART_ACCESS_HLSLI

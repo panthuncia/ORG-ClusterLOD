@@ -26,7 +26,7 @@ struct ClusterLODMergePartInfo
 {
 	bool valid = false;
 	std::string reason;
-	uint32_t rootNode = 0;
+	uint32_t topNode = 0;
 	uint32_t traversalDepth = 0;
 	DirectX::XMFLOAT4 lodSphere{ 0, 0, 0, 0 };
 	float radius = 0.0f;             // the mesh's own size (its object bounds), for ClusterLODMergeEntryError

@@ -130,18 +130,19 @@ namespace {
 				return;
 			}
 			const ClusterLODPrebuiltData& prebuilt = mesh.Prebuilt();
+			const CLodPartView partView = mesh.Part();
 
 			std::vector<UvTriangle> triangles;
 			std::vector<Segment> segments;
 			bool cutsModelled = true, missingUvs = false;
-			for (uint32_t groupIndex = 0; groupIndex < prebuilt.groups.size(); ++groupIndex) {
-				const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+			for (uint32_t groupIndex = 0; groupIndex < partView.Groups().size(); ++groupIndex) {
+				const ClusterLODGroup& group = partView.Groups()[groupIndex];
 				if ((group.flags & (CLOD_GROUP_FLAG_IS_VOXEL | CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY | CLOD_GROUP_FLAG_MERGE_CHILD)) != 0u) {
 					cutsModelled = false;
 					continue;
 				}
 				for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-					const ClusterLODGroupSegment& stored = prebuilt.segments[segmentIndex];
+					const ClusterLODGroupSegment& stored = partView.Segments()[segmentIndex];
 					Segment segment;
 					segment.group = groupIndex;
 					segment.refined = stored.refinedGroup;
@@ -149,12 +150,12 @@ namespace {
 					segment.leaf = stored.refinedGroup < 0;
 					segment.leave = ErrorOf(group);
 					if (!segment.leaf) {
-						if (static_cast<size_t>(stored.refinedGroup) >= prebuilt.groups.size() ||
-							(prebuilt.groups[static_cast<size_t>(stored.refinedGroup)].flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) {
+						if (static_cast<size_t>(stored.refinedGroup) >= partView.Groups().size() ||
+							(partView.Groups()[static_cast<size_t>(stored.refinedGroup)].flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) {
 							cutsModelled = false;
 							continue;
 						}
-						segment.enter = ErrorOf(prebuilt.groups[static_cast<size_t>(stored.refinedGroup)]);
+						segment.enter = ErrorOf(partView.Groups()[static_cast<size_t>(stored.refinedGroup)]);
 					}
 					segment.firstTriangle = static_cast<uint32_t>(triangles.size());
 					// UVs need the meshlet's index in its page, so the page is walked directly (as quality.texcoords does).
@@ -631,7 +632,7 @@ namespace {
 				for (const CutRule& rule : *context.cutRules) {
 					Selection selection{ { { "rule", rule.name } }, segments };
 					const auto error = [&](uint32_t group) {
-						const float e = SelectionError(prebuilt.groups[group].bounds.error, channels.measured[group], channels.appearance[group], rule);
+						const float e = SelectionError(partView.Groups()[group].bounds.error, channels.measured[group], channels.appearance[group], rule);
 						return std::isfinite(e) && e < kSentinelError ? e : std::numeric_limits<float>::infinity();
 					};
 					for (Segment& segment : selection.segments) {

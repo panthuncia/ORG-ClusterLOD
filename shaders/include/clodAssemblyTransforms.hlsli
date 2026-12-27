@@ -1,8 +1,10 @@
 #ifndef CLOD_ASSEMBLY_TRANSFORMS_HLSLI
 #define CLOD_ASSEMBLY_TRANSFORMS_HLSLI
 
-// CLod's assembly transforms (docs/merge_hierarchies.md): a part reached through a portal occurrence draws with that
-// occurrence's transform (CLod::AssemblyTransforms) composed onto its drawing instance's transform. They read the host's
+#include "CLodShaders/include/clodPartAccess.hlsli"
+
+// CLod's assembly transforms (docs/merge_hierarchies.md): a part reached through a placement draws with that
+// placement's transform (CLod::AssemblyTransforms) composed onto its drawing instance's transform. They read the host's
 // instance transforms through CLodHost/clod_scene.hlsli's ClodHostLoadInstanceTransform. Part of clod/clodAssembly.hlsli;
 // clodScene.hlsli includes it.
 
@@ -55,9 +57,7 @@ ClodInstanceTransform ComposeAssemblyTransformForDrawRecord(ClodDrawRecord recor
         return objectData;
     }
 
-    StructuredBuffer<ClusterLODAssemblyTransform> assemblyTransforms =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyTransforms)];
-    const ClusterLODAssemblyTransform assemblyTransform = assemblyTransforms[assemblyTransformIndex];
+    const ClusterLODAssemblyTransform assemblyTransform = CLodLoadAssemblyTransform(assemblyTransformIndex);
     const row_major matrix assemblyLocalToObject = CLodAssemblyTransformToMatrix(assemblyTransform);
     const row_major matrix assemblyObjectToLocal = CLodAssemblyTransformToMatrix(CLodInvertAssemblyTransform(assemblyTransform));
     objectData.model = mul(assemblyLocalToObject, objectData.model);
@@ -75,8 +75,7 @@ row_major float4x4 ClodComposeAssemblyModel(uint instanceTransformIndex, uint as
     {
         return model;
     }
-    StructuredBuffer<ClusterLODAssemblyTransform> assemblyTransforms = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyTransforms)];
-    return mul(CLodAssemblyTransformToMatrix(assemblyTransforms[assemblyTransformIndex]), model);
+    return mul(CLodAssemblyTransformToMatrix(CLodLoadAssemblyTransform(assemblyTransformIndex)), model);
 }
 
 // ClodComposeAssemblyModel for the previous frame's model.
@@ -87,8 +86,7 @@ row_major float4x4 ClodComposeAssemblyPrevModel(uint instanceTransformIndex, uin
     {
         return prevModel;
     }
-    StructuredBuffer<ClusterLODAssemblyTransform> assemblyTransforms = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyTransforms)];
-    return mul(CLodAssemblyTransformToMatrix(assemblyTransforms[assemblyTransformIndex]), prevModel);
+    return mul(CLodAssemblyTransformToMatrix(CLodLoadAssemblyTransform(assemblyTransformIndex)), prevModel);
 }
 
 // The part's assembly transform, or the identity for a draw without one.
@@ -100,8 +98,7 @@ ClusterLODAssemblyTransform LoadAssemblyTransformOrIdentity(uint assemblyTransfo
     assembly.row2 = float4(0.0f, 0.0f, 1.0f, 0.0f);
     if (assemblyTransformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
     {
-        StructuredBuffer<ClusterLODAssemblyTransform> assemblyTransforms = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyTransforms)];
-        assembly = assemblyTransforms[assemblyTransformIndex];
+        assembly = CLodLoadAssemblyTransform(assemblyTransformIndex);
     }
     return assembly;
 }
@@ -123,8 +120,7 @@ row_major float4x4 ClodComposeAssemblyModelInverse(uint instanceTransformIndex, 
     {
         return modelInverse;
     }
-    StructuredBuffer<ClusterLODAssemblyTransform> assemblyTransforms = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyTransforms)];
-    return mul(modelInverse, CLodAssemblyTransformToMatrix(CLodInvertAssemblyTransform(assemblyTransforms[assemblyTransformIndex])));
+    return mul(modelInverse, CLodAssemblyTransformToMatrix(CLodInvertAssemblyTransform(CLodLoadAssemblyTransform(assemblyTransformIndex))));
 }
 
 ClodInstanceTransform ClodLoadAssemblyInstanceTransform(ClodDrawRecord record, uint assemblyTransformIndex)
@@ -144,12 +140,10 @@ void ClodLoadRasterTransform(
 
     if (assemblyTransformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
     {
-        StructuredBuffer<ClusterLODAssemblyTransform> assemblyTransforms =
-            ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyTransforms)];
-        const ClusterLODAssemblyTransform assemblyTransform = assemblyTransforms[assemblyTransformIndex];
+        const ClusterLODAssemblyTransform assemblyTransform = CLodLoadAssemblyTransform(assemblyTransformIndex);
         const row_major float4x4 assemblyLocalToObject = CLodAssemblyTransformToMatrix(assemblyTransform);
         model = mul(assemblyLocalToObject, model);
-        // A mirroring placement (a part portal occurrence) flips winding on top of the object's own.
+        // A mirroring placement (a placement through a part portal) flips winding on top of the object's own.
         const float3x3 linearPart = float3x3(assemblyTransform.row0.xyz, assemblyTransform.row1.xyz, assemblyTransform.row2.xyz);
         if (determinant(linearPart) < 0.0f)
         {

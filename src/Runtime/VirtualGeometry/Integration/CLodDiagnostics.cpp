@@ -129,11 +129,10 @@ namespace org::clod {
 			description.drawMeshIdentity = (static_cast<std::uint64_t>(metadata.meshIdentityHi) << 32u) | metadata.meshIdentityLo;
 			description.drawMaterialSlotCount = metadata.materialSlotCount;
 		}
-		// GPU copy of the group: the CPU's firstGroupVertex field carries partIndex, the metadata row of the owning part.
-		ClusterLODGroup group{};
+		CLodGpuGroup group{};
 		CLodMeshMetadata partMetadata{};
-		if (Row(tables.groups, globalGroup, group) && Row(tables.meshMetadata, group.firstGroupVertex, partMetadata)) {
-			description.partMetadata = group.firstGroupVertex;
+		if (Row(tables.groups, globalGroup, group) && Row(tables.meshMetadata, group.partIndex, partMetadata)) {
+			description.partMetadata = group.partIndex;
 			description.partMeshIdentity = (static_cast<std::uint64_t>(partMetadata.meshIdentityHi) << 32u) | partMetadata.meshIdentityLo;
 			description.partMaterialSlotCount = partMetadata.materialSlotCount;
 			description.partVertexFlags = partMetadata.vertexFlags;

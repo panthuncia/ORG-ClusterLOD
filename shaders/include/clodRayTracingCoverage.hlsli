@@ -10,7 +10,7 @@
 // Draws the ray tracing view can represent with rigid CLAS at their page positions. Everything else keeps
 // rasterizing. Must depend only on the draw and, in a hierarchy root, on the cluster's material, so the two views agree: the RT
 // view keeps exactly what raster drops when raytraced primary visibility is on.
-// Assemblies trace: a merge hierarchy root's portal occurrences and a part-library asset's in-asset instances alike, each
+// Assemblies trace: a merge hierarchy root's placements and a part-library asset's in-asset instances alike, each
 // (draw, assembly transform) its own instance (rayTracingSceneBuild.hlsl CLodRtInstanceKey).
 bool CLodMeshAssemblyTraceable(CLodMeshMetadata clodMeshMetadata)
 {
@@ -35,7 +35,7 @@ bool CLodDrawIsRayTracingCovered(ClodMeshTemplate meshTemplate, CLodMeshMetadata
 }
 
 // Whether a covered draw may still have clusters raster keeps: a hierarchy root with a displaced palette row. Its clusters are told
-// apart one by one, by whether their own material displaces (ClusterCullBody in workGraphCulling.hlsl).
+// apart one by one, by whether their own material displaces (ClusterCullBody in clodClusterCull.hlsli).
 bool CLodDrawMixesRayTracingCoverage(ClodMeshTemplate meshTemplate)
 {
     return CLodTemplateHasPalette(meshTemplate) &&

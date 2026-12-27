@@ -92,7 +92,7 @@ namespace org::clod {
 		std::span<const std::byte> visibleClusterSideBand;  // uint2 per visible cluster: assembly transform, palette index
 		std::span<const std::byte> reyesDiceQueue;          // Reyes dice queue entries, for patch keys
 		std::uint32_t reyesPatchIndexBase = kCLodDiagnosticInvalid;  // key clusters at or above this are dice queue entries
-		std::span<const std::byte> groups;                  // cluster groups (GPU copy: firstGroupVertex carries the part index)
+		std::span<const std::byte> groups;                  // CLodGpuGroup
 		std::span<const std::byte> meshMetadata;            // per-mesh metadata rows
 		std::span<const std::byte> meshTemplates;           // mesh template rows (CLodMeshTemplate)
 		std::span<const std::byte> materialRecords;         // host material records by slot (palette rows among them)

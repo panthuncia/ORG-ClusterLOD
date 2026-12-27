@@ -19,7 +19,7 @@ namespace org::clod {
 // One moved instance whose shadow pages are invalidated (clodVsmWriter.hlsl's CLodMovedInstanceInvalidationInput).
 struct CLodMovedInstanceInvalidationInput
 {
-    uint32_t perMeshInstanceBufferIndex = 0u;
+    uint32_t drawRecordIndex = 0u;
     uint32_t flags = 0u;
     uint32_t clipmapMask = 0xFFFFFFFFu;
     float boundsPadding = 0.0f; // object units, CLodInstanceChange::boundsPadding

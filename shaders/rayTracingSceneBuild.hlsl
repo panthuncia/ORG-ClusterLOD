@@ -10,6 +10,7 @@
 #include "CLodHost/clod_material.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
+#include "CLodShaders/include/clodPartAccess.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "ORGModuleServices/Modules/orgRtasArgs.hlsli"
 #include "CLodShaders/include/clodRayTracingScene.hlsli"
@@ -212,8 +213,7 @@ void CLodRtCacheFreeEntry(uint entry, uint groupGlobal)
         page = next;
     }
     CLodRtQueueWrite(2u, CLodRtQueuePushPlaces(2u, 1u), entry);
-    StructuredBuffer<ClusterLODGroup> groups = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Groups)];
-    const uint clusters = CLodRtGroupClusterCount(groups[groupGlobal]);
+    const uint clusters = CLodRtGroupClusterCount(CLodLoadGroup(groupGlobal));
     CLodRtCacheCount(CLOD_RT_CTRL_CACHED_GROUPS, 0xFFFFFFFFu);
     CLodRtCacheCount(CLOD_RT_CTRL_CACHED_CLUSTERS, 0u - clusters);
     CLodRtCacheCount(CLOD_RT_CTRL_CACHED_UNITS, 0u - units);
@@ -355,14 +355,13 @@ void CLodRtCacheEvictCS(uint3 id : SV_DispatchThreadID)
     const uint mark = groupState.w & ~CLOD_RT_CACHE_MARK_FLAGS;
     if (mark == frame) return;
     RWByteAddressBuffer ctrl = ResourceDescriptorHeap[CLOD_RT_CACHE_CTRL_UAV];
-    StructuredBuffer<ClusterLODGroup> groups = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Groups)];
-    const uint keepAge = ctrl.Load(CLOD_RT_CTRL_KEEP_AGE * 4u) * (groups[groupGlobal].parentGroupId < 0 ? 4u : 1u);
+    const uint keepAge = ctrl.Load(CLOD_RT_CTRL_KEEP_AGE * 4u) * (CLodLoadGroup(groupGlobal).parentGroupId < 0 ? 4u : 1u);
     bool evict = mark > frame || frame - mark > keepAge;
     if (!evict) {
         uint slab = 0u;
         uint signature = 0u;
-        const bool current = CLodRtGroupLocation(groups[groupGlobal], slab, signature) && slab == groupState.y && signature == groupState.z;
-        evict = !current || !CLodRtGroupResident(groupGlobal);
+        const bool current = CLodRtGroupLocation(CLodLoadGroup(groupGlobal), slab, signature) && slab == groupState.y && signature == groupState.z;
+        evict = !current || !CLodGroupIsResident(groupGlobal);
         if (evict && !current) CLodRtCacheCount(CLOD_RT_CTRL_STALE, 1u);
     }
     if (!evict) return;
@@ -472,7 +471,6 @@ void CLodRtCacheAdmitCS(uint tid : SV_GroupIndex)
     RWStructuredBuffer<uint2> requests = ResourceDescriptorHeap[CLOD_RT_CACHE_REQUESTS_UAV];
     RWStructuredBuffer<uint2> transient = ResourceDescriptorHeap[CLOD_RT_CACHE_TRANSIENT_UAV];
     ByteAddressBuffer rebuilds = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_REBUILD_SRV];
-    StructuredBuffer<ClusterLODGroup> groups = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Groups)];
     const uint frame = CLodRtCacheFrame();
     const uint requestCount = ctrl.Load(CLOD_RT_CTRL_REQUESTS * 4u);
     const uint rebuildCount = CLOD_RT_CACHE_OMM_ACTIVE != 0u ? min(rebuilds.Load(0u), CLOD_RT_CACHE_OMM_REBUILD_CAPACITY) : 0u;
@@ -523,7 +521,7 @@ void CLodRtCacheAdmitCS(uint tid : SV_GroupIndex)
             uint slab = 0u;
             uint signature = 0u;
             if (valid) {
-                const ClusterLODGroup group = groups[groupGlobal];
+                const CLodGpuGroup group = CLodLoadGroup(groupGlobal);
                 clusters = CLodRtGroupClusterCount(group);
                 valid = CLodRtGroupBuildable(group, clusters, slab, signature);
                 if (valid && pass == 2u) valid = slab == groupState.y && signature == groupState.z;
@@ -686,16 +684,14 @@ bool CLodRtCacheClusterSource(uint index, out uint4 range, out uint ordinal, out
     if (pending[index] == CLOD_RT_CACHE_INVALID) return false; // Builds empty, with the arena's ID.
     range = ranges.Load4(pending[index] * CLOD_RT_CACHE_RANGE_BYTES);
     ordinal = index - range.z;
-    StructuredBuffer<ClusterLODGroup> groups = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Groups)];
-    StructuredBuffer<ClusterLODGroupSegment> segments = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Segments)];
-    const ClusterLODGroup group = groups[range.x];
+    const CLodGpuGroup group = CLodLoadGroup(range.x);
     uint before = 0u;
     [loop]
     for (uint s = 0u; s < group.segmentCount; ++s) {
-        const ClusterLODGroupSegment segment = segments[group.firstSegment + s];
+        const ClusterLODGroupSegment segment = CLodLoadGroupSegment(group, s);
         if (segment.meshletCount == 0u) continue;
         if (ordinal < before + segment.meshletCount) {
-            const GroupPageMapEntry page = LoadGroupPageMapEntry(0u, segment.pageIndex);
+            const GroupPageMapEntry page = CLodLoadPageMapEntry(segment.pageIndex);
             slabDescriptor = page.slabDescriptorIndex;
             pageByteOffset = page.slabByteOffset;
             localMeshlet = segment.firstMeshletInPage + (ordinal - before);
@@ -1131,12 +1127,12 @@ uint4 CLodRtLoadCluster(uint index)
     return clusters.Load4(index * 16u);
 }
 
-// A selected cluster's instance key: its draw, or DRAW_KEYS + the slot of its (draw, assembly transform) occurrence in the
-// occurrence table, claimed by the first cluster that reaches it. A part reached through an assembly (a merge hierarchy
-// portal, or a part-library asset's in-asset instance) is one occurrence per drawing draw, since every draw of an asset
+// A selected cluster's instance key: its draw, or DRAW_KEYS + the slot of its (draw, assembly transform) placement in the
+// placement table, claimed by the first cluster that reaches it. A part reached through an assembly (a merge hierarchy
+// portal, or a part-library asset's in-asset instance) is one placement per drawing draw, since every draw of an asset
 // shares its assembly transforms. Invalid past the table, or when its probe sequence is full.
 #define CLOD_RT_INVALID_KEY 0xFFFFFFFFu
-#define CLOD_RT_OCCURRENCE_PROBES 64u
+#define CLOD_RT_PLACEMENT_PROBES 64u
 
 uint CLodRtClusterTransform(uint index)
 {
@@ -1144,7 +1140,7 @@ uint CLodRtClusterTransform(uint index)
     return sideBand[index].x;
 }
 
-uint CLodRtOccurrenceMix(uint value)
+uint CLodRtPlacementMix(uint value)
 {
     value ^= value >> 16u;
     value *= 0x85EBCA6Bu;
@@ -1153,9 +1149,9 @@ uint CLodRtOccurrenceMix(uint value)
     return value ^ (value >> 16u);
 }
 
-// The occurrence table's owners follow the draw table's entries: per occurrence slot, 8 bytes of (draw + 1, transform), 0
+// The placement table's owners follow the draw table's entries: per placement slot, 8 bytes of (draw + 1, transform), 0
 // when free. CLodRtResetDrawsCS frees the slots last frame listed.
-uint CLodRtOccurrenceOwnersBase()
+uint CLodRtPlacementOwnersBase()
 {
     return CLOD_RT_SCENE_DRAW_TABLE_ENTRIES * 16u;
 }
@@ -1168,25 +1164,25 @@ uint CLodRtInstanceKey(uint draw, uint transformIndex)
     if (transformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL) {
         return draw;
     }
-    const uint occurrences = CLOD_RT_SCENE_DRAW_TABLE_ENTRIES - CLOD_RT_SCENE_DRAW_KEYS;
-    if (occurrences == 0u) {
+    const uint placements = CLOD_RT_SCENE_DRAW_TABLE_ENTRIES - CLOD_RT_SCENE_DRAW_KEYS;
+    if (placements == 0u) {
         return CLOD_RT_INVALID_KEY;
     }
     RWByteAddressBuffer drawTable = ResourceDescriptorHeap[CLOD_RT_SCENE_DRAW_TABLE_UAV];
     const uint64_t owner = (uint64_t(draw + 1u) << 32u) | uint64_t(transformIndex);
-    uint slot = CLodRtOccurrenceMix(transformIndex ^ CLodRtOccurrenceMix(draw + 0x9E3779B9u)) % occurrences;
-    for (uint probe = 0u; probe < CLOD_RT_OCCURRENCE_PROBES; ++probe) {
+    uint slot = CLodRtPlacementMix(transformIndex ^ CLodRtPlacementMix(draw + 0x9E3779B9u)) % placements;
+    for (uint probe = 0u; probe < CLOD_RT_PLACEMENT_PROBES; ++probe) {
         uint64_t previous = 0ull;
-        drawTable.InterlockedCompareExchange64(CLodRtOccurrenceOwnersBase() + slot * 8u, 0ull, owner, previous);
+        drawTable.InterlockedCompareExchange64(CLodRtPlacementOwnersBase() + slot * 8u, 0ull, owner, previous);
         if (previous == 0ull || previous == owner) {
             return CLOD_RT_SCENE_DRAW_KEYS + slot;
         }
-        slot = slot + 1u == occurrences ? 0u : slot + 1u;
+        slot = slot + 1u == placements ? 0u : slot + 1u;
     }
     return CLOD_RT_INVALID_KEY;
 }
 
-// Draw table, per instance key (a draw, or a portal occurrence): a 64-bit [cluster count : 20, signature : 44] updated with one atomic per cluster, then the
+// Draw table, per instance key (a draw, or a placement): a 64-bit [cluster count : 20, signature : 44] updated with one atomic per cluster, then the
 // [end, cursor] of the range this draw fills in, which is empty for a draw that shares another's BLAS.
 #define CLOD_RT_DRAW_ENTRY_BYTES 16u
 #define CLOD_RT_DRAW_COUNT_BITS 20u
@@ -1215,10 +1211,9 @@ bool CLodRtRecordDemandCurrent(uint groupGlobal, uint frame, uint4 groupState, u
     entries.GetDimensions(entryBytes);
     uint entry = 0u;
     if (CLodRtCacheStateEntry(groupState.x, entryBytes / CLOD_RT_CACHE_ENTRY_BYTES, entry) && entries.Load(entry * CLOD_RT_CACHE_ENTRY_BYTES) == groupGlobal) {
-        StructuredBuffer<ClusterLODGroup> groups = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Groups)];
         uint slab = 0u;
         uint signature = 0u;
-        if (CLodRtGroupLocation(groups[groupGlobal], slab, signature) && slab == groupState.y && signature == groupState.z) {
+        if (CLodRtGroupLocation(CLodLoadGroup(groupGlobal), slab, signature) && slab == groupState.y && signature == groupState.z) {
             state.Store(stateOffset + 12u, frame);
             return true;
         }
@@ -1293,7 +1288,7 @@ void CLodRtResetDrawsCS(uint3 id : SV_DispatchThreadID)
     const uint key = instanceList[id.x];
     drawTable.Store4(key * CLOD_RT_DRAW_ENTRY_BYTES, uint4(0u, 0u, 0u, 0u));
     if (key >= CLOD_RT_SCENE_DRAW_KEYS && key < CLOD_RT_SCENE_DRAW_TABLE_ENTRIES) {
-        drawTable.Store2(CLodRtOccurrenceOwnersBase() + (key - CLOD_RT_SCENE_DRAW_KEYS) * 8u, uint2(0u, 0u));
+        drawTable.Store2(CLodRtPlacementOwnersBase() + (key - CLOD_RT_SCENE_DRAW_KEYS) * 8u, uint2(0u, 0u));
     }
 }
 
@@ -1331,7 +1326,7 @@ void CLodRtCountCS(uint3 id : SV_DispatchThreadID)
             RWStructuredBuffer<uint> instanceList = ResourceDescriptorHeap[CLOD_RT_SCENE_INSTANCE_LIST_UAV];
             RWStructuredBuffer<uint4> instanceRows = ResourceDescriptorHeap[CLOD_RT_SCENE_INSTANCE_ROWS_UAV];
             instanceList[instance] = key;
-            // Any of the occurrence's clusters names its part, which says what palette range its materials take.
+            // Any of the placement's clusters names its part, which says what palette range its materials take.
             instanceRows[instance] = uint4(draw, transformIndex, CLodVisibleClusterGroupID(packed), 0u);
         }
         else {
@@ -2225,9 +2220,7 @@ void CLodRtWriteInstancesCS(uint3 id : SV_DispatchThreadID)
         if (CLodTemplateHasPalette(meshTemplate)) {
             uint slotCount = meshTemplate.materialSlotCount;
             if (rowInfo.z != 0xFFFFFFFFu) {
-                StructuredBuffer<ClusterLODGroup> groups = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Groups)];
-                StructuredBuffer<CLodMeshMetadata> metadata = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-                slotCount = max(metadata[groups[rowInfo.z].partIndex].materialSlotCount, 1u);
+                slotCount = max(CLodLoadClusterPart(rowInfo.z).materialSlotCount, 1u);
             }
             const uint offset = min(CLodAssemblyMaterialBase(transformIndex), meshTemplate.materialSlotCount - 1u);
             paletteFirst = meshTemplate.materialSlotBase + offset;

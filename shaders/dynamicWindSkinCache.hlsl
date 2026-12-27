@@ -8,6 +8,7 @@
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
+#include "CLodShaders/include/clodPartAccess.hlsli"
 #include "CLodShaders/include/clodPageVertexDecode.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 
@@ -97,8 +98,7 @@ bool DWLoadCluster(uint sortedClusterIndex, out uint4 packedCluster,
 
     const ClodDrawRecord instanceDrawRecord = ClodHostLoadDrawRecord(drawRecordIndex);
     const ClodMeshTemplate instanceData = ClodLoadMeshTemplate(instanceDrawRecord);
-    StructuredBuffer<CLodMeshMetadata> metadataBuffer = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-    const CLodMeshMetadata mesh = metadataBuffer[ClodLoadMeshMetadataIndex(instanceDrawRecord)];
+    const CLodMeshMetadata mesh = CLodLoadMeshMetadata(ClodLoadMeshMetadataIndex(instanceDrawRecord));
     if ((mesh.vertexFlags & VERTEX_SKINNED) == 0u ||
         !ClodHostIsValidSkinningSlot(instanceData.skinningInstanceSlot)) return false;
     const ClodSkinningInfo sourceInfo = ClodHostLoadSkinningInfo(instanceData.skinningInstanceSlot);

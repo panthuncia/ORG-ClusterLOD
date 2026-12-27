@@ -43,9 +43,9 @@ struct CLodRayTracingLimits {
     // size: this many clusters at the largest a cluster can be. ORGCLOD_RT_TRANSIENT_BUDGET overrides it.
     uint32_t transientBuildBudget = 1u << 11;
     uint32_t maxDrawRecords = 1u << 21; // Draw record indices; the draw buffer holds 512k at r100.
-    // Occurrence instance keys: one per (draw, assembly transform) a frame selects clusters through, open-addressed
+    // Placement instance keys: one per (draw, assembly transform) a frame selects clusters through, open-addressed
     // (rayTracingSceneBuild.hlsl CLodRtInstanceKey; docs/merge_hierarchies.md).
-    uint32_t maxPortalOccurrences = 1u << 20;
+    uint32_t maxPlacements = 1u << 20;
     uint32_t maxGroups = 1u << 21; // Global group indices the cache can hold; r100 reaches 0.3M.
     uint32_t requestCapacity = 1u << 16;
     uint32_t visibilityHashEntries = 1u << 19;

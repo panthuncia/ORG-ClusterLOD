@@ -49,7 +49,7 @@ struct MergePart {
 	std::shared_ptr<const CachedMesh> cache;
 	std::string error;
 	uint32_t portals = 0;
-	uint32_t rootNode = 0;  // part-local node the portals open
+	uint32_t topNode = 0;  // part-local node the portals open
 	DirectX::XMFLOAT4 lodSphere{};  // part space
 	uint64_t coarseTriangles = 0;  // the top triangle groups: what the builder merged
 	uint64_t leafTriangles = 0;
@@ -121,13 +121,13 @@ struct MergeHierarchy {
 };
 
 // A root is a mesh whose assembly instances are part portals.
-bool IsMergeRoot(const ClusterLODPrebuiltData& prebuilt);
+bool IsMergeRoot(const CLodPartView& part);
 
 // Parts are shared by many roots (a region's walls, every region's rocks), so a pass over many roots opens and measures
 // each once. Safe to use from many threads; a part being measured blocks only the threads that want that part.
 class MergePartLibrary {
 public:
-	// The part's cache and measurements. Its label, portals, rootNode and lodSphere are per root and left empty. A forked
+	// The part's cache and measurements. Its label, portals, topNode and lodSphere are per root and left empty. A forked
 	// part is measured in `branch` (CLOD_BRANCH_*), the branch of the root that opens it.
 	std::shared_ptr<const MergePart> Get(const std::filesystem::path& metadataPath, uint32_t branch = 3u);
 	size_t Size() const;

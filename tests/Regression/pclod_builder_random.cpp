@@ -637,12 +637,12 @@ std::string CheckTraversal(const Built& b, uint64_t seed)
 			return text;
 		}
 		const ClusterLODNode& node = data.nodes[index];
-		if (node.range.isGroup == 0u) {
+		if (node.range.kind == 0u) {
 			for (uint32_t child = 0; child <= node.range.countMinusOne; ++child) {
 				stack.push_back(path);
 				stack.back().push_back(node.range.indexOrOffset + child);
 			}
-		} else if (node.range.isGroup == 2u && node.range.indexOrOffset < data.segments.size()) {
+		} else if (node.range.kind == 2u && node.range.indexOrOffset < data.segments.size()) {
 			++segmentLeaves[node.range.indexOrOffset];
 			paths[node.range.indexOrOffset] = path;
 		}
@@ -675,9 +675,9 @@ std::string CheckTraversal(const Built& b, uint64_t seed)
 			open.pop_back();
 			const XMFLOAT4 sphere = node.traversalMetric.lodBoundingSphere;
 			if (!(view.Projected({ sphere.x, sphere.y, sphere.z }, sphere.w, node.traversalMetric.maxQuadricError) > view.threshold)) continue;
-			if (node.range.isGroup == 0u) {
+			if (node.range.kind == 0u) {
 				for (uint32_t child = 0; child <= node.range.countMinusOne; ++child) open.push_back(node.range.indexOrOffset + child);
-			} else if (node.range.isGroup == 2u) {
+			} else if (node.range.kind == 2u) {
 				const int32_t refined = data.segments[node.range.indexOrOffset].refinedGroup;
 				if (refined < 0 || !view.TooCoarse(data.groups[refined])) found[node.range.indexOrOffset] = 1u;
 			}

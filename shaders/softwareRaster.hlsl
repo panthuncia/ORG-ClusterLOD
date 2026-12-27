@@ -20,6 +20,7 @@
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
+#include "CLodShaders/include/clodPartAccess.hlsli"
 #include "CLodShaders/include/clodClusterFormat.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/include/visibilityPacking.hlsli"
@@ -170,13 +171,8 @@ void SWLoadClusterSetup(SWClusterWork work, uint slot)
     if (flags.debugOutputType == CLOD_DEBUG_MODE_ASSEMBLY_VOXEL_INHERITANCE ||
         flags.debugOutputType == CLOD_DEBUG_MODE_ASSEMBLY_PARTS)
     {
-        const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(cluster.drawRecordIndex);
-        StructuredBuffer<CLodMeshMetadata> metadataBuffer =
-            ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-        StructuredBuffer<ClusterLODGroup> groups =
-            ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Groups)];
-        flags.groupFlags = groups[
-            CLodVisibleClusterGroupID(work.packedCluster)].flags;
+        flags.groupFlags = CLodLoadClusterGroup(
+            CLodVisibleClusterGroupID(work.packedCluster)).flags;
     }
 
 #if defined(CLOD_SW_RASTER_DYNAMIC_ALPHA_TEST)

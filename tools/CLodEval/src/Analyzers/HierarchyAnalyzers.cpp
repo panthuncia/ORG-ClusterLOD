@@ -29,6 +29,7 @@ namespace {
 		void Run(const AnalysisContext& context, MetricSink& sink) const override
 		{
 			const ClusterLODPrebuiltData& prebuilt = context.mesh.Prebuilt();
+			const CLodPartView partView = context.mesh.Part();
 			struct DepthTotals {
 				uint64_t triangles = 0;
 				uint64_t clusters = 0;
@@ -43,8 +44,8 @@ namespace {
 			std::vector<double> clusterVertices;
 			std::vector<double> clustersPerGroup;
 
-			for (uint32_t groupIndex = 0; groupIndex < prebuilt.groups.size(); ++groupIndex) {
-				const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+			for (uint32_t groupIndex = 0; groupIndex < partView.Groups().size(); ++groupIndex) {
+				const ClusterLODGroup& group = partView.Groups()[groupIndex];
 				if (IsVoxel(group)) {
 					++voxelGroups;
 					continue;
@@ -54,7 +55,7 @@ namespace {
 				++totals.groups;
 				uint64_t groupClusters = 0;
 				for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-					const ClusterLODGroupSegment& segment = prebuilt.segments[segmentIndex];
+					const ClusterLODGroupSegment& segment = partView.Segments()[segmentIndex];
 					context.mesh.VisitSegmentMeshlets(groupIndex, segment, [&](const CLodCache::TrianglePage&, const CLodCache::TriangleMeshlet& meshlet) {
 						totals.triangles += meshlet.triangleCount;
 						++totals.clusters;
@@ -70,11 +71,11 @@ namespace {
 				clustersPerGroup.push_back(static_cast<double>(groupClusters));
 			}
 
-			sink.Emit("hierarchy.groups", static_cast<double>(prebuilt.groups.size()), Unit::Count, Better::Neutral, {}, Rollup::Sum);
+			sink.Emit("hierarchy.groups", static_cast<double>(partView.Groups().size()), Unit::Count, Better::Neutral, {}, Rollup::Sum);
 			sink.Emit("hierarchy.triangle_groups", static_cast<double>(triangleGroups), Unit::Count, Better::Neutral, {}, Rollup::Sum);
 			sink.Emit("hierarchy.voxel_groups", static_cast<double>(voxelGroups), Unit::Count, Better::Neutral, {}, Rollup::Sum);
-			sink.Emit("hierarchy.segments", static_cast<double>(prebuilt.segments.size()), Unit::Count, Better::Neutral, {}, Rollup::Sum);
-			sink.Emit("hierarchy.nodes", static_cast<double>(prebuilt.nodes.size()), Unit::Count, Better::Neutral, {}, Rollup::Sum);
+			sink.Emit("hierarchy.segments", static_cast<double>(partView.Segments().size()), Unit::Count, Better::Neutral, {}, Rollup::Sum);
+			sink.Emit("hierarchy.nodes", static_cast<double>(partView.Nodes().size()), Unit::Count, Better::Neutral, {}, Rollup::Sum);
 			sink.Emit("hierarchy.max_depth", static_cast<double>(prebuilt.maxDepth), Unit::Count, Better::Neutral, {}, Rollup::Max);
 			sink.Emit("hierarchy.max_traversal_depth", static_cast<double>(prebuilt.maxTraversalDepth), Unit::Count, Better::Neutral, {}, Rollup::Max);
 			sink.Emit("hierarchy.leaf_triangles", static_cast<double>(leafTriangles), Unit::Count, Better::Neutral, {}, Rollup::Sum);
@@ -117,6 +118,7 @@ namespace {
 		void Run(const AnalysisContext& context, MetricSink& sink) const override
 		{
 			const ClusterLODPrebuiltData& prebuilt = context.mesh.Prebuilt();
+			const CLodPartView partView = context.mesh.Part();
 			const auto emitProblem = [&](const char* id, uint64_t count) {
 				sink.Emit(id, static_cast<double>(count), Unit::Count, Better::Lower, {}, Rollup::Sum);
 			};
@@ -130,17 +132,17 @@ namespace {
 			uint64_t badSegmentPage = 0;
 			uint64_t pageKindMismatch = 0;
 			double minParentOverChildError = std::numeric_limits<double>::infinity();
-			for (uint32_t groupIndex = 0; groupIndex < prebuilt.groups.size(); ++groupIndex) {
-				const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+			for (uint32_t groupIndex = 0; groupIndex < partView.Groups().size(); ++groupIndex) {
+				const ClusterLODGroup& group = partView.Groups()[groupIndex];
 				if (std::isnan(group.bounds.error)) {
 					++nonFiniteError;
 				}
 				for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-					if (segmentIndex >= prebuilt.segments.size()) {
+					if (segmentIndex >= partView.Segments().size()) {
 						++badSegmentPage;
 						continue;
 					}
-					const ClusterLODGroupSegment& segment = prebuilt.segments[segmentIndex];
+					const ClusterLODGroupSegment& segment = partView.Segments()[segmentIndex];
 					if (segment.meshletCount != 0u) {
 						uint32_t meshPage = 0;
 						if (!CLodCache::ResolveSegmentMeshPage(prebuilt, groupIndex, segment, meshPage) || meshPage >= context.mesh.PageCount()) {
@@ -153,11 +155,11 @@ namespace {
 					if (segment.refinedGroup < 0) {
 						continue;
 					}
-					if (static_cast<size_t>(segment.refinedGroup) >= prebuilt.groups.size()) {
+					if (static_cast<size_t>(segment.refinedGroup) >= partView.Groups().size()) {
 						++badRefinedGroup;
 						continue;
 					}
-					const ClusterLODGroup& child = prebuilt.groups[static_cast<size_t>(segment.refinedGroup)];
+					const ClusterLODGroup& child = partView.Groups()[static_cast<size_t>(segment.refinedGroup)];
 					if (HasMeasuredError(group) && HasMeasuredError(child)) {
 						if (group.bounds.error < child.bounds.error) {
 							++errorNotMonotonic;
@@ -198,16 +200,16 @@ namespace {
 			}
 
 			// Walk the traversal tree the way the shaders do. A group it never reaches can never be drawn.
-			std::vector<bool> reachedGroups(prebuilt.groups.size(), false);
-			std::vector<bool> visitedNodes(prebuilt.nodes.size(), false);
+			std::vector<bool> reachedGroups(partView.Groups().size(), false);
+			std::vector<bool> visitedNodes(partView.Nodes().size(), false);
 			uint64_t badNodeRange = 0;
 			std::vector<uint32_t> stack;
-			if (!prebuilt.nodes.empty()) {
+			if (!partView.Nodes().empty()) {
 				stack.push_back(0u);
 			}
 			for (const ClusterLODPartRecord& part : prebuilt.partRecords) {
-				if (part.rootNode < prebuilt.nodes.size()) {
-					stack.push_back(part.rootNode);
+				if (part.topNode < partView.Nodes().size()) {
+					stack.push_back(part.topNode);
 				}
 			}
 			while (!stack.empty()) {
@@ -217,10 +219,10 @@ namespace {
 					continue;
 				}
 				visitedNodes[nodeIndex] = true;
-				const ClusterLODNodeRange& range = prebuilt.nodes[nodeIndex].range;
-				if (range.isGroup == CLOD_NODE_INTERNAL) {
+				const ClusterLODNodeRange& range = partView.Nodes()[nodeIndex].range;
+				if (range.kind == CLOD_NODE_INTERNAL) {
 					const uint64_t end = static_cast<uint64_t>(range.indexOrOffset) + range.countMinusOne + 1u;
-					if (end > prebuilt.nodes.size()) {
+					if (end > partView.Nodes().size()) {
 						++badNodeRange;
 						continue;
 					}
@@ -228,8 +230,8 @@ namespace {
 						stack.push_back(child);
 					}
 				}
-				else if (range.isGroup == CLOD_NODE_VOXEL_LEAF || range.isGroup == CLOD_NODE_SEGMENT_LEAF) {
-					if (range.ownerGroupId >= prebuilt.groups.size()) {
+				else if (range.kind == CLOD_NODE_VOXEL_LEAF || range.kind == CLOD_NODE_SEGMENT_LEAF) {
+					if (range.ownerGroupId >= partView.Groups().size()) {
 						++badNodeRange;
 					}
 					else {
@@ -238,8 +240,8 @@ namespace {
 				}
 			}
 			uint64_t unreachableGroups = 0;
-			for (uint32_t groupIndex = 0; groupIndex < prebuilt.groups.size(); ++groupIndex) {
-				if (!reachedGroups[groupIndex] && prebuilt.groups[groupIndex].segmentCount != 0u) {
+			for (uint32_t groupIndex = 0; groupIndex < partView.Groups().size(); ++groupIndex) {
+				if (!reachedGroups[groupIndex] && partView.Groups()[groupIndex].segmentCount != 0u) {
 					++unreachableGroups;
 				}
 			}

@@ -7,13 +7,8 @@
 #include "CLodShaders/include/clodScene.hlsli"
 #include "CLodHost/clod_material.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
+#include "CLodShaders/include/clodPartAccess.hlsli"
 #include "CLodShaders/include/clodMaterialSlot.hlsli"
-
-CLodMeshMetadata CLodLoadMeshMetadata(uint metadataIndex)
-{
-    StructuredBuffer<CLodMeshMetadata> metadata = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
-    return metadata[metadataIndex];
-}
 
 // The metadata of the mesh a draw record draws (its CLod::Offsets row).
 CLodMeshMetadata CLodLoadDrawMeshMetadata(ClodDrawRecord record)

@@ -509,8 +509,8 @@ void ClusterRasterBucketsHistogramCSMain(uint3 DTid : SV_DispatchThreadID)
     }
 
     // TODO: Remove load chain
-    uint instanceIndex = CLodVisibleClusterInstanceID(packedCluster);
-    const ClodMeshTemplate meshTemplate = ClodLoadMeshTemplateForDraw(instanceIndex);
+    uint drawRecordIndex = CLodVisibleClusterInstanceID(packedCluster);
+    const ClodMeshTemplate meshTemplate = ClodLoadMeshTemplateForDraw(drawRecordIndex);
     uint paletteIndex = 0u;
     if (CLodTemplateHasPalette(meshTemplate) && CLOD_HISTOGRAM_VISIBLE_CLUSTER_SIDE_BAND_DESCRIPTOR_INDEX != 0xFFFFFFFFu)
     {

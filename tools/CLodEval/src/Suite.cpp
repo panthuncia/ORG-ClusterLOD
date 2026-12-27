@@ -794,6 +794,7 @@ nlohmann::json DescribeCache(const fs::path& metadataPath, int groupIndex, std::
 		return {};
 	}
 	const ClusterLODPrebuiltData& prebuilt = mesh->Prebuilt();
+	const CLodPartView partView = mesh->Part();
 	nlohmann::json description;
 	description["metadata_path"] = metadataPath.string();
 	description["container_path"] = mesh->ContainerPath().string();
@@ -803,9 +804,9 @@ nlohmann::json DescribeCache(const fs::path& metadataPath, int groupIndex, std::
 	description["build_config_hash"] = std::format("{:016X}", mesh->BuildConfigHash());
 	description["metadata_bytes"] = mesh->MetadataBytes();
 	description["container_bytes"] = mesh->ContainerBytes();
-	description["groups"] = prebuilt.groups.size();
-	description["segments"] = prebuilt.segments.size();
-	description["nodes"] = prebuilt.nodes.size();
+	description["groups"] = partView.Groups().size();
+	description["segments"] = partView.Segments().size();
+	description["nodes"] = partView.Nodes().size();
 	description["parts"] = prebuilt.partRecords.size();
 	description["max_depth"] = prebuilt.maxDepth;
 	description["triangle_pages"] = prebuilt.trianglePageCount;
@@ -813,7 +814,7 @@ nlohmann::json DescribeCache(const fs::path& metadataPath, int groupIndex, std::
 		// A triangle/voxel fork (CLOD_GROUP_FLAG_BRANCH_*): groups only in each branch, and shared groups whose voxel-branch
 		// boundary is a shadow record.
 		uint64_t triangleOnly = 0, voxelOnly = 0, shadows = 0;
-		for (const ClusterLODGroup& group : prebuilt.groups) {
+		for (const ClusterLODGroup& group : partView.Groups()) {
 			triangleOnly += (group.flags & CLOD_GROUP_FLAG_BRANCH_TRIANGLE) != 0u ? 1u : 0u;
 			voxelOnly += (group.flags & CLOD_GROUP_FLAG_BRANCH_VOXEL) != 0u ? 1u : 0u;
 			shadows += (group.flags & CLOD_GROUP_FLAG_BRANCH_SHADOW) != 0u ? 1u : 0u;
@@ -837,8 +838,8 @@ nlohmann::json DescribeCache(const fs::path& metadataPath, int groupIndex, std::
 		float maxError = 0.0f;
 	};
 	std::map<int32_t, Level> levels;
-	for (uint32_t index = 0; index < prebuilt.groups.size(); ++index) {
-		const ClusterLODGroup& group = prebuilt.groups[index];
+	for (uint32_t index = 0; index < partView.Groups().size(); ++index) {
+		const ClusterLODGroup& group = partView.Groups()[index];
 		Level& level = levels[group.depth];
 		const bool isVoxel = (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u;
 		++(isVoxel ? level.voxelGroups : level.triangleGroups);
@@ -848,7 +849,7 @@ nlohmann::json DescribeCache(const fs::path& metadataPath, int groupIndex, std::
 		}
 		if (!isVoxel) {
 			for (uint32_t segment = group.firstSegment; segment < group.firstSegment + group.segmentCount; ++segment) {
-				mesh->VisitSegmentMeshlets(index, prebuilt.segments[segment], [&](const CLodCache::TrianglePage&, const CLodCache::TriangleMeshlet& meshlet) {
+				mesh->VisitSegmentMeshlets(index, partView.Segments()[segment], [&](const CLodCache::TrianglePage&, const CLodCache::TriangleMeshlet& meshlet) {
 					level.triangles += meshlet.triangleCount;
 				});
 			}
@@ -868,11 +869,11 @@ nlohmann::json DescribeCache(const fs::path& metadataPath, int groupIndex, std::
 	description["levels"] = std::move(levelList);
 
 	if (groupIndex >= 0) {
-		if (static_cast<size_t>(groupIndex) >= prebuilt.groups.size()) {
-			outError = std::format("group {} is out of range; the mesh has {}", groupIndex, prebuilt.groups.size());
+		if (static_cast<size_t>(groupIndex) >= partView.Groups().size()) {
+			outError = std::format("group {} is out of range; the mesh has {}", groupIndex, partView.Groups().size());
 			return {};
 		}
-		const ClusterLODGroup& group = prebuilt.groups[static_cast<size_t>(groupIndex)];
+		const ClusterLODGroup& group = partView.Groups()[static_cast<size_t>(groupIndex)];
 		nlohmann::json detail;
 		detail["index"] = groupIndex;
 		detail["depth"] = group.depth;
@@ -885,10 +886,10 @@ nlohmann::json DescribeCache(const fs::path& metadataPath, int groupIndex, std::
 		detail["pages"] = group.pageCount;
 		nlohmann::json segments = nlohmann::json::array();
 		for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-			const ClusterLODGroupSegment& segment = prebuilt.segments[segmentIndex];
+			const ClusterLODGroupSegment& segment = partView.Segments()[segmentIndex];
 			nlohmann::json entry{ { "refined_group", segment.refinedGroup }, { "clusters", segment.meshletCount } };
 			if (segment.refinedGroup >= 0) {
-				entry["refined_error"] = prebuilt.groups[static_cast<size_t>(segment.refinedGroup)].bounds.error;
+				entry["refined_error"] = partView.Groups()[static_cast<size_t>(segment.refinedGroup)].bounds.error;
 			}
 			uint32_t meshPage = 0;
 			if (CLodCache::ResolveSegmentMeshPage(prebuilt, static_cast<uint32_t>(groupIndex), segment, meshPage)) {

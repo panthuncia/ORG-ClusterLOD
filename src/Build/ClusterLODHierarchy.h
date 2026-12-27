@@ -6,7 +6,7 @@
 
 namespace org::clod::clod_detail {
 
-	inline void AssignSingleRootPartRecord(ClusterLODPrebuiltData& data, uint32_t rootNode)
+	inline void AssignSingleRootPartRecord(ClusterLODPrebuiltData& data, uint32_t topNode)
 	{
 		ClusterLODPartRecord rootPart{};
 		rootPart.groupBase = 0u;
@@ -17,7 +17,7 @@ namespace org::clod::clod_detail {
 		rootPart.transformCount = static_cast<uint32_t>(data.assemblyTransforms.size());
 		rootPart.instanceBase = 0u;
 		rootPart.instanceCount = static_cast<uint32_t>(data.assemblyInstances.size());
-		rootPart.rootNode = rootNode;
+		rootPart.topNode = topNode;
 		rootPart.flags = CLOD_PART_RECORD_FLAG_ROOT;
 		data.partRecords.clear();
 		data.partRecords.push_back(rootPart);
@@ -26,22 +26,22 @@ namespace org::clod::clod_detail {
 
 
 
-	inline BoundingSphere BuildObjectBoundingSphereFromRootNode(const std::vector<ClusterLODNode>& nodes, uint32_t rootNodeIndex)
+	inline BoundingSphere BuildObjectBoundingSphereFromTopNode(const std::vector<ClusterLODNode>& nodes, uint32_t topNodeIndex)
 	{
 		BoundingSphere sphere{};
-		if (rootNodeIndex >= nodes.size()) {
+		if (topNodeIndex >= nodes.size()) {
 			return sphere;
 		}
 
-		const ClusterLODTraversalMetric& metric = nodes[rootNodeIndex].traversalMetric;
+		const ClusterLODTraversalMetric& metric = nodes[topNodeIndex].traversalMetric;
 		sphere.sphere = metric.cullingSphere;
 		return sphere;
 	}
 
 
-	inline uint32_t ComputeCLodTraversalDepth(const std::vector<ClusterLODNode>& nodes, uint32_t rootNodeIndex)
+	inline uint32_t ComputeCLodTraversalDepth(const std::vector<ClusterLODNode>& nodes, uint32_t topNodeIndex)
 	{
-		if (rootNodeIndex >= nodes.size()) {
+		if (topNodeIndex >= nodes.size()) {
 			return 0u;
 		}
 
@@ -51,7 +51,7 @@ namespace org::clod::clod_detail {
 			}
 
 			const ClusterLODNode& node = nodes[nodeIndex];
-			if (node.range.isGroup != 0u) {
+			if (node.range.kind != 0u) {
 				return 1u;
 			}
 
@@ -65,7 +65,7 @@ namespace org::clod::clod_detail {
 			return 1u + maxChildDepth;
 		};
 
-		return computeNodeDepth(rootNodeIndex);
+		return computeNodeDepth(topNodeIndex);
 	}
 
 

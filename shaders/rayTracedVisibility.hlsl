@@ -45,7 +45,7 @@ uint CLodRtHitPaletteIndex(uint drawRecord, uint transformIndex, CLodRtClasInfo 
     return CLodAssemblyMaterialBase(transformIndex) + slot;
 }
 
-// One record per (draw, CLAS, occurrence): a part's CLAS is shared by every portal occurrence that reached it.
+// One record per (draw, CLAS, placement): a part's CLAS is shared by every placement that reached it.
 uint CLodRtFindOrCreateRecord(uint drawRecord, uint slot, uint transformIndex, CLodRtClasInfo info)
 {
     RWByteAddressBuffer table = ResourceDescriptorHeap[CLOD_RT_VIS_HASH_UAV];

@@ -5,6 +5,7 @@
 #include <optional>
 #include <vector>
 
+#include <ORGClusterLOD/CLodPartView.h>
 #include <ORGClusterLOD/ClusterLODBuildTypes.h>
 
 // CLod's mesh asset: everything CLod knows about one mesh, on the CPU. It is built from a mesh's ClusterLOD build or cache
@@ -35,6 +36,9 @@ namespace org::clod {
 		uint32_t GroupCount() const { return static_cast<uint32_t>(m_runtimeSummary.groupChunkHints.size()); }
 		bool IsCLodMesh() const { return GroupCount() > 0u; }
 
+		// How to read the hierarchy (CLodPartView.h). The accessors below that return its vectors are for what uploads or stores them.
+		CLodPartView Part() const;
+
 		const std::vector<ClusterLODGroup>& Groups() const { return m_groups; }
 		const std::vector<ClusterLODGroupSegment>& Segments() const { return m_segments; }
 		const ClusterLODRuntimeSummary& RuntimeSummary() const { return m_runtimeSummary; }
@@ -54,7 +58,7 @@ namespace org::clod {
 		const std::vector<uint32_t>& LodLevelRoots() const { return m_lodLevelRoots; }
 		uint32_t MaxDepth() const { return m_maxDepth; }
 		uint32_t MaxTraversalDepth() const { return m_maxTraversalDepth; }
-		uint32_t RootNodeIndex() const { return m_topRootNode; }  // for the hierarchy cut
+		uint32_t RootNodeIndex() const { return m_topNode; }  // for the hierarchy cut
 		uint32_t CoarsestLodRootNodeIndex() const { return m_lodLevelRoots.back(); }  // for DAG traversal
 
 		const std::vector<ClusterLODAssemblyTransform>& AssemblyTransforms() const { return m_assemblyTransforms; }
@@ -130,7 +134,7 @@ namespace org::clod {
 		std::vector<uint32_t> m_assemblyBoneRemapIndices;
 		std::vector<ClusterLODPartRecord> m_partRecords;
 		uint32_t m_rootPartIndex = 0;
-		uint32_t m_topRootNode = 0;  // always 0
+		uint32_t m_topNode = 0;  // always 0
 		uint32_t m_maxDepth = 0;
 		uint32_t m_maxTraversalDepth = 0;
 		BoundingSphere m_objectBounds{};

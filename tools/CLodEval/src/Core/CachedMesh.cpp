@@ -83,7 +83,7 @@ std::string CachedMesh::Name() const
 
 bool CachedMesh::IsForked() const
 {
-	return std::ranges::any_of(Prebuilt().groups, [](const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_BRANCH_FLAGS) != 0u; });
+	return std::ranges::any_of(Part().Groups(), [](const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_BRANCH_FLAGS) != 0u; });
 }
 
 std::unique_ptr<CachedMesh> CachedMesh::BranchView(uint32_t branch, std::string nameSuffix) const
@@ -98,17 +98,18 @@ std::unique_ptr<CachedMesh> CachedMesh::BranchView(uint32_t branch, std::string 
 	view->m_branch = branch;
 
 	const ClusterLODPrebuiltData& source = Prebuilt();
+	const CLodPartView partView = Part();
 	ClusterLODPrebuiltData& out = view->m_opened.data.prebuiltData;
-	const uint32_t groupCount = static_cast<uint32_t>(source.groups.size());
+	const uint32_t groupCount = static_cast<uint32_t>(partView.Groups().size());
 	std::vector<int32_t> renamed(groupCount, -1);
 	out.groups.clear();
 	out.groupChunks.clear();
 	out.groupPageReferences.clear();
 	out.groupPageReferenceOffsets.assign(1u, 0u);
 	for (uint32_t index = 0; index < groupCount; ++index) {
-		if ((ClusterLODGroupBranches(source.groups[index].flags) & branch) != 0u) {
+		if ((ClusterLODGroupBranches(partView.Groups()[index].flags) & branch) != 0u) {
 			renamed[index] = static_cast<int32_t>(out.groups.size());
-			out.groups.push_back(source.groups[index]);
+			out.groups.push_back(partView.Groups()[index]);
 		}
 	}
 	const auto rename = [&](int32_t group) { return group >= 0 && static_cast<uint32_t>(group) < groupCount ? renamed[group] : -1; };
@@ -116,7 +117,7 @@ std::unique_ptr<CachedMesh> CachedMesh::BranchView(uint32_t branch, std::string 
 		if (renamed[index] < 0) continue;
 		ClusterLODGroup& group = out.groups[static_cast<size_t>(renamed[index])];
 		if (branch == CLOD_BRANCH_VOXEL && group.branchGroupId >= 0 && static_cast<uint32_t>(group.branchGroupId) < groupCount) {
-			const ClusterLODGroup& shadow = source.groups[static_cast<size_t>(group.branchGroupId)];
+			const ClusterLODGroup& shadow = partView.Groups()[static_cast<size_t>(group.branchGroupId)];
 			group.bounds = shadow.bounds;
 			group.parentGroupId = shadow.parentGroupId;
 			group.maxParentError = shadow.maxParentError;
@@ -125,9 +126,9 @@ std::unique_ptr<CachedMesh> CachedMesh::BranchView(uint32_t branch, std::string 
 		group.branchGroupId = -1;
 		group.flags &= ~CLOD_GROUP_BRANCH_FLAGS;
 		if (index < source.groupChunks.size()) out.groupChunks.push_back(source.groupChunks[index]);
-		const uint32_t begin = source.groupPageReferenceOffsets[index];
-		const uint32_t end = source.groupPageReferenceOffsets[index + 1u];
-		out.groupPageReferences.insert(out.groupPageReferences.end(), source.groupPageReferences.begin() + begin, source.groupPageReferences.begin() + end);
+		const uint32_t begin = partView.GroupPageReferenceOffsets()[index];
+		const uint32_t end = partView.GroupPageReferenceOffsets()[index + 1u];
+		out.groupPageReferences.insert(out.groupPageReferences.end(), partView.GroupPageReferences().begin() + begin, partView.GroupPageReferences().begin() + end);
 		out.groupPageReferenceOffsets.push_back(static_cast<uint32_t>(out.groupPageReferences.size()));
 	}
 	// The groups' segments stay where they are (other branches' become unused); their children are in the branch.
@@ -135,11 +136,11 @@ std::unique_ptr<CachedMesh> CachedMesh::BranchView(uint32_t branch, std::string 
 		segment.refinedGroup = rename(segment.refinedGroup);
 	}
 	for (ClusterLODNode& node : out.nodes) {
-		if (node.range.isGroup == CLOD_NODE_INTERNAL) continue;
+		if (node.range.kind == CLOD_NODE_INTERNAL) continue;
 		const int32_t owner = rename(static_cast<int32_t>(node.range.ownerGroupId));
-		if (owner < 0 && node.range.isGroup != CLOD_NODE_INSTANCE_ROOT) {
+		if (owner < 0 && node.range.kind != CLOD_NODE_PORTAL) {
 			// A leaf of the other branch: an instance root names no group, so nothing walks into it.
-			node.range.isGroup = CLOD_NODE_INSTANCE_ROOT;
+			node.range.kind = CLOD_NODE_PORTAL;
 			node.range.ownerGroupId = UINT32_MAX;
 			node.range.countMinusOne = 0u;
 			continue;
@@ -206,14 +207,14 @@ uint64_t CachedMesh::LeafGeometryHash() const
 		return *m_leafGeometryHash;
 	}
 	uint64_t total = 0;
-	const ClusterLODPrebuiltData& prebuilt = Prebuilt();
-	for (uint32_t groupIndex = 0; groupIndex < prebuilt.groups.size(); ++groupIndex) {
-		const ClusterLODGroup& group = prebuilt.groups[groupIndex];
+	const CLodPartView partView = Part();
+	for (uint32_t groupIndex = 0; groupIndex < partView.Groups().size(); ++groupIndex) {
+		const ClusterLODGroup& group = partView.Groups()[groupIndex];
 		if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) {
 			continue;
 		}
 		for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
-			const ClusterLODGroupSegment& segment = prebuilt.segments[segmentIndex];
+			const ClusterLODGroupSegment& segment = partView.Segments()[segmentIndex];
 			if (segment.refinedGroup != -1) {
 				continue;
 			}

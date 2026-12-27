@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include <ORGClusterLOD/CLodPartView.h>
 #include <ORGClusterLOD/CLodCache.h>
 #include <ORGClusterLOD/CLodPageDecoder.h>
 
@@ -75,13 +76,13 @@ namespace
 	// A mesh's hierarchy as one branch sees it.
 	struct BranchView
 	{
-		const std::vector<ClusterLODGroup>& groups;
-		const std::vector<ClusterLODGroupSegment>& segments;
+		CLodPartTable<ClusterLODGroup> groups;
+		CLodPartTable<ClusterLODGroupSegment> segments;
 		uint32_t branch = CLOD_BRANCH_TRIANGLE;
 		std::vector<uint8_t> underVoxels; // by group: voxel clusters of the branch refine into it
 
-		BranchView(const std::vector<ClusterLODGroup>& groupsIn, const std::vector<ClusterLODGroupSegment>& segmentsIn, uint32_t branchIn) :
-			groups(groupsIn), segments(segmentsIn), branch(branchIn), underVoxels(groupsIn.size(), 0u)
+		BranchView(const CLodPartView& part, uint32_t branchIn) :
+			groups(part.Groups()), segments(part.Segments()), branch(branchIn), underVoxels(groups.size(), 0u)
 		{
 			for (uint32_t g = 0; g < groups.size(); ++g) {
 				if (!InBranch(g) || !IsVoxel(g)) continue;
@@ -124,12 +125,13 @@ ClusterLODMergePartInfo DescribeClusterLODMergePart(const org::clod::CLodMeshAss
 	}
 	// A part-library assembly copies its parts into its own cache; a merged mesh names its parts, and may embed others.
 	const bool merged = !mesh.ExternalParts().empty();
-	if (!mesh.AssemblyInstances().empty() && !merged) {
+	const CLodPartView part = mesh.Part();
+	if (!part.Portals().empty() && !merged) {
 		info.reason = "part-library assembly";
 		return info;
 	}
-	const std::vector<ClusterLODGroup>& groups = mesh.Groups();
-	if (groups.empty() || mesh.RootNodeIndex() >= mesh.Nodes().size()) {
+	const CLodPartTable<ClusterLODGroup> groups = part.Groups();
+	if (groups.empty() || part.TopNode() >= part.Nodes().size()) {
 		info.reason = "no hierarchy";
 		return info;
 	}
@@ -152,9 +154,9 @@ ClusterLODMergePartInfo DescribeClusterLODMergePart(const org::clod::CLodMeshAss
 	}
 	std::ranges::sort(info.cutErrors);
 	info.cutErrors.erase(std::unique(info.cutErrors.begin(), info.cutErrors.end()), info.cutErrors.end());
-	info.rootNode = mesh.RootNodeIndex();
+	info.topNode = part.TopNode();
 	info.traversalDepth = mesh.MaxTraversalDepth();
-	info.lodSphere = mesh.Nodes()[info.rootNode].traversalMetric.lodBoundingSphere;
+	info.lodSphere = part.Nodes()[info.topNode].traversalMetric.lodBoundingSphere;
 	info.radius = mesh.ObjectBounds().sphere.w;
 	info.valid = true;
 	return info;
@@ -165,7 +167,8 @@ ClusterLODMergeCut ExtractClusterLODMergeCut(
 {
 	ClusterLODMergeCut result;
 	const ClusterLODPrebuiltData data = mesh.GetPrebuiltData();
-	const BranchView view(data.groups, data.segments, branch);
+	const CLodPartView part(data);
+	const BranchView view(part, branch);
 
 	// The mapped reader: the pack holds the container once the pack build has deleted loose files.
 	uint32_t pageCount = 0;
@@ -219,7 +222,7 @@ ClusterLODMergeCut ExtractClusterLODMergeCut(
 	// mesh's own (an embedded mesh's are already composed), so a subtree is placed by the instance that reached it, never by a product
 	// down the chain, and the cut's error in the subtree's space is maxError over that transform's scale.
 	const std::function<bool(uint32_t, const ClusterLODAssemblyTransform*, uint32_t, uint32_t)> appendSubtree =
-		[&](uint32_t rootNode, const ClusterLODAssemblyTransform* transform, uint32_t slotBase, uint32_t depth) -> bool {
+		[&](uint32_t topNode, const ClusterLODAssemblyTransform* transform, uint32_t slotBase, uint32_t depth) -> bool {
 		if (depth > CLOD_ASSEMBLY_MAX_STACK_DEPTH + 8u) {
 			result.reason = "embedded meshes nest too deeply";
 			return false;
@@ -228,23 +231,23 @@ ClusterLODMergeCut ExtractClusterLODMergeCut(
 		const float cut = (std::min)(scale > 0.0f ? maxError / scale : maxError, kLargestCut);
 		// The subtree's own groups are those its traversal reaches without passing an instance.
 		std::vector<uint32_t> groups, instances;
-		std::vector<uint8_t> visited(data.nodes.size(), 0u);
-		std::vector<uint32_t> stack{ rootNode };
+		std::vector<uint8_t> visited(part.Nodes().size(), 0u);
+		std::vector<uint32_t> stack{ topNode };
 		while (!stack.empty()) {
 			const uint32_t n = stack.back();
 			stack.pop_back();
-			if (n >= data.nodes.size() || visited[n]) continue;
+			if (n >= part.Nodes().size() || visited[n]) continue;
 			visited[n] = 1u;
-			const ClusterLODNode& node = data.nodes[n];
-			if (node.range.isGroup == CLOD_NODE_INTERNAL) {
+			const ClusterLODNode& node = part.Nodes()[n];
+			if (node.range.kind == CLOD_NODE_INTERNAL) {
 				for (uint32_t c = 0; c <= node.range.countMinusOne; ++c) stack.push_back(node.range.indexOrOffset + c);
 				continue;
 			}
 			const uint32_t owner = node.range.ownerGroupId;
-			if (owner >= data.groups.size() || !view.InBranch(owner)) continue;
-			if (node.range.isGroup == CLOD_NODE_INSTANCE_ROOT) {
+			if (owner >= part.Groups().size() || !view.InBranch(owner)) continue;
+			if (node.range.kind == CLOD_NODE_PORTAL) {
 				if (view.ReplacementError(owner) > cut) instances.push_back(node.range.indexOrOffset);
-			} else if ((data.groups[owner].flags & kNotClusters) == 0u) {
+			} else if ((part.Groups()[owner].flags & kNotClusters) == 0u) {
 				groups.push_back(owner);
 			}
 		}
@@ -254,14 +257,14 @@ ClusterLODMergeCut ExtractClusterLODMergeCut(
 		instances.erase(std::unique(instances.begin(), instances.end()), instances.end());
 
 		for (const uint32_t groupIndex : groups) {
-			const ClusterLODGroup& group = data.groups[groupIndex];
+			const ClusterLODGroup& group = part.Groups()[groupIndex];
 			const bool drawn = view.ReplacementError(groupIndex) > cut;
 			// Voxels have no triangles to give. What they were made from, the triangles they refine into, stands for them.
 			const bool source = !view.IsVoxel(groupIndex) && (drawn || view.underVoxels[groupIndex] != 0u);
 			if (!drawn && !source) continue;
 			const size_t firstVertex = g.positions.size(), firstTriangle = g.triangleSlots.size();
 			for (uint32_t s = 0; s < group.segmentCount; ++s) {
-				const ClusterLODGroupSegment& segment = data.segments[group.firstSegment + s];
+				const ClusterLODGroupSegment& segment = part.Segments()[group.firstSegment + s];
 				const float error = view.Error(segment);
 				if (error > cut) continue; // what it refines into draws instead
 				if (drawn) g.error = (std::max)(g.error, error * scale);
@@ -273,32 +276,33 @@ ClusterLODMergeCut ExtractClusterLODMergeCut(
 			PlaceAppended(g, firstVertex, firstTriangle, transform, slotBase);
 		}
 		for (const uint32_t instanceIndex : instances) {
-			if (instanceIndex >= data.assemblyInstances.size()) continue;
-			const ClusterLODAssemblyInstance& instance = data.assemblyInstances[instanceIndex];
-			const bool own = instance.transformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL && instance.transformIndex < data.assemblyTransforms.size();
-			const ClusterLODAssemblyTransform* placed = own ? &data.assemblyTransforms[instance.transformIndex] : transform;
-			const uint32_t base = own && instance.transformIndex < data.assemblyTransformMaterialBases.size()
-				? data.assemblyTransformMaterialBases[instance.transformIndex]
+			if (instanceIndex >= part.Portals().size()) continue;
+			const ClusterLODAssemblyInstance& instance = part.Portals()[instanceIndex];
+			const bool own = instance.transformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL && instance.transformIndex < part.Transforms().size();
+			const ClusterLODAssemblyTransform ownTransform = own ? part.Transforms()[instance.transformIndex] : ClusterLODAssemblyTransform{};
+			const ClusterLODAssemblyTransform* placed = own ? &ownTransform : transform;
+			const uint32_t base = own && instance.transformIndex < part.TransformMaterialBases().size()
+				? part.TransformMaterialBases()[instance.transformIndex]
 				: slotBase;
 			if ((instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) == 0u) {
-				if (!appendSubtree(instance.targetRootNode, placed, base, depth + 1u)) return false;
+				if (!appendSubtree(instance.targetNode, placed, base, depth + 1u)) return false;
 				continue;
 			}
 			const ClusterLODAssemblyTransform identity{ { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
 			const ClusterLODAssemblyTransform& partTransform = placed ? *placed : identity;
 			const float partScale = AssemblyTransformMaxScale(partTransform);
-			const std::shared_ptr<const ClusterLODMergeCut> part =
+			const std::shared_ptr<const ClusterLODMergeCut> opened =
 				portalPart ? portalPart(instance.stackDepth, branch, partScale > 0.0f ? maxError / partScale : maxError) : nullptr;
-			if (!part || !part->valid) {
-				result.reason = std::format("portal {}: {}", instance.stackDepth, part ? part->reason : std::string("no part mesh"));
+			if (!opened || !opened->valid) {
+				result.reason = std::format("portal {}: {}", instance.stackDepth, opened ? opened->reason : std::string("no part mesh"));
 				return false;
 			}
-			AppendGeometry(g, part->geometry, partTransform, base);
-			g.error = (std::max)(g.error, part->geometry.error * partScale);
+			AppendGeometry(g, opened->geometry, partTransform, base);
+			g.error = (std::max)(g.error, opened->geometry.error * partScale);
 		}
 		return true;
 	};
-	if (!appendSubtree(mesh.RootNodeIndex(), nullptr, 0u, 0u)) return result;
+	if (!appendSubtree(mesh.Part().TopNode(), nullptr, 0u, 0u)) return result;
 	if (g.indices.empty()) {
 		result.reason = "no triangles at the cut";
 		return result;
@@ -315,7 +319,7 @@ ClusterLODExternalPart DescribeClusterLODExternalPart(const org::clod::CLodMeshA
 	out.primPath = source.primPath;
 	out.subsetName = source.subsetName;
 	out.buildConfigHash = source.buildConfigHash;
-	out.nodeCount = static_cast<uint32_t>(part.Nodes().size());
+	out.nodeCount = static_cast<uint32_t>(part.Part().Nodes().size());
 	return out;
 }
 

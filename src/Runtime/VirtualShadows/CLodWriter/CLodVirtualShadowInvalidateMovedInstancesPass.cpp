@@ -108,7 +108,7 @@ void CLodVirtualShadowInvalidateMovedInstancesPass::Update(const org::UpdateExec
             }
 
             CLodMovedInstanceInvalidationInput input{};
-            input.perMeshInstanceBufferIndex = drawRecordIndex;
+            input.drawRecordIndex = drawRecordIndex;
             input.flags = flags;
             input.clipmapMask = clipmapMask;
             input.boundsPadding = change.boundsPadding;

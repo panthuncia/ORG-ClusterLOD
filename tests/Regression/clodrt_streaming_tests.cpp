@@ -189,7 +189,7 @@ public:
 		event.groupsBase = groupsBase;
 		event.groupCount = MeshOf(groupsBase)->groupCount;
 		event.maxTraversalDepth = 1;
-		if (pinFirstGroup) event.coarsestRanges.push_back({ .groupsBase = groupsBase, .groupCount = 1u, .branches = 3u });
+		if (pinFirstGroup) event.baseRanges.push_back({ .groupsBase = groupsBase, .groupCount = 1u, .branches = 3u });
 		events.push_back(std::move(event));
 	}
 
@@ -401,7 +401,7 @@ std::shared_ptr<clod::CLodMeshAsset> OneGroupAsset() {
 	data.segments = { segment };
 	data.groupChunks.resize(1);
 	ClusterLODNode node{};
-	node.range.isGroup = CLOD_NODE_SEGMENT_LEAF;
+	node.range.kind = CLOD_NODE_SEGMENT_LEAF;
 	data.nodes = { node };
 	data.lodNodeRanges = { { 0u, 1u } };
 	data.lodLevelRoots = { 0u };

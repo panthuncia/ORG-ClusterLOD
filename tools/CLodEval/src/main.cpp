@@ -364,12 +364,13 @@ int CommandForkCensus(const Arguments& arguments)
 	std::vector<Row> rows(paths.size());
 	const auto drawn = [](const CachedMesh& view, float cut, uint64_t& triangles, uint64_t& cubes) {
 		const ClusterLODPrebuiltData& prebuilt = view.Prebuilt();
-		for (uint32_t index = 0; index < prebuilt.groups.size(); ++index) {
-			const ClusterLODGroup& group = prebuilt.groups[index];
+		const CLodPartView partView = view.Part();
+		for (uint32_t index = 0; index < partView.Groups().size(); ++index) {
+			const ClusterLODGroup& group = partView.Groups()[index];
 			if (!(group.bounds.error > cut)) continue;
 			for (uint32_t s = 0; s < group.segmentCount; ++s) {
-				const ClusterLODGroupSegment& segment = prebuilt.segments[group.firstSegment + s];
-				if (segment.refinedGroup >= 0 && prebuilt.groups[static_cast<uint32_t>(segment.refinedGroup)].bounds.error > cut) continue;
+				const ClusterLODGroupSegment& segment = partView.Segments()[group.firstSegment + s];
+				if (segment.refinedGroup >= 0 && partView.Groups()[static_cast<uint32_t>(segment.refinedGroup)].bounds.error > cut) continue;
 				if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u) {
 					view.VisitSegmentMeshlets(index, segment, [&](const CLodCache::TrianglePage&, const CLodCache::TriangleMeshlet& meshlet) {
 						triangles += meshlet.triangleCount;
@@ -396,7 +397,7 @@ int CommandForkCensus(const Arguments& arguments)
 			row.forked = mesh->IsForked();
 			if (!row.forked) continue;
 			row.name = mesh->Prebuilt().cacheSource.sourceIdentifier + " " + mesh->Name();
-			for (const ClusterLODGroup& group : mesh->Prebuilt().groups) {
+			for (const ClusterLODGroup& group : mesh->Part().Groups()) {
 				++row.groups;
 				row.triangleOnly += (group.flags & CLOD_GROUP_FLAG_BRANCH_TRIANGLE) != 0u ? 1u : 0u;
 				row.voxelOnly += (group.flags & CLOD_GROUP_FLAG_BRANCH_VOXEL) != 0u ? 1u : 0u;
@@ -791,7 +792,7 @@ int CommandVoxelFidelity(const Arguments& arguments)
 		for (const fs::path& path : FindCacheMetadata(arguments.positional.front())) {
 			std::string error;
 			const std::unique_ptr<CachedMesh> mesh = CachedMesh::Open(path, error);
-			if (!mesh || mesh->Prebuilt().cacheSource.sourceIdentifier.find(filter) == std::string::npos || group >= mesh->Prebuilt().groups.size()) {
+			if (!mesh || mesh->Prebuilt().cacheSource.sourceIdentifier.find(filter) == std::string::npos || group >= mesh->Part().Groups().size()) {
 				continue;
 			}
 			for (const VoxelSegmentCells& segment : ReadVoxelSegmentCells(*mesh, group)) {

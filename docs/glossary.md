@@ -1,0 +1,38 @@
+# Glossary
+
+What CLod's words mean. New code, comments and documents use these; the last column says what older code still calls the same thing.
+Names go as the code they belong to is replaced (BasicRenderer `docs/clod-unified-parts-plan.md`).
+
+| Term | Meaning | In the code today |
+|---|---|---|
+| **Part** | A self-contained piece of geometry. One registered `CLodMeshAsset` | mesh, asset; "external part" for one a merged part opens |
+| **Entry level** | The level of a part that the merged geometry above a portal was built from. The builder chooses it per placement | `ClusterLODMergeEntryError`, `ClusterLODMergeCut` |
+| **Root** | A part the host loads and draws itself. A *role*, not a kind of part: the same part can be a root and also be reached through portals | `ClodMeshTemplate`'s mesh |
+| **Part instance** | Another part (or a subtree of this one), a transform and a material base | `ClusterLODAssemblyTransform`, `assemblyTransformMaterialBases` |
+| **Portal** | A member of a group that opens a part instance at a target node | `CLOD_NODE_PORTAL` nodes, `ClusterLODAssemblyInstance` |
+| **Placement** | One part as reached through one portal under one draw | (draw, assembly transform) |
+| **Merged part** | A part whose geometry was simplified from other parts. Matters to the builder only | merged mesh |
+| **Base** | What must be in memory before a part can draw at all | `baseRanges`, pinned groups |
+| **Top node** | Where traversal of a part starts | `topNode`; `RootNodeIndex()` and `lodLevelRoots` on the CPU |
+| **Group** | The unit of level-of-detail choice: what appears and disappears together | `ClusterLODGroup` in caches, `CLodGpuGroup` on the GPU |
+| **Run** | One group's clusters within one page | `ClusterLODGroupSegment` |
+| **Cluster** | The unit of culling and raster | meshlet |
+| **Entry** | What says whether a page or group is in memory, and where | `GroupPageMapEntry`, the non-resident bits |
+| **Part record** | A part's row on the GPU | `CLodMeshMetadata`, named by `partIndex` |
+| **Template**, **draw** | Host rows: a root with its materials; one placed object | `meshTemplateIndex`, `drawRecordIndex` |
+
+Rules:
+
+- "Root" is never a node, a group or a level. "Root constants" is the only other use.
+- "Mesh" is the host's source mesh. "Instance" is for ray tracing instances, part instances and skinning.
+
+## Reading a part
+
+All reads of a part's tables go through one place per language, so that a part's data can move into its pages without touching
+the readers:
+
+- Shaders: `shaders/include/clodPartAccess.hlsli`. `CLodPartAccessAudit` fails on a shader that names a table itself; a host runs the
+  same script (`cmake/CLodPartAccessAudit.cmake`) on its own shaders.
+- C++: `CLodPartView` (`ORGClusterLOD/CLodPartView.h`), from a `CLodMeshAsset` (`Part()`) or a `ClusterLODPrebuiltData`. Its tables give
+  elements by value. The builder, the cache's reader and writer, and the geometry store that uploads the tables work on the tables
+  themselves.

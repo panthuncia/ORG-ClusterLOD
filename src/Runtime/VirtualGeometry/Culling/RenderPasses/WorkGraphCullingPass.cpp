@@ -448,7 +448,7 @@ void FillGraphConstants(org::modules::record::MiscConstants& root, const WorkGra
     root[CLOD_WG_VISIBLE_CLUSTERS_COUNTER_DESCRIPTOR_INDEX] = view(bindings.visibleCounter);
     root[CLOD_WG_SW_VISIBLE_CLUSTERS_COUNTER_DESCRIPTOR_INDEX] = view(bindings.swCounter);
     root[CLOD_WG_TELEMETRY_DESCRIPTOR_INDEX] = view(bindings.telemetry);
-    root[CLOD_WG_FORCED_TRAVERSAL_DEPTH_ROOT] = frame.settings.forcedTraversalDepth;
+    root[CLOD_WG_FORCED_LEVEL] = frame.settings.forcedTraversalDepth;
     if (bindings.swClassification) root[CLOD_WG_VIEW_RASTER_INFO_BUFFER_DESCRIPTOR_INDEX] = frame.viewRasterInfoTable;
     root[CLOD_WG_FLAGS] = frame.cullingFlags;
 
