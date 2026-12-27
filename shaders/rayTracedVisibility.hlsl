@@ -49,8 +49,7 @@ uint CLodRtHitPaletteIndex(uint drawRecord, uint transformIndex, CLodRtClasInfo 
 uint CLodRtFindOrCreateRecord(uint drawRecord, uint slot, uint transformIndex, CLodRtClasInfo info)
 {
     RWByteAddressBuffer table = ResourceDescriptorHeap[CLOD_RT_VIS_HASH_UAV];
-    // [draw + 1 : 23][transform : 21][slot : 20]; the sentinel transform is the all-ones 21 bits.
-    const uint64_t key = (uint64_t(drawRecord + 1u) << 41u) | (uint64_t(transformIndex & 0x1FFFFFu) << 20u) | uint64_t(slot & 0xFFFFFu);
+    const uint64_t key = CLOD_RT_VIS_KEY(drawRecord, transformIndex, slot);
     uint entry = CLodRtHash(drawRecord, slot, transformIndex) % CLOD_RT_VIS_HASH_ENTRIES;
     for (uint probe = 0u; probe < CLOD_RT_VIS_HASH_MAX_PROBES; ++probe) {
         uint64_t previous = 0ull;

@@ -28,6 +28,7 @@
 #include "Core/Analyzer.h"
 #include "Core/HostPaths.h"
 #include "Core/MergeHierarchy.h"
+#include "Core/PartsCensus.h"
 #include "Core/Process.h"
 #include "Core/Results.h"
 #include "Suite.h"
@@ -63,6 +64,8 @@ constexpr const char* kUsage = R"(CLodEval: measure CLod hierarchies.
       Describe merge-hierarchy roots: the merge tree by level, portals and parts, and what each cut draws.
   CLodEval merge-census <cache tree> --out prefix [--threads N] [--reach-cut 440] [--branch triangle|voxel]
       Every merge root in a tree through hierarchy.merge, in parallel: results files, one row per root, totals and worst roots.
+  CLodEval parts-census <cache tree> --out rows.csv [--threads N]
+      Every mesh in a tree: parts per root and per group, coarsest groups and their clusters, and pages each page depends on.
   CLodEval view-root <root.clodmeta|directory> [--size 1920x1080] [--script steps.json]
       Open the viewer on a merge-hierarchy root and the parts its portals open, from the cache tree alone.
   CLodEval voxel-fidelity <cache.clodmeta|directory> --out rows.csv
@@ -441,6 +444,85 @@ int CommandForkCensus(const Arguments& arguments)
 	for (size_t c = 0; c < kCutCount; ++c) {
 		std::cout << std::format("{:9g} {:17} {:14} + {}\n", kCuts[c], sum[0][c], sum[1][c], sum[2][c]);
 	}
+	return kExitOk;
+}
+
+// The counts of PartsCensus.h for every mesh in a tree, from the metadata alone: a row per mesh, and their distributions.
+int CommandPartsCensus(const Arguments& arguments)
+{
+	if (arguments.positional.empty() || !arguments.Has("--out")) {
+		throw std::runtime_error("parts-census needs a cache tree (or its clod directory) and --out");
+	}
+	const auto started = std::chrono::steady_clock::now();
+	const std::vector<fs::path> paths = FindCacheMetadata(arguments.positional.front());
+	struct Row {
+		bool opened = false;
+		std::string name;
+		PartsCounts counts;
+	};
+	std::vector<Row> rows(paths.size());
+	std::atomic<size_t> next{ 0u };
+	const auto work = [&]() {
+		for (size_t index = next.fetch_add(1u); index < paths.size(); index = next.fetch_add(1u)) {
+			const CLodCache::OpenedMetadata opened = CLodCache::OpenMetadataFile(paths[index]);
+			if (opened.status != CLodCache::OpenMetadataStatus::Ok) continue;
+			rows[index] = { true, opened.data.prebuiltData.cacheSource.sourceIdentifier, CountParts(opened.data.prebuiltData) };
+		}
+	};
+	const uint32_t threadCount = arguments.Has("--threads") ? static_cast<uint32_t>(std::stoul(arguments.Value("--threads")))
+		: std::max(1u, std::thread::hardware_concurrency());
+	std::vector<std::thread> workers;
+	for (uint32_t t = 1; t < threadCount; ++t) workers.emplace_back(work);
+	work();
+	for (std::thread& worker : workers) worker.join();
+
+	std::ofstream csv(arguments.Value("--out"));
+	csv << "path,source,portals,top_portals,parts,portal_groups,max_parts_per_group,coarsest_groups,coarsest_clusters,coarsest_pages,pages,"
+		"shared_pages,mixed_parent_pages,max_page_dependencies,problems\n";
+	// Roots have portals; the rest are ordinary meshes and the parts the roots open.
+	std::vector<uint32_t> partsPerRoot, partsPerGroup, portalsPerGroup, dependencies, coarsest[2], coarsestClusters[2];
+	uint64_t opened = 0, shared = 0, mixed = 0, problems = 0;
+	const auto largest = [](const std::vector<uint32_t>& values) { return values.empty() ? 0u : *std::ranges::max_element(values); };
+	for (const Row& row : rows) {
+		if (!row.opened) continue;
+		const PartsCounts& c = row.counts;
+		++opened;
+		std::string name = row.name;
+		std::ranges::replace(name, ',', ';');
+		csv << std::format("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", paths[&row - rows.data()].generic_string(), name, c.portals, c.topPortals, c.parts,
+			c.partsPerGroup.size(), largest(c.partsPerGroup), c.coarsestGroups, c.coarsestClusters, c.coarsestPages, c.dependenciesPerPage.size(),
+			c.sharedPages, c.mixedParentPages, largest(c.dependenciesPerPage), c.problems);
+		if (c.portals != 0u) partsPerRoot.push_back(c.parts);
+		partsPerGroup.insert(partsPerGroup.end(), c.partsPerGroup.begin(), c.partsPerGroup.end());
+		portalsPerGroup.insert(portalsPerGroup.end(), c.portalsPerGroup.begin(), c.portalsPerGroup.end());
+		dependencies.insert(dependencies.end(), c.dependenciesPerPage.begin(), c.dependenciesPerPage.end());
+		coarsest[c.portals != 0u ? 1 : 0].push_back(c.coarsestGroups);
+		coarsestClusters[c.portals != 0u ? 1 : 0].push_back(c.coarsestClusters);
+		shared += c.sharedPages;
+		mixed += c.mixedParentPages;
+		problems += c.problems;
+	}
+	std::cout << std::format("parts census: {} of {} caches read, {} with portals ({:.1f} s) -> {}\n", opened, paths.size(), partsPerRoot.size(),
+		std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(), arguments.Value("--out"));
+	std::cout << std::format("  {} pages, {} with several groups, {} of them with different parents; {} runs without a page\n", dependencies.size(), shared, mixed, problems);
+	std::cout << "                                       count     total   mean  median    90%    99%    max\n";
+	const auto line = [](const char* name, std::vector<uint32_t> values) {
+		if (values.empty()) return;
+		std::ranges::sort(values);
+		uint64_t total = 0;
+		for (const uint32_t value : values) total += value;
+		const auto at = [&](double share) { return values[std::min(values.size() - 1u, static_cast<size_t>(share * static_cast<double>(values.size())))]; };
+		std::cout << std::format("  {:<34} {:>8} {:>9} {:>6.2f} {:>7} {:>6} {:>6} {:>6}\n", name, values.size(), total,
+			static_cast<double>(total) / static_cast<double>(values.size()), at(0.5), at(0.9), at(0.99), values.back());
+	};
+	line("parts per root", partsPerRoot);
+	line("parts per group with portals", partsPerGroup);
+	line("portals per group with portals", portalsPerGroup);
+	line("pages a page depends on", dependencies);
+	line("coarsest groups, meshes and parts", coarsest[0]);
+	line("  their clusters", coarsestClusters[0]);
+	line("coarsest groups, roots", coarsest[1]);
+	line("  their clusters", coarsestClusters[1]);
 	return kExitOk;
 }
 
@@ -989,6 +1071,9 @@ int Run(int argc, char** argv)
 	}
 	if (command == "merge-census") {
 		return CommandMergeCensus(arguments);
+	}
+	if (command == "parts-census") {
+		return CommandPartsCensus(arguments);
 	}
 	if (command == "fork-census") {
 		return CommandForkCensus(arguments);

@@ -414,6 +414,10 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
     m_chunkCount = m_limits.maxClasSlots / CLOD_RT_CACHE_CHUNK_IDS;
     m_transientSlices = m_protectedFrames + 1u;
     const uint64_t clasIds = uint64_t(m_chunkCount) * CLOD_RT_CACHE_CHUNK_IDS + uint64_t(m_transientSlices) * budget;
+    if (clasIds >= (1ull << CLOD_RT_VIS_KEY_SLOT_BITS) || m_limits.maxDrawRecords > (1u << CLOD_RT_VIS_KEY_DRAW_BITS)) {
+        spdlog::error("CLod RT: {} CLAS IDs and {} draw records do not fit CLOD_RT_VIS_KEY; ray tracing stays off", clasIds, m_limits.maxDrawRecords);
+        return false;
+    }
 
     const rhi::ResourceFlags uavFlag = rhi::RF_AllowUnorderedAccess;
     constexpr rhi::HeapType local = rhi::HeapType::DeviceLocal;

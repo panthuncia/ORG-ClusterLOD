@@ -337,6 +337,17 @@
 #define CLOD_RT_VIS_CAPACITY UintRootConstant11
 #define CLOD_RT_VIS_INSTANCE_ROWS_SRV UintRootConstant12
 
+// What a hit's visibility record is found by: [draw record : 21][transform : 21][CLAS ID : 22], inverted so that no key is
+// the table's empty 0 (the sentinel transform is the all-ones 21 bits, so no CLAS ID may be all ones too).
+// CLodRayTracingSystem checks that its draw records and CLAS IDs fit.
+#define CLOD_RT_VIS_KEY_DRAW_BITS 21u
+#define CLOD_RT_VIS_KEY_TRANSFORM_BITS 21u
+#define CLOD_RT_VIS_KEY_SLOT_BITS 22u
+#define CLOD_RT_VIS_KEY(draw, transform, slot) (~( \
+    (uint64_t(draw) << (CLOD_RT_VIS_KEY_TRANSFORM_BITS + CLOD_RT_VIS_KEY_SLOT_BITS)) | \
+    (uint64_t((transform) & ((1u << CLOD_RT_VIS_KEY_TRANSFORM_BITS) - 1u)) << CLOD_RT_VIS_KEY_SLOT_BITS) | \
+    uint64_t((slot) & ((1u << CLOD_RT_VIS_KEY_SLOT_BITS) - 1u))))
+
 #define CLOD_RT_VIS_MODE_WRITE 0u   // Merge hits into the visibility buffer.
 #define CLOD_RT_VIS_MODE_COMPARE 1u // Leave the frame alone and count how raster's keys agree with the rays.
 

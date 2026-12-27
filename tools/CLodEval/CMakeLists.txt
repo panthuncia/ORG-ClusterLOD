@@ -53,6 +53,8 @@ add_library(CLodEvalCore STATIC
     "src/Core/MergeHierarchy.h"
     "src/Core/Metrics.cpp"
     "src/Core/Metrics.h"
+    "src/Core/PartsCensus.cpp"
+    "src/Core/PartsCensus.h"
     "src/Core/Process.cpp"
     "src/Core/Process.h"
     "src/Core/Results.cpp"
