@@ -18,7 +18,7 @@ struct ClodCamera
     uint depthResX; uint depthResY; uint numDepthMips; float2 UVScaleToNextPowerOf2;
 };
 struct ClodBoundingSphere { float4 sphere; };
-struct ClodMeshTemplate { uint materialSlotBase; };
+struct ClodMeshTemplate { uint materialSlotBase; float displacementBound; };
 struct TestCluster { uint viewId; uint instanceIndex; uint assemblyTransformIndex; uint groupIdPacked; };
 struct TestHeader { float4 bounds; };
 struct TestDescriptor { float4 bounds; uint boneCount; };
@@ -33,8 +33,9 @@ inline const char* const kScene = R"(
 bool CLodWorkGraphOcclusionEnabled() { return true; }
 uint UnpackGroupId(uint value) { return value; }
 TestDrawRecord ClodHostLoadDrawRecord(uint index) { TestDrawRecord record = { index }; return record; }
-ClodMeshTemplate ClodLoadMeshTemplateForDraw(uint index) { ClodMeshTemplate mesh = { index }; return mesh; }
-float CLodDisplacementBound(ClodMeshTemplate mesh) { return mesh.materialSlotBase == 3u ? kDisplacementBound : 0.0f; }
+ClodMeshTemplate ClodLoadMeshTemplateForDraw(uint index) { ClodMeshTemplate mesh = { index, index == 3u ? kDisplacementBound : 0.0f }; return mesh; }
+// Read before the templates carried the bound.
+float CLodDisplacementBound(ClodMeshTemplate mesh) { return mesh.displacementBound; }
 float4x4 ClodComposeAssemblyPrevModel(uint instance, uint assembly) { return float4x4(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1); }
 float MaxAxisScale_RowVector(float4x4 m) { return 1.0f; }
 float3 ToViewSpace(float3 position, float4x4 model, float4x4 view) { return position; }
@@ -78,6 +79,11 @@ inline std::string ClusterOcclusion(const std::string& culling, const std::strin
 	const std::string holdsPose = "bool CLodMeshletBoundsHoldPose(";
 	if (culling.find(holdsPose) != std::string::npos) text += vsm_review::Block(culling, holdsPose);
 	text += kTypes + before + kScene;
+	// The displacement the cluster's tests share. Absent while each read its own.
+	const std::string reach = "const float meshletDisplacement =";
+	if (culling.find(reach) != std::string::npos) {
+		text += "    const float displacementBound = ClodLoadMeshTemplateForDraw(kind).displacementBound;\n    " + vsm_review::Line(culling, reach);
+	}
 	text += Between(culling, "if (survives && CLodWorkGraphOcclusionEnabled()", "#endif");
 	return text + "\n    return survives ? 1u : 0u;\n}\n";
 }

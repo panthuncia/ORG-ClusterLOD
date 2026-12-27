@@ -94,6 +94,7 @@ namespace org::clod {
 
 	struct CLodTemplateRegistration {
 		uint32_t meshTemplateIndex = 0;
+		uint32_t clodMeshMetadataIndex = 0; // what the store put into the row
 		bool valid = false;             // neither valid nor pending: the asset is not registered, and has no template
 		bool pendingResources = false;  // the tables are growing: retry later
 	};
@@ -141,6 +142,8 @@ namespace org::clod {
 
 		// Static templates (live as long as the store). The caller holds AuthoringMutex().
 		std::vector<CLodTemplateRegistration> CreateStaticTemplates(std::span<const CLodStaticTemplateDesc> descs);
+		// Writes a template's whole row again (CLodMeshTemplate, clodMeshMetadataIndex included). Any thread.
+		void WriteTemplateRow(uint32_t meshTemplateIndex, const CLodMeshTemplate& row);
 
 		// Dynamic instance templates. The caller holds AuthoringMutex().
 		std::unique_ptr<org::BufferView> AddTemplateRow(const CLodMeshTemplate& row);
@@ -174,7 +177,6 @@ namespace org::clod {
 		void GetCLodChildGroups(uint32_t parentGroupGlobalIndex, std::vector<uint32_t>& outChildGroups) const;
 		void SetCLodActiveBranches(uint32_t branches) noexcept { m_clodActiveBranches.store(branches, std::memory_order_release); }
 		uint32_t GetCLodActiveBranches() const noexcept { return m_clodActiveBranches.load(std::memory_order_acquire); }
-		void PatchCLodGroupError(uint32_t groupGlobalIndex, float error);
 		org::clod::CLodStreamingDebugStats GetCLodStreamingDebugStats() const;
 		bool GetCLodRayTracingGroup(uint32_t groupGlobalIndex, org::clod::CLodRayTracingGroupLookup& out) const;
 		void ProcessCLodDiskStreamingIO();

@@ -481,32 +481,20 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
 #if CLOD_UNIFIED_RT
     else if (unifiedRt) {
         // Covered: traversed wherever it is, as by the ray tracing view, but for its off-screen distance limit.
-        for (uint planeIndex = 0u; planeIndex < 6u; ++planeIndex) {
-            const float4 plane = camera.clippingPlanes[planeIndex].plane;
-            if (dot(plane.xyz, viewSpaceCenter) + plane.w < -worldRadius) {
-                unifiedInFrustum = false;
-            }
-        }
+        unifiedInFrustum = !CLodDrawSphereOutsideFrustum(
+            instanceData, camera, viewSpaceCenter, worldRadius, MaxAxisScale_RowVector(objectModelMatrix));
         culled = !unifiedInFrustum && length(viewSpaceCenter) - worldRadius > CLOD_RT_OFFSCREEN_MAX_DISTANCE;
     }
 #endif
-    else if (CLodWorkGraphFrustumCullingEnabled()) {
-        [unroll]
-        for (uint planeIndex = 0u; planeIndex < 6u; ++planeIndex)
+    else if (CLodWorkGraphFrustumCullingEnabled() &&
+        CLodDrawSphereOutsideFrustum(
+            instanceData, camera, viewSpaceCenter, worldRadius, MaxAxisScale_RowVector(objectModelMatrix))) {
+        WGTelemetryAdd(WG_COUNTER_OBJECT_CULL_REJECTED_FRUSTUM, 1);
+        if (voxelRootCandidate)
         {
-            const float4 plane = camera.clippingPlanes[planeIndex].plane;
-            const float distanceToPlane = dot(plane.xyz, viewSpaceCenter) + plane.w;
-            if (distanceToPlane < -worldRadius)
-            {
-                WGTelemetryAdd(WG_COUNTER_OBJECT_CULL_REJECTED_FRUSTUM, 1);
-                if (voxelRootCandidate)
-                {
-                    WGTelemetryAdd(WG_COUNTER_VOXEL_OBJECT_FRUSTUM_REJECTED, 1);
-                }
-                culled = true;
-                break;
-            }
+            WGTelemetryAdd(WG_COUNTER_VOXEL_OBJECT_FRUSTUM_REJECTED, 1);
         }
+        culled = true;
     }
     
     if (culled) {
@@ -744,6 +732,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             nodeCullBounds,
             objectModelMatrix,
             cullUniformScale,
+            instanceData.displacementBound,
             cullCamera);
 #if CLOD_UNIFIED_RT
     // A covered draw's node is traversed off screen and behind occluders too, but streams only where raster would have
@@ -757,9 +746,10 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             if (streamDepthMap != 0u) {
                 const row_major matrix streamPrevModel = ClodComposeAssemblyPrevModel(instanceTransformIndex, rec.assemblyTransformIndex);
                 const float3 streamPrevCenter = ToViewSpace(nodeCullCenterObjectSpace, streamPrevModel, cullCamera.prevView);
-                OcclusionCullingPerspectiveTexture2D(
-                    streamOccluded, cullCamera, streamPrevCenter, -streamPrevCenter.z,
-                    nodeCullRadiusObjectSpace * MaxAxisScale_RowVector(streamPrevModel), streamDepthMap, cullCamera.prevUnjitteredProjection);
+                const float streamPrevScale = MaxAxisScale_RowVector(streamPrevModel);
+                streamOccluded = CLodDrawSphereOccluded(
+                    instanceData, cullCamera, streamPrevCenter, nodeCullRadiusObjectSpace * streamPrevScale, streamPrevScale,
+                    streamDepthMap, cullCamera.prevUnjitteredProjection);
             }
         }
         g_clodMayStream = !nodeCulled && !streamOccluded;
@@ -1142,6 +1132,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
                     childCullBounds,
                     objectModelMatrix,
                     cullUniformScale,
+                    instanceData.displacementBound,
                     cullCamera)) {
                 WGTelemetryAdd(WG_COUNTER_CHILD_PREFILTER_FRUSTUM_CULLED, 1);
                 continue;

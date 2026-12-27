@@ -44,8 +44,8 @@ void CSMain()
     results[5] = 1u;
     results[6] = 0u;
 #if DRAW_TEST
-    ClodMeshTemplate displaced = { 3u };
-    ClodMeshTemplate plain = { 0u };
+    ClodMeshTemplate displaced = { 3u, kDisplacementBound };
+    ClodMeshTemplate plain = { 0u, 0.0f };
     results[5] = CLodDrawSphereOccluded(displaced, cameras[0], kBoundsSphere.xyz, kBoundsSphere.w, 1.0f, 1u, cameras[0].projection) ? 0u : 1u;
     results[6] = CLodDrawSphereOccluded(plain, cameras[0], kBoundsSphere.xyz, kBoundsSphere.w, 1.0f, 1u, cameras[0].projection) ? 0u : 1u;
 #endif

@@ -490,6 +490,7 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 			const size_t descIndex = rowDescs[rowIndex];
 
 			registrations[descIndex].meshTemplateIndex = meshTemplateIndex;
+			registrations[descIndex].clodMeshMetadataIndex = templateRows[rowIndex].clodMeshMetadataIndex;
 			registrations[descIndex].valid = true;
 
 			const auto& sharedState = sharedStates[rowIndex];
@@ -526,6 +527,10 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 
 std::unique_ptr<org::BufferView> CLodGeometryStore::AddTemplateRow(const CLodMeshTemplate& row) {
 	return m_meshTemplates->AddData(&row, sizeof(CLodMeshTemplate), sizeof(CLodMeshTemplate));
+}
+
+void CLodGeometryStore::WriteTemplateRow(uint32_t meshTemplateIndex, const CLodMeshTemplate& row) {
+	m_meshTemplates->StageWriteRange(&row, sizeof(row), size_t{ meshTemplateIndex } * sizeof(row));
 }
 
 void CLodGeometryStore::ReleaseTemplateRow(const org::BufferView* view) {
@@ -2074,18 +2079,6 @@ void CLodGeometryStore::GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingD
 			coarsest.branches = localRange.branches;
 			outSnapshot.coarsestRanges.push_back(coarsest);
 		}
-	}
-}
-
-void CLodGeometryStore::PatchCLodGroupError(uint32_t groupGlobalIndex, float error) {
-	// bounds.error is at byte offset 16 within ClusterLODGroup:
-	// clodBounds { float center[3]; float radius; float error; }, so error is at offset 16
-	constexpr size_t errorFieldOffset = 16;
-	const size_t byteOffset = static_cast<size_t>(groupGlobalIndex) * sizeof(ClusterLODGroup) + errorFieldOffset;
-	auto handle = m_clusterLODGroups->BeginBulkWrite();
-	if (handle.data && byteOffset + sizeof(float) <= handle.capacity) {
-		std::memcpy(handle.data + byteOffset, &error, sizeof(float));
-		m_clusterLODGroups->EndBulkWrite(byteOffset, sizeof(float));
 	}
 }
 

@@ -37,6 +37,8 @@ struct CLodRtTranslucency
     float3 transmission; // What a ray keeps crossing the covered share, per face crossed (0: the surface stops it).
     float3 sigmaA;       // With thick: the absorption per unit length inside, between an entering and a leaving face.
     bool thick;
+    bool straight;       // The transmission is the surface's unscattered light, which its shading leaves out: shadow rays carry it,
+                         // the path tracer's too.
 };
 
 #endif // CLOD_MATERIAL_SLOT_HLSLI

@@ -34,6 +34,10 @@ namespace org::clod {
 		CLodBoundingSphere boundingSphere = {};
 		// How far deformation can grow the mesh past boundingSphere (at least 1 when it deforms).
 		float deformedBoundsScale = 1.0f;
+		// The largest offset the template's materials displace its surface by, object units; 0 when none does. boundingSphere and the
+		// hierarchy's bounds hold the undisplaced mesh, so culling adds it to them. A hierarchy root's holds for all of its palette, as
+		// the record behind the palette does. The host writes the row again when a material changes it (WriteTemplateRow).
+		float displacementBound = 0.0f;
 	};
 
 	// CLod's per-frame constants. HLSL: ClodFrameConstants. CLod writes them each frame from its frame source (CLodFrame).
@@ -58,10 +62,11 @@ namespace org::clod {
 	using CLodCamera = org::modules::scene::Camera;
 
 	static_assert(sizeof(CLodBoundingSphere) == 16u, "CLodBoundingSphere must match HLSL ClodBoundingSphere.");
-	static_assert(sizeof(CLodMeshTemplate) == 36u, "CLodMeshTemplate must match HLSL ClodMeshTemplate.");
+	static_assert(sizeof(CLodMeshTemplate) == 40u, "CLodMeshTemplate must match HLSL ClodMeshTemplate.");
 	static_assert(offsetof(CLodMeshTemplate, clodMeshMetadataIndex) == 12u);
 	static_assert(offsetof(CLodMeshTemplate, boundingSphere) == 16u);
 	static_assert(offsetof(CLodMeshTemplate, deformedBoundsScale) == 32u);
+	static_assert(offsetof(CLodMeshTemplate, displacementBound) == 36u);
 	static_assert(sizeof(CLodFrameConstants) == 48u, "CLodFrameConstants must match HLSL ClodFrameConstants.");
 	static_assert(sizeof(CLodCamera) == 736u, "CLodCamera must match HLSL Camera stride.");
 

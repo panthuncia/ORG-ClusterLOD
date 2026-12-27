@@ -1,8 +1,8 @@
 // clodraster-F3. Merged roots (one draw, a material per cluster) of which some materials displace: one root whose first material is flat
 // and later ones displace, and the reverse. Each cluster has to be displaced, and left to raster by ray tracing, as its own material says,
 // and the root's culling bound has to hold the largest displacement among its materials.
-// The kernel is production text: the material of reyesClassify.hlsl, CLodDisplacementBound and the per-cluster test of
-// workGraphCulling.hlsl, CLodDrawIsRayTracingCovered and the palette helpers. Stand-ins: a slot's raster material is the slot, and a table
+// The kernel is production text: the material of reyesClassify.hlsl, the per-cluster test of workGraphCulling.hlsl,
+// CLodDrawIsRayTracingCovered and the palette helpers. Stand-ins: a slot's raster material is the slot, and a table
 // gives its displacement. Behind each palette is the record the host keeps for the root's bound (MeshManager::AcquireMaterialPaletteRows).
 // Controls: an ordinary flat and an ordinary displaced mesh, and a merged root without displacement.
 // With BrPaletteDisplacement.h, the choice of that bound is checked too (CPU).
@@ -91,7 +91,13 @@ std::string Kernel() {
 	for (const char* head : { "uint CLodTemplateMeshRasterMaterial(", "uint CLodTemplateDisplacementMaterial(", "uint CLodClusterRasterMaterial(" }) {
 		if (drawMesh.find(head) != std::string::npos) text += vsm_review::Block(drawMesh, head);
 	}
-	text += vsm_review::Block(culling, "float CLodDisplacementBound(");
+	// Culling reads the bound from the template, where the host puts the one of this record (BrTemplateDisplacement.h). It read the
+	// record itself before.
+	const std::string bound = "float CLodDisplacementBound(";
+	text += culling.find(bound) != std::string::npos
+		? vsm_review::Block(culling, bound)
+		: bound + "ClodMeshTemplate meshTemplate)\n{\n"
+				  "    return ClodHostDisplacementMagnitude(ClodHostLoadDisplacementMaterial(CLodTemplateDisplacementMaterial(meshTemplate)));\n}\n";
 	text += vsm_review::Block(ReadText(COVERAGE), "bool CLodDrawIsRayTracingCovered(");
 
 	text += "void Classify(uint instanceID, uint clusterIndex, out float displacement, out bool displaced)\n{\n"

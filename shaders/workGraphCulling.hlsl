@@ -2526,15 +2526,8 @@ bool CLodReplayRootOcclusionCandidate(
         CLodWorkGraphOcclusionEnabled();
 }
 
-// The largest offset a draw's materials displace its surface by, object units. 0 when none displaces.
-float CLodDisplacementBound(ClodMeshTemplate meshTemplate)
-{
-    return ClodHostDisplacementMagnitude(ClodHostLoadDisplacementMaterial(CLodTemplateDisplacementMaterial(meshTemplate)));
-}
-
 // The occlusion test of a draw's object or node sphere. The sphere holds the undisplaced mesh, but Reyes draws it displaced, so
-// a displaced draw's sphere is occluded only with the displacement added. Only an occluded sphere reads the material: what is
-// drawn pays nothing.
+// it is tested with the draw's displacement bound added.
 bool CLodDrawSphereOccluded(
     ClodMeshTemplate meshTemplate,
     ClodCamera camera,
@@ -2546,17 +2539,8 @@ bool CLodDrawSphereOccluded(
 {
     bool occluded = false;
     OcclusionCullingPerspectiveTexture2D(
-        occluded, camera, viewSpaceCenter, -viewSpaceCenter.z, radiusWorld, depthMapDescriptorIndex, projection);
-    if (occluded)
-    {
-        const float displacementReach = CLodDisplacementBound(meshTemplate) * uniformScale;
-        if (displacementReach > 0.0f)
-        {
-            OcclusionCullingPerspectiveTexture2D(
-                occluded, camera, viewSpaceCenter, -viewSpaceCenter.z, radiusWorld + displacementReach,
-                depthMapDescriptorIndex, projection);
-        }
-    }
+        occluded, camera, viewSpaceCenter, -viewSpaceCenter.z, radiusWorld + meshTemplate.displacementBound * uniformScale,
+        depthMapDescriptorIndex, projection);
     return occluded;
 }
 
@@ -2627,12 +2611,25 @@ bool SphereOutsideFrustumViewSpace(float3 viewSpaceCenter, float radius, ClodCam
     return false;
 }
 
+// The frustum test of a draw's object sphere, with the draw's displacement bound added.
+bool CLodDrawSphereOutsideFrustum(
+    ClodMeshTemplate meshTemplate,
+    ClodCamera camera,
+    float3 viewSpaceCenter,
+    float radiusWorld,
+    float uniformScale)
+{
+    return SphereOutsideFrustumViewSpace(viewSpaceCenter, radiusWorld + meshTemplate.displacementBound * uniformScale, camera);
+}
+
+// displacementBound: the draw's (ClodMeshTemplate). The spheres hold the undisplaced mesh.
 bool CLodNodeBoundsOutsideFrustum(
     uint classification,
     float4 bindSphere,
     ClodBoundingSphere resolvedSphere,
     row_major matrix objectModelMatrix,
     float uniformScale,
+    float displacementBound,
     ClodCamera camera)
 {
     if (classification == CLOD_NODE_CULL_OVERFLOW_FALLBACK ||
@@ -2648,7 +2645,7 @@ bool CLodNodeBoundsOutsideFrustum(
         camera.view);
     const bool resolvedOutside = SphereOutsideFrustumViewSpace(
         resolvedCenterView,
-        resolvedSphere.sphere.w * uniformScale,
+        (resolvedSphere.sphere.w + displacementBound) * uniformScale,
         camera);
     if (classification != CLOD_NODE_CULL_EXPLICIT_LIVE_BOUNDS)
     {
@@ -2661,7 +2658,7 @@ bool CLodNodeBoundsOutsideFrustum(
     const float3 bindCenterView = ToViewSpace(bindSphere.xyz, objectModelMatrix, camera.view);
     const bool bindOutside = SphereOutsideFrustumViewSpace(
         bindCenterView,
-        bindSphere.w * uniformScale,
+        (bindSphere.w + displacementBound) * uniformScale,
         camera);
     return bindOutside && resolvedOutside;
 }
@@ -3580,23 +3577,15 @@ void WG_ObjectCull(
             WGTelemetryAdd(WG_COUNTER_OBJECT_CULL_INVALID_BOUNDS, 1);
             culled = true;
         }
-        else if (CLodWorkGraphFrustumCullingEnabled()) {
-            [unroll]
-            for (uint planeIndex = 0u; planeIndex < 6u; ++planeIndex)
+        else if (CLodWorkGraphFrustumCullingEnabled() &&
+            CLodDrawSphereOutsideFrustum(
+                instanceData, camera, viewSpaceCenter, worldRadius, MaxAxisScale_RowVector(objectModelMatrix))) {
+            WGTelemetryAdd(WG_COUNTER_OBJECT_CULL_REJECTED_FRUSTUM, 1);
+            if (voxelRootCandidate)
             {
-                const float4 plane = camera.clippingPlanes[planeIndex].plane;
-                const float distanceToPlane = dot(plane.xyz, viewSpaceCenter) + plane.w;
-                if (distanceToPlane < -worldRadius)
-                {
-                    WGTelemetryAdd(WG_COUNTER_OBJECT_CULL_REJECTED_FRUSTUM, 1);
-                    if (voxelRootCandidate)
-                    {
-                        WGTelemetryAdd(WG_COUNTER_VOXEL_OBJECT_FRUSTUM_REJECTED, 1);
-                    }
-                    culled = true;
-                    break;
-                }
+                WGTelemetryAdd(WG_COUNTER_VOXEL_OBJECT_FRUSTUM_REJECTED, 1);
             }
+            culled = true;
         }
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
         // Reject the instance before opening its CLOD hierarchy when its
@@ -3838,6 +3827,7 @@ void WG_TraverseNodes(
                  nodeCullBounds,
                  objectModelMatrix,
                  cullUniformScale,
+                 instanceData.displacementBound,
                  cullCamera));
     #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
         const bool objectInvalidatedThisFrame = CLodVirtualShadowInstanceInvalidatedThisFrame(rec.instanceIndex);
@@ -4160,6 +4150,7 @@ void WG_TraverseNodes(
                                             childCullBounds,
                                             objectModelMatrix,
                                             cullUniformScale,
+                                            instanceData.displacementBound,
                                             cullCamera)) {
                                         WGTelemetryAdd(WG_COUNTER_CHILD_PREFILTER_FRUSTUM_CULLED, 1);
                                         continue;
@@ -4398,6 +4389,7 @@ void WG_LeafNodes(
                 nodeCullBounds,
                 objectModelMatrix,
                 cullUniformScale,
+                instanceData.displacementBound,
                 cullCamera);
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
         const bool objectInvalidatedThisFrame = CLodVirtualShadowInstanceInvalidatedThisFrame(rec.instanceIndex);
@@ -4669,6 +4661,7 @@ void ClusterCullBody(
     float ownGroupErrorOverDistance = 0.0f;
     CLodMeshMetadata clodMeshMetadata = (CLodMeshMetadata)0;
     bool reyesDisplacementCandidate = false;
+    float displacementBound = 0.0f; // the draw's (ClodMeshTemplate), object units
 #if CLOD_SKIP_RT_COVERED
     bool raysDrawUndisplaced = false; // a hierarchy root rays draw but for its displaced clusters
 #endif
@@ -4781,6 +4774,7 @@ void ClusterCullBody(
         }
 #endif
         reyesDisplacementCandidate = ClodHostHasMeaningfulDisplacement(CLodTemplateDisplacementMaterial(instanceData));
+        displacementBound = instanceData.displacementBound;
 #if CLOD_SKIP_RT_COVERED
         raysDrawUndisplaced = CLodDrawIsRayTracingCovered(instanceData, clodMeshMetadata);
 #endif
@@ -5048,12 +5042,15 @@ void ClusterCullBody(
                 {
                     meshletNeedsReyesDisplacement = false;
                 }
+                // How far the drawn surface can leave the cluster's sphere, object units.
+                const float meshletDisplacement = meshletNeedsReyesDisplacement ? displacementBound : 0.0f;
                 survives =
                     !CLodWorkGraphFrustumCullingEnabled() ||
                     replaySource ||
                     meshletBoundsClassification == CLOD_MESHLET_BOUNDS_SKINNED_INVALID_SLOT_FALLBACK ||
                     meshletBoundsClassification == CLOD_MESHLET_BOUNDS_SKINNED_NO_VALID_BONE_FALLBACK ||
-                    !SphereOutsideFrustumViewSpace(meshletCenterViewSpace, meshletRadiusWorld, frustumCameras[b.viewId]);
+                    !SphereOutsideFrustumViewSpace(
+                        meshletCenterViewSpace, meshletRadiusWorld + meshletDisplacement * cullUniformScale, frustumCameras[b.viewId]);
                 
                 if (!survives) {
                     if (meshletBoundsClassification == CLOD_MESHLET_BOUNDS_SKINNED_INVALID_SLOT_FALLBACK ||
@@ -5145,11 +5142,6 @@ void ClusterCullBody(
                 if (survives && CLodWorkGraphOcclusionEnabled() && depthMapDescriptorIndex != 0 &&
                     CLodMeshletBoundsHoldPose(meshletBoundsClassification)) {
                     bool occlusionCulled = false;
-                    // How far the drawn surface leaves the sphere, object units.
-                    float displacementBound = 0.0f;
-                    if (meshletNeedsReyesDisplacement) {
-                        displacementBound = CLodDisplacementBound(ClodLoadMeshTemplateForDraw(b.instanceIndex));
-                    }
                     // Load only the occlusion-specific camera matrices when needed,
                     // keeping them out of registers during the main frustum/LOD loop.
                     StructuredBuffer<ClodCamera> occCameras =
@@ -5163,7 +5155,7 @@ void ClusterCullBody(
                             occCameras[b.viewId].projection,
                             meshletCenterViewSpace,
                             -meshletCenterViewSpace.z,
-                            meshletRadiusWorld + displacementBound * cullUniformScale,
+                            meshletRadiusWorld + meshletDisplacement * cullUniformScale,
                             depthMapDescriptorIndex);
                     } else {
                         // Phase 1: HZB is from previous frame's depth,
@@ -5190,7 +5182,7 @@ void ClusterCullBody(
                         const float prevMeshletScale = MaxAxisScale_RowVector(prevModelMatrix);
                         const float3 prevMeshletCenterViewSpace = ToViewSpace(previousMeshletBounds.sphere.xyz, prevModelMatrix, occCameras[b.viewId].prevView);
                         const float prevMeshletRadiusWorld =
-                            (previousMeshletBounds.sphere.w + displacementBound) * prevMeshletScale;
+                            (previousMeshletBounds.sphere.w + meshletDisplacement) * prevMeshletScale;
                         OcclusionCullingPerspectiveTexture2D(
                             occlusionCulled,
                             depthRes, numDepthMips, hzbUVScale,

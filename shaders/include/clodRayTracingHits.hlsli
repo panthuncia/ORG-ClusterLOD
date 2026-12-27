@@ -51,13 +51,15 @@ uint4 CLodRtPackHitCluster(uint viewID, uint drawRecord, CLodRtClasInfo info)
 // (ClodHostRaySampleRequirements: the same bits a raster bucket's defines carry). Its gradients are the ray cone's: the UV
 // footprint along both axes, and the triangle's object-space edges scaled to the cone's width.
 //
-// The raster sample at a hit, with the ray cone's footprint in its UV space and whether the ray meets the raster's front face.
+// The raster sample at a hit, with the ray cone's footprint in its UV space, whether the ray meets the raster's front face and the
+// ray's cosine to the triangle.
 // False when the cluster does not load (the hit counts as transparent).
 bool CLodRtLoadHitSample(CLodRtClasInfo info, uint drawRecord, uint transformIndex, uint primitive, float2 barycentrics, float3 rayDirection, float t,
-    float coneSpread, out CLodRasterSample sample, out float footprintUv)
+    float coneSpread, out CLodRasterSample sample, out float footprintUv, out float facing)
 {
     sample = (CLodRasterSample)0;
     footprintUv = 0.0f;
+    facing = 1.0f;
     CLodRasterClusterSource source = (CLodRasterClusterSource)0;
     source.packedCluster = CLodRtPackHitCluster(0u, drawRecord, info);
     source.assemblyTransformIndex = transformIndex;
@@ -95,7 +97,7 @@ bool CLodRtLoadHitSample(CLodRtClasInfo info, uint drawRecord, uint transformInd
     const float2 uvEdge1 = uv1 - uv0;
     const float2 uvEdge2 = uv2 - uv0;
     const float uvArea = abs(uvEdge1.x * uvEdge2.y - uvEdge1.y * uvEdge2.x);
-    const float facing = max(abs(dot(areaVector / worldArea, rayDirection)), 0.05f);
+    facing = max(abs(dot(areaVector / worldArea, rayDirection)), 0.05f);
     footprintUv = t * coneSpread * sqrt(uvArea / worldArea) / facing;
 
     sample.rasterMaterial = cluster.rasterMaterial;
@@ -162,11 +164,12 @@ CLodRtCandidateThrough CLodRtTriangleThroughAt(CLodRtClasInfo info, uint drawRec
     CLodRtCandidateThrough through = (CLodRtCandidateThrough)0;
     CLodRasterSample sample;
     float footprintUv;
-    if (!CLodRtLoadHitSample(info, drawRecord, transformIndex, primitive, barycentrics, rayDirection, t, coneSpread, sample, footprintUv)) {
+    float facing;
+    if (!CLodRtLoadHitSample(info, drawRecord, transformIndex, primitive, barycentrics, rayDirection, t, coneSpread, sample, footprintUv, facing)) {
         through.transparent = true;
         return through;
     }
-    through.transparent = ClodHostRayThrough(sample, footprintUv, CLodRtClasHasMicromaps(info), through.translucent, through.translucency);
+    through.transparent = ClodHostRayThrough(sample, footprintUv, facing, CLodRtClasHasMicromaps(info), through.translucent, through.translucency);
     return through;
 }
 

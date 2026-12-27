@@ -49,6 +49,8 @@ struct ClodMeshTemplate
     uint clodMeshMetadataIndex; // the mesh's CLod::MeshMetadata row
     ClodBoundingSphere boundingSphere;
     float deformedBoundsScale;  // how far deformation can grow the mesh past boundingSphere (at least 1 when it deforms)
+    float displacementBound;    // the largest offset its materials displace the surface by, object units (0: none), which no bounds
+                                // sphere holds; the host keeps it up to date as the materials change
 };
 
 // CLod's per-frame constants (CLod::Frame), which CLod writes each frame from its frame source (org::clod::CLodFrame).

@@ -26,7 +26,10 @@ AVBOITShadeOutput MakeAVBOITShadeOutput(float4 accumulation, float4 normalizatio
     return output;
 }
 
+// Shading writes the host's buffers (its shadow page requests, its texture feedback), so the depth test has to be asked for ahead of
+// it: a fragment behind the early depth would otherwise be shaded and ask for what nobody sees. The pass writes no depth.
 [shader("pixel")]
+[earlydepthstencil]
 AVBOITShadeOutput AVBOITShadePSMain(VisBufferPSInput input, bool isFrontFace : SV_IsFrontFace, uint primID : SV_PrimitiveID)
 {
     ConstantBuffer<ClodFrameConstants> perFrameBuffer = ClodFrame();

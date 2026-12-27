@@ -176,6 +176,8 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
             builder.ConstantBuffer(org::vsm::res::Frame);
             builder.ShaderResource(org::vsm::res::ClipmapInfo, org::vsm::res::PhysicalPageInfo, org::vsm::res::PhysicalPages, org::vsm::res::SliceCameras);
             builder.ShaderResource(org::vsm::res::PageTable, {static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)});
+            // The fragments' depths, from which the next frame marks the pages they read (vsmReceiverRequests.hlsli).
+            builder.UnorderedAccess(org::vsm::res::ReceiverRequests);
         }
 #endif
         bindings.depth = phase.depth;
@@ -187,6 +189,7 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
         builder.ConstantBuffer(org::vsm::res::Frame);
         builder.ShaderResource(org::vsm::res::ClipmapInfo, org::vsm::res::PhysicalPageInfo, org::vsm::res::PhysicalPages, org::vsm::res::SliceCameras);
         builder.ShaderResource(org::vsm::res::PageTable, {static_cast<uint32_t>(org::SRVViewType::Texture2DArrayFull)});
+        builder.UnorderedAccess(org::vsm::res::ReceiverRequests);
     }
 #endif
 #endif
