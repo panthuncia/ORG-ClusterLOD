@@ -438,7 +438,6 @@ int TestPortalPartSnapshot() {
 
 	clod::CLodStaticTemplateDesc desc;
 	desc.asset = root.get();
-	desc.portalParts = { part.get() };
 	const auto templates = store.CreateStaticTemplates({ &desc, 1 });
 	store.DrainCLodStreamingDomainEvents(events, generation);
 	// The store's own events say what is active: the root's range first, then its part's, and none was removed.
@@ -457,6 +456,23 @@ int TestPortalPartSnapshot() {
 	if (!Holds(snapshot, added[1])) {
 		std::printf("BUG clodrt-F4: expected both ranges the store reported active in its snapshot, got %zu, without the portal part's [%u, +%u)\n",
 			snapshot.activeRanges.size(), added[1].groupsBase, added[1].groupCount);
+		return kBug;
+	}
+
+	// A mesh drawn by an instance of its own instead of a template: the same ranges, for as long as something draws it.
+	const auto draw = [&](uint32_t row) { return store.TrackInstance(row, root.get(), store.ActivateMesh(root.get()).wasInactive); };
+	if (!draw(1u)) return kBroken;
+	store.UntrackInstance(templates[0].meshTemplateIndex);
+	store.GetCLodStreamingDomainSnapshot(snapshot);
+	const bool held = Holds(snapshot, added[0]) && Holds(snapshot, added[1]);
+	store.UntrackInstance(1u);
+	store.GetCLodStreamingDomainSnapshot(snapshot);
+	const bool released = !Holds(snapshot, added[0]) && !Holds(snapshot, added[1]);
+	const bool again = draw(2u);
+	store.GetCLodStreamingDomainSnapshot(snapshot);
+	if (!held || !released || !again || !Holds(snapshot, added[0]) || !Holds(snapshot, added[1])) {
+		std::printf("BUG clodrt-F4: an instance keeps the root's and its part's ranges active: %d, their end releases both: %d, and another brings them back: %d\n",
+			held, released, again && Holds(snapshot, added[1]));
 		return kBug;
 	}
 	std::puts("PASS clodrt-F4");

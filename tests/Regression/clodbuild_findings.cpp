@@ -14,6 +14,9 @@
 #include <ORGClusterLOD/CachePaths.h>
 #include <ORGClusterLOD/ClusterLODBuildTypes.h>
 #include <ORGClusterLOD/ClusterLODMergeHierarchy.h>
+#include <ORGClusterLOD/ClusterLODMergedMesh.h>
+#include <ORGClusterLOD/CLodMeshAsset.h>
+#include <ORGClusterLOD/CLodPartView.h>
 #include <ORGClusterLOD/ClusterLODUtilities.h>
 #include <ORGClusterLOD/DefaultCLodSettings.h>
 #include <ORGClusterLOD/clodPageFormat.h>
@@ -21,6 +24,8 @@
 #include <DirectXMath.h>
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -33,6 +38,8 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <system_error>
@@ -515,6 +522,150 @@ int VoxelWrap()
 	}
 	return kPass;
 }
+// ---------------------------------------------------------------------------------------------------------------------------------
+// shared-borders: tiles of one surface stay closed at any mix of levels, their own and the merged ones above them, when the tiles
+// lock their outer edges (lockExteriorEdges) and the merge keeps the borders they share (sharedItemBorders). A point both sides draw has
+// one normal too, or displacement along it would open the border.
+int SharedBorders()
+{
+	using Position = std::array<uint32_t, 3>;
+	constexpr uint32_t kTiles = 8u, kQuads = 32u; // tiles and quads a side
+	const auto key = [](const XMFLOAT3& p) { return Position{ std::bit_cast<uint32_t>(p.x + 0.0f), std::bit_cast<uint32_t>(p.y + 0.0f), std::bit_cast<uint32_t>(p.z + 0.0f) }; };
+
+	// The edges of the surface's cuts that one triangle has, but for the surface's own outline; summed over eyes and thresholds.
+	struct Result {
+		uint32_t open = 0, bent = 0, cuts = 0, mixed = 0; // bent: points with two normals; mixed: cuts with merged triangles and opened tiles
+		uint64_t least = UINT64_MAX;
+	};
+	const auto measure = [&](bool lock) -> std::optional<Result> {
+		ClusterLODBuilderSettings build = GetDefaultBuilderSettings();
+		build.lockExteriorEdges = lock;
+		ClusterLODMergeSettings merge;
+		merge.fanout = 4u;
+		merge.nodeTriangleBudget = 512u;
+		merge.entryErrorRadiusFraction = 0.02f;
+		merge.sharedItemBorders = lock;
+		merge.paletteParts = { 0u };
+		std::vector<ClusterLODMergeGeometry> geometries;
+		std::vector<ClusterLODMergeItem> items;
+		std::vector<ClusterLODPrebuildArtifacts> parts;
+		for (uint32_t t = 0; t < kTiles * kTiles; ++t) {
+			// Corners from whole numbers, so that neighbours compute the same ones.
+			SourceMesh tile = MakeGrid(kQuads, kQuads, kVertexNormals, [&](float u, float v) {
+				const auto at = [](uint32_t index, float w) { return static_cast<float>(index * kQuads + static_cast<uint32_t>(w * kQuads + 0.5f)) / static_cast<float>(kQuads); };
+				return Bumpy(at(t % kTiles, u), at(t / kTiles, v));
+			}, PlainUv);
+			for (size_t offset = 0; offset < tile.vertices.size(); offset += tile.stride) {
+				XMFLOAT3 p, n;
+				std::memcpy(&p, tile.vertices.data() + offset + VertexLayout::PositionOffset, sizeof(p));
+				const float d = 0.001f, z = Bumpy(p.x, p.y).z;
+				DirectX::XMStoreFloat3(&n, DirectX::XMVector3Normalize(DirectX::XMVectorSet(z - Bumpy(p.x + d, p.y).z, z - Bumpy(p.x, p.y + d).z, d, 0.0f)));
+				std::memcpy(tile.vertices.data() + offset + VertexLayout::NormalOffset, &n, sizeof(n));
+			}
+			parts.push_back(Build(tile, build));
+			CLodCacheLoader::MeshCacheIdentity identity;
+			identity.sourceIdentifier = "clodbuild.tile";
+			identity.primPath = "/tile" + std::to_string(t) + (lock ? "l" : "f");
+			if (!CLodCacheLoader::SavePrebuiltLocked(identity, parts.back().prebuiltData, parts.back().cacheBuildData.AsPayload())) return std::nullopt;
+			const CLodMeshAsset asset(CLodCacheLoader::TryLoadPrebuilt(identity));
+			const auto info = DescribeClusterLODMergePart(asset, false);
+			if (!info.valid) return std::nullopt;
+			ClusterLODMergeItem item;
+			DirectX::XMStoreFloat4x4(&item.partToHierarchy, DirectX::XMMatrixIdentity());
+			item.geometry = item.part = t;
+			item.partNode = info.topNode;
+			item.partTraversalDepth = info.traversalDepth;
+			item.partLodSphere = info.lodSphere;
+			auto cut = ExtractClusterLODMergeCut(asset, CLOD_BRANCH_TRIANGLE, ClusterLODMergeEntryError(merge, info.radius, item.partToHierarchy), {});
+			if (!cut.valid) return std::nullopt;
+			geometries.push_back(std::move(cut.geometry));
+			items.push_back(item);
+			merge.externalParts.push_back(DescribeClusterLODExternalPart(asset));
+		}
+		const ClusterLODPrebuildArtifacts merged = BuildClusterLODMergeHierarchy(geometries, items, merge);
+
+		Result result;
+		for (const float threshold : { 1e-4f, 1e-3f, 3e-3f, 5e-3f, 7e-3f, 1e-2f, 1.4e-2f, 2e-2f, 3e-2f, 5e-2f, 0.1f }) {
+			for (const XMFLOAT3 eye : { XMFLOAT3{ 0, 0, 0 }, XMFLOAT3{ 2.1f, 1.7f, 0.3f }, XMFLOAT3{ -3.0f, 2.0f, 1.0f }, XMFLOAT3{ 4.0f, 4.0f, 40.0f } }) {
+				std::map<std::pair<Position, Position>, uint32_t> edges;
+				std::map<Position, std::set<Position>> normals;
+				uint64_t triangles = 0;
+				uint32_t opened = 0;
+				const auto add = [&](const ClusterLODPrebuildArtifacts& artifacts) {
+					const CLodPartView view(artifacts.prebuiltData);
+					std::vector<uint8_t> wanted(view.Groups().size());
+					for (uint32_t g = 0; g < wanted.size(); ++g) {
+						const clodBounds b = view.Groups()[g].bounds;
+						wanted[g] = b.error > threshold * (std::max)(Distance(eye, { b.center[0], b.center[1], b.center[2], 0.0f }) - b.radius, 0.01f);
+					}
+					for (uint32_t g = 0; g < wanted.size(); ++g) {
+						if (!wanted[g]) continue;
+						const ClusterLODGroup group = view.Groups()[g];
+						for (uint32_t s = group.firstSegment; s < group.firstSegment + group.segmentCount; ++s) {
+							const ClusterLODGroupSegment segment = view.Segments()[s];
+							if (segment.meshletCount == 0u || (segment.refinedGroup >= 0 && wanted[static_cast<uint32_t>(segment.refinedGroup)])) continue;
+							uint32_t blob = 0;
+							CLodCache::TrianglePage page;
+							if (!CLodCache::ResolveSegmentMeshPage(view, g, segment, blob) || !CLodCache::TrianglePage::Parse(artifacts.cacheBuildData.meshPageBlobs[blob], page)) continue;
+							for (uint32_t m = 0; m < segment.meshletCount; ++m) {
+								const CLodCache::TriangleMeshlet meshlet = page.Meshlet(segment.firstMeshletInPage + m);
+								triangles += meshlet.triangleCount;
+								for (uint32_t i = 0; i < meshlet.triangleCount; ++i) {
+									const auto corners = page.Triangle(meshlet, i);
+									for (uint32_t k = 0; k < 3u; ++k) {
+										Position a = key(page.Position(meshlet, corners[k])), b = key(page.Position(meshlet, corners[(k + 1u) % 3u]));
+										if (b < a) std::swap(a, b);
+										++edges[{ a, b }];
+										normals[key(page.Position(meshlet, corners[k]))].insert(key(page.Normal(meshlet, corners[k])));
+									}
+								}
+							}
+						}
+					}
+					return wanted;
+				};
+				const auto wanted = add(merged);
+				const bool mergedDraws = triangles != 0u;
+				const CLodPartView view(merged.prebuiltData);
+				for (const auto& [group, portal] : view.GroupPortals()) {
+					if (!wanted[group]) continue;
+					++opened;
+					add(parts[view.Portals()[portal].stackDepth]);
+				}
+				for (const auto& [edge, count] : edges) {
+					if (count != 1u) continue;
+					// A merged node may cut the outline's corners, so an edge between two points of the outline is the outline.
+					const auto onOutline = [](const Position& p) {
+						return std::ranges::any_of(std::array{ p[0], p[1] }, [](uint32_t bits) {
+							const float w = std::bit_cast<float>(bits);
+							return w == 0.0f || w == static_cast<float>(kTiles);
+						});
+					};
+					if (!onOutline(edge.first) || !onOutline(edge.second)) ++result.open;
+				}
+				result.bent += static_cast<uint32_t>(std::ranges::count_if(normals, [](const auto& point) { return point.second.size() > 1u; }));
+				++result.cuts;
+				result.mixed += mergedDraws && opened != 0u ? 1u : 0u;
+				if (triangles != 0u) result.least = (std::min)(result.least, triangles);
+			}
+		}
+		return result;
+	};
+
+	const auto free = measure(false);
+	const auto shared = measure(true);
+	if (!free || !shared) return Broken("the tiles build and describe themselves");
+	std::printf("free: %u open edges, fewest triangles %llu; shared: %u open edges, %u points with two normals, fewest %llu, %u of %u cuts mixed\n", free->open,
+		static_cast<unsigned long long>(free->least), shared->open, shared->bent, static_cast<unsigned long long>(shared->least), shared->mixed, shared->cuts);
+	if (free->open == 0u) return Broken("tiles that simplify their borders freely come apart");
+	if (shared->mixed == 0u || shared->least * 8u > uint64_t{ kTiles * kTiles * kQuads * kQuads * 2u }) return Broken("cuts reach the merged nodes, and mix them with tiles");
+	std::printf("CONTROL ok\n");
+	if (shared->open != 0u || shared->bent != 0u) {
+		std::printf("BUG shared-borders: expected no open edges and one normal a point, got %u open edges and %u points\n", shared->open, shared->bent);
+		return kBug;
+	}
+	return kPass;
+}
 }
 
 int main(int argc, char** argv)
@@ -532,6 +683,7 @@ int main(int argc, char** argv)
 		{ "assembly-blocks", &AssemblyBlocks },
 		{ "merge-mirror", &MergeMirror },
 		{ "voxel-wrap", &VoxelWrap },
+		{ "shared-borders", &SharedBorders },
 	};
 	const std::string name = argc == 2 ? argv[1] : "";
 	const auto finding = std::find_if(std::begin(kFindings), std::end(kFindings), [&](const Finding& f) { return name == f.name; });

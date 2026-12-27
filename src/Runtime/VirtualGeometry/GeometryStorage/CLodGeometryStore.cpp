@@ -454,6 +454,22 @@ void CLodGeometryStore::RaiseActiveMaxTraversalDepth(uint32_t meshTraversalDepth
 	}
 }
 
+void CLodGeometryStore::ActivatePortalParts(const CLodSharedStreamingState& mesh) {
+	for (const auto& part : mesh.portalParts) {
+		if (part->activeInstanceCount++ == 0u && part->groupCount > 0u) {
+			PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeAdded, part);
+		}
+	}
+}
+
+void CLodGeometryStore::DeactivatePortalParts(const CLodSharedStreamingState& mesh) {
+	for (const auto& part : mesh.portalParts) {
+		if (part->activeInstanceCount == 0u || --part->activeInstanceCount != 0u) continue;
+		if (part->groupCount > 0u) PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeRemoved, part);
+		part->basePinned = false;
+	}
+}
+
 std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(std::span<const CLodStaticTemplateDesc> descs) {
 	std::lock_guard lock(m_authoringMutex);
 	std::vector<CLodTemplateRegistration> registrations(descs.size());
@@ -536,15 +552,7 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 					PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeAdded, sharedState);
 				}
 			}
-			// A hierarchy root's parts are only ever reached through it: its template keeps them active, so that they can stream. It
-			// does not pin them.
-			for (const CLodMeshAsset* part : descs[descIndex].portalParts) {
-				const auto partState = part ? FindSharedState(part) : nullptr;
-				if (!partState) continue;
-				if (partState->activeInstanceCount++ == 0u && partState->groupCount > 0u) {
-					PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeAdded, partState);
-				}
-			}
+			ActivatePortalParts(*sharedState);
 		}
 	}
 
@@ -598,6 +606,7 @@ bool CLodGeometryStore::TrackInstance(uint32_t meshTemplateIndex, const CLodMesh
 	if (wasInactive || pinsBase) {
 		PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeAdded, sharedState);
 	}
+	ActivatePortalParts(*sharedState);
 	return true;
 }
 
@@ -607,6 +616,7 @@ void CLodGeometryStore::UntrackInstance(uint32_t meshTemplateIndex) {
 		return;
 	}
 	auto sharedMeshState = itState->second.sharedMeshState;
+	if (sharedMeshState != nullptr) DeactivatePortalParts(*sharedMeshState);
 	if (sharedMeshState != nullptr && sharedMeshState->activeInstanceCount > 0u) {
 		sharedMeshState->activeInstanceCount--;
 		if (sharedMeshState->activeInstanceCount == 0u) {
@@ -1183,6 +1193,11 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		registered.assemblyBoneRemapsView = std::move(clusterLODAssemblyBoneRemapsView);
 		registered.assemblyBoneRemapIndicesView = std::move(clusterLODAssemblyBoneRemapIndicesView);
 		registered.hasPortalParts = !registration.portalParts.empty();
+		if (registered.streaming) {
+			for (const CLodMeshAsset* part : registration.portalParts) {
+				if (auto state = part ? FindSharedState(part) : nullptr) registered.streaming->portalParts.push_back(std::move(state));
+			}
+		}
 	}
 	allocations.Commit();
 	{

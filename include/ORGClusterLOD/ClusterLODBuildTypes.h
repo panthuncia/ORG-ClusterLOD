@@ -401,6 +401,10 @@ struct ClusterLODBuilderSettings
 	float lodErrorMergePrevious = 1.5f;
 	float lodErrorMergeAdditive = 0.0f;
 	uint32_t partitionSizeFloor = 8u;
+	// The mesh is a piece of a larger surface: no level moves or removes a vertex on an edge only one triangle has, or refits its
+	// normal, so pieces that share those vertices meet exactly at any pair of levels. Merges remove them again
+	// (ClusterLODMergeSettings::sharedItemBorders). Off by default.
+	bool lockExteriorEdges = false;
 	uint32_t nodeBoneLimit = CLOD_NODE_BONE_LIMIT_DEFAULT;
 	bool preserveImportedNormals = true;
 	// For importers: replace the normals a source file states with ones averaged over the faces around each position, hard edges

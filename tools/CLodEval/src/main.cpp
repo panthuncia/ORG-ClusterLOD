@@ -29,6 +29,7 @@
 #include "Core/HostPaths.h"
 #include "Core/MergeHierarchy.h"
 #include "Core/PartsCensus.h"
+#include "Core/ViewCost.h"
 #include "Core/Process.h"
 #include "Core/Results.h"
 #include "Suite.h"
@@ -64,6 +65,9 @@ constexpr const char* kUsage = R"(CLodEval: measure CLod hierarchies.
       Describe merge-hierarchy roots: the merge tree by level, portals and parts, and what each cut draws.
   CLodEval merge-census <cache tree> --out prefix [--threads N] [--reach-cut 440] [--branch triangle|voxel]
       Every merge root in a tree through hierarchy.merge, in parallel: results files, one row per root, totals and worst roots.
+  CLodEval view-cost <mesh.clodmeta> --eye x,y,z [--eye ...] [--threshold 1] [--open-edges] [--json]
+      What a part and the parts it opens draw from a point at 1080 lines and 60 degrees, all around, nothing culled; and with
+      --open-edges, whether the drawn surface is closed (cracks between levels or pieces).
   CLodEval parts-census <cache tree> --out rows.csv [--threads N]
       Every mesh in a tree: parts per root and per group, coarsest groups and their clusters, and pages each page depends on.
   CLodEval view-root <root.clodmeta|directory> [--size 1920x1080] [--script steps.json]
@@ -112,10 +116,10 @@ struct Arguments {
 // an error: a mistyped --filter that was quietly ignored would report on the wrong thing.
 Arguments ParseArguments(int argc, char** argv)
 {
-	static const std::vector<std::string> kFlags = { "--force", "--json", "--all", "--reuse-builds" };
+	static const std::vector<std::string> kFlags = { "--force", "--json", "--all", "--reuse-builds", "--open-edges" };
 	static const std::vector<std::string> kValued = {
 		"--variant", "--workspace", "--filter", "--analyzer", "--group", "--out", "--asset", "--threshold", "--budget", "--cache-tool", "--size", "--script", "--parts",
-		"--threads", "--reach-cut", "--branch", "--meshes", "--metric", "--top", "--tag", "--baseline" };
+		"--threads", "--reach-cut", "--branch", "--meshes", "--metric", "--top", "--tag", "--baseline", "--eye" };
 	Arguments arguments;
 	for (int index = 2; index < argc; ++index) {
 		const std::string argument = argv[index];
@@ -741,6 +745,44 @@ int CommandMergeReport(const Arguments& arguments)
 	return kExitOk;
 }
 
+int CommandViewCost(const Arguments& arguments)
+{
+	if (arguments.positional.empty() || !arguments.Has("--eye")) {
+		throw std::runtime_error("view-cost needs a cache file and --eye x,y,z");
+	}
+	std::string error;
+	const std::unique_ptr<CachedMesh> mesh = CachedMesh::Open(arguments.positional.front(), error);
+	if (!mesh) {
+		std::cerr << error << '\n';
+		return kExitError;
+	}
+	const ViewCostMeasurer measurer(*mesh);
+	for (const std::string& problem : measurer.Problems()) std::cerr << problem << '\n';
+	const float threshold = arguments.Has("--threshold") ? std::stof(arguments.Value("--threshold")) : 1.0f;
+	const float pixelWorld = 2.0f * std::tan(DirectX::XMConvertToRadians(30.0f)) / 1080.0f;
+	nlohmann::json all = nlohmann::json::array();
+	for (const std::string& text : arguments.Values("--eye")) {
+		DirectX::XMFLOAT3 eye{};
+		if (std::sscanf(text.c_str(), "%f,%f,%f", &eye.x, &eye.y, &eye.z) != 3) throw std::runtime_error("--eye needs x,y,z");
+		const ViewCost cost = measurer.Measure(eye, pixelWorld, threshold, arguments.Has("--open-edges"));
+		if (arguments.Has("--json")) {
+			all.push_back({ { "eye", text }, { "triangles", cost.triangles }, { "clusters", cost.clusters }, { "mergedTriangles", cost.mergedTriangles },
+				{ "openedPortals", cost.openedPortals }, { "groups", cost.groups }, { "pages", cost.pages }, { "pageBytes", cost.pageBytes },
+				{ "openEdges", cost.openEdges }, { "openEdgeLength", cost.openEdgeLength } });
+			continue;
+		}
+		std::cout << std::format("{}: triangles {} (merged {}) clusters {} portals {} groups {} pages {} ({:.1f} MiB)", text, cost.triangles, cost.mergedTriangles,
+			cost.clusters, cost.openedPortals, cost.groups, cost.pages, static_cast<double>(cost.pageBytes) / 1048576.0);
+		if (arguments.Has("--open-edges")) {
+			std::cout << std::format(" open edges {} ({:.0f} long)", cost.openEdges, cost.openEdgeLength);
+			for (const DirectX::XMFLOAT3& p : cost.openEdgeSamples) std::cout << std::format(" at {:.0f},{:.0f},{:.0f}", p.x, p.y, p.z);
+		}
+		std::cout << '\n';
+	}
+	if (arguments.Has("--json")) std::cout << all.dump(2) << '\n';
+	return kExitOk;
+}
+
 int CommandInspect(const Arguments& arguments)
 {
 	if (arguments.positional.empty()) {
@@ -1072,6 +1114,9 @@ int Run(int argc, char** argv)
 	}
 	if (command == "merge-census") {
 		return CommandMergeCensus(arguments);
+	}
+	if (command == "view-cost") {
+		return CommandViewCost(arguments);
 	}
 	if (command == "parts-census") {
 		return CommandPartsCensus(arguments);

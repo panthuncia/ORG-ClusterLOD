@@ -1515,6 +1515,10 @@ namespace CLodCache {
 			add(settings.voxelForkMinTriangles);
 			add(settings.voxelForkDoubleSidedOnly);
 			add(settings.voxelForkSurfaceLoss);
+			if (settings.lockExteriorEdges)
+			{
+				add(settings.lockExteriorEdges);
+			}
 			return seed;
 		}
 	}

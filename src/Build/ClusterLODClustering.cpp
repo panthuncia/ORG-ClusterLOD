@@ -1953,9 +1953,14 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 
 	clodMesh mesh{};
 	std::vector<unsigned char> coveragePriorityFlags;
-	if (settings.coveragePreservationMode == ClusterLODCoveragePreservationMode::PrioritizeEdges)
+	if (settings.coveragePreservationMode == ClusterLODCoveragePreservationMode::PrioritizeEdges || settings.lockExteriorEdges)
 	{
 		coveragePriorityFlags = BuildExteriorEdgePriorityFlags(vertices, vertexStrideBytes, indices);
+		if (settings.lockExteriorEdges)
+		{
+			for (unsigned char& flags : coveragePriorityFlags)
+				flags = flags != 0u ? static_cast<unsigned char>(meshopt_SimplifyVertex_Lock) : 0u;
+		}
 	}
 	mesh.indices = idx;
 	mesh.index_count = indices.size();

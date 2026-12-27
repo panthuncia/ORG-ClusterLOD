@@ -197,6 +197,37 @@ namespace
 		return rep;
 	}
 
+	// sharedItemBorders: the positions more than one item has, with those items.
+	struct PositionHash
+	{
+		size_t operator()(const std::array<uint32_t, 3>& p) const noexcept
+		{
+			uint64_t h = (static_cast<uint64_t>(p[0]) << 32u | p[1]) * 0x9E3779B97F4A7C15ull;
+			h = (h ^ (h >> 29u) ^ p[2]) * 0xBF58476D1CE4E5B9ull;
+			return static_cast<size_t>(h ^ (h >> 32u));
+		}
+	};
+	using SharedPositions = std::unordered_map<std::array<uint32_t, 3>, std::vector<uint32_t>, PositionHash>;
+
+	std::array<uint32_t, 3> PositionKey(const XMFLOAT3& p)
+	{
+		// + 0 turns -0 into 0, which draws in the same place.
+		return { std::bit_cast<uint32_t>(p.x + 0.0f), std::bit_cast<uint32_t>(p.y + 0.0f), std::bit_cast<uint32_t>(p.z + 0.0f) };
+	}
+
+	SharedPositions FindSharedPositions(const std::vector<Entity>& leaves)
+	{
+		SharedPositions positions;
+		for (uint32_t e = 0; e < leaves.size(); ++e) {
+			for (const Vertex& v : leaves[e].rep.vertices) {
+				std::vector<uint32_t>& items = positions[PositionKey(v.position)];
+				if (items.empty() || items.back() != e) items.push_back(e);
+			}
+		}
+		std::erase_if(positions, [](const auto& entry) { return entry.second.size() < 2u; });
+		return positions;
+	}
+
 	// Children's representations merged and, past the budget, simplified. Material boundaries are vertex seams, which
 	// the attribute-aware simplifier keeps; only the sloppy fallback may blend them.
 	Representation BuildNodeRepresentation(
@@ -204,7 +235,9 @@ namespace
 		const std::vector<uint32_t>& children,
 		uint32_t triangleBudget,
 		const ClusterLODMergeSettings& settings,
-		bool& usedSloppy)
+		const SharedPositions& shared,
+		bool& usedSloppy,
+		uint32_t& keptVertices)
 	{
 		const float maxError = settings.maxNodeError;
 		Representation rep;
@@ -232,10 +265,39 @@ namespace
 
 		// Weld: coincident positions across children become exactly equal, so the simplifier sees the seams.
 		const float targetError = (std::max)(childError * settings.errorGrowth, rep.sphere.w * 1e-4f);
-		const float weld = (std::max)(targetError * settings.weldRelativeTolerance, 1e-5f);
-		for (Vertex& v : rep.vertices) {
-			v.position = XMFLOAT3(std::round(v.position.x / weld) * weld, std::round(v.position.y / weld) * weld, std::round(v.position.z / weld) * weld);
+		std::vector<unsigned char> locks; // empty: none
+		if (settings.sharedItemBorders) {
+			// The borders are equal already: one vertex for each, and the ones an item outside also has stay.
+			std::vector<unsigned int> remap(rep.vertices.size());
+			const size_t unique = meshopt_generateVertexRemap(remap.data(), rep.indices.data(), rep.indices.size(), rep.vertices.data(), rep.vertices.size(), sizeof(Vertex));
+			std::vector<Vertex> welded(unique);
+			meshopt_remapVertexBuffer(welded.data(), rep.vertices.data(), rep.vertices.size(), sizeof(Vertex), remap.data());
+			meshopt_remapIndexBuffer(rep.indices.data(), rep.indices.data(), rep.indices.size(), remap.data());
+			rep.vertices = std::move(welded);
+
+			std::vector<bool> inside(entities.size(), false);
+			std::vector<uint32_t> pending = children;
+			while (!pending.empty()) {
+				const uint32_t e = pending.back();
+				pending.pop_back();
+				inside[e] = true;
+				pending.insert(pending.end(), entities[e].children.begin(), entities[e].children.end());
+			}
+			locks.assign(rep.vertices.size(), 0u);
+			for (size_t i = 0; i < rep.vertices.size(); ++i) {
+				const auto found = shared.find(PositionKey(rep.vertices[i].position));
+				if (found == shared.end() || std::ranges::all_of(found->second, [&](uint32_t e) { return inside[e]; })) continue;
+				locks[i] = meshopt_SimplifyVertex_Lock;
+				++keptVertices;
+			}
+			triangleBudget += keptVertices;
+		} else {
+			const float weld = (std::max)(targetError * settings.weldRelativeTolerance, 1e-5f);
+			for (Vertex& v : rep.vertices) {
+				v.position = XMFLOAT3(std::round(v.position.x / weld) * weld, std::round(v.position.y / weld) * weld, std::round(v.position.z / weld) * weld);
+			}
 		}
+		const unsigned char* const vertexLock = locks.empty() ? nullptr : locks.data();
 
 		std::vector<float> attributes(rep.vertices.size() * 3u);
 		for (size_t i = 0; i < rep.vertices.size(); ++i) {
@@ -254,7 +316,7 @@ namespace
 			return meshopt_simplifyWithAttributes(
 				attemptIndices.data(), rep.indices.data(), rep.indices.size(),
 				&rep.vertices[0].position.x, rep.vertices.size(), sizeof(Vertex),
-				attributes.data(), sizeof(float) * 3u, weights, 3u, nullptr,
+				attributes.data(), sizeof(float) * 3u, weights, 3u, vertexLock,
 				targetIndices, allowed, meshopt_SimplifyErrorAbsolute | options, &achieved);
 		};
 		// Error-driven, up to the budget: each pass allows twice the error, pruning components below it. A pass that
@@ -281,7 +343,7 @@ namespace
 			float sloppyError = 0.0f;
 			const size_t sloppyCount = meshopt_simplifySloppy(
 				attemptIndices.data(), rep.indices.data(), rep.indices.size(),
-				&rep.vertices[0].position.x, rep.vertices.size(), sizeof(Vertex), nullptr,
+				&rep.vertices[0].position.x, rep.vertices.size(), sizeof(Vertex), vertexLock,
 				targetIndices, (std::numeric_limits<float>::max)(), &sloppyError);
 			// A sloppy pass that collapses everything keeps the over-budget result instead.
 			if (sloppyCount > 0u) {
@@ -301,7 +363,7 @@ namespace
 			size_t capped = meshopt_simplifyWithAttributes(
 				attemptIndices.data(), rep.indices.data(), rep.indices.size(),
 				&rep.vertices[0].position.x, rep.vertices.size(), sizeof(Vertex),
-				attributes.data(), sizeof(float) * 3u, weights, 3u, nullptr,
+				attributes.data(), sizeof(float) * 3u, weights, 3u, vertexLock,
 				0u, allowed, meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPrune, &achieved);
 			if (capped == 0u || (std::max)(floorError, achieved) > maxError) {
 				std::copy(rep.indices.begin(), rep.indices.end(), attemptIndices.begin());
@@ -485,8 +547,9 @@ namespace
 	// spatial clusters of `fanout`. Large items wait until the level of their own error; single leftovers pass up.
 	// Nothing merges over maxNodeError: what cannot merge under it is left at the top, as `active`.
 	void BuildLevels(std::vector<Entity>& entities, std::vector<uint32_t>& active, const ClusterLODMergeSettings& settings,
-		uint32_t& levelsOut, uint32_t& sloppyNodes, uint32_t& rejectedNodes, uint32_t& dissolvedNodes)
+		uint32_t& levelsOut, uint32_t& sloppyNodes, uint32_t& rejectedNodes, uint32_t& dissolvedNodes, uint64_t& keptVertices)
 	{
+		const SharedPositions shared = settings.sharedItemBorders ? FindSharedPositions(entities) : SharedPositions{};
 		const float cap = settings.maxNodeError;
 		const bool capped = std::isfinite(cap);
 		const uint32_t fanout = (std::max)(settings.fanout, 2u);
@@ -514,11 +577,13 @@ namespace
 			node.level = level;
 			node.children = std::move(children);
 			bool sloppy = false;
-			node.rep = BuildNodeRepresentation(entities, node.children, budget, settings, sloppy);
+			uint32_t kept = 0;
+			node.rep = BuildNodeRepresentation(entities, node.children, budget, settings, shared, sloppy, kept);
 			if (!VoxelizeNode(entities, node, settings) || (capped && node.rep.error > cap)) return reject();
 			node.clusters = BuildNodeClusters(node.rep);
 			if (node.clusters.size() > kMergeGroupMaxClusters) return reject();
 			sloppyNodes += sloppy ? 1u : 0u;
+			keptVertices += kept;
 			// Children that would draw over too narrow a range of cut dissolve into this node, recursively, while what is left
 			// fits the group.
 			{
@@ -922,11 +987,13 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 			pass.entities.push_back(std::move(leaf));
 		}
 		uint32_t sloppy = 0u, rejected = 0u, dissolved = 0u;
-		BuildLevels(pass.entities, active, settings, pass.levels, sloppy, rejected, dissolved);
+		uint64_t kept = 0u;
+		BuildLevels(pass.entities, active, settings, pass.levels, sloppy, rejected, dissolved, kept);
 		if (!pass.voxel) {
 			localStats.sloppyNodes = sloppy;
 			localStats.rejectedNodes = rejected;
 			localStats.dissolvedNodes = dissolved;
+			localStats.keptBorderVertices = kept;
 		}
 		pass.anyNode = std::ranges::any_of(pass.entities, [](const Entity& e) { return !e.leaf; });
 	}

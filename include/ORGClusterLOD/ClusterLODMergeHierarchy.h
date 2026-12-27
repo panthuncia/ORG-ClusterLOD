@@ -111,6 +111,11 @@ struct ClusterLODMergeSettings
 	// Voxel branch: whether nodes voxelize their voxel children (false: voxel items stay portals there), the most cubes
 	// a node's voxels may take, and the coverage rays per cell.
 	bool voxelNodes = true;
+	// The items are pieces of one surface that meet at shared vertices: bit-equal positions, in hierarchy space, in every cut of
+	// both (ClusterLODBuilderSettings::lockExteriorEdges). A node keeps those it shares with an item outside it, so neighbours
+	// meet exactly at any pair of levels, and simplifies across those only its own items share. Its budget grows by one triangle
+	// for each vertex kept. Nothing is welded, so such vertices stay where they are. Triangles only.
+	bool sharedItemBorders = false;
 	uint32_t nodeVoxelCubeBudget = 512;
 	uint32_t voxelRaysPerCell = 8;
 };
@@ -142,6 +147,7 @@ struct ClusterLODMergeStats
 	// copied), and the groups those copies added.
 	uint32_t embeddedItems = 0;
 	uint32_t embeddedGroups = 0;
+	uint64_t keptBorderVertices = 0; // sharedItemBorders: over all nodes
 };
 
 // The largest error, in part space, of the cut an item should start from: entryErrorRadiusFraction of the placement's own radius,

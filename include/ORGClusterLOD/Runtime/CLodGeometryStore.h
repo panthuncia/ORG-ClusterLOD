@@ -88,8 +88,6 @@ namespace org::clod {
 	struct CLodStaticTemplateDesc {
 		const CLodMeshAsset* asset = nullptr;
 		CLodMeshTemplate row{};  // host fields filled; the store sets clodMeshMetadataIndex
-		// The parts the asset's portals open: the template keeps their streaming active.
-		std::vector<const CLodMeshAsset*> portalParts;
 	};
 
 	struct CLodTemplateRegistration {
@@ -238,6 +236,9 @@ namespace org::clod {
 			// Whether the base is pinned: something draws the mesh itself, or did since its range became active. A mesh that only
 			// portals enter is loaded for the groups they open from.
 			bool basePinned = false;
+			// The other meshes its portals open. They are only reached through what draws this one, which keeps them active, so that they
+			// can stream. It does not pin them.
+			std::vector<std::shared_ptr<CLodSharedStreamingState>> portalParts;
 
 			// Copies of hierarchy data needed at streaming-apply time.
 			// (The asset releases its CPU copies after setup via ReleaseHierarchyCpuData.)
@@ -342,6 +343,9 @@ namespace org::clod {
 		const RegisteredMesh* FindRegisteredMesh(const CLodMeshAsset* asset) const;
 		std::shared_ptr<CLodSharedStreamingState> FindSharedState(const CLodMeshAsset* asset) const;
 		void RaiseActiveMaxTraversalDepth(uint32_t meshTraversalDepth);
+		// One more, or one fewer, template that draws the mesh.
+		void ActivatePortalParts(const CLodSharedStreamingState& mesh);
+		void DeactivatePortalParts(const CLodSharedStreamingState& mesh);
 		// Fills state.dependenciesByLocal. False when a portal names a part that isn't registered.
 		bool ResolveGroupDependencies(const CLodMeshRegistration& registration, CLodSharedStreamingState& state) const;
 
