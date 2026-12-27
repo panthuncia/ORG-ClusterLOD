@@ -2,6 +2,7 @@
 
 #include <ORGClusterLOD/ClusterLODUtilities.h>
 #include <meshoptimizer.h>
+#include <optional>
 #include <vector>
 #include <ORGClusterLOD/clodPageFormat.h>
 
@@ -148,7 +149,8 @@ namespace org::clod::clod_detail {
 		uint32_t sourceGroupLocalIndex,
 		const std::vector<std::byte>& vertices,
 		unsigned int vertexFlags,
-		size_t vertexStrideBytes);
+		size_t vertexStrideBytes,
+		std::optional<uint32_t> positionExponent = std::nullopt); // the mesh's, when these vertices are not all of its
 
 	// A merge node's voxel children voxelized together (ClusterLODMergeHierarchy.cpp), before it is accepted.
 	struct MergeVoxelization

@@ -3353,7 +3353,8 @@ namespace clod_detail
 		uint32_t sourceGroupLocalIndex,
 		const std::vector<std::byte>& vertices,
 		unsigned int vertexFlags,
-		size_t vertexStrideBytes)
+		size_t vertexStrideBytes,
+		std::optional<uint32_t> positionExponent)
 	{
 		CapturedClusterLODGroup captured{};
 		captured.depth = group.depth;
@@ -3372,7 +3373,7 @@ namespace clod_detail
 			cluster.materialSlot = source.materialSlot;
 			captured.clusters.push_back(cluster);
 		}
-		const uint32_t quantExp = ComputeMeshQuantizationExponent(vertices, vertexStrideBytes);
+		const uint32_t quantExp = positionExponent ? *positionExponent : ComputeMeshQuantizationExponent(vertices, vertexStrideBytes);
 		ClusterLODGroupBuildOutput built = BuildClusterLODGroupOutput(
 			captured,
 			sourceGroupLocalIndex,

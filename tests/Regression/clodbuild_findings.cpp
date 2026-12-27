@@ -15,6 +15,7 @@
 #include <ORGClusterLOD/ClusterLODBuildTypes.h>
 #include <ORGClusterLOD/ClusterLODMergeHierarchy.h>
 #include <ORGClusterLOD/ClusterLODMergedMesh.h>
+#include <ORGClusterLOD/ClusterLODPiecewiseBuild.h>
 #include <ORGClusterLOD/CLodMeshAsset.h>
 #include <ORGClusterLOD/CLodPartView.h>
 #include <ORGClusterLOD/ClusterLODUtilities.h>
@@ -25,6 +26,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -43,6 +45,7 @@
 #include <set>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -666,6 +669,206 @@ int SharedBorders()
 	}
 	return kPass;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// piecewise-surface: a surface built in pieces (ClusterLODPiecewiseBuild.h) is one mesh whose every cut covers it exactly once: every edge
+// drawn as often in one direction as in the other but for the outline, no triangle turned over, the area seen from above right, and one normal a point, at any mix of levels and with any groups missing. (A group is
+// of use when its pages and every group that refines into it are.) The result does not depend on threads, on storing the pieces, or on whether an
+// unchanged piece was built again.
+struct ThreadedRunner final : ITaskRunner {
+	void ParallelFor(std::string_view, std::size_t count, const std::function<void(std::size_t)>& body) override
+	{
+		std::atomic<std::size_t> next{ 0 };
+		std::vector<std::jthread> threads;
+		for (uint32_t t = 0; t < 4u; ++t) {
+			threads.emplace_back([&] {
+				for (std::size_t i; (i = next++) < count;) body(i);
+			});
+		}
+	}
+};
+
+int PiecewiseSurface()
+{
+	using Position = std::array<uint32_t, 3>;
+	constexpr uint32_t kTiles = 6u, kQuads = 32u; // tiles and quads a side
+	const auto key = [](const XMFLOAT3& p) { return Position{ std::bit_cast<uint32_t>(p.x + 0.0f), std::bit_cast<uint32_t>(p.y + 0.0f), std::bit_cast<uint32_t>(p.z + 0.0f) }; };
+	const auto normalAt = [](float x, float y, float d) {
+		XMFLOAT3 n;
+		const float z = Bumpy(x, y).z;
+		DirectX::XMStoreFloat3(&n, DirectX::XMVector3Normalize(DirectX::XMVectorSet(z - Bumpy(x + d, y).z, z - Bumpy(x, y + d).z, d, 0.0f)));
+		return n;
+	};
+
+	ClusterLODPiecewiseSettings settings;
+	settings.pieceLevels = 2u;
+	settings.groupTriangles = 1024u;
+	settings.heightAxis = { 0.0f, 0.0f, 1.0f };
+	settings.positionExponent = 14u;
+	std::atomic<uint32_t> refitted{ 0 };
+	settings.refitVertex = [&](std::span<std::byte> vertex, float spacing) {
+		XMFLOAT3 p;
+		std::memcpy(&p, vertex.data() + VertexLayout::PositionOffset, sizeof(p));
+		const XMFLOAT3 n = normalAt(p.x, p.y, 0.25f * spacing);
+		std::memcpy(vertex.data() + VertexLayout::NormalOffset, &n, sizeof(n));
+		++refitted;
+	};
+	// Tile t, with one vertex inside tile `changed` higher.
+	const auto piece = [&](uint32_t t, uint32_t changed) {
+		SourceMesh tile = MakeGrid(kQuads, kQuads, kVertexNormals, [&](float u, float v) {
+			const auto at = [](uint32_t index, float w) { return static_cast<float>(index * kQuads + static_cast<uint32_t>(w * kQuads + 0.5f)) / static_cast<float>(kQuads); };
+			return Bumpy(at(t % kTiles, u), at(t / kTiles, v));
+		}, PlainUv);
+		for (size_t offset = 0; offset < tile.vertices.size(); offset += tile.stride) {
+			XMFLOAT3 p;
+			std::memcpy(&p, tile.vertices.data() + offset + VertexLayout::PositionOffset, sizeof(p));
+			const XMFLOAT3 n = normalAt(p.x, p.y, 0.001f);
+			std::memcpy(tile.vertices.data() + offset + VertexLayout::NormalOffset, &n, sizeof(n));
+			if (t == changed && offset / tile.stride == (kQuads + 1u) * (kQuads / 2u) + kQuads / 2u) {
+				p.z += 0.05f;
+				std::memcpy(tile.vertices.data() + offset + VertexLayout::PositionOffset, &p, sizeof(p));
+			}
+		}
+		return BuildClusterLODPiece(tile.vertices, tile.stride, tile.flags, tile.indices, settings);
+	};
+	const auto pieces = [&](uint32_t changed) {
+		std::vector<ClusterLODBuiltPiece> all;
+		for (uint32_t t = 0; t < kTiles * kTiles; ++t) all.push_back(piece(t, changed));
+		return all;
+	};
+	const auto same = [](const ClusterLODPrebuildArtifacts& a, const ClusterLODPrebuildArtifacts& b) {
+		const auto bytes = [](const auto& x, const auto& y) { return x.size() == y.size() && std::memcmp(x.data(), y.data(), x.size() * sizeof(x[0])) == 0; };
+		return bytes(a.prebuiltData.groups, b.prebuiltData.groups) && bytes(a.prebuiltData.segments, b.prebuiltData.segments) &&
+			bytes(a.prebuiltData.nodes, b.prebuiltData.nodes) && a.cacheBuildData.meshPageBlobs == b.cacheBuildData.meshPageBlobs;
+	};
+
+	const std::vector<ClusterLODBuiltPiece> built = pieces(UINT32_MAX);
+	ClusterLODPiecewiseStats stats;
+	const ClusterLODPrebuildArtifacts whole = FinishClusterLODPieces(std::vector(built), settings, &stats);
+	std::printf("%u pieces, %u groups, %u levels, %llu triangles in all, %u at the top, %u vertices refitted\n", stats.pieces, stats.groups, stats.levels,
+		static_cast<unsigned long long>(stats.triangles), stats.rootTriangles, refitted.load());
+	if (stats.pieces != kTiles * kTiles || stats.levels < 6u || refitted == 0u) return Broken("the pieces build and go on above them");
+	if (stats.rootTriangles == 0u || stats.rootTriangles > settings.groupTriangles / 2u) return Broken("the surface ends in one small group");
+
+	// Cuts, by the rule the runtime draws by.
+	const CLodPartView view(whole.prebuiltData);
+	std::vector<std::vector<uint32_t>> parents(view.Groups().size());
+	for (uint32_t g = 0; g < parents.size(); ++g) {
+		const ClusterLODGroup group = view.Groups()[g];
+		for (uint32_t s = group.firstSegment; s < group.firstSegment + group.segmentCount; ++s) {
+			if (const int32_t refined = view.Segments()[s].refinedGroup; refined >= 0) parents[static_cast<uint32_t>(refined)].push_back(g);
+		}
+	}
+	if (std::ranges::none_of(parents, [](const auto& p) { return std::set(p.begin(), p.end()).size() > 1u; })) return Broken("some groups have several parents");
+	double smallest = 1.0;
+	uint32_t open = 0, wrongArea = 0, turned = 0, bent = 0, cuts = 0, mixed = 0;
+	uint64_t least = UINT64_MAX, most = 0;
+	for (const uint32_t missing : { 0u, 5u, 30u }) {
+		for (const float threshold : { 1e-4f, 1e-3f, 3e-3f, 7e-3f, 1.4e-2f, 3e-2f, 0.1f, 1.0f }) {
+			for (const XMFLOAT3 eye : { XMFLOAT3{ 0, 0, 0 }, XMFLOAT3{ 2.1f, 1.7f, 0.3f }, XMFLOAT3{ -3.0f, 2.0f, 1.0f }, XMFLOAT3{ 3.0f, 3.0f, 30.0f } }) {
+				std::vector<uint8_t> wanted(parents.size());
+				for (uint32_t g = static_cast<uint32_t>(wanted.size()); g-- > 0u;) { // coarse groups come last
+					const clodBounds b = view.Groups()[g].bounds;
+					wanted[g] = b.error > threshold * (std::max)(Distance(eye, { b.center[0], b.center[1], b.center[2], 0.0f }) - b.radius, 0.01f);
+					if (!parents[g].empty() && (g * 2654435761u + cuts * 40503u) % 100u < missing) wanted[g] = 0u;
+					for (const uint32_t parent : parents[g]) wanted[g] &= wanted[parent];
+				}
+				std::map<std::pair<Position, Position>, uint32_t> edges;
+				std::map<Position, std::set<Position>> normals;
+				std::set<int32_t> depths;
+				uint64_t triangles = 0;
+				double area = 0.0;
+				for (uint32_t g = 0; g < wanted.size(); ++g) {
+					if (!wanted[g]) continue;
+					const ClusterLODGroup group = view.Groups()[g];
+					for (uint32_t s = group.firstSegment; s < group.firstSegment + group.segmentCount; ++s) {
+						const ClusterLODGroupSegment segment = view.Segments()[s];
+						if (segment.meshletCount == 0u || (segment.refinedGroup >= 0 && wanted[static_cast<uint32_t>(segment.refinedGroup)])) continue;
+						uint32_t blob = 0;
+						CLodCache::TrianglePage page;
+						if (!CLodCache::ResolveSegmentMeshPage(view, g, segment, blob) || !CLodCache::TrianglePage::Parse(whole.cacheBuildData.meshPageBlobs[blob], page)) return Broken("every segment has its page");
+						depths.insert(group.depth);
+						for (uint32_t m = 0; m < segment.meshletCount; ++m) {
+							const CLodCache::TriangleMeshlet meshlet = page.Meshlet(segment.firstMeshletInPage + m);
+							triangles += meshlet.triangleCount;
+							for (uint32_t i = 0; i < meshlet.triangleCount; ++i) {
+								const auto corners = page.Triangle(meshlet, i);
+								std::array<XMFLOAT3, 3> p;
+								for (uint32_t k = 0; k < 3u; ++k) {
+									p[k] = page.Position(meshlet, corners[k]);
+									normals[key(p[k])].insert(key(page.Normal(meshlet, corners[k])));
+								}
+								for (uint32_t k = 0; k < 3u; ++k) ++edges[{ key(p[k]), key(p[(k + 1u) % 3u]) }];
+								const float above = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[2].x - p[0].x) * (p[1].y - p[0].y);
+								turned += above < 0.0f ? 1u : 0u;
+								area += 0.5 * above;
+							}
+						}
+					}
+				}
+				for (const auto& [edge, count] : edges) {
+					// The outline's corners may be cut, so an edge between two points of the outline is the outline.
+					const auto onOutline = [](const Position& p) {
+						return std::ranges::any_of(std::array{ p[0], p[1] }, [](uint32_t bits) {
+							const float w = std::bit_cast<float>(bits);
+							return w == 0.0f || w == static_cast<float>(kTiles);
+						});
+					};
+					const auto back = edges.find({ edge.second, edge.first });
+					const uint32_t other = back == edges.end() ? 0u : back->second;
+					// An upright triangle on a border repeats an edge in both directions.
+					if (count > other && (count != other + 1u || !onOutline(edge.first) || !onOutline(edge.second))) ++open;
+				}
+				bent += static_cast<uint32_t>(std::ranges::count_if(normals, [](const auto& point) { return point.second.size() > 1u; }));
+				// Coarse levels may cut the outline's corners off.
+				const double all = double{ kTiles } * kTiles;
+				wrongArea += area > all * 1.0001 || area < all * 0.9 ? 1u : 0u;
+				smallest = (std::min)(smallest, area / all);
+				++cuts;
+				mixed += depths.size() > 2u ? 1u : 0u;
+				least = (std::min)(least, triangles);
+				most = (std::max)(most, triangles);
+			}
+		}
+	}
+	std::printf("%u cuts, %u of more than two levels, %llu to %llu triangles: %u open edges, %u cuts of another area (the smallest %.3f of it), %u triangles turned, %u points with two normals\n", cuts, mixed,
+		static_cast<unsigned long long>(least), static_cast<unsigned long long>(most), open, wrongArea, smallest, turned, bent);
+	if (mixed < 10u || most != uint64_t{ kTiles * kTiles * kQuads * kQuads * 2u } || least > settings.groupTriangles / 2u) return Broken("cuts go from the source to the top, through mixed levels");
+
+	const std::vector<ClusterLODBuiltPiece> changedPieces = pieces(7u);
+	const ClusterLODPrebuildArtifacts changed = FinishClusterLODPieces(std::vector(changedPieces), settings);
+	if (same(whole, changed)) return Broken("a changed piece changes the surface");
+	std::printf("CONTROL ok\n");
+
+	int result = kPass;
+	const auto bug = [&](const char* what) {
+		std::printf("BUG piecewise-surface: %s\n", what);
+		result = kBug;
+	};
+	if (open != 0u || wrongArea != 0u || turned != 0u || bent != 0u) bug("a cut does not cover the surface exactly once");
+	{
+		std::vector<ClusterLODBuiltPiece> stored(built.size());
+		for (size_t p = 0; p < stored.size(); ++p) {
+			if (p == 7u) {
+				stored[p] = changedPieces[p];
+				continue;
+			}
+			const std::vector<std::byte> bytes = SerializeClusterLODPiece(built[p]);
+			if (!DeserializeClusterLODPiece(bytes, stored[p])) bug("a stored piece does not read back");
+			ClusterLODBuiltPiece damaged;
+			if (DeserializeClusterLODPiece(std::span(bytes).first(bytes.size() - 1u), damaged)) bug("a cut-off piece reads back");
+		}
+		if (!same(changed, FinishClusterLODPieces(std::move(stored), settings))) bug("building only the changed piece again gives another surface");
+	}
+	{
+		ThreadedRunner runner;
+		SetTaskRunner(&runner);
+		const ClusterLODPrebuildArtifacts threaded = FinishClusterLODPieces(pieces(UINT32_MAX), settings);
+		SetTaskRunner(nullptr);
+		if (!same(whole, threaded)) bug("threads change the surface");
+	}
+	return result;
+}
 }
 
 int main(int argc, char** argv)
@@ -684,6 +887,7 @@ int main(int argc, char** argv)
 		{ "merge-mirror", &MergeMirror },
 		{ "voxel-wrap", &VoxelWrap },
 		{ "shared-borders", &SharedBorders },
+		{ "piecewise-surface", &PiecewiseSurface },
 	};
 	const std::string name = argc == 2 ? argv[1] : "";
 	const auto finding = std::find_if(std::begin(kFindings), std::end(kFindings), [&](const Finding& f) { return name == f.name; });
