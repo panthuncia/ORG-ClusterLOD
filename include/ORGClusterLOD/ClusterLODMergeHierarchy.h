@@ -2,7 +2,8 @@
 
 // Merge hierarchies (docs/merge_hierarchies.md): many placed parts become one hierarchy root.
 //
-// Nearby items merge into nodes whose geometry is their children's coarsest representations, simplified together;
+// Nearby items merge into nodes whose geometry is their children's, simplified together. An item starts from a cut of its part
+// that is accurate for the item's size (ClusterLODMergeEntryError), not from the part's coarsest level, which may be crushed;
 // nodes merge again, up to the root. A node's clusters refine into all of its children at once. A leaf is a part
 // portal: when the cut passes it, traversal opens the part (a registered mesh, never copied) through the item's
 // transform, and the part's own hierarchy takes over. The builder knows nothing about where items come from or how
@@ -32,7 +33,7 @@
 
 namespace org::clod {
 
-// An item's coarsest representation, in its part's space.
+// An item's geometry: a cut of its part (ExtractClusterLODMergeCut), in part space.
 struct ClusterLODMergeGeometry
 {
 	std::vector<DirectX::XMFLOAT3> positions;
@@ -54,12 +55,11 @@ struct ClusterLODMergeItem
 	DirectX::XMFLOAT4 partLodSphere = {};      // part-space LOD sphere of what the portal opens
 	uint32_t materialBase = 0;       // root palette index of the part's slot 0
 	uint32_t flags = 0;              // added to the portal's ClusterLODAssemblyInstance::flags
-	// A forked part's voxel branch: the triangles its voxels were made from (into the geometries span), and the cut at
-	// which the part switches from them to voxels, in part space. UINT32_MAX: the part has no voxel branch.
+	// A forked part's voxel branch: its cut (into the geometries span). The triangles are those the cut's voxels were made from, and
+	// the error is the cut's. UINT32_MAX: the part has no voxel branch.
 	uint32_t voxelGeometry = UINT32_MAX;
-	float voxelError = 0.0f;
 	// Into ClusterLODMergeSettings::embeddedMeshes: the item is that merged mesh, embedded rather than opened. Its
-	// geometry is the merged mesh's coarsest (ExtractClusterLODMergePartGeometry); `part` is unused, and the builder
+	// geometry is a cut of the merged mesh; `part` is unused, and the builder
 	// assigns materialBase (where the merged mesh's palette lands in the root's).
 	uint32_t embeddedMesh = UINT32_MAX;
 };
@@ -89,6 +89,9 @@ struct ClusterLODMergeSettings
 	// The merged meshes items embed (ClusterLODMergeItem::embeddedMesh). Not copied: they must outlive the build.
 	std::span<const ClusterLODMergeEmbeddedMesh> embeddedMeshes;
 	uint32_t traversalNodeWidth = 8;
+	// The entry level: an item starts from the coarsest cut of its part whose error is within this share of the item's own radius
+	// (ClusterLODMergeEntryError, which callers ask for each item). Infinity starts from the coarsest clusters.
+	float entryErrorRadiusFraction = 0.3f;
 	// No node is built with an error over this: the coarsest cut a renderer will ask of the hierarchy. What cannot merge
 	// under it stays at the top: nodes that draw from afar, and portals that are open at every distance. Infinity
 	// merges up to one root, at rootMaxGroups times the budget.
@@ -113,7 +116,7 @@ struct ClusterLODMergeStats
 	uint32_t items = 0;
 	uint32_t nodes = 0;
 	uint32_t levels = 0;
-	uint64_t inputTriangles = 0;  // items' coarsest representations
+	uint64_t inputTriangles = 0;  // the items' cuts
 	uint64_t nodeTriangles = 0;   // all nodes' geometry
 	uint32_t rootTriangles = 0;
 	float rootError = 0.0f;
@@ -137,7 +140,12 @@ struct ClusterLODMergeStats
 	uint32_t embeddedGroups = 0;
 };
 
-// An item whose part has no coarser representation than its own triangles (error 0) needs no portal when it merges
+// The largest error, in part space, of the cut an item should start from: entryErrorRadiusFraction of the placement's own radius,
+// and at most half of maxNodeError, so that a node over it (errorGrowth above) can still stay under the cap. partRadius is the part's
+// (ClusterLODMergePartInfo::radius); both branches of a forked part take the same.
+[[nodiscard]] float ClusterLODMergeEntryError(const ClusterLODMergeSettings& settings, float partRadius, const DirectX::XMFLOAT4X4& partToHierarchy);
+
+// An item whose cut is exact (error 0) needs no portal when it merges
 // with other such items while their union fits the budget: the node keeps their exact triangles (a folded node).
 //
 // Throws on invalid input. Needs at least two items. Returns empty artifacts, with stats.nodes 0, when no two items can

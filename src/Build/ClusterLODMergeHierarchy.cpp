@@ -22,6 +22,7 @@
 #include <ORGClusterLOD/ClusterLODUtilities.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -29,6 +30,7 @@
 #include <cstddef>
 #include <format>
 #include <numeric>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -344,6 +346,22 @@ namespace
 		return bytes;
 	}
 
+	// A count of cubes (4 cells a side) that voxels of the source at this width cannot stay far under: the cubes its vertices are in, or
+	// those its largest triangle crosses. Stops counting at the limit.
+	size_t FewestVoxelCubes(const Representation& source, float largestTriangleArea, float width, size_t limit)
+	{
+		const double cube = 4.0 * width;
+		const double crossed = largestTriangleArea / (cube * cube * 1.7320508);
+		if (crossed >= static_cast<double>(limit)) return limit;
+		std::set<std::array<int64_t, 3>> cubes;
+		for (const Vertex& v : source.vertices) {
+			cubes.insert({ static_cast<int64_t>(std::floor(v.position.x / cube)), static_cast<int64_t>(std::floor(v.position.y / cube)),
+				static_cast<int64_t>(std::floor(v.position.z / cube)) });
+			if (cubes.size() >= limit) return limit;
+		}
+		return (std::max)(cubes.size(), static_cast<size_t>(crossed));
+	}
+
 	// A voxel-pass node over voxel children: their sources merged and voxelized per material slot, at the coarsest width
 	// above the children's errors that keeps the node within its cube budget. False if that would be over the cap.
 	bool VoxelizeNode(const std::vector<Entity>& entities, Entity& node, const ClusterLODMergeSettings& settings)
@@ -371,6 +389,19 @@ namespace
 		const float floorError = childError * 1.0001f + 1e-7f;
 		float width = (std::max)({ floorError, childError * settings.errorGrowth, node.voxelSource.sphere.w * 1e-4f });
 		const float cap = settings.maxNodeError;
+		const uint32_t budget = (std::max)(settings.nodeVoxelCubeBudget, 1u);
+		float largestTriangleArea = 0.0f;
+		for (size_t t = 0; t + 2u < node.voxelSource.indices.size(); t += 3u) {
+			const XMVECTOR a = XMLoadFloat3(&node.voxelSource.vertices[node.voxelSource.indices[t]].position);
+			const XMVECTOR b = XMLoadFloat3(&node.voxelSource.vertices[node.voxelSource.indices[t + 1u]].position);
+			const XMVECTOR c = XMLoadFloat3(&node.voxelSource.vertices[node.voxelSource.indices[t + 2u]].position);
+			largestTriangleArea = (std::max)(largestTriangleArea, 0.5f * XMVectorGetX(XMVector3Length(XMVector3Cross(XMVectorSubtract(b, a), XMVectorSubtract(c, a)))));
+		}
+		// Children that enter their parts at a fine level start far under any width the budget allows: tracing those grids would cost
+		// gigabytes. Skip the widths that are clearly over it.
+		while (width < node.voxelSource.sphere.w && FewestVoxelCubes(node.voxelSource, largestTriangleArea, width, budget * size_t{ 2 }) >= budget * size_t{ 2 }) {
+			width *= 1.5f;
+		}
 		for (uint32_t attempt = 0; attempt < 12u; ++attempt) {
 			if (std::isfinite(cap) && width > cap) break;
 			std::vector<std::pair<uint32_t, clod_detail::MergeVoxelization>> voxels;
@@ -390,7 +421,7 @@ namespace
 				cubes += voxelization.cubes;
 				voxels.emplace_back(slot, std::move(voxelization));
 			}
-			if (ok && !voxels.empty() && cubes <= (std::max)(settings.nodeVoxelCubeBudget, 1u)) {
+			if (ok && !voxels.empty() && cubes <= budget) {
 				std::sort(voxels.begin(), voxels.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
 				node.voxels = std::move(voxels);
 				node.rep.error = (std::max)(node.rep.error, width);
@@ -422,7 +453,6 @@ namespace
 			for (const uint32_t child : children) childError = (std::max)(childError, entities[child].rep.error);
 			const auto reject = [&]() {
 				++rejectedNodes;
-				for (const uint32_t child : children) ++entities[child].rejected;
 				return UINT32_MAX;
 			};
 			if (capped && childError * 1.0001f + 1e-7f > cap) return reject();
@@ -432,14 +462,7 @@ namespace
 			node.children = std::move(children);
 			bool sloppy = false;
 			node.rep = BuildNodeRepresentation(entities, node.children, budget, settings, sloppy);
-			if (!VoxelizeNode(entities, node, settings)) {
-				children = std::move(node.children);
-				return reject();
-			}
-			if (capped && node.rep.error > cap) {
-				children = std::move(node.children);
-				return reject();
-			}
+			if (!VoxelizeNode(entities, node, settings) || (capped && node.rep.error > cap)) return reject();
 			sloppyNodes += sloppy ? 1u : 0u;
 			// Children that would draw over too narrow a range of cut dissolve into this node, recursively.
 			{
@@ -521,13 +544,24 @@ namespace
 				for (size_t i = first; i < end; ++i) children.push_back(candidates[order[i]]);
 				const bool root = lastLevel && waiting.empty() && top.empty() && order.size() <= fanout;
 				const uint32_t budget = settings.nodeTriangleBudget * (root ? (std::max)(settings.rootMaxGroups, 1u) : 1u);
-				const uint32_t node = makeNode(children, budget);
-				if (node == UINT32_MAX) {
-					next.insert(next.end(), children.begin(), children.end());
-					continue;
+				// A grouping over the cap is tried again as two halves: one heavy child need not leave its neighbours at the top.
+				std::vector<std::vector<uint32_t>> groupings{ std::move(children) };
+				while (!groupings.empty()) {
+					const std::vector<uint32_t> grouping = std::move(groupings.back());
+					groupings.pop_back();
+					const uint32_t node = grouping.size() >= 2u ? makeNode(grouping, budget) : UINT32_MAX;
+					if (node != UINT32_MAX) {
+						next.push_back(node);
+						++created;
+					} else if (grouping.size() > 2u) {
+						const auto half = grouping.begin() + static_cast<std::ptrdiff_t>(grouping.size() / 2u);
+						groupings.emplace_back(grouping.begin(), half);
+						groupings.emplace_back(half, grouping.end());
+					} else {
+						for (const uint32_t child : grouping) ++entities[child].rejected;
+						next.insert(next.end(), grouping.begin(), grouping.end());
+					}
 				}
-				next.push_back(node);
-				++created;
 			}
 			if (created == 0u) {
 				// Nothing within range had a neighbour: merge the two smallest so every level makes progress. A rejection
@@ -538,6 +572,8 @@ namespace
 					next.push_back(node);
 				}
 				else {
+					++entities[active[0]].rejected;
+					++entities[active[1]].rejected;
 					next = active;
 				}
 			}
@@ -703,6 +739,13 @@ namespace
 	}
 }
 
+float ClusterLODMergeEntryError(const ClusterLODMergeSettings& settings, float partRadius, const DirectX::XMFLOAT4X4& partToHierarchy)
+{
+	const float scale = MaxScale(partToHierarchy);
+	const float capped = std::isfinite(settings.maxNodeError) && scale > 0.0f ? 0.5f * settings.maxNodeError / scale : std::numeric_limits<float>::infinity();
+	return (std::min)(settings.entryErrorRadiusFraction * (std::max)(partRadius, 0.0f), capped);
+}
+
 ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 	std::span<const ClusterLODMergeGeometry> geometries,
 	std::span<const ClusterLODMergeItem> inputItems,
@@ -804,7 +847,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 				// No triangles: the node above voxelizes the part's voxel source with its voxel siblings'.
 				leaf.voxel = true;
 				leaf.voxelSource = LeafRepresentation(geometries[item.voxelGeometry], item);
-				leaf.rep.error = (std::max)(item.voxelError, 0.0f) * MaxScale(item.partToHierarchy);
+				leaf.rep.error = leaf.voxelSource.error;
 				leaf.rep.sphere = leaf.voxelSource.sphere;
 				if (!settings.voxelNodes) leaf.rejected = UINT32_MAX; // stays a portal
 			} else {

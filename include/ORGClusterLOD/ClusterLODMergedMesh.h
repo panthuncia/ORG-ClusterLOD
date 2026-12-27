@@ -21,34 +21,51 @@
 
 namespace org::clod {
 
-// What a part mesh contributes to a merge: its coarsest triangles (its top triangle groups), in part space.
-struct ClusterLODMergePartGeometry
+// What a merge needs to know of a part mesh before it takes geometry from it. Read from the hierarchy alone, no pages.
+struct ClusterLODMergePartInfo
 {
 	bool valid = false;
 	std::string reason;
-	ClusterLODMergeGeometry geometry;
-	// A forked part (CLOD_GROUP_FLAG_BRANCH_*): what its voxels were made from, the shared triangles at the fork, with the
-	// error at which the part switches to voxels (voxelSource.error). Empty when the part has no voxel branch.
-	ClusterLODMergeGeometry voxelSource;
-	bool hasVoxelBranch = false;
 	uint32_t rootNode = 0;
 	uint32_t traversalDepth = 0;
 	DirectX::XMFLOAT4 lodSphere{ 0, 0, 0, 0 };
-	// The part's full-detail triangles, estimated: its finest (depth 0) triangle meshlets times the triangles per meshlet
-	// of the coarse groups read above, so that only the coarse pages are read. Exact when the finest groups are the top.
-	uint64_t finestTriangles = 0;
+	float radius = 0.0f;             // the mesh's own size (its object bounds), for ClusterLODMergeEntryError
+	bool hasVoxelBranch = false;     // a forked part (CLOD_GROUP_FLAG_BRANCH_*)
+	uint64_t finestTriangles = 0;    // the part's full detail, in its own pages
+	// Every error at which a cut of the mesh changes, ascending, in part space. A merged mesh's cuts also change with those of
+	// the parts it opens, which are not here.
+	std::vector<float> cutErrors;
+
+	// The largest entry of cutErrors within maxError, 0 below them all. Cuts at both errors are the same, so callers share a cut
+	// between items by this value.
+	[[nodiscard]] float CutErrorWithin(float maxError) const;
 };
 
-// The geometry of the part a merged mesh's portal opens, by portal (ClusterLODAssemblyInstance::stackDepth). Null, or an
-// invalid geometry with its reason, when the part is missing.
-using ClusterLODPortalPartGeometry = std::function<std::shared_ptr<const ClusterLODMergePartGeometry>(uint32_t portal)>;
+// Not valid for skinned meshes (skinned: the host's mesh has a skeleton) and part-library assemblies. A merged mesh (one that
+// names external parts) is valid too, as an item to embed.
+[[nodiscard]] ClusterLODMergePartInfo DescribeClusterLODMergePart(const org::clod::CLodMeshAsset& mesh, bool skinned);
 
-// Reads the mesh's coarse pages from its CLod cache (or the cache pack). Not valid for skinned meshes (skinned: the host's
-// mesh has a skeleton) and part-library assemblies. A merged mesh (one that names external parts) is valid too, as an item
-// to embed: its coarsest is its top groups and, at its top, what its portals open at their coarsest (from portalPart) and
-// what embedded meshes draw at theirs.
-[[nodiscard]] ClusterLODMergePartGeometry ExtractClusterLODMergePartGeometry(
-	const org::clod::CLodMeshAsset& mesh, bool skinned, const ClusterLODPortalPartGeometry& portalPart);
+// A cut of a part, as the geometry of a merge item, in part space.
+struct ClusterLODMergeCut
+{
+	bool valid = false;
+	std::string reason;
+	// Its error is the cut's: the largest of the levels in it. In the voxel branch of a forked part (CLOD_BRANCH_VOXEL) the
+	// triangles are those the cut's voxels were made from, where the cut has voxels.
+	ClusterLODMergeGeometry geometry;
+};
+
+// A cut of the part a merged mesh's portal opens, by portal (ClusterLODAssemblyInstance::stackDepth), branch and largest error
+// in that part's space. Null, or an invalid cut with its reason, when the part is missing.
+using ClusterLODPortalPartCut = std::function<std::shared_ptr<const ClusterLODMergeCut>(uint32_t portal, uint32_t branch, float maxError)>;
+
+// The coarsest cut of the mesh's CLOD_BRANCH_* branch whose error is at most maxError, as a renderer asking for that error
+// everywhere would draw it: every cluster whose error is within it and whose group's replacement is not. A finer group has several
+// parents, so nothing smaller than such a cut is a valid stand-in. An infinite maxError gives the coarsest clusters. Reads their pages
+// from the mesh's CLod cache (or the cache pack). A merged mesh's portals and embedded meshes that are open at the cut draw
+// theirs (from portalPart, and from its own pages).
+[[nodiscard]] ClusterLODMergeCut ExtractClusterLODMergeCut(
+	const org::clod::CLodMeshAsset& mesh, uint32_t branch, float maxError, const ClusterLODPortalPartCut& portalPart);
 
 // The cache identity and node count of a part as a merged mesh's table records it. The host address (asset key, variant,
 // part and mesh) is the caller's to fill in.
