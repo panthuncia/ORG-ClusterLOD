@@ -36,6 +36,11 @@ bool CLodStreamingSystem::IsGroupUnloadable(uint32_t groupIndex) {
         if (m_unloadableGroups.contains(current)) {
             return true;
         }
+        const auto dependencies = m_groupDependencies.find(current);
+        if (dependencies != m_groupDependencies.end() &&
+            std::any_of(dependencies->second.begin(), dependencies->second.end(), [this](uint32_t needed) { return m_unloadableGroups.contains(needed); })) {
+            return true;
+        }
         uint32_t parent = 0u;
         if (!TryGetCachedParentGroup(current, parent) || parent == current) {
             return false;
@@ -127,7 +132,27 @@ uint32_t CLodStreamingSystem::QueueLoadRequestWithParents(
     }
 
     uint32_t queuedCount = 0u;
-    m_parentChainScratch.clear();
+    // Before a group with portals, what the portals enter. False when some of it can't be loaded: then neither can the group.
+    const auto queueDependencies = [&](uint32_t groupIndex, uint32_t groupPriority) {
+        const std::vector<uint32_t>& dependencies = GroupDependencies(groupIndex);
+        if (!m_unloadableGroups.empty() &&
+            std::any_of(dependencies.begin(), dependencies.end(), [this](uint32_t needed) { return IsGroupUnloadable(needed); })) {
+            return false;
+        }
+        const uint32_t dependencyPriority = groupPriority == std::numeric_limits<uint32_t>::max() ? groupPriority : groupPriority + 1u;
+        for (const uint32_t needed : dependencies) {
+            if (IsGroupResident(needed)) {
+                continue;
+            }
+            CLodStreamingRequest dependencyLoad = requestedLoad;
+            dependencyLoad.groupGlobalIndex = needed;
+            queuedCount += QueueLoadRequestWithParents(dependencyLoad, dependencyPriority, readbackDecodedNs);
+        }
+        return true;
+    };
+    // Its own, because dependencies queue their parents through here too.
+    std::vector<uint32_t> parentChain = std::exchange(m_parentChainScratch, {});
+    parentChain.clear();
     uint32_t currentGroup = requestedLoad.groupGlobalIndex;
     const size_t maxHops = m_streamingStorageGroupCapacity;
     for (size_t hop = 0; hop < maxHops; ++hop) {
@@ -136,11 +161,15 @@ uint32_t CLodStreamingSystem::QueueLoadRequestWithParents(
             parentGroup == currentGroup) {
             break;
         }
-        m_parentChainScratch.push_back(parentGroup);
+        parentChain.push_back(parentGroup);
         currentGroup = parentGroup;
     }
+    const auto keepScratch = [&](uint32_t result) {
+        m_parentChainScratch = std::move(parentChain);
+        return result;
+    };
 
-    for (auto it = m_parentChainScratch.rbegin(); it != m_parentChainScratch.rend(); ++it) {
+    for (auto it = parentChain.rbegin(); it != parentChain.rend(); ++it) {
         const uint32_t parentGroup = *it;
 
         if (IsGroupResident(parentGroup)) {
@@ -148,7 +177,7 @@ uint32_t CLodStreamingSystem::QueueLoadRequestWithParents(
         }
         // A finer group is shown only over resident coarser ones.
         if (m_unloadableGroups.contains(parentGroup)) {
-            return queuedCount;
+            return keepScratch(queuedCount);
         }
 
         CLodStreamingRequest parentLoad = requestedLoad;
@@ -157,6 +186,9 @@ uint32_t CLodStreamingSystem::QueueLoadRequestWithParents(
             (requestedPriority == std::numeric_limits<uint32_t>::max())
                 ? requestedPriority
                 : requestedPriority + 1u;
+        if (!queueDependencies(parentGroup, parentPriority)) {
+            return keepScratch(queuedCount);
+        }
         if (TryQueuePendingLoadRequest(
                 parentLoad,
                 parentPriority,
@@ -165,8 +197,9 @@ uint32_t CLodStreamingSystem::QueueLoadRequestWithParents(
         }
     }
 
-    if (m_unloadableGroups.contains(requestedLoad.groupGlobalIndex)) {
-        return queuedCount;
+    if (m_unloadableGroups.contains(requestedLoad.groupGlobalIndex) ||
+        !queueDependencies(requestedLoad.groupGlobalIndex, requestedPriority)) {
+        return keepScratch(queuedCount);
     }
     if (TryQueuePendingLoadRequest(
             requestedLoad,
@@ -175,7 +208,138 @@ uint32_t CLodStreamingSystem::QueueLoadRequestWithParents(
         queuedCount++;
     }
 
-    return queuedCount;
+    return keepScratch(queuedCount);
+}
+
+const std::vector<uint32_t>& CLodStreamingSystem::GroupDependencies(uint32_t groupIndex) {
+    static const std::vector<uint32_t> kNone;
+    if (groupIndex >= m_groupDependencyStateByGroup.size()) {
+        m_groupDependencyStateByGroup.resize(std::max<size_t>(m_streamingStorageGroupCapacity, size_t{ groupIndex } + 1u), GroupDependencyState::Unknown);
+    }
+    GroupDependencyState& state = m_groupDependencyStateByGroup[groupIndex];
+    if (state == GroupDependencyState::Unknown) {
+        if (m_geometryStorage == nullptr) {
+            return kNone;
+        }
+        std::vector<uint32_t> dependencies;
+        m_geometryStorage->GetCLodGroupDependencies(groupIndex, dependencies);
+        if (dependencies.empty()) {
+            state = GroupDependencyState::None;
+        } else {
+            state = GroupDependencyState::Some;
+            for (const uint32_t needed : dependencies) {
+                m_groupDependents[needed].push_back(groupIndex);
+            }
+            return m_groupDependencies.insert_or_assign(groupIndex, std::move(dependencies)).first->second;
+        }
+    }
+    return state == GroupDependencyState::Some ? m_groupDependencies.at(groupIndex) : kNone;
+}
+
+void CLodStreamingSystem::ForgetGroupDependencies() {
+    std::fill(m_groupDependencyStateByGroup.begin(), m_groupDependencyStateByGroup.end(), GroupDependencyState::Unknown);
+    m_groupDependencies.clear();
+    m_groupDependents.clear();
+    // The dependency each waits for may not be one any more: they look again.
+    m_dependencyWaitersByGroup.clear();
+    for (const auto& waits = std::exchange(m_dependencyWaits, {}); const auto& [groupIndex, wait] : waits) {
+        PushOrUpdatePendingStreamingRequest(wait.pending.request, wait.pending.priority);
+    }
+}
+
+uint32_t CLodStreamingSystem::FindMissingGroupDependency(uint32_t groupIndex, bool commitReadyCounts) {
+    const std::vector<uint32_t>& dependencies = GroupDependencies(groupIndex);
+    for (auto it = dependencies.rbegin(); it != dependencies.rend(); ++it) {
+        if (!IsGroupResident(*it) && !(commitReadyCounts && IsGroupCommitReady(*it))) {
+            return *it;
+        }
+    }
+    return UINT32_MAX;
+}
+
+bool CLodStreamingSystem::IsGroupCommitReady(uint32_t groupIndex) const {
+    return m_pendingResidencyCommitGroups.contains(groupIndex) &&
+        m_groupOwnedPages.contains(groupIndex) &&
+        m_groupCommittedPageMaps.contains(groupIndex);
+}
+
+void CLodStreamingSystem::ParkRequestForDependency(const PendingStreamingRequest& pending, uint32_t dependency) {
+    const uint32_t groupIndex = pending.request.groupGlobalIndex;
+    auto& state = m_streamingRequestStateByGroup[groupIndex];
+    if (state == StreamingRequestState::None) {
+        ++m_streamingRequestsInProgressCount;
+    }
+    if (state == StreamingRequestState::PendingCpu && m_pendingStreamingRequestCount > 0u) {
+        --m_pendingStreamingRequestCount;
+    }
+    if (state == StreamingRequestState::WaitingForPages && m_waitingForPagesRequestCount > 0u) {
+        --m_waitingForPagesRequestCount;
+    }
+    state = StreamingRequestState::WaitingForDependencies;
+    SetPendingLoadPriority(groupIndex, pending.priority);
+    m_dependencyWaits.insert_or_assign(groupIndex, DependencyWait{ pending, dependency });
+    m_dependencyWaitersByGroup[dependency].push_back(groupIndex);
+}
+
+void CLodStreamingSystem::WakeRequestsForDependency(uint32_t dependency) {
+    const auto waitersIt = m_dependencyWaitersByGroup.find(dependency);
+    if (waitersIt == m_dependencyWaitersByGroup.end()) {
+        return;
+    }
+    const std::vector<uint32_t> waiters = std::move(waitersIt->second);
+    m_dependencyWaitersByGroup.erase(waitersIt);
+    for (const uint32_t groupIndex : waiters) {
+        const auto waitIt = m_dependencyWaits.find(groupIndex);
+        if (waitIt == m_dependencyWaits.end() || waitIt->second.dependency != dependency) {
+            continue;
+        }
+        if (const uint32_t missing = FindMissingGroupDependency(groupIndex, true); missing != UINT32_MAX) {
+            waitIt->second.dependency = missing;
+            m_dependencyWaitersByGroup[missing].push_back(groupIndex);
+            continue;
+        }
+        const CLodStreamingRequest request = waitIt->second.pending.request;
+        m_dependencyWaits.erase(waitIt);
+        PushOrUpdatePendingStreamingRequest(request, GetPendingLoadPriority(groupIndex));
+    }
+}
+
+void CLodStreamingSystem::PruneStaleDependencyWaits() {
+    if (m_dependencyWaits.empty()) {
+        return;
+    }
+    const uint64_t liveWindow = static_cast<uint64_t>(m_streamingReadbackRingSize + 2u);
+    m_staleReadyCompletionGroupsScratch.clear();
+    for (const auto& [groupIndex, _] : m_dependencyWaits) {
+        uint32_t parent = 0u;
+        // Nothing stands in for a group without a coarser one: it is wanted before a view asks (QueueTopPortalGroups).
+        if (groupIndex >= m_streamingDiagnosticsByGroup.size() || (IsGroupActive(groupIndex) && !TryGetCachedParentGroup(groupIndex, parent))) {
+            continue;
+        }
+        const uint64_t lastRequestTick = m_streamingDiagnosticsByGroup[groupIndex].lastRequestTick;
+        if (lastRequestTick == 0u || m_streamingDiagnosticTick > lastRequestTick + liveWindow) {
+            m_staleReadyCompletionGroupsScratch.push_back(groupIndex);
+        }
+    }
+    for (const uint32_t groupIndex : m_staleReadyCompletionGroupsScratch) {
+        ClearStreamingRequestInProgress(groupIndex);
+        ClearPendingLoadPriority(groupIndex);
+    }
+}
+
+void CLodStreamingSystem::StageGroupWithoutPages(uint32_t groupIndex, ICLodGeometryStorage* meshManager) {
+    MarkStreamingRequestDiskIo(groupIndex);
+    if (!meshManager->CommitCLodGroupResidency(groupIndex, {}, {}, {}, {})) {
+        ClearStreamingRequestInProgress(groupIndex);
+        ClearPendingLoadPriority(groupIndex);
+        return;
+    }
+    m_groupOwnedPages[groupIndex] = {};
+    m_groupOwnedMeshPageKeys[groupIndex] = {};
+    m_groupCommittedPageMaps[groupIndex] = {};
+    m_pendingResidencyCommitGroups.insert(groupIndex);
+    RecordStreamingCommitQueued(groupIndex);
+    WakeReadyCompletionsForParent(groupIndex);
 }
 
 bool CLodStreamingSystem::IsStreamingRequestInProgress(uint32_t groupIndex) const {
@@ -325,6 +489,9 @@ void CLodStreamingSystem::ClearStreamingRequestInProgress(uint32_t groupIndex) {
     }
     if (m_streamingRequestsInProgressCount > 0u) {
         --m_streamingRequestsInProgressCount;
+    }
+    if (state == StreamingRequestState::WaitingForDependencies) {
+        m_dependencyWaits.erase(groupIndex);
     }
     state = StreamingRequestState::None;
     {

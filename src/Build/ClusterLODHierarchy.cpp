@@ -225,12 +225,6 @@ namespace org::clod::clod_detail
 
 			const ClusterLODGroup& grp = state.groups[groupID];
 			const uint32_t d = uint32_t(grp.depth);
-			if ((grp.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY) != 0u)
-			{
-				leavesByDepth[d].push_back({ CLOD_NODE_PORTAL, grp.firstMeshlet, groupID, -1 });
-				continue;
-			}
-
 			const bool isVoxelGroup = (grp.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u;
 			if (isVoxelGroup)
 			{
@@ -252,6 +246,11 @@ namespace org::clod::clod_detail
 			{
 				leavesByDepth[d].push_back({ 2u, grp.firstSegment + s, groupID, state.segments[grp.firstSegment + s].refinedGroup });
 			}
+		}
+
+		for (const ClusterLODBuildState::Portal& portal : state.portals)
+		{
+			leavesByDepth[uint32_t(state.groups[portal.group].depth)].push_back({ CLOD_NODE_PORTAL, portal.instance, portal.group, -1 });
 		}
 
 		for (uint32_t d = 0; d < lodLevelCount; ++d)
@@ -830,7 +829,7 @@ namespace org::clod::clod_detail
 				}
 				else if (node.range.kind == 3u)
 				{
-					if ((ownerGroup.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY) == 0u)
+					if ((ownerGroup.flags & CLOD_GROUP_FLAG_HAS_PORTALS) == 0u)
 					{
 						invalidLeafPayloads++;
 					}

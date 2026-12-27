@@ -767,7 +767,7 @@ int CommandInspect(const Arguments& arguments)
 			std::cout << FormatCacheDescription(description);
 			if (std::string openError; const auto mesh = CachedMesh::Open(path, openError)) {
 				if (IsMergeRoot(mesh->Prebuilt())) {
-					std::cout << "  a merge-hierarchy root: depth 0 holds its portal proxies and page-less children groups. merge-report describes the merge tree.\n";
+					std::cout << "  a merge-hierarchy root: a group holds the clusters of a merged node's children and their portals. merge-report describes the merge tree.\n";
 				}
 			}
 		}

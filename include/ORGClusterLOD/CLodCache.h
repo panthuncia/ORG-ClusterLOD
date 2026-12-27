@@ -65,7 +65,9 @@ inline constexpr uint32_t kSchemaVersion = 87;
 // 4: assemblies' and merged meshes' bounds, mirrored merged triangles, assemblies' appearance blocks, generated tangents, and voxel
 // grids over 4096 cells.
 // 5: normals in the voxels of assemblies with an instance scaled below about 0.002.
-inline constexpr uint32_t kBuilderRevision = 5;
+// 6: a merged node's children are one group with clusters and portals, and portals store how far into their parts they enter
+// (merged meshes and assemblies).
+inline constexpr uint32_t kBuilderRevision = 6;
 
 struct CacheKey {
 	std::string sourceIdentifier;

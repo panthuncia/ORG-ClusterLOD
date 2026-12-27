@@ -475,6 +475,7 @@ namespace CLodCache {
 
 		static constexpr uint32_t kMaterialSlotSectionTag = 0x4C4F534Du; // MSOL
 		static constexpr uint32_t kExternalPartSectionTag = 0x5450584Du; // MXPT
+		static constexpr uint32_t kPortalEntrySectionTag = 0x544E4550u; // PENT
 		static constexpr uint32_t kBuilderRevisionSectionTag = 0x56455242u; // BREV
 
 		void WriteExternalParts(std::vector<std::byte>& out, const ClusterLODPrebuiltData& data)
@@ -587,6 +588,11 @@ namespace CLodCache {
 				WritePod(out, kExternalPartSectionTag);
 				WriteExternalParts(out, prebuiltData);
 			}
+			// Optional trailing section: how far into its part each portal enters. Absent for a mesh without portals.
+			if (!prebuiltData.portalEntryErrors.empty()) {
+				WritePod(out, kPortalEntrySectionTag);
+				WriteVectorPod(out, prebuiltData.portalEntryErrors);
+			}
 			WritePod(out, kBuilderRevisionSectionTag);
 			WritePod(out, kBuilderRevision);
 
@@ -663,10 +669,11 @@ namespace CLodCache {
 			out.prebuiltData.assemblyTransformMaterialBases.clear();
 			out.prebuiltData.externalParts.clear();
 			out.prebuiltData.paletteParts.clear();
+			out.prebuiltData.portalEntryErrors.clear();
 			// Builders up to revision 3 kept it in the key alone.
 			out.builderRevision = 3u;
 			// Optional trailing sections, each at most once.
-			bool haveSlots = false, haveExternalParts = false, haveBuilderRevision = false;
+			bool haveSlots = false, haveExternalParts = false, havePortalEntries = false, haveBuilderRevision = false;
 			while (offset < blob.size()) {
 				uint32_t tag = 0u;
 				if (!ReadPod(blob, offset, tag)) return false;
@@ -678,6 +685,11 @@ namespace CLodCache {
 				else if (tag == kExternalPartSectionTag && !haveExternalParts) {
 					haveExternalParts = true;
 					if (!ReadExternalParts(blob, offset, out.prebuiltData)) return false;
+				}
+				else if (tag == kPortalEntrySectionTag && !havePortalEntries) {
+					havePortalEntries = true;
+					if (!ReadVectorPod(blob, offset, out.prebuiltData.portalEntryErrors)) return false;
+					if (out.prebuiltData.portalEntryErrors.size() != out.prebuiltData.assemblyInstances.size()) return false;
 				}
 				else if (tag == kBuilderRevisionSectionTag && !haveBuilderRevision) {
 					haveBuilderRevision = true;
@@ -693,8 +705,11 @@ namespace CLodCache {
 		// Whether an older builder wrote the entry and today's would write another: such an entry is a miss.
 		bool OutdatedByBuilder(const CacheData& data)
 		{
-			if (data.builderRevision >= 5u) return false;
+			if (data.builderRevision >= 6u) return false;
 			const ClusterLODPrebuiltData& mesh = data.prebuiltData;
+			// Assemblies, and merged meshes (whose external parts may be rebuilt under them too).
+			if (!mesh.assemblyInstances.empty() || !mesh.externalParts.empty() || mesh.cacheSource.primPath == kMergedMeshPrimPath) return true;
+			if (data.builderRevision == 5u) return false;
 			if (data.builderRevision == 4u) {
 				// Voxels made through a small transform that passed for a singular one: their normals were not transformed.
 				const auto isVoxel = [](const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u; };
@@ -704,8 +719,6 @@ namespace CLodCache {
 					return (std::abs(determinant) <= 1.0e-8f) != AssemblyTransformIsSingular(t, determinant);
 				}) && std::ranges::any_of(mesh.groups, isVoxel);
 			}
-			// Assemblies, and merged meshes (whose external parts may be rebuilt under them too).
-			if (!mesh.assemblyInstances.empty() || !mesh.externalParts.empty() || mesh.cacheSource.primPath == kMergedMeshPrimPath) return true;
 			// Tangents were generated from the wrong bytes of the vertex.
 			if ((mesh.vertexFlags & kVertexTangents) != 0u) return true;
 			// A voxel grid that may have had over 4096 cells on an axis. representationError is the voxel width; the sphere's diameter

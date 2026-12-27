@@ -86,6 +86,9 @@ namespace org::clod::clod_detail {
 		std::vector<ClusterLODNodeRangeAlloc> lodNodeRanges;
 		std::vector<uint32_t> lodLevelRoots;
 		std::vector<uint8_t> traversalGroupMask;
+		// A portal: the group it opens from (CLOD_GROUP_FLAG_HAS_PORTALS) and its instance.
+		struct Portal { uint32_t group = 0; uint32_t instance = 0; };
+		std::vector<Portal> portals;
 		uint32_t topNode = 0;
 		uint32_t maxDepth = 0;
 		uint32_t maxTraversalDepth = 0;

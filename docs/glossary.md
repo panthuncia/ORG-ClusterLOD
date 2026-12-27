@@ -15,6 +15,8 @@ Names go as the code they belong to is replaced (BasicRenderer `docs/clod-unifie
 | **Base** | What must be in memory before a part can draw at all | `baseRanges`, pinned groups |
 | **Top node** | Where traversal of a part starts | `topNode`; `RootNodeIndex()` and `lodLevelRoots` on the CPU |
 | **Group** | The unit of level-of-detail choice: what appears and disappears together | `ClusterLODGroup` in caches, `CLodGpuGroup` on the GPU |
+| **Wanted** | A group whose error on screen is above the view's threshold | `CLodPortalWanted`, `CLodPrepareRenderableLeaf` |
+| **Usable** | A group that may be drawn and entered: its pages are in, its coarser group is usable, and so is what its portals need. One bit answers for the clusters that refine into it, its own clusters and its portals | the residency bit, `CLodGroupIsResident` |
 | **Run** | One group's clusters within one page | `ClusterLODGroupSegment` |
 | **Cluster** | The unit of culling and raster | meshlet |
 | **Entry** | What says whether a page or group is in memory, and where | `GroupPageMapEntry`, the non-resident bits |

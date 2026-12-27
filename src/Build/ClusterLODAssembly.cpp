@@ -519,6 +519,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 	std::vector<NodeBoneSet> libraryNodeBoneSets;
 	std::vector<ClusterLODAssemblyTransform> assemblyTransforms;
 	std::vector<ClusterLODAssemblyInstance> assemblyInstances;
+	std::vector<float> portalEntryErrors; // by instance
 	std::vector<ClusterLODAssemblyBoneRemap> assemblyBoneRemaps;
 	std::vector<uint32_t> assemblyBoneRemapIndices;
 	std::vector<std::vector<VoxelSourcePayloadInstance>> assemblyGroupSources;
@@ -840,6 +841,11 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 			}
 			assemblyInstances.push_back(instance);
 		}
+		if (part.portalEntryErrors.size() != part.assemblyInstances.size())
+		{
+			throw std::runtime_error("ClusterLOD assembly: a part's portals have no entry errors");
+		}
+		portalEntryErrors.insert(portalEntryErrors.end(), part.portalEntryErrors.begin(), part.portalEntryErrors.end());
 
 		if (!part.partRecords.empty())
 		{
@@ -1256,11 +1262,13 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 		const uint32_t assemblyInstanceIndex = static_cast<uint32_t>(assemblyInstances.size());
 		assemblyInstances.push_back(assemblyInstance);
 
+		portalEntryErrors.push_back(std::numeric_limits<float>::max());
+
 		const float instanceErrorScale = AssemblyTransformMaxScale(spec.transform);
-		float proxyTraversalError = 0.0f;
+		float portalTraversalError = 0.0f;
 		if (IsFiniteContentTraversalError(targetNode.traversalMetric.maxQuadricError))
 		{
-			proxyTraversalError = std::max(proxyTraversalError, targetNode.traversalMetric.maxQuadricError);
+			portalTraversalError = std::max(portalTraversalError, targetNode.traversalMetric.maxQuadricError);
 		}
 		const uint32_t partCopiedGroupCount = GetAssemblyPartCopiedGroupCount(part);
 		for (uint32_t localGroupIndex = 0; localGroupIndex < partCopiedGroupCount; ++localGroupIndex)
@@ -1268,32 +1276,32 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 			const ClusterLODGroup& partGroup = part.groups[localGroupIndex];
 			if (IsFiniteContentTraversalError(partGroup.bounds.error))
 			{
-				proxyTraversalError = std::max(proxyTraversalError, partGroup.bounds.error);
+				portalTraversalError = std::max(portalTraversalError, partGroup.bounds.error);
 			}
 			if (std::isfinite(partGroup.representationError) && partGroup.representationError > 0.0f)
 			{
-				proxyTraversalError = std::max(proxyTraversalError, partGroup.representationError);
+				portalTraversalError = std::max(portalTraversalError, partGroup.representationError);
 			}
 		}
-		proxyTraversalError *= instanceErrorScale;
+		portalTraversalError *= instanceErrorScale;
 
 		const DirectX::XMFLOAT4 lodSphere = TransformSphere3x4(spec.transform, targetNode.traversalMetric.lodBoundingSphere);
-		ClusterLODGroup proxyGroup{};
-		proxyGroup.bounds.center[0] = lodSphere.x;
-		proxyGroup.bounds.center[1] = lodSphere.y;
-		proxyGroup.bounds.center[2] = lodSphere.z;
-		proxyGroup.bounds.radius = lodSphere.w;
-		proxyGroup.bounds.error = proxyTraversalError;
-		proxyGroup.depth = 0;
-		proxyGroup.flags = CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY;
-		proxyGroup.firstMeshlet = assemblyInstanceIndex;
-		const uint32_t proxyGroupIndex = appendGroupStorage(proxyGroup, true);
-		currentLayer.push_back(proxyGroupIndex);
-		appendCoverageDomain(proxyGroupIndex, static_cast<int32_t>(proxyGroupIndex));
+		ClusterLODGroup portalGroup{};
+		portalGroup.bounds.center[0] = lodSphere.x;
+		portalGroup.bounds.center[1] = lodSphere.y;
+		portalGroup.bounds.center[2] = lodSphere.z;
+		portalGroup.bounds.radius = lodSphere.w;
+		portalGroup.bounds.error = portalTraversalError;
+		portalGroup.depth = 0;
+		portalGroup.flags = CLOD_GROUP_FLAG_HAS_PORTALS;
+		const uint32_t portalGroupIndex = appendGroupStorage(portalGroup, true);
+		state.portals.push_back({ portalGroupIndex, assemblyInstanceIndex });
+		currentLayer.push_back(portalGroupIndex);
+		appendCoverageDomain(portalGroupIndex, static_cast<int32_t>(portalGroupIndex));
 		assemblyCoverageInstances.push_back(VoxelSourceTriangleInstance{
 			.partIndex = spec.partIndex,
 			.localToWorld = spec.transform,
-			.refinedGroup = static_cast<int32_t>(proxyGroupIndex),
+			.refinedGroup = static_cast<int32_t>(portalGroupIndex),
 			.boneRemapIndices = spec.boneRemapIndices });
 
 		uint32_t selectedSourceGroups = 0u;
@@ -1319,11 +1327,11 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 			}
 			selectedSourceGroups++;
 			selectedMaxWorldVoxelWidth = std::max(selectedMaxWorldVoxelWidth, payload->voxelWidth * instanceErrorScale);
-			assemblyGroupSources[proxyGroupIndex].push_back(VoxelSourcePayloadInstance{
+			assemblyGroupSources[portalGroupIndex].push_back(VoxelSourcePayloadInstance{
 				.payload = payload,
 				.localToTarget = spec.transform,
 				.expansionRadius = GetVoxelCandidateExpansionRadiusForPayload(payload) * AssemblyTransformMaxScale(spec.transform),
-				.refinedGroupOverride = static_cast<int32_t>(proxyGroupIndex) });
+				.refinedGroupOverride = static_cast<int32_t>(portalGroupIndex) });
 		}
 		if (selectedSourceGroups != 0u)
 		{
@@ -1334,7 +1342,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 
 	if (currentLayer.empty())
 	{
-		throw std::runtime_error("ClusterLOD assembly: no proxy groups were produced");
+		throw std::runtime_error("ClusterLOD assembly: no portal groups were produced");
 	}
 	if (synthesizeVoxelParents)
 	{
@@ -1457,7 +1465,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 	if (!synthesizeVoxelParents)
 	{
 		spdlog::debug(
-			"ClusterLOD assembly using direct instance-root traversal: parts={} instances={} proxy_groups={}",
+			"ClusterLOD assembly using direct instance-root traversal: parts={} instances={} portal_groups={}",
 			parts.size(),
 			instances.size(),
 			currentLayer.size());
@@ -1516,6 +1524,17 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 		spdlog::debug(
 			"ClusterLOD assembly raised {} assembly voxel parent traversal errors to preserve monotonic cuts",
 			assemblyParentErrorRaises);
+	}
+
+	// A portal closes at its group's error, the width of the voxels that stand in for it: the part enters no coarser than that.
+	for (const ClusterLODBuildState::Portal& portal : state.portals)
+	{
+		const float error = state.groups[portal.group].bounds.error;
+		const float scale = AssemblyTransformMaxScale(assemblyTransforms[assemblyInstances[portal.instance].transformIndex]);
+		if (IsFiniteContentTraversalError(error) && scale > 0.0f)
+		{
+			portalEntryErrors[portal.instance] = error / scale;
+		}
 	}
 
 	const uint32_t rootAssemblyGroupEnd = static_cast<uint32_t>(state.groups.size());
@@ -1623,6 +1642,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
 	out.prebuiltData.lodLevelRoots = std::move(state.lodLevelRoots);
 	out.prebuiltData.assemblyTransforms = std::move(assemblyTransforms);
 	out.prebuiltData.assemblyInstances = std::move(assemblyInstances);
+	out.prebuiltData.portalEntryErrors = std::move(portalEntryErrors);
 	out.prebuiltData.assemblyBoneRemaps = std::move(assemblyBoneRemaps);
 	out.prebuiltData.assemblyBoneRemapIndices = std::move(assemblyBoneRemapIndices);
 	out.prebuiltData.partRecords = std::move(partRecords);

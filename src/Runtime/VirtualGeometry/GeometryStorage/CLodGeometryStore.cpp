@@ -22,7 +22,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <span>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace org::clod {
@@ -212,7 +214,7 @@ CLodGeometryStore::CLodGeometryStore() {
 		// Forced-leaf evaluation renders of one large asset can need more than the cap, and over it they evict their
 		// own pages and fall back to coarser groups without saying so. See docs/clod-evaluation.md.
 		if (const char* slabs = std::getenv("ORGCLOD_PAGE_POOL_SLABS")) {
-			ppConfig.numStreamingSlabs = std::max(ppConfig.numStreamingSlabs, static_cast<uint32_t>(std::strtoul(slabs, nullptr, 10)));
+			ppConfig.numStreamingSlabs = std::max(8u, static_cast<uint32_t>(std::strtoul(slabs, nullptr, 10))); // fewer to test a full pool
 		}
 		ppConfig.debugName    = "CLodPagePool";
 		m_clodPagePool = std::make_shared<PagePool>(ppConfig);
@@ -516,7 +518,9 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 
 			const auto& sharedState = sharedStates[rowIndex];
 			const bool wasInactive = sharedState->activeInstanceCount == 0u;
+			const bool pinsBase = !sharedState->basePinned;
 			sharedState->activeInstanceCount++;
+			sharedState->basePinned = true;
 			if (wasInactive) {
 				RaiseActiveMaxTraversalDepth(sharedState->maxTraversalDepth);
 			}
@@ -528,11 +532,12 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 				state.groupCount = sharedState->groupCount;
 				state.sharedMeshState = sharedState;
 				m_clodStreamingStateByTemplate[state.meshTemplateIndex] = std::move(state);
-				if (wasInactive) {
+				if (wasInactive || pinsBase) {
 					PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeAdded, sharedState);
 				}
 			}
-			// A hierarchy root's parts are only ever reached through it: its template keeps them streaming.
+			// A hierarchy root's parts are only ever reached through it: its template keeps them active, so that they can stream. It
+			// does not pin them.
 			for (const CLodMeshAsset* part : descs[descIndex].portalParts) {
 				const auto partState = part ? FindSharedState(part) : nullptr;
 				if (!partState) continue;
@@ -588,7 +593,9 @@ bool CLodGeometryStore::TrackInstance(uint32_t meshTemplateIndex, const CLodMesh
 	state.sharedMeshState = sharedState;
 
 	m_clodStreamingStateByTemplate[state.meshTemplateIndex] = std::move(state);
-	if (wasInactive) {
+	const bool pinsBase = !sharedState->basePinned;
+	sharedState->basePinned = true;
+	if (wasInactive || pinsBase) {
 		PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeAdded, sharedState);
 	}
 	return true;
@@ -612,6 +619,7 @@ void CLodGeometryStore::UntrackInstance(uint32_t meshTemplateIndex) {
 			// TODO: add an explicit streaming-system retire callback if
 			// the asset cache starts evicting shared mesh assets.
 			PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeRemoved, sharedMeshState);
+			sharedMeshState->basePinned = false;
 			if (removedTraversalDepth >= m_clodActiveMaxTraversalDepth.load(std::memory_order_acquire)) {
 				RecomputeCLodActiveMaxTraversalDepth();
 			}
@@ -834,6 +842,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 			}
 			sharedState->groupErrorByLocal = summary.groupErrorByLocal;
 			sharedState->baseRanges = summary.baseRanges;
+			sharedState->topPortalRanges = summary.topPortalRanges;
 		}
 
 		std::unique_ptr<org::BufferView> hierarchyLevelInfoView = nullptr;
@@ -936,8 +945,8 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 						return (node.traversalMetric.channelFlags & CLOD_NODE_CHANNELS_PRESENT) != 0u;
 					});
 				for (const ClusterLODGroup& group : groups) {
-					if ((group.flags & (CLOD_GROUP_FLAG_IS_VOXEL | CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY | CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL |
-							CLOD_GROUP_FLAG_MERGE_CHILD | CLOD_GROUP_BRANCH_FLAGS)) != 0u) {
+					if ((group.flags & (CLOD_GROUP_FLAG_IS_VOXEL | CLOD_GROUP_FLAG_HAS_PORTALS | CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL |
+							CLOD_GROUP_BRANCH_FLAGS)) != 0u) {
 						channels = false;
 					}
 				}
@@ -1012,11 +1021,6 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		{
 			// What it takes to know an instance selects exactly the coarsest level, without traversing it.
 			const auto& groups = asset.Groups();
-			const auto isCoarsest = [&](const ClusterLODGroup& group) {
-				if (group.parentGroupId < 0) return true;
-				const ClusterLODGroup& parent = groups[static_cast<size_t>(group.parentGroupId)];
-				return parent.parentGroupId < 0 && parent.pageCount == 0u;
-			};
 			float minimum[3] = { FLT_MAX, FLT_MAX, FLT_MAX };
 			float maximum[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
 			float refineError = -1.0f;
@@ -1029,11 +1033,11 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 					minimum[axis] = (std::min)(minimum[axis], center);
 					maximum[axis] = (std::max)(maximum[axis], center);
 				}
-				if (!isCoarsest(group)) refineError = (std::max)(refineError, group.bounds.error);
+				if (group.parentGroupId >= 0) refineError = (std::max)(refineError, group.bounds.error);
 				else if (group.pageCount != 0u) coarsestMinError = (std::min)(coarsestMinError, group.bounds.error);
 				// A portal places its part's clusters under its own transform, not the draw's, so another draw cannot take them
 				// over as its coarsest level: 0 makes every instance traverse.
-				else if ((group.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY) != 0u) coarsestMinError = 0.0f;
+				if (group.parentGroupId < 0 && (group.flags & CLOD_GROUP_FLAG_HAS_PORTALS) != 0u) coarsestMinError = 0.0f;
 			}
 			const float center[3] = { (minimum[0] + maximum[0]) * 0.5f, (minimum[1] + maximum[1]) * 0.5f, (minimum[2] + maximum[2]) * 0.5f };
 			float radius = 0.0f;
@@ -1141,6 +1145,9 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		}
 		sharedState->groupsBase = groupsBase;
 		sharedState->groupCount = static_cast<uint32_t>(baselineGroupChunks.size());
+		if (!ResolveGroupDependencies(registration, *sharedState)) {
+			return false;
+		}
 		sharedState->baselineGroupChunks = std::move(baselineGroupChunks);
 		sharedState->groupResidentFlags = std::move(groupResidentFlags);
 		sharedState->ownedPageMapView = std::move(pageMapView);
@@ -1185,6 +1192,122 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		asset.ReleaseGroupChunkMetadataCpuData();
 	}
 
+	return true;
+}
+
+bool CLodGeometryStore::ResolveGroupDependencies(const CLodMeshRegistration& registration, CLodSharedStreamingState& state) const {
+	const CLodPartView part = registration.asset->Part();
+	const auto groupPortals = part.GroupPortals();
+	if (groupPortals.empty()) {
+		return true;
+	}
+	ZoneScopedN("CLodGeometryStore::ResolveGroupDependencies");
+
+	// What a portal enters: its groups in a branch, those with the largest errors first, so that what a portal needs is a prefix.
+	struct Entered {
+		uint32_t group = 0; // global
+		float error = 0.0f; // of what replaces the group; the largest float when nothing does
+	};
+	struct Target {
+		std::vector<Entered> triangle; // or both branches, without forks
+		std::vector<Entered> voxel;
+		bool forked = false;
+	};
+	const auto makeTarget = [](const CLodSharedStreamingState& entered, std::span<const uint32_t> locals) {
+		Target target;
+		target.forked = !entered.voxelParentGroupByLocal.empty();
+		const auto append = [&](std::vector<Entered>& out, uint32_t branch, const std::vector<int32_t>& parents) {
+			for (const uint32_t local : locals) {
+				const ClusterLODGroup& group = entered.groups[local];
+				if ((ClusterLODGroupBranches(group.flags) & branch) == 0u) continue;
+				float error = group.bounds.error;
+				if (branch == CLOD_BRANCH_VOXEL && group.branchGroupId >= 0 && static_cast<size_t>(group.branchGroupId) < entered.groups.size()) {
+					error = entered.groups[static_cast<size_t>(group.branchGroupId)].bounds.error;
+				}
+				if (local >= parents.size() || parents[local] < 0) error = FLT_MAX;
+				out.push_back({ entered.groupsBase + local, error });
+			}
+			std::stable_sort(out.begin(), out.end(), [](const Entered& a, const Entered& b) { return a.error > b.error; });
+		};
+		append(target.triangle, CLOD_BRANCH_TRIANGLE, entered.parentGroupByLocal);
+		if (target.forked) append(target.voxel, CLOD_BRANCH_VOXEL, entered.voxelParentGroupByLocal);
+		return target;
+	};
+
+	const auto portals = part.Portals();
+	const auto entryErrors = part.PortalEntryErrors();
+	const auto nodes = part.Nodes();
+	// By where the portals lead: a part of this mesh by its node, another mesh by its place in portalParts.
+	std::unordered_map<uint64_t, Target> targets;
+	const auto targetKey = [](const ClusterLODAssemblyInstance& portal) {
+		return (portal.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u
+			? (uint64_t{ 1u } << 32u) | portal.stackDepth : uint64_t{ portal.targetNode };
+	};
+	// Each group's targets, each with the smallest error a portal of the group enters it at.
+	std::unordered_map<uint32_t, std::unordered_map<uint64_t, float>> entered;
+	for (const auto& [group, portalIndex] : groupPortals) {
+		const ClusterLODAssemblyInstance portal = portals[portalIndex];
+		const uint64_t key = targetKey(portal);
+		const float entryError = portalIndex < entryErrors.size() ? entryErrors[portalIndex] : FLT_MAX;
+		const auto [smallest, added] = entered[group].try_emplace(key, entryError);
+		if (!added) smallest->second = std::min(smallest->second, entryError);
+		if (targets.contains(key)) continue;
+
+		std::vector<uint32_t> locals;
+		if ((portal.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u) {
+			const RegisteredMesh* other = portal.stackDepth < registration.portalParts.size()
+				? FindRegisteredMesh(registration.portalParts[portal.stackDepth]) : nullptr;
+			if (other == nullptr || other->streaming == nullptr) {
+				spdlog::error("CLodGeometryStore: hierarchy root globalID={} names part {} before it is registered", registration.meshIdentity, portal.stackDepth);
+				return false;
+			}
+			locals.resize(other->streaming->groups.size());
+			std::iota(locals.begin(), locals.end(), 0u);
+			targets.emplace(key, makeTarget(*other->streaming, locals));
+			continue;
+		}
+		// Behind a further portal is that portal's group's to ask for.
+		std::vector<uint32_t> stack{ portal.targetNode };
+		while (!stack.empty()) {
+			const uint32_t nodeIndex = stack.back();
+			stack.pop_back();
+			if (nodeIndex >= nodes.size()) continue;
+			const ClusterLODNode node = nodes[nodeIndex];
+			if (node.range.kind == CLOD_NODE_INTERNAL) {
+				for (uint32_t child = 0u; child <= node.range.countMinusOne; ++child) stack.push_back(node.range.indexOrOffset + child);
+			} else if (node.range.ownerGroupId < state.groups.size()) {
+				locals.push_back(node.range.ownerGroupId);
+			}
+		}
+		std::sort(locals.begin(), locals.end());
+		locals.erase(std::unique(locals.begin(), locals.end()), locals.end());
+		targets.emplace(key, makeTarget(state, locals));
+	}
+
+	for (const auto& [group, groupTargets] : entered) {
+		const uint32_t groupBranches = ClusterLODGroupBranches(state.groups[group].flags);
+		std::unordered_map<uint32_t, uint32_t> branchesByGroup;
+		std::vector<std::pair<float, uint32_t>> order;
+		for (const auto& [key, entryError] : groupTargets) {
+			const Target& target = targets.at(key);
+			const auto append = [&](const std::vector<Entered>& groups, uint32_t branches) {
+				if ((branches & groupBranches) == 0u) return;
+				for (const Entered& needed : groups) {
+					if (needed.error <= entryError && needed.error != FLT_MAX) break;
+					uint32_t& known = branchesByGroup[needed.group];
+					if (known == 0u) order.emplace_back(needed.error, needed.group);
+					known |= branches & groupBranches;
+				}
+			};
+			append(target.triangle, target.forked ? CLOD_BRANCH_TRIANGLE : CLOD_BRANCH_ALL);
+			append(target.voxel, CLOD_BRANCH_VOXEL);
+		}
+		// Coarse first, and in the same order every run.
+		std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
+		auto& dependencies = state.dependenciesByLocal[group];
+		dependencies.reserve(order.size());
+		for (const auto& [_, needed] : order) dependencies.push_back({ needed, branchesByGroup.at(needed) });
+	}
 	return true;
 }
 
@@ -1319,6 +1442,25 @@ void CLodGeometryStore::PublishCLodStreamingDomainEvent(org::clod::CLodStreaming
 	}
 }
 
+namespace {
+	void AppendGlobalRanges(
+		std::vector<CLodActiveGroupRange>& out,
+		std::span<const ClusterLODRuntimeSummary::GroupRange> localRanges,
+		uint32_t groupsBase,
+		uint32_t groupCount) {
+		for (const auto& localRange : localRanges) {
+			if (localRange.groupCount == 0u || localRange.firstGroup >= groupCount) {
+				continue;
+			}
+			CLodActiveGroupRange range{};
+			range.groupsBase = groupsBase + localRange.firstGroup;
+			range.groupCount = std::min<uint32_t>(localRange.groupCount, groupCount - localRange.firstGroup);
+			range.branches = localRange.branches;
+			out.push_back(range);
+		}
+	}
+}
+
 void CLodGeometryStore::PublishCLodStreamingDomainEventForSharedState(
 	org::clod::CLodStreamingDomainEventKind kind,
 	const std::shared_ptr<CLodSharedStreamingState>& sharedState) {
@@ -1331,22 +1473,9 @@ void CLodGeometryStore::PublishCLodStreamingDomainEventForSharedState(
 	event.groupsBase = sharedState->groupsBase;
 	event.groupCount = sharedState->groupCount;
 	event.maxTraversalDepth = sharedState->maxTraversalDepth;
-	event.baseRanges.reserve(sharedState->baseRanges.size());
-	for (const auto& localRange : sharedState->baseRanges) {
-		if (localRange.groupCount == 0u || localRange.firstGroup >= sharedState->groupCount) {
-			continue;
-		}
-		const uint32_t clampedCount = std::min<uint32_t>(
-			localRange.groupCount,
-			sharedState->groupCount - localRange.firstGroup);
-		if (clampedCount == 0u) {
-			continue;
-		}
-		org::clod::CLodActiveGroupRange range{};
-		range.groupsBase = sharedState->groupsBase + localRange.firstGroup;
-		range.groupCount = clampedCount;
-		range.branches = localRange.branches;
-		event.baseRanges.push_back(range);
+	if (sharedState->basePinned) {
+		AppendGlobalRanges(event.baseRanges, sharedState->baseRanges, sharedState->groupsBase, sharedState->groupCount);
+		AppendGlobalRanges(event.topPortalRanges, sharedState->topPortalRanges, sharedState->groupsBase, sharedState->groupCount);
 	}
 	PublishCLodStreamingDomainEvent(std::move(event));
 }
@@ -1404,6 +1533,24 @@ void CLodGeometryStore::GetCLodChildGroups(uint32_t parentGroupGlobalIndex, std:
 		if (childLocal < sharedState->groupCount) {
 			outChildGroups.push_back(sharedState->groupsBase + childLocal);
 		}
+	}
+}
+
+void CLodGeometryStore::GetCLodGroupDependencies(uint32_t groupGlobalIndex, std::vector<uint32_t>& outGroups) const {
+	outGroups.clear();
+	uint32_t localIndex = 0u;
+	const auto sharedState = FindCLodSharedStreamingStateByGlobalGroup(groupGlobalIndex, localIndex);
+	if (sharedState == nullptr) {
+		return;
+	}
+	const auto it = sharedState->dependenciesByLocal.find(localIndex);
+	if (it == sharedState->dependenciesByLocal.end()) {
+		return;
+	}
+	const uint32_t branches = GetCLodActiveBranches();
+	outGroups.reserve(it->second.size());
+	for (const auto& dependency : it->second) {
+		if ((dependency.branches & branches) != 0u) outGroups.push_back(dependency.group);
 	}
 }
 
@@ -2061,6 +2208,7 @@ void CLodGeometryStore::GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingD
 	std::lock_guard publicationLock(m_authoringMutex);
 	outSnapshot.activeRanges.clear();
 	outSnapshot.baseRanges.clear();
+	outSnapshot.topPortalRanges.clear();
 	outSnapshot.maxGroupIndex = 0;
 
 	// From the shared states, as the domain events: a portal part is active without a tracked instance of its own.
@@ -2076,15 +2224,9 @@ void CLodGeometryStore::GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingD
 		outSnapshot.activeRanges.push_back(activeRange);
 		outSnapshot.maxGroupIndex = std::max(outSnapshot.maxGroupIndex, state->groupsBase + state->groupCount);
 
-		for (const auto& localRange : state->baseRanges) {
-			if (localRange.groupCount == 0u || localRange.firstGroup >= state->groupCount) {
-				continue;
-			}
-			org::clod::CLodActiveGroupRange coarsest{};
-			coarsest.groupsBase = state->groupsBase + localRange.firstGroup;
-			coarsest.groupCount = std::min<uint32_t>(localRange.groupCount, state->groupCount - localRange.firstGroup);
-			coarsest.branches = localRange.branches;
-			outSnapshot.baseRanges.push_back(coarsest);
+		if (state->basePinned) {
+			AppendGlobalRanges(outSnapshot.baseRanges, state->baseRanges, state->groupsBase, state->groupCount);
+			AppendGlobalRanges(outSnapshot.topPortalRanges, state->topPortalRanges, state->groupsBase, state->groupCount);
 		}
 	}
 }

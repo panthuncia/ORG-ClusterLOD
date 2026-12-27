@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <iterator>
 #include <span>
+#include <utility>
+#include <vector>
 
 #include <ORGClusterLOD/ClusterLODBuildTypes.h>
 
@@ -74,6 +76,7 @@ namespace org::clod {
 		CLodPartView(const ClusterLODPrebuiltData& data) :
 			m_groups(data.groups), m_segments(data.segments), m_segmentBounds(data.segmentBounds), m_nodes(data.nodes),
 			m_nodeSkinningInfos(data.nodeSkinningInfos), m_nodeBoneIndices(data.nodeBoneIndices), m_portals(data.assemblyInstances),
+			m_portalEntryErrors(data.portalEntryErrors),
 			m_transforms(data.assemblyTransforms), m_transformMaterialBases(data.assemblyTransformMaterialBases),
 			m_boneRemaps(data.assemblyBoneRemaps), m_boneRemapIndices(data.assemblyBoneRemapIndices), m_levelTopNodes(data.lodLevelRoots),
 			m_groupPageReferences(data.groupPageReferences), m_groupPageReferenceOffsets(data.groupPageReferenceOffsets),
@@ -93,6 +96,18 @@ namespace org::clod {
 
 		// ---- Portals and part instances
 		CLodPartTable<ClusterLODAssemblyInstance> Portals() const { return CLodPartTable(m_portals); }
+		// Per portal, how far into its part it enters (ClusterLODPrebuiltData::portalEntryErrors).
+		CLodPartTable<float> PortalEntryErrors() const { return CLodPartTable(m_portalEntryErrors); }
+		// The portals and the groups they open from, in node order: (group, portal).
+		std::vector<std::pair<uint32_t, uint32_t>> GroupPortals() const
+		{
+			std::vector<std::pair<uint32_t, uint32_t>> out;
+			if (m_portals.empty()) return out;
+			for (const ClusterLODNode& node : m_nodes) {
+				if (node.range.kind == CLOD_NODE_PORTAL && node.range.ownerGroupId < m_groups.size() && node.range.indexOrOffset < m_portals.size()) out.emplace_back(node.range.ownerGroupId, node.range.indexOrOffset);
+			}
+			return out;
+		}
 		CLodPartTable<ClusterLODAssemblyTransform> Transforms() const { return CLodPartTable(m_transforms); }
 		// Per transform, the first palette row of the part it places.
 		CLodPartTable<uint32_t> TransformMaterialBases() const { return CLodPartTable(m_transformMaterialBases); }
@@ -123,6 +138,7 @@ namespace org::clod {
 		std::span<const ClusterLODNodeSkinningInfo> m_nodeSkinningInfos;
 		std::span<const uint32_t> m_nodeBoneIndices;
 		std::span<const ClusterLODAssemblyInstance> m_portals;
+		std::span<const float> m_portalEntryErrors;
 		std::span<const ClusterLODAssemblyTransform> m_transforms;
 		std::span<const uint32_t> m_transformMaterialBases;
 		std::span<const ClusterLODAssemblyBoneRemap> m_boneRemaps;

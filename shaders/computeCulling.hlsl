@@ -36,6 +36,8 @@ struct PureComputeClusterRunRecord
 // strips it; the records it writes carry it on.
 static const uint CLOD_PC_RT_ONLY_NODE_BIT = 1u << 28u;
 static const uint CLOD_PC_RT_ONLY_GROUP_BIT = 1u << 30u;
+// A node id's bit 27 marks a record that only asks for groups (g_clodRequestOnly), in the same way.
+static const uint CLOD_PC_REQUEST_ONLY_NODE_BIT = 1u << 27u;
 
 PureComputeTraverseNodeRecord PackPureComputeTraverseNodeRecord(TraverseNodeRecord record)
 {
@@ -47,6 +49,9 @@ PureComputeTraverseNodeRecord PackPureComputeTraverseNodeRecord(TraverseNodeReco
         packed.nodeIdPacked |= CLOD_PC_RT_ONLY_NODE_BIT;
     }
 #endif
+    if (g_clodRequestOnly) {
+        packed.nodeIdPacked |= CLOD_PC_REQUEST_ONLY_NODE_BIT;
+    }
     packed.assemblyTransformIndex = record.assemblyTransformIndex;
     return packed;
 }
@@ -618,6 +623,8 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     g_clodRtOnly = (packedRec.nodeIdPacked & CLOD_PC_RT_ONLY_NODE_BIT) != 0u;
     packedRec.nodeIdPacked &= ~CLOD_PC_RT_ONLY_NODE_BIT;
 #endif
+    g_clodRequestOnly = (packedRec.nodeIdPacked & CLOD_PC_REQUEST_ONLY_NODE_BIT) != 0u;
+    packedRec.nodeIdPacked &= ~CLOD_PC_REQUEST_ONLY_NODE_BIT;
     const TraverseNodeRecord rec = UnpackPureComputeTraverseNodeRecord(packedRec);
     const bool parentAllowsRefine = (UnpackAllowRefine(rec.nodeIdPacked) != 0u);
     if (UnpackSourceTag(rec.nodeIdPacked) == CLOD_RECORD_SOURCE_REPLAY) {
@@ -776,20 +783,22 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             WGTelemetryAdd(WG_COUNTER_PART_PORTAL_RECORDS, 1);
         }
         // Animated part portals use bind-pose proxy bounds, so their LOD test can
-        // hide currently visible deformed geometry. Keep them open and defer the
+        // hide currently visible deformed geometry. They are always wanted: defer the
         // precise visibility decision to animated meshlet bounds.
-        const bool portalWantsTraversal = skinnedAssemblyPortal || CLodPortalWantsTraversal(
-            clodMeshMetadata,
+        bool portalUsable;
+        const bool portalWanted = CLodPortalWanted(
             node,
             parentAllowsRefine,
             objectModelMatrix,
             lodUniformScale,
             lodCam,
             lodCameraIsOrtho,
-            forceLodDecision,
+            skinnedAssemblyPortal || forceLodDecision,
             rec.drawRecordIndex,
-            rec.viewId);
-        if (!portalWantsTraversal)
+            rec.viewId,
+            portalUsable);
+        g_clodRequestOnly = g_clodRequestOnly || !portalUsable;
+        if (!portalWanted || (g_clodRequestOnly && !CLodMayRequestGroups()))
         {
             WGTelemetryAdd(WG_COUNTER_TRAVERSE_REJECTED_BY_ERROR_RECORDS, 1);
         }
@@ -888,6 +897,10 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             return;
         }
 
+        if (g_clodRequestOnly)
+        {
+            return;
+        }
         if (!leaf.canRender)
         {
             if ((leaf.group.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL) != 0u)
@@ -1067,7 +1080,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     }
 
     if (occlusionCulled) {
-        if (!replaySource) {
+        if (!replaySource && !g_clodRequestOnly) {
             ReplayTryAppendNode(rec.drawRecordIndex, rec.viewId, UnpackNodeId(rec.nodeIdPacked), rec.assemblyTransformIndex);
         }
         return;

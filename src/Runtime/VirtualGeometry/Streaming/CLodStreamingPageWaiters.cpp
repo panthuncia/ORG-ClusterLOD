@@ -255,6 +255,7 @@ void CLodStreamingSystem::WakeReadyCompletionsForParent(
     uint32_t parentGroupIndex,
     std::vector<org::clod::CLodDiskStreamingCompletion>*
         immediateCompletions) {
+    WakeRequestsForDependency(parentGroupIndex);
     auto waitersIt =
         m_readyStreamingCompletionWaitersByParent.find(parentGroupIndex);
     if (waitersIt == m_readyStreamingCompletionWaitersByParent.end()) {

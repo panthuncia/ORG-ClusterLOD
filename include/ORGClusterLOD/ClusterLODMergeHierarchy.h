@@ -71,6 +71,10 @@ struct ClusterLODMergeEmbeddedMesh
 	std::vector<std::vector<std::byte>> meshPageBlobs; // in mesh page order
 };
 
+// The most clusters a group of a merge hierarchy may hold, a node's children together: what a cluster acceleration structure group can
+// (CLOD_RT_CACHE_MAX_GROUP_CLUSTERS). A grouping with more is split.
+inline constexpr uint32_t kMergeGroupMaxClusters = 512;
+
 struct ClusterLODMergeSettings
 {
 	uint32_t fanout = 8;              // children per node

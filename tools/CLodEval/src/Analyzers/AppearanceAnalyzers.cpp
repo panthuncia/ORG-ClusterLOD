@@ -101,12 +101,12 @@ namespace {
 			std::vector<Segment> segments;
 			bool missingNormals = false;
 			// A cut is only modelled for plain triangle hierarchies: voxel groups draw something this cannot measure, and
-			// merge-hierarchy proxies draw parts from other caches.
+			// portals draw parts from other caches.
 			bool cutsModelled = true;
 			for (uint32_t groupIndex = 0; groupIndex < partView.Groups().size(); ++groupIndex) {
 				const ClusterLODGroup& group = partView.Groups()[groupIndex];
-				if ((group.flags & (CLOD_GROUP_FLAG_IS_VOXEL | CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY | CLOD_GROUP_FLAG_MERGE_CHILD)) != 0u) {
-					cutsModelled = false;
+				cutsModelled &= (group.flags & (CLOD_GROUP_FLAG_IS_VOXEL | CLOD_GROUP_FLAG_HAS_PORTALS)) == 0u;
+				if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) {
 					continue;
 				}
 				for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {

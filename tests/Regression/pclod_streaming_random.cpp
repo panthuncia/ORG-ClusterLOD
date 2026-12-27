@@ -5,6 +5,10 @@
 //   residency   the real CLodStreamingSystem and PagePool with a storage whose reads, failures and upload fences come at random. A
 //               model GPU applies the upload batches: a group it may draw has its parents, and its pages hold its own mesh pages
 //   cancelled   the same, with frames that give their upload batches back or lose them on the submission thread
+//   portals     both, with merged roots whose groups have portals into shared parts: what the GPU sees has a portal's part in as
+//               far as the group with the portal needs, and draws every surface once at any cut. A shadow page drawn without a group
+//               is given to the redraw when the group comes in, also when it has no pages and waited for its parts
+//   smallpool   a root and parts larger than the pool, looked at without moving: what is drawn comes to rest
 //   lru         CLodPageLRU against a std::list
 //   budget      AllocateProportionalBudget: bounds, quanta, sums, flags and shares
 //   pagepool    PagePool's pages never overlap and keep their places while others come, go and change size
@@ -14,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -115,6 +120,10 @@ PCLOD_EXPOSE(PclodReadyWaitParents, m_readyStreamingCompletionWaitParentByGroup,
 PCLOD_EXPOSE(PclodUnsealed, m_residencyGroupsAwaitingUploadFence, std::vector<uint32_t> PclodSystem::*);
 PCLOD_EXPOSE(PclodCommitFences, m_pendingResidencyUploadFenceByGroup, std::unordered_map<uint32_t, uint64_t> PclodSystem::*);
 PCLOD_EXPOSE(PclodPinnedGroups, m_groupsUsingPinnedStorage, std::unordered_set<uint32_t> PclodSystem::*);
+#if CLOD_WITH_VIRTUAL_SHADOWS
+PCLOD_EXPOSE(PclodRecordShadows, RecordVirtualShadowUpgradeDependencies, void (PclodSystem::*)(std::span<const org::vsm::VsmPredictedPage>));
+PCLOD_EXPOSE(PclodReadyShadows, m_virtualShadowReadyFlagsByPhysicalPage, std::vector<uint8_t> PclodSystem::*);
+#endif
 PCLOD_EXPOSE(PclodRequestBudget, m_getStreamingCpuUploadBudgetRequests, std::function<int64_t()> PclodSystem::*);
 
 namespace {
@@ -231,7 +240,17 @@ struct FakeMesh {
 	std::vector<std::vector<uint32_t>> groupPages; // by local group: mesh pages. Group 0 is the coarsest, always wanted.
 	bool active = false;
 	uint32_t changedAt = 0; // the tick active last changed
+	bool placed = true;     // drawn itself, not only through portals: its coarsest group is pinned
+	struct Portal {
+		uint32_t part = 0;         // the base of the mesh it enters
+		float entryError = 0.0f;   // in that mesh
+	};
+	std::map<uint32_t, std::vector<Portal>> portals; // by local group
+	std::set<uint32_t> tops;                         // local groups with portals that nothing stands in for
 	uint32_t Count() const { return static_cast<uint32_t>(groupPages.size()); }
+	bool Top(uint32_t local) const { return local == 0u || tops.contains(local); }
+	// Of what stands in for the group. A parent comes before its children.
+	float Error(uint32_t local) const { return Top(local) ? FLT_MAX : static_cast<float>(Count() - local); }
 };
 
 uint64_t PageKey(uint32_t base, uint32_t meshPage) { return uint64_t{ base } << 32u | meshPage; } // the streaming system's own
@@ -285,7 +304,10 @@ public:
 		event.groupsBase = mesh.base;
 		event.groupCount = mesh.Count();
 		event.maxTraversalDepth = 8;
-		event.baseRanges.push_back({ .groupsBase = mesh.base, .groupCount = 1u, .branches = 3u });
+		if (mesh.placed) {
+			event.baseRanges.push_back({ .groupsBase = mesh.base, .groupCount = 1u, .branches = 3u });
+			for (const uint32_t top : mesh.tops) event.topPortalRanges.push_back({ .groupsBase = mesh.base + top, .groupCount = 1u, .branches = 3u });
+		}
 		m_events.push_back(std::move(event));
 	}
 	bool Idle() const { return m_reads.empty() && m_completions.empty(); }
@@ -315,7 +337,7 @@ public:
 	}
 	bool TryGetCLodParentGroup(uint32_t group, uint32_t& parent) const override {
 		const FakeMesh* mesh = MeshOf(group);
-		if (!mesh || group == mesh->base) return false;
+		if (!mesh || mesh->Top(group - mesh->base)) return false;
 		parent = mesh->base + (group - mesh->base - 1u) / mesh->branching;
 		return true;
 	}
@@ -324,7 +346,22 @@ public:
 		const FakeMesh* mesh = MeshOf(group);
 		if (!mesh) return;
 		const uint32_t first = (group - mesh->base) * mesh->branching + 1u;
-		for (uint32_t child = first; child < first + mesh->branching && child < mesh->Count(); ++child) out.push_back(mesh->base + child);
+		for (uint32_t child = first; child < first + mesh->branching && child < mesh->Count(); ++child) {
+			if (!mesh->Top(child)) out.push_back(mesh->base + child);
+		}
+	}
+	void GetCLodGroupDependencies(uint32_t group, std::vector<uint32_t>& out) const override {
+		out.clear();
+		const FakeMesh* mesh = MeshOf(group);
+		if (!mesh) return;
+		const auto portals = mesh->portals.find(group - mesh->base);
+		if (portals == mesh->portals.end()) return;
+		for (const FakeMesh::Portal& portal : portals->second) {
+			const FakeMesh& part = *MeshOf(portal.part);
+			for (uint32_t local = 0; local < part.Count(); ++local) {
+				if (part.Error(local) > portal.entryError || part.Top(local)) out.push_back(part.base + local);
+			}
+		}
 	}
 	void SetCLodActiveBranches(uint32_t) override {}
 	clod::CLodStreamingDebugStats GetCLodStreamingDebugStats() const override {
@@ -521,6 +558,42 @@ private:
 		}
 		return {};
 	}
+	// How often a view that wants the groups with errors above wanted draws each surface, by the shaders' rule: a cluster hides when the
+	// group it refines into is wanted and usable (CLodRefinedChildSuppressesParent), and a group's clusters draw and its portals are entered
+	// when it is wanted and usable itself (CLodPrepareRenderableLeaf, CLodPortalWanted). A surface is a group's own finest clusters,
+	// here one per group, and is behind the clusters of every coarser group. The two sides are evaluated apart, as the shaders do.
+	bool Usable(uint32_t group, float error, float wanted) const { return error > wanted && Resident(group); }
+	std::string Cover(const FakeMesh& mesh, float wanted, const std::string& path, float partWanted) const {
+		for (uint32_t local = 0; local < mesh.Count(); ++local) {
+			const auto usable = [&](uint32_t g) { return Usable(mesh.base + g, mesh.Error(g), wanted); };
+			const std::string name = path + "group " + std::to_string(mesh.base + local);
+			// The clusters over the surface: the group's own, and in each coarser group those that refine into the next.
+			uint32_t draws = usable(local) ? 1u : 0u;
+			uint32_t child = local;
+			while (!mesh.Top(child)) {
+				const uint32_t parent = (child - 1u) / mesh.branching;
+				if (usable(parent) && !usable(child)) ++draws;
+				child = parent;
+			}
+			// Nothing stands in for a group at the top before it is in; until then it is missing.
+			const bool missing = !Resident(mesh.base + child);
+			if (draws != (missing ? 0u : 1u)) return "each surface drawn once, got " + std::to_string(draws) + " draws of that of " + name + " in a view that wants errors above " + std::to_string(wanted);
+			const auto portals = mesh.portals.find(local);
+			if (portals == mesh.portals.end() || !usable(local)) continue;
+			for (const FakeMesh::Portal& portal : portals->second) {
+				const FakeMesh& part = *m_storage.MeshOf(portal.part);
+				for (uint32_t needed = 0; needed < part.Count(); ++needed) {
+					if ((part.Error(needed) > portal.entryError || part.Top(needed)) && !Resident(part.base + needed)) {
+						return "a part no coarser than what the portal replaced, got group " + std::to_string(part.base + needed) + " missing behind a portal of " + name;
+					}
+				}
+				if (!Resident(part.base)) return "a portal's part to be there, got none behind " + name;
+				if (std::string error = Cover(part, partWanted, name + " > ", partWanted); !error.empty()) return error;
+			}
+		}
+		return {};
+	}
+
 	// The first thing wrong with the groups resident on the GPU.
 	std::string Look(const std::unordered_map<uint32_t, PageMap>& maps) {
 		std::string error;
@@ -535,12 +608,25 @@ private:
 				if (Resident(group) && error.empty()) error = LookAt(mesh, group, map == maps.end() ? nullptr : &map->second);
 			}
 		}
+		for (const FakeMesh& mesh : m_storage.Meshes()) {
+			if (!mesh.placed || !drawn.contains(mesh.base)) continue;
+			for (const float wanted : { 0.0f, 3.0f, 9.0f }) {
+				if (error.empty()) error = Cover(mesh, wanted, "", 9.0f - wanted);
+			}
+		}
 		return error;
 	}
 	std::string LookAt(const FakeMesh& mesh, uint32_t group, const PageMap* map) {
 		const std::string name = "group " + std::to_string(group) + " (local " + std::to_string(group - mesh.base) + ")";
 		uint32_t parent = 0;
 		if (drawn.contains(mesh.base) && m_storage.TryGetCLodParentGroup(group, parent) && !Resident(parent)) return "the parent of a group the GPU sees resident to be resident, got " + name + " alone";
+		if (drawn.contains(mesh.base)) {
+			std::vector<uint32_t> dependencies;
+			m_storage.GetCLodGroupDependencies(group, dependencies);
+			for (const uint32_t needed : dependencies) {
+				if (!Resident(needed)) return "what a resident group's portals need to be resident, got " + name + " without group " + std::to_string(needed);
+			}
+		}
 		if (map == nullptr) return "a page map for a group the GPU sees resident, got none for " + name;
 		for (const MappedPage& page : *map) {
 			const auto& tags = m_tags[page.slab];
@@ -622,6 +708,42 @@ Scene MakeScene(uint64_t seed) {
 	return scene;
 }
 
+// Behind the scene's meshes, which become the parts, one to three roots: trees whose groups mix pages of their own with portals, some
+// without any page, some with nothing to stand in for them.
+void AddRoots(Scene& scene, uint64_t seed) {
+	Random random(seed ^ 0x90B7A15ull);
+	const uint32_t partCount = static_cast<uint32_t>(scene.meshes.size());
+	for (uint32_t p = 0; p < partCount; ++p) scene.meshes[p].placed = random.Chance(15);
+	uint32_t base = scene.meshes.back().base + scene.meshes.back().Count() + random.Below(40u);
+	for (uint32_t r = random.Range(1u, 3u); r > 0u; --r) {
+		FakeMesh mesh;
+		mesh.base = base;
+		mesh.branching = random.Range(2u, 4u);
+		mesh.pageSizes.push_back(16000u);
+		mesh.groupPages.push_back({ 0u });
+		const uint32_t groups = random.Range(3u, 16u);
+		for (uint32_t g = 1; g < groups; ++g) {
+			const bool portals = random.Chance(60);
+			mesh.groupPages.emplace_back();
+			if (!portals || random.Chance(40)) {
+				mesh.groupPages.back().push_back(static_cast<uint32_t>(mesh.pageSizes.size()));
+				mesh.pageSizes.push_back(random.Range(16u, 16384u));
+			}
+			if (!portals) continue;
+			if (random.Chance(15)) mesh.tops.insert(g);
+			for (uint32_t i = random.Range(1u, 3u); i > 0u; --i) {
+				const FakeMesh& part = scene.meshes[random.Below(partCount)];
+				// The coarsest group and up to three more.
+				const float entry = random.Chance(40) ? FLT_MAX : static_cast<float>(part.Count()) - 0.5f - static_cast<float>(random.Below(std::min(part.Count(), 4u)));
+				mesh.portals[g].push_back({ part.base, entry });
+			}
+		}
+		base += groups + random.Below(40u);
+		scene.meshes.push_back(std::move(mesh));
+	}
+	scene.text += ", " + std::to_string(scene.meshes.size() - partCount) + " roots over them";
+}
+
 class StreamingRun {
 public:
 	StreamingRun(const Scene& scene, uint64_t seed, bool cancelFrames)
@@ -645,10 +767,11 @@ public:
 		if (std::string error = Tick(); !error.empty()) return error;
 		for (uint32_t t = 0; t < m_scene.ticks; ++t) {
 			for (FakeMesh& mesh : storage.Meshes()) {
-				if (m_random.Chance(mesh.active ? 2u : 12u)) storage.SetActive(mesh, !mesh.active);
+				if (!mesh.placed) continue; // there while a root over it is
+				if (m_random.Chance(m_shown.contains(mesh.base) ? 2u : 12u)) Toggle(mesh);
 				if (m_random.Chance(1u)) { // gone and back, or the reverse, between two ticks
-					storage.SetActive(mesh, !mesh.active);
-					storage.SetActive(mesh, !mesh.active);
+					Toggle(mesh);
+					Toggle(mesh);
 				}
 			}
 			LookAround();
@@ -662,7 +785,7 @@ public:
 		m_calm = true;
 		m_stall = 0u;
 		for (FakeMesh& mesh : storage.Meshes()) {
-			if (mesh.active) storage.SetActive(mesh, false);
+			if (m_shown.contains(mesh.base)) Toggle(mesh);
 		}
 		std::string left;
 		for (uint32_t t = 0; t < 600u; ++t) {
@@ -672,8 +795,12 @@ public:
 		}
 		if (!left.empty()) return "nothing held once every mesh is gone, got " + left + " 600 ticks later";
 		// One mesh comes back, and one of its groups is looked at until it is there. Its chain fits the pool by far.
-		FakeMesh& mesh = storage.Meshes()[m_random.Below(static_cast<uint32_t>(storage.Meshes().size()))];
-		storage.SetActive(mesh, true);
+		FakeMesh* returning = nullptr;
+		do returning = &storage.Meshes()[m_random.Below(static_cast<uint32_t>(storage.Meshes().size()))];
+		while (!returning->placed);
+		FakeMesh& mesh = *returning;
+		if (!mesh.portals.empty() && !FitsHalf(mesh)) return {};
+		Toggle(mesh);
 		m_views.clear();
 		m_views[mesh.base] = { mesh.base + mesh.Count() - 1u };
 		const uint32_t wanted = mesh.base + mesh.Count() - 1u;
@@ -706,6 +833,54 @@ public:
 		return {};
 	}
 
+	// Every mesh stays, and a view wants all of it. Only as much as fits can come in; then what is drawn must stop changing.
+	std::string Rest() {
+		storage.faults = false;
+		m_calm = true;
+		if (std::string error = Tick(); !error.empty()) return error;
+		for (FakeMesh& mesh : storage.Meshes()) {
+			if (mesh.placed) Toggle(mesh);
+			for (uint32_t group = mesh.base; group < mesh.base + mesh.Count(); ++group) m_views[mesh.base].push_back(group);
+		}
+		std::map<uint32_t, uint32_t> changes;
+		std::vector<bool> before;
+		uint32_t resident = 0;
+		for (uint32_t t = 0; t < 1500u; ++t) {
+			LookAround();
+			if (std::string error = Tick(); !error.empty()) return error;
+			std::vector<bool> now;
+			resident = 0;
+			for (const FakeMesh& mesh : storage.Meshes()) {
+				for (uint32_t group = mesh.base; group < mesh.base + mesh.Count(); ++group) {
+					now.push_back(gpu.Resident(group));
+					resident += now.back() ? 1u : 0u;
+				}
+			}
+			for (size_t i = 0; t >= 900u && i < now.size(); ++i) {
+				if (now[i] != before[i]) ++changes[static_cast<uint32_t>(i)];
+			}
+			before = std::move(now);
+		}
+		text = std::to_string(resident) + " of " + std::to_string(before.size()) + " groups in at the end";
+		uint32_t portalGroups = 0, portalGroupsIn = 0, roots = 0;
+		for (const FakeMesh& mesh : storage.Meshes()) {
+			for (const auto& [local, _] : mesh.portals) {
+				++portalGroups;
+				portalGroupsIn += gpu.Resident(mesh.base + local) ? 1u : 0u;
+			}
+			if (mesh.placed && !gpu.Resident(mesh.base)) ++roots;
+		}
+		text += ", " + std::to_string(portalGroupsIn) + " of " + std::to_string(portalGroups) + " with portals";
+		if (roots != 0u) return "the coarsest group of every mesh in, got " + std::to_string(roots) + " missing";
+		if (!changes.empty()) {
+			uint32_t total = 0;
+			for (const auto& [_, count] : changes) total += count;
+			return "no change of what is drawn once the pool is full, got " + std::to_string(total) + " in 600 ticks, of " + std::to_string(changes.size()) + " groups";
+		}
+		return {};
+	}
+	std::string text;
+
 	uint32_t tick = 0;
 	FakeStorage storage;
 	clod::CLodStreamingSystem system;
@@ -713,6 +888,36 @@ public:
 
 private:
 	bool IsResident(uint32_t group) const { return (system.*Get(PclodIsResident{}))(group); }
+	// A root's parts become active after it does, and go after it.
+	void Toggle(FakeMesh& mesh) {
+		const bool show = !m_shown.contains(mesh.base);
+		if (show) m_shown.insert(mesh.base);
+		else m_shown.erase(mesh.base);
+		const auto use = [&](FakeMesh& used) {
+			uint32_t& uses = m_uses[used.base];
+			if (show ? uses++ == 0u : --uses == 0u) storage.SetActive(used, show);
+		};
+		use(mesh);
+		for (const auto& [_, portals] : mesh.portals) {
+			for (const FakeMesh::Portal& portal : portals) use(*const_cast<FakeMesh*>(storage.MeshOf(portal.part)));
+		}
+	}
+	// Whether all a root's groups with portals can need is at most half the pool.
+	bool FitsHalf(const FakeMesh& mesh) const {
+		std::set<uint32_t> needed;
+		std::vector<uint32_t> dependencies;
+		for (uint32_t group = mesh.base; group < mesh.base + mesh.Count(); ++group) {
+			needed.insert(group);
+			storage.GetCLodGroupDependencies(group, dependencies);
+			needed.insert(dependencies.begin(), dependencies.end());
+		}
+		uint64_t bytes = 0;
+		for (const uint32_t group : needed) {
+			const FakeMesh& owner = *storage.MeshOf(group);
+			for (const uint32_t page : owner.groupPages[group - owner.base]) bytes += owner.pageSizes[page] > 16384u ? 65536u : 16384u;
+		}
+		return bytes <= 128u * 1024u;
+	}
 	bool InProgress(uint32_t group) const { return (system.*Get(PclodInProgress{}))(group); }
 
 	// What a frame reports: the groups it wants, and the resident ones it drew instead.
@@ -726,6 +931,15 @@ private:
 			}
 			if (!mesh.active && !m_random.Chance(3)) continue; // a late report still names a mesh that is gone
 			for (const uint32_t wanted : view) {
+#if CLOD_WITH_VIRTUAL_SHADOWS
+				// The readback trails: the group may be in by now, and then the page is redrawn at once.
+				if (!gpu.Resident(wanted) && m_shadowPages.emplace(wanted, m_nextShadowPage).second) {
+					org::vsm::VsmPredictedPage page;
+					page.dependencyKey = wanted;
+					page.physicalClipmapVirtualLow = m_nextShadowPage++ & 0x3FFFu;
+					(system.*Get(PclodRecordShadows{}))({ &page, 1u });
+				}
+#endif
 				if (!gpu.Resident(wanted)) {
 					clod::CLodStreamingRequest request;
 					request.groupGlobalIndex = wanted;
@@ -888,6 +1102,18 @@ private:
 	}
 
 	std::string CheckSystem() {
+#if CLOD_WITH_VIRTUAL_SHADOWS
+		for (auto it = m_shadowPages.begin(); it != m_shadowPages.end();) {
+			if (!IsResident(it->first)) {
+				++it;
+				continue;
+			}
+			const auto& ready = system.*Get(PclodReadyShadows{});
+			const uint32_t page = it->second & 0x3FFFu;
+			if (page >= ready.size() || ready[page] == 0u) return "the shadow page drawn without " + Describe(it->first) + " to be redrawn once it is in, got no redraw";
+			it = m_shadowPages.erase(it);
+		}
+#endif
 		uint32_t inProgress = 0;
 		std::map<uint32_t, std::pair<uint64_t, uint32_t>> keyOfPage; // page -> key, group
 		const auto& ownedPages = system.*Get(PclodOwnedPages{});
@@ -903,6 +1129,13 @@ private:
 				const auto pages = ownedPages.find(group);
 				const auto keys = ownedKeys.find(group);
 				if (resident && (pages == ownedPages.end() || !storage.maps.contains(group))) return "a resident group to own its pages and have a page map, got " + Describe(group);
+				if (resident && storage.known.contains(mesh.base)) {
+					std::vector<uint32_t> dependencies;
+					storage.GetCLodGroupDependencies(group, dependencies);
+					for (const uint32_t needed : dependencies) {
+						if (!IsResident(needed)) return "what a resident group's portals need resident, got " + Describe(group) + " without " + Describe(needed);
+					}
+				}
 				if (pages == ownedPages.end()) continue;
 				if (keys == ownedKeys.end() || keys->second.size() != pages->second.size() || keys->second.size() != mesh.groupPages[group - mesh.base].size()) return "a key for every page " + name + " owns, got another count";
 				for (size_t slot = 0; slot < pages->second.size(); ++slot) {
@@ -935,6 +1168,10 @@ private:
 	bool m_cancelFrames = false, m_calm = false;
 	uint32_t m_stall = 0;
 	std::map<uint32_t, std::vector<uint32_t>> m_views;
+	std::map<uint32_t, uint32_t> m_shadowPages; // by group: the page a shadow view drew without it
+	uint32_t m_nextShadowPage = 0;
+	std::set<uint32_t> m_shown;          // the bases of the meshes that are drawn themselves
+	std::map<uint32_t, uint32_t> m_uses; // by base: those draws, and the portals of shown meshes
 	struct Sealed {
 		std::vector<std::pair<uint32_t, std::optional<PageMap>>> changed; // the groups' page maps since the batch before; none: evicted
 		std::set<uint32_t> drawn;
@@ -961,6 +1198,28 @@ std::string RunScene(uint64_t seed, bool cancelFrames, std::string& text) {
 	return error;
 }
 
+std::string CasePortals(uint64_t seed, std::string& text) {
+	Scene scene = MakeScene(seed);
+	AddRoots(scene, seed);
+	text = scene.text;
+	auto run = std::make_unique<StreamingRun>(scene, seed, seed % 3u == 0u);
+	std::string error;
+	try {
+		error = run->All();
+	} catch (const std::exception& e) {
+		error = std::string("no exception, got: ") + e.what();
+	}
+	text += ", tick " + std::to_string(run->tick) + " of " + std::to_string(scene.ticks);
+	return error;
+}
+std::string CaseSmallPool(uint64_t seed, std::string& text) {
+	Scene scene = MakeScene(seed);
+	AddRoots(scene, seed);
+	auto run = std::make_unique<StreamingRun>(scene, seed, false);
+	const std::string error = run->Rest();
+	text = scene.text + ", " + run->text;
+	return error;
+}
 std::string CaseResidency(uint64_t seed, std::string& text) { return RunScene(seed, false, text); }
 // Contract (ObserveUploadBatchTickets, RemoveSupersededCopies): a batch that was cancelled or failed is submitted again behind later ones,
 // so nothing it carried is lost, and it brings back nothing they have written over.
@@ -1244,6 +1503,8 @@ const Property kProperties[] = {
 	// Chains with three pages of a class at the slab cap (pclod-10).
 	{ "residency", &CaseResidency, 60u, { 50087u, 50246u, 50679u, 50928u, 50954u } },
 	{ "cancelled", &CaseCancelled, 40u, { 50503u, 50679u } },
+	{ "portals", &CasePortals, 60u, {} },
+	{ "smallpool", &CaseSmallPool, 20u, {} },
 	{ "lru", &CaseLru, 400u, {} },
 	{ "budget", &CaseBudget, 200000u, {} },
 	{ "pagepool", &CasePagePool, 100u, {} },
@@ -1253,7 +1514,7 @@ int RunProperty(int argc, char** argv, org::Runtime& runtime) {
 	const std::string_view name = argc > 1 ? argv[1] : "";
 	const auto property = std::find_if(std::begin(kProperties), std::end(kProperties), [&](const Property& p) { return name == p.name; });
 	if (property == std::end(kProperties)) {
-		std::puts("usage: pclod_streaming_random residency|cancelled|lru|budget|pagepool [seed] [count]");
+		std::puts("usage: pclod_streaming_random residency|cancelled|portals|smallpool|lru|budget|pagepool [seed] [count]");
 		return kBroken;
 	}
 	const uint64_t firstSeed = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 1000u;
@@ -1272,6 +1533,7 @@ int RunProperty(int argc, char** argv, org::Runtime& runtime) {
 		const uint64_t seed = done < known ? property->known[done] : firstSeed + (done - known);
 		std::string text;
 		const std::string error = property->run(seed, text);
+		if (counted && count <= 20u) std::printf("case %llu: %s\n", static_cast<unsigned long long>(seed), text.c_str());
 		if (!error.empty()) {
 			++failures;
 			std::printf("BUG pclod_%s: expected %s [seed %llu; %s]\n", property->name, error.c_str(), static_cast<unsigned long long>(seed), text.c_str());

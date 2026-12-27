@@ -18,7 +18,6 @@ namespace {
 	constexpr double kHardlyDrawn = 1.1;
 
 	bool IsVoxel(const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u; }
-	bool IsProxy(const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY) != 0u; }
 	// Roots carry FLT_MAX, which is a sentinel and not an error.
 	float ErrorOf(const ClusterLODGroup& group) { return group.bounds.error >= 1.0e30f || !std::isfinite(group.bounds.error) ? kInfinity : group.bounds.error; }
 
@@ -47,9 +46,6 @@ namespace {
 		const auto& groups = partView.Groups();
 		for (uint32_t g = 0; g < groups.size(); ++g) {
 			const ClusterLODGroup& group = groups[g];
-			if (IsProxy(group)) {
-				continue;
-			}
 			const bool voxel = IsVoxel(group);
 			// The builder merged a part's top triangle groups: ones that no coarser triangles replace.
 			const bool top = !voxel && (group.parentGroupId < 0 || static_cast<size_t>(group.parentGroupId) >= groups.size() ||
@@ -360,83 +356,65 @@ std::unique_ptr<MergeHierarchy> ReadMergeHierarchy(const CachedMesh& root, bool 
 	h->materialSlots = prebuilt.materialSlotCount;
 	const auto& groups = partView.Groups();
 	h->nodeOfGroup.assign(groups.size(), -1);
-	h->portalOfGroup.assign(groups.size(), -1);
 
-	// Nodes: groups whose segments refine into page-less children groups.
-	for (uint32_t g = 0; g < groups.size(); ++g) {
-		const ClusterLODGroup& group = groups[g];
-		if (IsProxy(group) || group.segmentCount == 0u) {
-			continue;
-		}
-		int32_t children = -1;
-		uint32_t terminal = 0;
-		for (uint32_t s = group.firstSegment; s < group.firstSegment + group.segmentCount; ++s) {
-			terminal += partView.Segments()[s].refinedGroup < 0 ? 1u : 0u;
-		}
-		const bool folded = terminal == group.segmentCount;
-		for (uint32_t s = group.firstSegment; s < group.firstSegment + group.segmentCount && !folded; ++s) {
-			const int32_t refined = partView.Segments()[s].refinedGroup;
-			if (refined < 0 || static_cast<size_t>(refined) >= groups.size() || groups[static_cast<uint32_t>(refined)].segmentCount != 0u) {
-				children = -2;
-				break;
-			}
-			if (children == -1) {
-				children = refined;
-			}
-			else if (children != refined) {
-				children = -2;
-				break;
-			}
-		}
-		if (!folded && children < 0) {
-			h->problems.push_back(std::format("group {} has segments but does not refine into one children group", g));
-			continue;
-		}
+	// Nodes: the runs that refine into one group, or, for folded nodes, a group's runs that refine into nothing.
+	const auto addNode = [&](uint32_t g, int32_t refined) {
 		MergeNode node;
 		node.group = g;
-		node.folded = folded;
-		if (folded) {
+		node.folded = refined < 0;
+		if (node.folded) {
 			// Exact triangles: no error, and drawn wherever its parent is not. Its own bounds are its parent's.
 			node.error = 0.0f;
-			node.sphere = SphereOf(group);
-			node.level = static_cast<uint32_t>(std::max(group.depth, 0));
+			node.sphere = SphereOf(groups[g]);
+			node.level = static_cast<uint32_t>(std::max(groups[g].depth, 0));
 		}
 		else {
-			node.childrenGroup = static_cast<uint32_t>(children);
+			node.childrenGroup = static_cast<uint32_t>(refined);
 			const ClusterLODGroup& childrenGroup = groups[node.childrenGroup];
 			node.error = ErrorOf(childrenGroup);
 			node.sphere = SphereOf(childrenGroup);
-			node.level = static_cast<uint32_t>(std::max(childrenGroup.depth, 0));
+			node.level = static_cast<uint32_t>(std::max(childrenGroup.depth, 0)) + 1u;
+			h->nodeOfGroup[node.childrenGroup] = static_cast<int32_t>(h->nodes.size());
 		}
+		h->nodes.push_back(std::move(node));
+		return static_cast<int32_t>(h->nodes.size() - 1u);
+	};
+	for (uint32_t g = 0; g < groups.size(); ++g) {
+		const ClusterLODGroup& group = groups[g];
+		int32_t folded = -1;
 		for (uint32_t s = group.firstSegment; s < group.firstSegment + group.segmentCount; ++s) {
+			const int32_t refined = partView.Segments()[s].refinedGroup;
+			if (refined >= 0 && static_cast<size_t>(refined) >= groups.size()) {
+				h->problems.push_back(std::format("group {} refines into group {} of {}", g, refined, groups.size()));
+				continue;
+			}
+			int32_t index = refined < 0 ? folded : h->nodeOfGroup[static_cast<uint32_t>(refined)];
+			if (index < 0) index = addNode(g, refined);
+			if (refined < 0) folded = index;
+			MergeNode& node = h->nodes[static_cast<uint32_t>(index)];
+			if (node.group != g) {
+				if (!IsVoxel(group) && !IsVoxel(groups[node.group])) {
+					h->problems.push_back(std::format("groups {} and {} both refine into group {}", node.group, g, refined));
+				}
+				if (IsVoxel(groups[node.group]) && !IsVoxel(group)) node.group = g;
+			}
 			node.clusters += partView.Segments()[s].meshletCount;
 			root.VisitSegmentMeshlets(g, partView.Segments()[s], [&](const CLodCache::TrianglePage&, const CLodCache::TriangleMeshlet& meshlet) {
 				node.triangles += meshlet.triangleCount;
 			});
 		}
-		h->nodeOfGroup[g] = static_cast<int32_t>(h->nodes.size());
-		if (!folded) {
-			h->nodeOfGroup[node.childrenGroup] = static_cast<int32_t>(h->nodes.size());
-		}
-		h->nodes.push_back(std::move(node));
 	}
 
-	// Portals: proxies, each naming its assembly instance.
-	for (uint32_t g = 0; g < groups.size(); ++g) {
-		const ClusterLODGroup& group = groups[g];
-		if (!IsProxy(group)) {
-			continue;
-		}
+	for (const auto& [g, instanceIndex] : partView.GroupPortals()) {
 		MergePortal portal;
 		portal.group = g;
-		portal.instance = group.firstMeshlet;
-		if (portal.instance >= partView.Portals().size()) {
-			h->problems.push_back(std::format("proxy {} names instance {} of {}", g, portal.instance, partView.Portals().size()));
-			continue;
+		portal.instance = instanceIndex;
+		if ((groups[g].flags & CLOD_GROUP_FLAG_HAS_PORTALS) == 0u) {
+			h->problems.push_back(std::format("group {} has portals but is not flagged so", g));
 		}
 		const ClusterLODAssemblyInstance& instance = partView.Portals()[portal.instance];
 		if ((instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) == 0u) {
-			h->problems.push_back(std::format("proxy {}: instance {} is not a part portal", g, portal.instance));
+			h->problems.push_back(std::format("group {}: instance {} is not a part portal", g, portal.instance));
 			continue;
 		}
 		portal.part = instance.stackDepth;
@@ -452,26 +430,23 @@ std::unique_ptr<MergeHierarchy> ReadMergeHierarchy(const CachedMesh& root, bool 
 			portal.position = { t.row0.w, t.row1.w, t.row2.w };
 		}
 		else {
-			h->problems.push_back(std::format("proxy {}: transform {} of {}", g, portal.transform, partView.Transforms().size()));
+			h->problems.push_back(std::format("group {}: transform {} of {}", g, portal.transform, partView.Transforms().size()));
 		}
-		h->portalOfGroup[g] = static_cast<int32_t>(h->portals.size());
 		h->portals.push_back(portal);
 	}
 
-	// Parents: a child names its parent's geometry group.
+	// The node whose children group g belongs to: g itself, or for a voxel group the one it stands beside. -1 at the top.
 	const auto parentNodeOf = [&](uint32_t g) -> int32_t {
-		const int32_t parentGroup = groups[g].parentGroupId;
-		if (parentGroup < 0 || static_cast<size_t>(parentGroup) >= groups.size()) {
-			return -1;
-		}
-		const int32_t node = h->nodeOfGroup[static_cast<uint32_t>(parentGroup)];
-		return node >= 0 && h->nodes[static_cast<uint32_t>(node)].group == static_cast<uint32_t>(parentGroup) ? node : -2;
+		if (h->nodeOfGroup[g] >= 0) return h->nodeOfGroup[g];
+		const int32_t beside = groups[g].parentGroupId;
+		if (beside < 0) return -1;
+		return static_cast<size_t>(beside) < groups.size() && h->nodeOfGroup[static_cast<uint32_t>(beside)] >= 0 ? h->nodeOfGroup[static_cast<uint32_t>(beside)] : -2;
 	};
 	for (uint32_t n = 0; n < h->nodes.size(); ++n) {
 		MergeNode& node = h->nodes[n];
 		node.parent = parentNodeOf(node.group);
 		if (node.parent == -2) {
-			h->problems.push_back(std::format("node group {} names parent group {}, which is not a node", node.group, groups[node.group].parentGroupId));
+			h->problems.push_back(std::format("node group {} stands beside group {}, which nothing refines into", node.group, groups[node.group].parentGroupId));
 			node.parent = -1;
 		}
 		if (node.parent >= 0) {
@@ -519,26 +494,14 @@ std::unique_ptr<MergeHierarchy> ReadMergeHierarchy(const CachedMesh& root, bool 
 				}
 				continue;
 			}
-			const ClusterLODGroup& childrenBounds = groups[node.childrenGroup];
-			const auto sameBounds = [&](const ClusterLODGroup& child) {
-				return child.bounds.error == childrenBounds.bounds.error && child.bounds.radius == childrenBounds.bounds.radius &&
-					child.bounds.center[0] == childrenBounds.bounds.center[0] && child.bounds.center[1] == childrenBounds.bounds.center[1] &&
-					child.bounds.center[2] == childrenBounds.bounds.center[2];
-			};
 			for (const uint32_t c : node.childNodes) {
 				stack.push_back({ c, depth + 1u });
 				if (!(h->nodes[c].error < node.error)) {
 					h->problems.push_back(std::format("node group {}: error {} is not under its parent's {}", h->nodes[c].group, h->nodes[c].error, node.error));
 				}
-				if (!sameBounds(groups[h->nodes[c].group])) {
-					h->problems.push_back(std::format("node group {} does not carry its parent's children bounds, so siblings switch apart", h->nodes[c].group));
-				}
 			}
 			for (const uint32_t p : node.childPortals) {
 				h->portals[p].depth = depth + 1u;
-				if (!sameBounds(groups[h->portals[p].group])) {
-					h->problems.push_back(std::format("proxy {} does not carry its parent's children bounds", h->portals[p].group));
-				}
 			}
 		}
 		for (uint32_t n = 0; n < h->nodes.size(); ++n) {
@@ -619,7 +582,7 @@ std::unique_ptr<MergeHierarchy> ReadMergeHierarchy(const CachedMesh& root, bool 
 			part.topNode = instance.targetNode;
 			const auto& nodes = part.cache->Part().Nodes();
 			if (instance.targetNode >= nodes.size()) {
-				h->problems.push_back(std::format("proxy {} opens node {} of a part with {}", portal.group, instance.targetNode, nodes.size()));
+				h->problems.push_back(std::format("group {} opens node {} of a part with {}", portal.group, instance.targetNode, nodes.size()));
 				continue;
 			}
 			part.lodSphere = nodes[instance.targetNode].traversalMetric.lodBoundingSphere;

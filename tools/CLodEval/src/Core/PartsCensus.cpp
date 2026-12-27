@@ -38,33 +38,27 @@ PartsCounts CountParts(const CLodPartView& part)
 		});
 	}
 
-	std::map<int64_t, std::pair<uint32_t, std::set<uint32_t>>> portalGroups;  // parent node (or ~proxy) -> portals, parts
+	std::map<uint32_t, std::pair<uint32_t, std::set<uint32_t>>> portalGroups;  // group -> portals, parts
 	std::set<uint32_t> parts, coarsestPages;
+	for (const auto& [group, portal] : part.GroupPortals()) {
+		const ClusterLODAssemblyInstance& instance = part.Portals()[portal];
+		// A portal names another mesh's part by its ordinal; an instance within the part, by the node it enters.
+		const uint32_t opened = (instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u ? instance.stackDepth : instance.targetNode;
+		++counts.portals;
+		counts.topPortals += refinedInto[group] != 0u ? 0u : 1u;
+		parts.insert(opened);
+		auto& owner = portalGroups[group];
+		++owner.first;
+		owner.second.insert(opened);
+	}
 	for (uint32_t index = 0; index < groupCount; ++index) {
 		const ClusterLODGroup& group = part.Groups()[index];
-		if ((group.flags & CLOD_GROUP_FLAG_BRANCH_SHADOW) != 0u) continue;
-		const bool mergeChild = (group.flags & CLOD_GROUP_FLAG_MERGE_CHILD) != 0u && group.parentGroupId >= 0;
-		if ((group.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY) != 0u) {
-			if (group.firstMeshlet >= part.Portals().size()) {
-				++counts.problems;
-				continue;
-			}
-			const ClusterLODAssemblyInstance& instance = part.Portals()[group.firstMeshlet];
-			// A portal names another mesh's part by its ordinal; an instance within the part, by the node it enters.
-			const uint32_t part = (instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u ? instance.stackDepth : instance.targetNode;
-			++counts.portals;
-			counts.topPortals += mergeChild || refinedInto[index] != 0u ? 0u : 1u;
-			parts.insert(part);
-			auto& owner = portalGroups[mergeChild ? int64_t(group.parentGroupId) : -1 - int64_t(index)];
-			++owner.first;
-			owner.second.insert(part);
-			continue;
-		}
-		if (mergeChild) {
-			// No run refines into it: its parent's runs refine into the page-less group it belongs to.
+		if ((group.flags & CLOD_GROUP_FLAG_BRANCH_SHADOW) != 0u || refinedInto[index] != 0u) continue;
+		if (group.parentGroupId >= 0) {
+			// No run refines into it: it names the group it goes with (a merged node's voxel groups).
 			parentPages[index].insert(groupPages[static_cast<uint32_t>(group.parentGroupId)].begin(), groupPages[static_cast<uint32_t>(group.parentGroupId)].end());
 		}
-		else if (refinedInto[index] == 0u && !groupPages[index].empty()) {
+		else if (!groupPages[index].empty()) {
 			++counts.coarsestGroups;
 			visitRuns(index, [&](const ClusterLODGroupSegment& segment) { counts.coarsestClusters += segment.meshletCount; });
 			coarsestPages.insert(groupPages[index].begin(), groupPages[index].end());

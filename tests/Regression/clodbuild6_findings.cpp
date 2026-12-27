@@ -189,7 +189,7 @@ RefineCheck CheckRefinedGroups(const ClusterLODPrebuildArtifacts& mesh, uint32_t
 	const ClusterLODPrebuiltData& data = mesh.prebuiltData;
 	for (uint32_t g = groupBegin; check.ok && g < groupEnd && g < data.groups.size(); ++g) {
 		const ClusterLODGroup& group = data.groups[g];
-		if ((group.flags & (CLOD_GROUP_FLAG_IS_VOXEL | CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY)) != 0u) continue;
+		if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) continue;
 		for (uint32_t s = 0; check.ok && s < group.segmentCount; ++s) {
 			const ClusterLODGroupSegment& segment = data.segments[group.firstSegment + s];
 			if (segment.meshletCount == 0u) continue;

@@ -2,20 +2,22 @@
 //
 // Every entity (an item, or a node made of entities) has a representation: geometry in hierarchy space and the error
 // of that geometry against what it stands for. A node's representation is its children's, merged and simplified, and
-// its error is never below theirs. For node N with parent P, in the cut rules the renderer uses (a group's error is
-// the error of whatever replaces it):
-//   G_N  N's own groups:            sphere(P), error(P)   (FLT_MAX at the root)
-//   P_N  a page-less "children" group every segment of G_N refines into: sphere(N), error(N)
-//   and every child of N - a merge node's G_M, or an item's portal proxy - carries exactly P_N's sphere and error.
-// So N draws when its parent is not good enough and it is, and all of its children switch together: no merged cluster
-// ever stands for part of a child.
+// its error is never below theirs. For node N, in the cut rules the renderer uses (a group's error is the error of whatever
+// replaces it):
+//   P_N  what replaces N: one group with sphere(N), error(N), which every cluster of N refines into. It holds the clusters of
+//        N's child nodes and the portals of N's child items, at most kMergeGroupMaxClusters clusters.
+//   T    a node with no parent has its clusters in a group of its own, and an item with no parent has its portal in one, with the
+//        largest error: nothing replaces them.
+// So N draws while its parent is not good enough and it is, and all that replaces it is one group: it becomes usable, is
+// wanted and is dropped together, and no merged cluster ever stands for part of a child.
 //
 // With voxel items (forked parts) the levels are built twice into one root, a triangle pass and a voxel pass, whose
 // groups are tagged CLOD_GROUP_FLAG_BRANCH_TRIANGLE and _VOXEL. In the voxel pass a voxel item has no triangles: its
 // part's voxel source is voxelized, together with its voxel siblings', by the node above it, into voxel groups (one per
-// material slot) that refine into P_N like the node's triangle group.
+// material slot). They stay groups of their own beside the P of the node's parent, with its bounds, and refine into the
+// node's own P_N like its triangle clusters.
 //
-// An item may embed a merged mesh (the header's "Nesting"): its proxy then leads to a non-portal instance whose target is
+// An item may embed a merged mesh (the header's "Nesting"): its portal then leads to a non-portal instance whose target is
 // a copy of that mesh, appended after the root's own hierarchy is built (EmbedMergedMesh).
 
 #include <ORGClusterLOD/ClusterLODMergeHierarchy.h>
@@ -28,6 +30,7 @@
 #include <cstring>
 #include <limits>
 #include <cstddef>
+#include <map>
 #include <format>
 #include <numeric>
 #include <set>
@@ -72,6 +75,15 @@ namespace
 		XMFLOAT4 sphere{ 0, 0, 0, 0 };
 	};
 
+	// A cluster of a node's triangles, by the node's own vertices.
+	struct NodeCluster
+	{
+		std::vector<uint32_t> indices;
+		XMFLOAT4 sphere{ 0, 0, 0, 0 };
+		uint32_t vertexCount = 0;
+		uint32_t slot = 0;
+	};
+
 	struct Entity
 	{
 		bool leaf = true;
@@ -83,15 +95,15 @@ namespace
 		bool folded = false;    // a node holding its children's exact triangles: no children group, no portals below
 		bool absorbed = false;  // not built: a folded node inside a folded node, or a node dissolved into its parent
 		uint32_t rejected = 0;  // groupings of it that would have been over maxNodeError
+		std::vector<NodeCluster> clusters; // a node's triangles as clusters, single-material and sorted by slot
 		// Groups, once built.
-		uint32_t ownGroup = UINT32_MAX;      // G_N (nodes): the triangle group, or the first voxel group
 		uint32_t childrenGroup = UINT32_MAX; // P_N (nodes)
-		uint32_t proxyGroup = UINT32_MAX;    // the portal proxy (leaves)
 		// Voxel pass.
 		bool voxel = false;          // a leaf drawn as voxels; its part's voxel source is voxelSource
 		Representation voxelSource;  // the source triangles of every voxel item below (leaves: the item's own)
 		std::vector<std::pair<uint32_t, clod_detail::MergeVoxelization>> voxels; // a node's voxels, by palette slot
-		uint32_t ownGroupCount = 0;  // G_N and its voxel groups, consecutive from ownGroup
+		uint32_t firstVoxelGroup = UINT32_MAX; // its voxel groups, consecutive
+		uint32_t voxelGroupCount = 0;
 	};
 
 	XMFLOAT4 MergeSpheres(XMFLOAT4 a, XMFLOAT4 b)
@@ -330,6 +342,42 @@ namespace
 		return out;
 	}
 
+	std::vector<NodeCluster> BuildNodeClusters(const Representation& rep)
+	{
+		// Partition triangles by slot (each vertex has one), then cut each slot's triangles into meshlets.
+		std::map<uint32_t, std::vector<uint32_t>> bySlot;
+		for (size_t t = 0; t + 2u < rep.indices.size(); t += 3u) {
+			auto& list = bySlot[rep.vertices[rep.indices[t]].slot];
+			list.insert(list.end(), { rep.indices[t], rep.indices[t + 1u], rep.indices[t + 2u] });
+		}
+		std::vector<NodeCluster> clusters;
+		for (const auto& [slot, indices] : bySlot) {
+			const size_t maxMeshlets = meshopt_buildMeshletsBound(indices.size(), MS_MESHLET_SIZE, MS_MESHLET_SIZE);
+			std::vector<meshopt_Meshlet> meshlets(maxMeshlets);
+			std::vector<uint32_t> meshletVertices(maxMeshlets * MS_MESHLET_SIZE);
+			std::vector<unsigned char> meshletTriangles(maxMeshlets * MS_MESHLET_SIZE * 3u);
+			const size_t meshletCount = meshopt_buildMeshlets(meshlets.data(), meshletVertices.data(), meshletTriangles.data(),
+				indices.data(), indices.size(), &rep.vertices[0].position.x, rep.vertices.size(), sizeof(Vertex),
+				MS_MESHLET_SIZE, MS_MESHLET_SIZE, 0.0f);
+			for (size_t m = 0; m < meshletCount; ++m) {
+				const meshopt_Meshlet& meshlet = meshlets[m];
+				const meshopt_Bounds bounds = meshopt_computeMeshletBounds(&meshletVertices[meshlet.vertex_offset],
+					&meshletTriangles[meshlet.triangle_offset], meshlet.triangle_count, &rep.vertices[0].position.x,
+					rep.vertices.size(), sizeof(Vertex));
+				NodeCluster cluster;
+				cluster.sphere = XMFLOAT4(bounds.center[0], bounds.center[1], bounds.center[2], bounds.radius);
+				cluster.vertexCount = meshlet.vertex_count;
+				cluster.slot = slot;
+				cluster.indices.reserve(meshlet.triangle_count * 3u);
+				for (uint32_t t = 0; t < meshlet.triangle_count * 3u; ++t) {
+					cluster.indices.push_back(meshletVertices[meshlet.vertex_offset + meshletTriangles[meshlet.triangle_offset + t]]);
+				}
+				clusters.push_back(std::move(cluster));
+			}
+		}
+		return clusters;
+	}
+
 	std::vector<std::byte> VoxelSourceBytes(const Representation& source, const std::vector<uint32_t>& indices)
 	{
 		constexpr uint32_t stride = org::clod::VertexLayout::VertexSize(kVertexFlags);
@@ -457,6 +505,10 @@ namespace
 				return UINT32_MAX;
 			};
 			if (capped && childError * 1.0001f + 1e-7f > cap) return reject();
+			// The children become one group.
+			size_t childClusters = 0;
+			for (const uint32_t child : children) childClusters += entities[child].clusters.size();
+			if (childClusters > kMergeGroupMaxClusters) return reject();
 			Entity node;
 			node.leaf = false;
 			node.level = level;
@@ -464,16 +516,23 @@ namespace
 			bool sloppy = false;
 			node.rep = BuildNodeRepresentation(entities, node.children, budget, settings, sloppy);
 			if (!VoxelizeNode(entities, node, settings) || (capped && node.rep.error > cap)) return reject();
+			node.clusters = BuildNodeClusters(node.rep);
+			if (node.clusters.size() > kMergeGroupMaxClusters) return reject();
 			sloppyNodes += sloppy ? 1u : 0u;
-			// Children that would draw over too narrow a range of cut dissolve into this node, recursively.
+			// Children that would draw over too narrow a range of cut dissolve into this node, recursively, while what is left
+			// fits the group.
 			{
 				std::vector<uint32_t> kept, pending = node.children;
 				while (!pending.empty()) {
 					const uint32_t child = pending.back();
 					pending.pop_back();
 					Entity& c = entities[child];
-					if (!c.leaf && !c.folded && c.rep.error > 0.0f && node.rep.error < c.rep.error * settings.minNodeDrawWindow) {
+					size_t dissolvedClusters = childClusters - c.clusters.size();
+					for (const uint32_t grandchild : c.children) dissolvedClusters += entities[grandchild].clusters.size();
+					if (!c.leaf && !c.folded && c.rep.error > 0.0f && node.rep.error < c.rep.error * settings.minNodeDrawWindow &&
+						dissolvedClusters <= kMergeGroupMaxClusters) {
 						c.absorbed = true;
+						childClusters = dissolvedClusters;
 						++dissolvedNodes;
 						pending.insert(pending.end(), c.children.begin(), c.children.end());
 						continue;
@@ -620,6 +679,7 @@ namespace
 		std::vector<ClusterLODAssemblyTransform> transforms;
 		std::vector<uint32_t> materialBases;
 		std::vector<ClusterLODAssemblyInstance> instances;
+		std::vector<float> entryErrors; // by instance: ClusterLODPrebuiltData::portalEntryErrors
 		uint32_t cumulativeMeshlets = 0u;
 		uint32_t cumulativeGroupVertices = 0u;
 	};
@@ -632,7 +692,7 @@ namespace
 		const ClusterLODPrebuiltData& m = mesh.data;
 		const CLodPartView part(m);
 		const uint32_t groupBase = static_cast<uint32_t>(state.groups.size());
-		const uint32_t segmentBase = static_cast<uint32_t>(state.segments.size());
+		std::vector<uint32_t> copiedSegments(mesh.data.segments.size(), UINT32_MAX); // where each segment went: groups own them in any order
 		const uint32_t nodeBase = static_cast<uint32_t>(state.nodes.size());
 		const uint32_t transformBase = static_cast<uint32_t>(tables.transforms.size());
 		const uint32_t instanceBase = static_cast<uint32_t>(tables.instances.size());
@@ -663,14 +723,10 @@ namespace
 			group.pageMapBase = 0u;
 			if (group.parentGroupId >= 0) group.parentGroupId += static_cast<int32_t>(groupBase);
 			if (group.branchGroupId >= 0) group.branchGroupId += static_cast<int32_t>(groupBase);
-			if ((group.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY) != 0u) {
-				group.firstMeshlet += instanceBase; // a proxy's instance
-			} else {
-				group.firstMeshlet = tables.cumulativeMeshlets;
-				group.firstGroupVertex = tables.cumulativeGroupVertices;
-				tables.cumulativeMeshlets += group.meshletCount;
-				tables.cumulativeGroupVertices += group.groupVertexCount;
-			}
+			group.firstMeshlet = tables.cumulativeMeshlets;
+			group.firstGroupVertex = tables.cumulativeGroupVertices;
+			tables.cumulativeMeshlets += group.meshletCount;
+			tables.cumulativeGroupVertices += group.groupVertexCount;
 			for (uint32_t s = 0; s < source.segmentCount; ++s) {
 				const uint32_t index = source.firstSegment + s;
 				if (index >= part.Segments().size()) throw std::runtime_error("merge hierarchy: an embedded mesh's segment is out of range");
@@ -682,6 +738,7 @@ namespace
 					}
 					segment.pageIndex -= source.pageMapBase; // into the group's own page list, which packing rebuilds
 				}
+				copiedSegments[index] = static_cast<uint32_t>(state.segments.size());
 				state.segments.push_back(segment);
 				state.segmentBounds.push_back(index < part.SegmentBounds().size() ? part.SegmentBounds()[index] : BoundingSphere{});
 			}
@@ -700,7 +757,10 @@ namespace
 			if (node.range.kind == CLOD_NODE_INTERNAL) {
 				node.range.indexOrOffset += nodeBase;
 			} else {
-				if (node.range.kind == CLOD_NODE_SEGMENT_LEAF) node.range.indexOrOffset += segmentBase;
+				if (node.range.kind == CLOD_NODE_SEGMENT_LEAF) {
+					if (node.range.indexOrOffset >= copiedSegments.size()) throw std::runtime_error("merge hierarchy: an embedded mesh's node names no segment");
+					node.range.indexOrOffset = copiedSegments[node.range.indexOrOffset];
+				}
 				else if (node.range.kind == CLOD_NODE_PORTAL) node.range.indexOrOffset += instanceBase;
 				// A voxel leaf's offset is a segment within its own group.
 				node.range.ownerGroupId += groupBase;
@@ -725,6 +785,8 @@ namespace
 			}
 			tables.instances.push_back(instance);
 		}
+		if (m.portalEntryErrors.size() != part.Portals().size()) throw std::runtime_error("merge hierarchy: an embedded mesh's portals have no entry errors");
+		tables.entryErrors.insert(tables.entryErrors.end(), m.portalEntryErrors.begin(), m.portalEntryErrors.end());
 
 		const uint32_t topNode = part.TopNode();
 		if (topNode >= part.Nodes().size()) throw std::runtime_error("merge hierarchy: an embedded mesh's root node is out of range");
@@ -900,69 +962,115 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 		const auto hasPortal = [&](const Entity& e) {
 			return e.leaf && (e.parent == UINT32_MAX || !entities[e.parent].folded);
 		};
-		// Levels where every grouping was rejected built nothing; group depths must be contiguous for the traversal
-		// hierarchy, so number the levels that hold nodes densely, from 1 over portal proxies (depth 0) or from 0 without.
-		{
-			std::vector<uint32_t> levels;
+		if (!pass.voxel) {
+			std::set<uint32_t> levels;
 			for (const Entity& e : entities) {
-				if (!e.leaf && !e.absorbed) levels.push_back(e.level);
+				if (!e.leaf && !e.absorbed) levels.insert(e.level);
 			}
-			std::sort(levels.begin(), levels.end());
-			levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
-			const bool anyPortal = std::ranges::any_of(entities, hasPortal);
-			for (Entity& e : entities) {
-				if (!e.leaf && !e.absorbed) {
-					e.level = static_cast<uint32_t>(std::lower_bound(levels.begin(), levels.end(), e.level) - levels.begin()) + (anyPortal ? 1u : 0u);
-				}
-			}
-			if (!pass.voxel) localStats.levels = static_cast<uint32_t>(levels.size());
+			localStats.levels = static_cast<uint32_t>(levels.size());
 		}
 		auto parentBounds = [&](const Entity& e) {
 			if (e.parent == UINT32_MAX) return MakeBounds(e.rep.sphere, (std::numeric_limits<float>::max)());
 			const Entity& p = entities[e.parent];
 			return MakeBounds(p.rep.sphere, p.rep.error);
 		};
+		const uint32_t passFirstGroup = static_cast<uint32_t>(state.groups.size());
 
-		// Children groups first, so node clusters can name them. A folded node has none: its clusters are terminal.
+		// The groups first, so that clusters can name them. A folded node has none below it: its clusters are terminal.
 		for (Entity& e : entities) {
-			if (e.leaf || e.folded || e.absorbed) continue;
-			ClusterLODGroup children{};
-			children.bounds = MakeBounds(e.rep.sphere, e.rep.error);
-			children.depth = static_cast<int32_t>(e.level);
-			children.flags = pass.branchFlags;
-			e.childrenGroup = appendGroup(children, false);
+			if (!e.leaf && !e.folded && !e.absorbed) e.childrenGroup = appendGroup(ClusterLODGroup{}, true);
 		}
-		for (Entity& e : entities) {
-			if (!hasPortal(e)) {
-				if (!pass.voxel) localStats.foldedItems += e.leaf ? 1u : 0u;
+		// Adds a node's clusters to the group that is being captured.
+		const auto appendClusters = [&](clod_detail::MergeCapturedGroup& captured, const Entity& e) {
+			const uint32_t vertexBase = static_cast<uint32_t>(vertexBytes.size() / stride);
+			vertexBytes.resize(vertexBytes.size() + e.rep.vertices.size() * stride);
+			for (size_t i = 0; i < e.rep.vertices.size(); ++i) {
+				std::byte* dst = vertexBytes.data() + (static_cast<size_t>(vertexBase) + i) * stride;
+				const Vertex& v = e.rep.vertices[i];
+				std::memcpy(dst + org::clod::VertexLayout::PositionOffset, &v.position, sizeof(XMFLOAT3));
+				std::memcpy(dst + org::clod::VertexLayout::NormalOffset, &v.normal, sizeof(XMFLOAT3));
+				std::memcpy(dst + org::clod::VertexLayout::TexcoordOffset(kVertexFlags), &v.uv, sizeof(XMFLOAT2));
+				const XMFLOAT4 color(v.color.x, v.color.y, v.color.z, 1.0f);
+				std::memcpy(dst + org::clod::VertexLayout::ColorOffset(kVertexFlags), &color, sizeof(color));
+			}
+			for (const NodeCluster& source : e.clusters) {
+				clod_detail::MergeCapturedCluster cluster{};
+				cluster.refinedGroup = e.folded ? -1 : static_cast<int32_t>(e.childrenGroup);
+				cluster.bounds = MakeBounds(source.sphere, e.rep.error);
+				cluster.indicesOffset = static_cast<uint32_t>(captured.flattenedIndices.size());
+				cluster.indexCount = static_cast<uint32_t>(source.indices.size());
+				cluster.vertexCount = source.vertexCount;
+				cluster.materialSlot = source.slot;
+				for (const uint32_t index : source.indices) captured.flattenedIndices.push_back(vertexBase + index);
+				captured.clusters.push_back(cluster);
+			}
+		};
+		// Writes a group of node clusters (none: a group without pages) and portals.
+		const auto writeGroup = [&](uint32_t index, const clod_detail::MergeCapturedGroup& captured, std::span<const uint32_t> portalItems) {
+			ClusterLODGroup group{};
+			if (!captured.clusters.empty()) {
+				clod_detail::MergeGroupOutput built = clod_detail::BuildMergeGroupOutput(captured, index, vertexBytes, kVertexFlags, stride);
+				group = built.group;
+				group.firstSegment = static_cast<uint32_t>(state.segments.size());
+				group.firstMeshlet = cumulativeMeshlets;
+				group.firstGroupVertex = cumulativeGroupVertices;
+				cumulativeMeshlets += group.meshletCount;
+				cumulativeGroupVertices += group.groupVertexCount;
+				state.segments.insert(state.segments.end(), built.segments.begin(), built.segments.end());
+				state.segmentBounds.insert(state.segmentBounds.end(), built.segmentBounds.begin(), built.segmentBounds.end());
+				state.groupPageBlobs[index] = std::move(built.pageBlobs);
+				state.groupChunks[index] = built.groupChunk;
+			}
+			group.bounds = captured.simplified;
+			group.depth = captured.depth;
+			group.flags = pass.branchFlags | (portalItems.empty() ? 0u : CLOD_GROUP_FLAG_HAS_PORTALS);
+			state.groups[index] = group;
+			state.traversalGroupMask[index] = captured.clusters.empty() && portalItems.empty() ? 0u : 1u;
+			for (const uint32_t itemIndex : portalItems) {
+				const ClusterLODMergeItem& item = items[itemIndex];
+				const uint32_t transformIndex = static_cast<uint32_t>(transforms.size());
+				transforms.push_back(ToAssemblyTransform(item.partToHierarchy));
+				materialBases.push_back(item.materialBase);
+				// A leaf opens its part through a portal; an embedded merged mesh is entered at its copy's root, inside the root.
+				const bool embeds = item.embeddedMesh != UINT32_MAX;
+				ClusterLODAssemblyInstance instance{};
+				instance.targetNode = item.partNode;
+				instance.transformIndex = transformIndex;
+				instance.flags = (embeds ? 0u : CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) | item.flags;
+				instance.stackDepth = embeds ? 1u : item.part;
+				const uint32_t instanceIndex = static_cast<uint32_t>(instances.size());
+				if (embeds) embeddedInstances.emplace_back(instanceIndex, itemIndex);
+				instances.push_back(instance);
+				tables.entryErrors.push_back(geometries[pass.voxel && item.voxelGeometry != UINT32_MAX ? item.voxelGeometry : item.geometry].error);
+				state.portals.push_back({ index, instanceIndex });
+			}
+		};
+		const auto capture = [&](const clodBounds& bounds) {
+			clod_detail::MergeCapturedGroup captured{};
+			captured.simplified = bounds;
+			captured.writeMaterialSlots = true;
+			return captured;
+		};
+
+		for (uint32_t index = 0; index < entities.size(); ++index) {
+			Entity& e = entities[index];
+			if (!hasPortal(e) && e.leaf) {
+				if (!pass.voxel) localStats.foldedItems++;
 				continue;
 			}
-			if (e.parent == UINT32_MAX) {
-				(pass.voxel ? localStats.voxelBranchTopPortals : localStats.topPortals) += 1u;
+			if (e.parent == UINT32_MAX && !e.absorbed) {
+				// Nothing stands in for it.
+				clod_detail::MergeCapturedGroup captured = capture(parentBounds(e));
+				if (e.leaf) { // depth 0; nodes' levels count from 1
+					(pass.voxel ? localStats.voxelBranchTopPortals : localStats.topPortals) += 1u;
+					const uint32_t item[1] = { e.item };
+					writeGroup(appendGroup(ClusterLODGroup{}, true), captured, item);
+				} else if (!e.clusters.empty()) {
+					captured.depth = static_cast<int>(e.level);
+					appendClusters(captured, e);
+					writeGroup(appendGroup(ClusterLODGroup{}, true), captured, {});
+				}
 			}
-			const ClusterLODMergeItem& item = items[e.item];
-			const uint32_t transformIndex = static_cast<uint32_t>(transforms.size());
-			transforms.push_back(ToAssemblyTransform(item.partToHierarchy));
-			materialBases.push_back(item.materialBase);
-			// A leaf opens its part through a portal; an embedded merged mesh is entered at its copy's root, inside the root.
-			const bool embeds = item.embeddedMesh != UINT32_MAX;
-			ClusterLODAssemblyInstance instance{};
-			instance.targetNode = item.partNode;
-			instance.transformIndex = transformIndex;
-			instance.flags = (embeds ? 0u : CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) | item.flags;
-			instance.stackDepth = embeds ? 1u : item.part;
-			if (embeds) embeddedInstances.emplace_back(static_cast<uint32_t>(instances.size()), e.item);
-			ClusterLODGroup proxy{};
-			proxy.bounds = parentBounds(e);
-			proxy.depth = 0;
-			proxy.flags = CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY | pass.branchFlags;
-			proxy.firstMeshlet = static_cast<uint32_t>(instances.size());
-			instances.push_back(instance);
-			e.proxyGroup = appendGroup(proxy, true);
-		}
-
-		// Node clusters: a triangle group per node, clusters single-material and sorted by slot, then its voxel groups.
-		for (Entity& e : entities) {
 			if (e.leaf || e.absorbed) continue;
 			if (pass.voxel) {
 				localStats.voxelBranchNodes++;
@@ -974,77 +1082,20 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 				localStats.topNodes += e.parent == UINT32_MAX ? 1u : 0u;
 				localStats.nodeTriangles += e.rep.indices.size() / 3u;
 			}
-			if (!e.rep.indices.empty()) {
-				const uint32_t vertexBase = static_cast<uint32_t>(vertexBytes.size() / stride);
-				vertexBytes.resize(vertexBytes.size() + e.rep.vertices.size() * stride);
-				for (size_t i = 0; i < e.rep.vertices.size(); ++i) {
-					std::byte* dst = vertexBytes.data() + (static_cast<size_t>(vertexBase) + i) * stride;
-					const Vertex& v = e.rep.vertices[i];
-					std::memcpy(dst + org::clod::VertexLayout::PositionOffset, &v.position, sizeof(XMFLOAT3));
-					std::memcpy(dst + org::clod::VertexLayout::NormalOffset, &v.normal, sizeof(XMFLOAT3));
-					std::memcpy(dst + org::clod::VertexLayout::TexcoordOffset(kVertexFlags), &v.uv, sizeof(XMFLOAT2));
-					const XMFLOAT4 color(v.color.x, v.color.y, v.color.z, 1.0f);
-					std::memcpy(dst + org::clod::VertexLayout::ColorOffset(kVertexFlags), &color, sizeof(color));
-				}
-
-				clod_detail::MergeCapturedGroup captured{};
-				captured.depth = static_cast<int>(e.level);
-				captured.simplified = parentBounds(e);
-				captured.writeMaterialSlots = true;
-				// Partition triangles by slot (each vertex has one), then cut each slot's triangles into meshlets.
-				std::unordered_map<uint32_t, std::vector<uint32_t>> bySlot;
-				for (size_t t = 0; t + 2u < e.rep.indices.size(); t += 3u) {
-					auto& list = bySlot[e.rep.vertices[e.rep.indices[t]].slot];
-					list.insert(list.end(), { e.rep.indices[t], e.rep.indices[t + 1u], e.rep.indices[t + 2u] });
-				}
-				std::vector<uint32_t> slots;
-				for (const auto& [slot, _] : bySlot) slots.push_back(slot);
-				std::sort(slots.begin(), slots.end());
-				for (const uint32_t slot : slots) {
-					const std::vector<uint32_t>& indices = bySlot[slot];
-					const size_t maxMeshlets = meshopt_buildMeshletsBound(indices.size(), MS_MESHLET_SIZE, MS_MESHLET_SIZE);
-					std::vector<meshopt_Meshlet> meshlets(maxMeshlets);
-					std::vector<uint32_t> meshletVertices(maxMeshlets * MS_MESHLET_SIZE);
-					std::vector<unsigned char> meshletTriangles(maxMeshlets * MS_MESHLET_SIZE * 3u);
-					const size_t meshletCount = meshopt_buildMeshlets(meshlets.data(), meshletVertices.data(), meshletTriangles.data(),
-						indices.data(), indices.size(), &e.rep.vertices[0].position.x, e.rep.vertices.size(), sizeof(Vertex),
-						MS_MESHLET_SIZE, MS_MESHLET_SIZE, 0.0f);
-					for (size_t m = 0; m < meshletCount; ++m) {
-						const meshopt_Meshlet& meshlet = meshlets[m];
-						const meshopt_Bounds bounds = meshopt_computeMeshletBounds(&meshletVertices[meshlet.vertex_offset],
-							&meshletTriangles[meshlet.triangle_offset], meshlet.triangle_count, &e.rep.vertices[0].position.x,
-							e.rep.vertices.size(), sizeof(Vertex));
-						clod_detail::MergeCapturedCluster cluster{};
-						cluster.refinedGroup = e.folded ? -1 : static_cast<int32_t>(e.childrenGroup);
-						cluster.bounds = MakeBounds(XMFLOAT4(bounds.center[0], bounds.center[1], bounds.center[2], bounds.radius), e.rep.error);
-						cluster.indicesOffset = static_cast<uint32_t>(captured.flattenedIndices.size());
-						cluster.indexCount = meshlet.triangle_count * 3u;
-						cluster.vertexCount = meshlet.vertex_count;
-						cluster.materialSlot = slot;
-						for (uint32_t t = 0; t < meshlet.triangle_count * 3u; ++t) {
-							captured.flattenedIndices.push_back(vertexBase +
-								meshletVertices[meshlet.vertex_offset + meshletTriangles[meshlet.triangle_offset + t]]);
-						}
-						captured.clusters.push_back(cluster);
+			if (e.clusters.empty() && e.voxels.empty()) throw std::runtime_error("merge hierarchy: a node has neither triangles nor voxels");
+			if (!e.folded) {
+				clod_detail::MergeCapturedGroup captured = capture(MakeBounds(e.rep.sphere, e.rep.error));
+				std::vector<uint32_t> portalItems;
+				for (const uint32_t child : e.children) {
+					const Entity& c = entities[child];
+					if (c.leaf) {
+						portalItems.push_back(c.item);
+						continue;
 					}
+					captured.depth = (std::max)(captured.depth, static_cast<int>(c.level));
+					if (!c.clusters.empty()) appendClusters(captured, c);
 				}
-				if (captured.clusters.empty()) throw std::runtime_error("merge hierarchy: a node simplified to nothing");
-				const uint32_t groupIndex = static_cast<uint32_t>(state.groups.size());
-				clod_detail::MergeGroupOutput built = clod_detail::BuildMergeGroupOutput(
-					captured, groupIndex, vertexBytes, kVertexFlags, stride);
-				ClusterLODGroup group = built.group;
-				group.firstSegment = static_cast<uint32_t>(state.segments.size());
-				group.firstMeshlet = cumulativeMeshlets;
-				group.firstGroupVertex = cumulativeGroupVertices;
-				group.flags = pass.branchFlags;
-				cumulativeMeshlets += group.meshletCount;
-				cumulativeGroupVertices += group.groupVertexCount;
-				state.segments.insert(state.segments.end(), built.segments.begin(), built.segments.end());
-				state.segmentBounds.insert(state.segmentBounds.end(), built.segmentBounds.begin(), built.segmentBounds.end());
-				e.ownGroup = appendGroup(group, true);
-				e.ownGroupCount = 1u;
-				state.groupPageBlobs[e.ownGroup] = std::move(built.pageBlobs);
-				state.groupChunks[e.ownGroup] = built.groupChunk;
+				writeGroup(e.childrenGroup, captured, portalItems);
 			}
 			for (const auto& [slot, voxelization] : e.voxels) {
 				const uint32_t groupIndex = static_cast<uint32_t>(state.groups.size());
@@ -1058,12 +1109,24 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 				localStats.voxelCubes += voxelization.cubes;
 				state.segments.insert(state.segments.end(), built.segments.begin(), built.segments.end());
 				state.segmentBounds.insert(state.segmentBounds.end(), built.segmentBounds.begin(), built.segmentBounds.end());
-				const uint32_t index = appendGroup(group, true);
-				state.groupPageBlobs[index] = std::move(built.pageBlobs);
-				if (e.ownGroup == UINT32_MAX) e.ownGroup = index;
-				++e.ownGroupCount;
+				(void)appendGroup(group, true);
+				state.groupPageBlobs[groupIndex] = std::move(built.pageBlobs);
+				if (e.firstVoxelGroup == UINT32_MAX) e.firstVoxelGroup = groupIndex;
+				++e.voxelGroupCount;
 			}
-			if (e.ownGroup == UINT32_MAX) throw std::runtime_error("merge hierarchy: a node has neither triangles nor voxels");
+		}
+
+		// The traversal hierarchy needs every depth up to the largest: number the ones in use.
+		{
+			std::vector<int32_t> depths;
+			for (uint32_t g = passFirstGroup; g < state.groups.size(); ++g) {
+				if (state.traversalGroupMask[g] != 0u) depths.push_back(state.groups[g].depth);
+			}
+			std::sort(depths.begin(), depths.end());
+			depths.erase(std::unique(depths.begin(), depths.end()), depths.end());
+			for (uint32_t g = passFirstGroup; g < state.groups.size(); ++g) {
+				state.groups[g].depth = static_cast<int32_t>(std::lower_bound(depths.begin(), depths.end(), state.groups[g].depth) - depths.begin());
+			}
 		}
 		// The top: every node with no parent (one root, uncapped).
 		if (!pass.voxel) {
@@ -1078,35 +1141,21 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 	state.voxelGroupMapping.groupToPayloadIndex.resize(state.groups.size(), -1);
 	state.voxelGroupMapping.groupToPackedMetadataIndex.resize(state.groups.size(), -1);
 	clod_detail::BuildClusterLODTraversalHierarchy(state, settings.traversalNodeWidth);
-	// The traversal hierarchy derives parents from refinement only. A child (node group or proxy) is reached through
-	// its parent's children group, so name the parent's own group: a proxy without a parent counts as structural and
-	// always opens, and a missing parent opens its children.
+	// The traversal hierarchy derives parents from refinement. No cluster refines into a voxel group below the top: it goes with the
+	// group it stands beside, the parent's P, so it is never drawn while the parent still draws. Nothing makes that group wait for it.
 	for (const Pass& pass : passes) {
-		const std::vector<Entity>& entities = pass.entities;
-		const auto hasPortal = [&](const Entity& e) {
-			return e.leaf && (e.parent == UINT32_MAX || !entities[e.parent].folded);
-		};
-		for (const Entity& e : entities) {
-			if (e.parent == UINT32_MAX || e.absorbed || (e.leaf && !hasPortal(e))) continue;
-			const Entity& parent = entities[e.parent];
-			std::vector<uint32_t> childGroups;
-			if (e.leaf) {
-				childGroups.push_back(e.proxyGroup);
-			} else {
-				// A node's own groups: its triangle group and each of its voxel groups.
-				for (uint32_t g = e.ownGroup; g < e.ownGroup + e.ownGroupCount; ++g) childGroups.push_back(g);
-			}
-			for (const uint32_t childGroup : childGroups) {
-				state.groups[childGroup].parentGroupId = static_cast<int32_t>(parent.ownGroup);
-				state.groups[childGroup].flags |= CLOD_GROUP_FLAG_MERGE_CHILD;
-				state.groups[childGroup].maxParentError = parent.rep.error;
+		for (const Entity& e : pass.entities) {
+			if (e.parent == UINT32_MAX || e.absorbed) continue;
+			const Entity& parent = pass.entities[e.parent];
+			for (uint32_t g = e.firstVoxelGroup; g < e.firstVoxelGroup + e.voxelGroupCount; ++g) {
+				state.groups[g].parentGroupId = static_cast<int32_t>(parent.childrenGroup);
+				state.groups[g].maxParentError = parent.rep.error;
 			}
 		}
 	}
 
 	// Embedded merged meshes, copied after the root's own hierarchy (which never sees their groups): one copy per item
-	// that still draws through one, shared by its triangle and voxel branch instances. The copies' coarsest groups have
-	// no parent in the root, so they stay resident like the merged mesh's own did.
+	// that still draws through one, shared by its triangle and voxel branch instances.
 	{
 		std::vector<uint32_t> copyRoot(items.size(), UINT32_MAX);
 		for (const auto& [instanceIndex, itemIndex] : embeddedInstances) {
@@ -1159,6 +1208,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 	data.assemblyTransforms = std::move(transforms);
 	data.assemblyTransformMaterialBases = std::move(materialBases);
 	data.assemblyInstances = std::move(instances);
+	data.portalEntryErrors = std::move(tables.entryErrors);
 	data.maxDepth = state.maxDepth;
 	data.maxTraversalDepth = state.maxTraversalDepth;
 	data.materialSlotCount = (std::max)(materialSlotCount, 1u);

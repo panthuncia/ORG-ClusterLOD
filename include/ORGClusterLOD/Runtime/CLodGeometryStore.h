@@ -175,6 +175,7 @@ namespace org::clod {
 		void DrainCLodStreamingDomainEvents(std::vector<org::clod::CLodStreamingDomainEvent>& outEvents, uint64_t& outGeneration);
 		bool TryGetCLodParentGroup(uint32_t groupGlobalIndex, uint32_t& outParentGlobalIndex) const;
 		void GetCLodChildGroups(uint32_t parentGroupGlobalIndex, std::vector<uint32_t>& outChildGroups) const;
+		void GetCLodGroupDependencies(uint32_t groupGlobalIndex, std::vector<uint32_t>& outGroups) const;
 		void SetCLodActiveBranches(uint32_t branches) noexcept { m_clodActiveBranches.store(branches, std::memory_order_release); }
 		uint32_t GetCLodActiveBranches() const noexcept { return m_clodActiveBranches.load(std::memory_order_acquire); }
 		org::clod::CLodStreamingDebugStats GetCLodStreamingDebugStats() const;
@@ -234,6 +235,9 @@ namespace org::clod {
 			std::vector<uint8_t> groupResidentFlags;
 			std::vector<ResidentGroupAllocations> residentGroupAllocations;
 			uint32_t activeInstanceCount = 0;
+			// Whether the base is pinned: something draws the mesh itself, or did since its range became active. A mesh that only
+			// portals enter is loaded for the groups they open from.
+			bool basePinned = false;
 
 			// Copies of hierarchy data needed at streaming-apply time.
 			// (The asset releases its CPU copies after setup via ReleaseHierarchyCpuData.)
@@ -254,6 +258,14 @@ namespace org::clod {
 			std::vector<std::vector<uint32_t>> voxelChildrenByLocalParent;
 			std::vector<float> groupErrorByLocal;
 			std::vector<ClusterLODRuntimeSummary::GroupRange> baseRanges;
+			std::vector<ClusterLODRuntimeSummary::GroupRange> topPortalRanges;
+
+			// Per group with portals (a local index), what its portals need of the parts they enter.
+			struct GroupDependency {
+				uint32_t group = 0;    // global
+				uint32_t branches = 0; // the CLOD_BRANCH_* of the views that need it
+			};
+			std::unordered_map<uint32_t, std::vector<GroupDependency>> dependenciesByLocal;
 
 			// GroupPageMap buffer view for this mesh's page map entries.
 			std::unique_ptr<org::BufferView> ownedPageMapView;
@@ -330,6 +342,8 @@ namespace org::clod {
 		const RegisteredMesh* FindRegisteredMesh(const CLodMeshAsset* asset) const;
 		std::shared_ptr<CLodSharedStreamingState> FindSharedState(const CLodMeshAsset* asset) const;
 		void RaiseActiveMaxTraversalDepth(uint32_t meshTraversalDepth);
+		// Fills state.dependenciesByLocal. False when a portal names a part that isn't registered.
+		bool ResolveGroupDependencies(const CLodMeshRegistration& registration, CLodSharedStreamingState& state) const;
 
 		std::unordered_map<org::ResourceIdentifier, std::shared_ptr<org::Resource>, org::ResourceIdentifier::Hasher> m_resources;
 

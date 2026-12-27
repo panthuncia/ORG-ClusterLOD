@@ -147,6 +147,10 @@ Entry RandomEntry(Random& random, bool compact)
 	d.lodLevelRoots = RandomPods<uint32_t>(random, n);
 	d.assemblyTransforms = RandomPods<ClusterLODAssemblyTransform>(random, n);
 	d.assemblyInstances = RandomPods<ClusterLODAssemblyInstance>(random, n);
+	if (random.Chance(50)) {
+		d.portalEntryErrors.resize(d.assemblyInstances.size());
+		for (float& error : d.portalEntryErrors) error = random.Unit();
+	}
 	d.assemblyBoneRemaps = RandomPods<ClusterLODAssemblyBoneRemap>(random, n);
 	d.assemblyBoneRemapIndices = RandomPods<uint32_t>(random, n);
 	d.partRecords = RandomPods<ClusterLODPartRecord>(random, n);
@@ -232,6 +236,7 @@ std::vector<std::pair<const char*, std::string>> Fields(const ClusterLODPrebuilt
 	fields.emplace_back("lodLevelRoots", Raw(d.lodLevelRoots));
 	fields.emplace_back("assemblyTransforms", Raw(d.assemblyTransforms));
 	fields.emplace_back("assemblyInstances", Raw(d.assemblyInstances));
+	fields.emplace_back("portalEntryErrors", Raw(d.portalEntryErrors));
 	fields.emplace_back("assemblyBoneRemaps", Raw(d.assemblyBoneRemaps));
 	fields.emplace_back("assemblyBoneRemapIndices", Raw(d.assemblyBoneRemapIndices));
 	fields.emplace_back("assemblySkeletonArtifact", d.assemblySkeletonArtifact.id.ToString() + "/" + std::to_string(d.assemblySkeletonArtifact.schemaVersion) +

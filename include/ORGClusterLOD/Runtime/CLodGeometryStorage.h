@@ -25,6 +25,10 @@ public:
 		std::vector<org::clod::CLodStreamingDomainEvent>&, uint64_t&) = 0;
 	virtual bool TryGetCLodParentGroup(uint32_t, uint32_t&) const = 0;
 	virtual void GetCLodChildGroups(uint32_t, std::vector<uint32_t>&) const = 0;
+	// What a group with portals needs of the parts behind them, in the active branches: the groups that must be resident before it is
+	// (ClusterLODPrebuiltData::portalEntryErrors). They have no cycles, and change with the active branches only. Empty for a group
+	// without portals.
+	virtual void GetCLodGroupDependencies(uint32_t, std::vector<uint32_t>& out) const { out.clear(); }
 	// The CLOD_BRANCH_* the views take; parents and children of forked DAGs follow it.
 	virtual void SetCLodActiveBranches(uint32_t) = 0;
 	virtual org::clod::CLodStreamingDebugStats GetCLodStreamingDebugStats() const = 0;

@@ -85,12 +85,10 @@ struct ClusterLODGroup
 static_assert(sizeof(ClusterLODGroup) == 80, "ClusterLODGroup is stored in caches");
 
 static constexpr uint32_t CLOD_GROUP_FLAG_IS_VOXEL = 1u << 0;
-static constexpr uint32_t CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY = 1u << 1;
+// Portals open from it, beside its clusters or without any. Its portals are entered when it is wanted and usable, as its clusters
+// are drawn, and it is usable once what the portals enter is in too (ClusterLODPrebuiltData::portalEntryErrors).
+static constexpr uint32_t CLOD_GROUP_FLAG_HAS_PORTALS = 1u << 1;
 static constexpr uint32_t CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL = 1u << 2;
-// A merge-hierarchy child (node group or portal proxy): no segment refines into it (its parent's segments refine into
-// a page-less children group), so its streaming parent is parentGroupId. Without this it would look like a coarsest
-// group and be pinned resident.
-static constexpr uint32_t CLOD_GROUP_FLAG_MERGE_CHILD = 1u << 3;
 // Forked DAGs (docs/merge_hierarchies.md, "Voxel forks"): a part whose coarse levels voxelize keeps both representations
 // above the fork, sharing the levels below it. A view takes one branch: raster views with voxel output take the voxel
 // branch, every other view the triangle branch. Untagged groups are in both.

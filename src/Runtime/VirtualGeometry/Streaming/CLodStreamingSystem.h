@@ -129,6 +129,7 @@ private:
         None,
         PendingCpu,
         WaitingForPages,
+        WaitingForDependencies,
         DiskIo,
     };
 
@@ -172,7 +173,7 @@ private:
     // A load that failed because of what was read. After MaxGroupLoadAttempts in a row the group is unloadable: it is reported
     // once and it and its finer groups are not requested again, so the object stays on the coarser groups that are resident.
     void RecordGroupLoadFailure(uint32_t groupIndex);
-    // Whether the group or one of its coarser groups is unloadable: then it can never be shown.
+    // Whether the group, one of its coarser groups or one of its dependencies is unloadable: then it can never be shown.
     bool IsGroupUnloadable(uint32_t groupIndex);
     // The range's mesh is gone or replaced: its groups may be tried again.
     void ForgetGroupLoadFailures(uint32_t begin, uint32_t end);
@@ -195,6 +196,25 @@ private:
     void ClearStreamingRequestInProgress(uint32_t groupIndex);
     // Whether the disk pipeline still has the group's read: a request in DiskIo whose completion is neither parked nor committed.
     bool IsGroupReadInFlight(uint32_t groupIndex) const;
+    // What a group with portals needs (ICLodGeometryStorage::GetCLodGroupDependencies), coarse first; empty for others. Remembered
+    // until ForgetGroupDependencies, as long as the reference is good.
+    const std::vector<uint32_t>& GroupDependencies(uint32_t groupIndex);
+    void ForgetGroupDependencies();
+    // The finest dependency of the group that is not resident (nor, if commitReadyCounts, about to be); UINT32_MAX when none is
+    // missing.
+    uint32_t FindMissingGroupDependency(uint32_t groupIndex, bool commitReadyCounts);
+    // Pages, page map entries and render metadata are staged: only the upload and coarser groups stand between it and its bit.
+    bool IsGroupCommitReady(uint32_t groupIndex) const;
+    // A group with portals is read last: its request waits here, without pages, until its dependencies are in.
+    void ParkRequestForDependency(const PendingStreamingRequest& pending, uint32_t dependency);
+    void WakeRequestsForDependency(uint32_t dependency);
+    void PruneStaleDependencyWaits();
+    // A group without pages goes through the same commit as others, without a read.
+    void StageGroupWithoutPages(uint32_t groupIndex, ICLodGeometryStorage* meshManager);
+    // Reads the groups of topPortalRanges at the lowest priority.
+    void QueueTopPortalGroups(std::span<const org::clod::CLodActiveGroupRange> ranges);
+    // ORGCLOD_STREAMING_VALIDATE=1: every resident group's coarser group and dependencies are resident. Reports what isn't.
+    void ValidateResidency(ICLodGeometryStorage* meshManager);
     // Ends a load whose read is not in flight: gives back its preallocated pages and clears its request.
     void AbandonGroupLoad(uint32_t groupIndex, ICLodGeometryStorage* meshManager);
     uint32_t GetPendingLoadPriority(uint32_t groupIndex) const;
@@ -388,7 +408,8 @@ private:
     bool EvictPhysicalPage(uint32_t page, ICLodGeometryStorage* meshManager);
     void MarkStreamingNonResidentBitsDirtyWord(uint32_t wordAddress);
     void MarkStreamingNonResidentBitsDirtyAll();
-    bool TryConsumeStreamingNonResidentBitsUpload(std::vector<uint32_t>& outBits, uint32_t& outFirstWord, uint32_t maxWords);
+    // The next run of changed words; with everythingLeft, all the rest and the words between, which are the same on the GPU.
+    bool TryConsumeStreamingNonResidentBitsUpload(std::vector<uint32_t>& outBits, uint32_t& outFirstWord, uint32_t maxWords, bool everythingLeft);
     void MarkStreamingActiveGroupsBitsDirty();
 
     struct PreAllocatedPages {
@@ -457,6 +478,18 @@ private:
     std::vector<uint32_t> m_recentlyUsedGroupsCpu;
     std::vector<uint8_t> m_recentlyUsedGroupTrackedCpu;
     std::vector<uint32_t> m_parentGroupByGroup;
+    enum class GroupDependencyState : uint8_t { Unknown, None, Some };
+    std::vector<GroupDependencyState> m_groupDependencyStateByGroup;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> m_groupDependencies;
+    // The groups whose remembered dependencies hold this one.
+    std::unordered_map<uint32_t, std::vector<uint32_t>> m_groupDependents;
+    struct DependencyWait {
+        PendingStreamingRequest pending{};
+        uint32_t dependency = UINT32_MAX;
+    };
+    std::unordered_map<uint32_t, DependencyWait> m_dependencyWaits;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> m_dependencyWaitersByGroup;
+    uint64_t m_residencyViolationCount = 0u;
     std::unordered_map<uint32_t, CachedChildGroupLayout> m_prefetchedChildLayoutsByGroup;
     std::unordered_map<uint32_t, std::vector<uint32_t>> m_prefetchedChildLayoutKeysByOwner;
     std::unordered_set<uint32_t> m_errorOverriddenGroups; // groups whose GPU error is currently 0

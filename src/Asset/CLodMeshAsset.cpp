@@ -62,8 +62,8 @@ namespace
 		const std::vector<ClusterLODGroup>& groups,
 		const std::vector<ClusterLODGroupSegment>& segments,
 		const std::vector<ClusterLODGroupChunk>& groupChunks,
-		std::span<const ClusterLODPartRecord> partRecords,
-		uint32_t rootPartIndex)
+		const std::vector<ClusterLODNode>& nodes,
+		uint32_t topNode)
 	{
 		ClusterLODRuntimeSummary summary{};
 		summary.groupChunkHints.resize(groups.size());
@@ -135,11 +135,9 @@ namespace
 			}
 		}
 
-		// Merge-hierarchy children are reached through a page-less children group, not a segment: their streaming
-		// parent is the parent node's own group.
+		// A group no cluster refines into names its parent itself, if it has one (a merged node's voxel groups).
 		for (uint32_t groupLocalIndex = 0u; groupLocalIndex < localGroupCount; ++groupLocalIndex) {
 			const auto& group = groups[groupLocalIndex];
-			if ((group.flags & CLOD_GROUP_FLAG_MERGE_CHILD) == 0u) continue;
 			if (group.parentGroupId < 0 || static_cast<uint32_t>(group.parentGroupId) >= localGroupCount ||
 				static_cast<uint32_t>(group.parentGroupId) == groupLocalIndex) continue;
 			const uint32_t branches = ClusterLODGroupBranches(group.flags);
@@ -178,39 +176,37 @@ namespace
 			}
 		}
 
-		uint32_t rootGroupBegin = 0u;
-		uint32_t rootGroupEnd = localGroupCount;
-		if (!partRecords.empty() && rootPartIndex < partRecords.size()) {
-			const ClusterLODPartRecord& rootPart = partRecords[rootPartIndex];
-			rootGroupBegin = std::min(rootPart.groupBase, localGroupCount);
-			const uint32_t availableGroups = localGroupCount - rootGroupBegin;
-			rootGroupEnd = rootGroupBegin + std::min(rootPart.groupCount, availableGroups);
-			if (rootGroupBegin == rootGroupEnd) {
-				rootGroupBegin = 0u;
-				rootGroupEnd = localGroupCount;
+		// Those the draw itself reaches: a part behind a portal (a library part of an assembly, an embedded merged mesh) is not the
+		// mesh's base, and is loaded for the groups whose portals enter it.
+		std::vector<uint8_t> reached(localGroupCount, nodes.empty() ? 1u : 0u);
+		if (!nodes.empty()) {
+			std::vector<uint8_t> visited(nodes.size(), 0u);
+			std::vector<uint32_t> stack{ topNode };
+			while (!stack.empty()) {
+				const uint32_t index = stack.back();
+				stack.pop_back();
+				if (index >= nodes.size() || visited[index]) continue;
+				visited[index] = 1u;
+				const ClusterLODNode& node = nodes[index];
+				if (node.range.kind == CLOD_NODE_INTERNAL) {
+					for (uint32_t child = 0u; child <= node.range.countMinusOne; ++child) stack.push_back(node.range.indexOrOffset + child);
+				} else if (node.range.ownerGroupId < localGroupCount) {
+					reached[node.range.ownerGroupId] = 1u;
+				}
 			}
 		}
-
-		uint32_t runStart = std::numeric_limits<uint32_t>::max();
-		uint32_t runBranches = 0u;
-		for (uint32_t groupLocalIndex = rootGroupBegin; groupLocalIndex < rootGroupEnd; ++groupLocalIndex) {
-			const uint32_t branches = rootBranches[groupLocalIndex];
-			if (runStart != std::numeric_limits<uint32_t>::max() && branches != runBranches) {
-				summary.baseRanges.push_back({ runStart, groupLocalIndex - runStart, runBranches });
-				runStart = std::numeric_limits<uint32_t>::max();
+		// What a group with portals enters may be large, so it is never part of the base.
+		const auto hasPortals = [&](uint32_t group) { return (groups[group].flags & CLOD_GROUP_FLAG_HAS_PORTALS) != 0u; };
+		const auto appendRanges = [&](std::vector<ClusterLODRuntimeSummary::GroupRange>& out, bool portals) {
+			for (uint32_t group = 0u; group < localGroupCount; ++group) {
+				const uint32_t branches = reached[group] != 0u && hasPortals(group) == portals ? rootBranches[group] : 0u;
+				if (branches == 0u) continue;
+				if (!out.empty() && out.back().firstGroup + out.back().groupCount == group && out.back().branches == branches) ++out.back().groupCount;
+				else out.push_back({ group, 1u, branches });
 			}
-			if (branches != 0u && runStart == std::numeric_limits<uint32_t>::max()) {
-				runStart = groupLocalIndex;
-				runBranches = branches;
-			}
-		}
-
-		if (runStart != std::numeric_limits<uint32_t>::max()) {
-			summary.baseRanges.push_back({
-				runStart,
-				rootGroupEnd - runStart,
-				runBranches });
-		}
+		};
+		appendRanges(summary.baseRanges, false);
+		appendRanges(summary.topPortalRanges, true);
 
 		return summary;
 	}
@@ -314,6 +310,8 @@ void CLodMeshAsset::ReleaseHierarchyCpuData()
 	m_assemblyTransformMaterialBases.shrink_to_fit();
 	m_assemblyInstances.clear();
 	m_assemblyInstances.shrink_to_fit();
+	m_portalEntryErrors.clear();
+	m_portalEntryErrors.shrink_to_fit();
 	m_assemblyBoneRemaps.clear();
 	m_assemblyBoneRemaps.shrink_to_fit();
 	m_assemblyBoneRemapIndices.clear();
@@ -385,6 +383,9 @@ void CLodMeshAsset::ApplyPrebuiltData(const ClusterLODPrebuiltData& data)
 	m_externalParts = data.externalParts;
 	m_paletteParts = data.paletteParts;
 	m_assemblyInstances = data.assemblyInstances;
+	m_portalEntryErrors = data.portalEntryErrors;
+	// Without them (geometry built in memory by other means), the coarsest groups are what a portal enters.
+	m_portalEntryErrors.resize(m_assemblyInstances.size(), std::numeric_limits<float>::max());
 	m_assemblyBoneRemaps = data.assemblyBoneRemaps;
 	m_assemblyBoneRemapIndices = data.assemblyBoneRemapIndices;
 	m_partRecords = data.partRecords;
@@ -402,8 +403,8 @@ void CLodMeshAsset::ApplyPrebuiltData(const ClusterLODPrebuiltData& data)
 		m_groups,
 		m_segments,
 		m_groupChunks,
-		m_partRecords,
-		m_rootPartIndex);
+		m_nodes,
+		m_topNode);
 	if (m_prebuilt.has_value()) {
 		m_prebuilt->partRecords = m_partRecords;
 		m_prebuilt->rootPartIndex = m_rootPartIndex;
@@ -501,8 +502,8 @@ void CLodMeshAsset::AdoptDiskStreamingMetadata(const ClusterLODPrebuiltData& dat
 		m_groups,
 		m_segments,
 		m_groupChunks,
-		m_partRecords,
-		m_rootPartIndex);
+		m_nodes,
+		m_topNode);
 
 	ClearCacheBuildChunkData(false);
 }
@@ -515,6 +516,7 @@ CLodPartView CLodMeshAsset::Part() const {
 	part.m_nodeSkinningInfos = m_nodeSkinningInfos;
 	part.m_nodeBoneIndices = m_nodeBoneIndices;
 	part.m_portals = m_assemblyInstances;
+	part.m_portalEntryErrors = m_portalEntryErrors;
 	part.m_transforms = m_assemblyTransforms;
 	part.m_transformMaterialBases = m_assemblyTransformMaterialBases;
 	part.m_boneRemaps = m_assemblyBoneRemaps;
@@ -572,6 +574,7 @@ ClusterLODPrebuiltData CLodMeshAsset::GetPrebuiltData() const
 	out.paletteParts = m_paletteParts;
 	if (!m_assemblyInstances.empty()) {
 		out.assemblyInstances = m_assemblyInstances;
+		out.portalEntryErrors = m_portalEntryErrors;
 	}
 	if (!m_assemblyBoneRemaps.empty()) {
 		out.assemblyBoneRemaps = m_assemblyBoneRemaps;

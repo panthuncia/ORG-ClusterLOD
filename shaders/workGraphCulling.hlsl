@@ -532,19 +532,21 @@ void WG_TraverseNodes(
                     WGTelemetryAdd(WG_COUNTER_PART_PORTAL_RECORDS, 1);
                 }
                 // Bind-pose portal proxy bounds are not valid LOD gates for an
-                // animated part. Open the portal and let meshlet bounds cull it.
-                const bool portalWantsTraversal = skinnedAssemblyPortal || CLodPortalWantsTraversal(
-                    clodMeshMetadata,
+                // animated part: it is always wanted, and meshlet bounds cull it.
+                // Its node records carry no g_clodRequestOnly, so a part behind a missing group is asked for once that group is in.
+                bool portalUsable;
+                const bool portalWanted = CLodPortalWanted(
                     node,
                     parentAllowsRefine,
                     objectModelMatrix,
                     lodUniformScale,
                     lodCam,
                     lodCameraIsOrtho,
-                    forceLodDecision,
+                    skinnedAssemblyPortal || forceLodDecision,
                     rec.drawRecordIndex,
-                    rec.viewId);
-                if (!portalWantsTraversal)
+                    rec.viewId,
+                    portalUsable);
+                if (!portalWanted || !portalUsable)
                 {
                     WGTelemetryAdd(WG_COUNTER_TRAVERSE_REJECTED_BY_ERROR_RECORDS, 1);
                 }

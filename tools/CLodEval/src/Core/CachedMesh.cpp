@@ -138,14 +138,14 @@ std::unique_ptr<CachedMesh> CachedMesh::BranchView(uint32_t branch, std::string 
 	for (ClusterLODNode& node : out.nodes) {
 		if (node.range.kind == CLOD_NODE_INTERNAL) continue;
 		const int32_t owner = rename(static_cast<int32_t>(node.range.ownerGroupId));
-		if (owner < 0 && node.range.kind != CLOD_NODE_PORTAL) {
-			// A leaf of the other branch: an instance root names no group, so nothing walks into it.
+		if (owner < 0) {
+			// A leaf of the other branch: a portal of no group, so nothing walks into it.
 			node.range.kind = CLOD_NODE_PORTAL;
 			node.range.ownerGroupId = UINT32_MAX;
 			node.range.countMinusOne = 0u;
 			continue;
 		}
-		if (owner >= 0) node.range.ownerGroupId = static_cast<uint32_t>(owner);
+		node.range.ownerGroupId = static_cast<uint32_t>(owner);
 		if (node.range.countMinusOne != 0u) node.range.countMinusOne = static_cast<uint32_t>(rename(static_cast<int32_t>(node.range.countMinusOne) - 1) + 1);
 	}
 	for (ClusterLODPartRecord& part : out.partRecords) {

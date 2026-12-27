@@ -3,7 +3,10 @@
 #include "VirtualGeometry/Streaming/CLodStreamingTraceInternals.h"
 
 #include <algorithm>
+#include <bit>
+#include <cstdlib>
 #include <span>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -32,9 +35,27 @@ void CLodStreamingSystem::CommitPendingResidencyPromotions(ICLodGeometryStorage*
     }
     std::unordered_map<uint32_t, uint32_t> groupDepths;
     groupDepths.reserve(groups.size());
+    // A group after everything it waits for, so that what is ready together goes in together. Resident groups wait for nothing.
+    const auto waitDepth = [&](const auto& self, uint32_t group) -> uint32_t {
+        if (IsGroupResident(group)) {
+            return 0u;
+        }
+        if (const auto known = groupDepths.find(group); known != groupDepths.end()) {
+            return known->second;
+        }
+        uint32_t depth = 0u;
+        uint32_t parent = 0u;
+        if (TryGetCachedParentGroup(group, parent)) {
+            depth = self(self, parent);
+        }
+        for (const uint32_t needed : GroupDependencies(group)) {
+            depth = std::max(depth, self(self, needed));
+        }
+        groupDepths.emplace(group, depth + 1u);
+        return depth + 1u;
+    };
     for (uint32_t group : groups) {
-        groupDepths.emplace(
-            group, SelectedAncestorDepth(group, meshManager));
+        groupDepths.try_emplace(group, waitDepth(waitDepth, group));
     }
     std::stable_sort(
         groups.begin(),
@@ -91,10 +112,12 @@ void CLodStreamingSystem::CommitPendingResidencyPromotions(ICLodGeometryStorage*
                 continue;
             }
 
-            if (!IsGroupSelectedParentResident(groupIndex, meshManager)) {
+            const uint32_t missingDependency = FindMissingGroupDependency(groupIndex, false);
+            if (missingDependency != UINT32_MAX || !IsGroupSelectedParentResident(groupIndex, meshManager)) {
                 ZoneScopedN("CLodStreamingSystem::CommitPendingResidencyPromotions::ApplyPromotions::DeferForParents");
-                if (IsGroupUnloadable(groupIndex)) {
-                    // Its coarser group never comes: give the pages back instead of holding them for it.
+                if (IsGroupUnloadable(groupIndex) ||
+                    (missingDependency != UINT32_MAX && !IsStreamingRequestInProgress(missingDependency))) {
+                    // What it waits for never comes: give the pages back instead of holding them for it.
                     ReleaseGroupResidency(groupIndex, meshManager, true);
                     ClearStreamingRequestInProgress(groupIndex);
                     ClearPendingLoadPriority(groupIndex);
@@ -117,8 +140,9 @@ void CLodStreamingSystem::CommitPendingResidencyPromotions(ICLodGeometryStorage*
                     m_pendingResidencyUploadFenceByGroup.find(groupIndex);
                 hasUploadFence =
                     resolvedUploadFenceIt != m_pendingResidencyUploadFenceByGroup.end();
-                uploadBatchReady = hasUploadFence &&
-                    completedUploadFence >= resolvedUploadFenceIt->second;
+                // Without pages there is no upload to wait for.
+                uploadBatchReady = ownedPagesIt->second.empty() || (hasUploadFence &&
+                    completedUploadFence >= resolvedUploadFenceIt->second);
             }
 
             bool pagesReady = false;
@@ -418,16 +442,7 @@ bool CLodStreamingSystem::IsGroupSelectedParentResident(uint32_t groupIndex, ICL
     }
 
     uint32_t parent = 0u;
-    if (!meshManager->TryGetCLodParentGroup(groupIndex, parent) ||
-        IsGroupResident(parent)) {
-        return true;
-    }
-
-    // Structural groups have no payload and are always usable by the shader
-    // regardless of the streamed-residency bit.
-    const org::clod::CLodGroupStreamingInfo info =
-        meshManager->GetCLodGroupStreamingInfo(parent);
-    return info.valid && info.pageCount == 0u;
+    return !meshManager->TryGetCLodParentGroup(groupIndex, parent) || IsGroupResident(parent);
 }
 
 bool CLodStreamingSystem::IsGroupSelectedParentResidentOrCommitReady(
@@ -446,9 +461,7 @@ bool CLodStreamingSystem::IsGroupSelectedParentResidentOrCommitReady(
     // Commit-ready means the parent's pages and render metadata have already
     // been validated and staged. Its upload fence may be sealed later in this
     // service transaction, but no further page allocation can invalidate it.
-    return m_pendingResidencyCommitGroups.contains(parent) &&
-        m_groupOwnedPages.contains(parent) &&
-        m_groupCommittedPageMaps.contains(parent);
+    return IsGroupCommitReady(parent);
 }
 
 uint32_t CLodStreamingSystem::SelectedAncestorDepth(
@@ -472,6 +485,39 @@ uint32_t CLodStreamingSystem::SelectedAncestorDepth(
         current = parent;
     }
     return depth;
+}
+
+void CLodStreamingSystem::ValidateResidency(ICLodGeometryStorage* meshManager) {
+    static const bool enabled = [] {
+        const char* text = std::getenv("ORGCLOD_STREAMING_VALIDATE");
+        return text != nullptr && text[0] == '1';
+    }();
+    if (!enabled || meshManager == nullptr) {
+        return;
+    }
+    ZoneScopedN("CLodStreamingSystem::ValidateResidency");
+    uint32_t violations = 0u;
+    for (uint32_t word = 0u; word < m_streamingActiveGroupsBitsCpu.size(); ++word) {
+        uint32_t bits = m_streamingActiveGroupsBitsCpu[word] & ~m_streamingNonResidentBitsCpu[word];
+        while (bits != 0u) {
+            const uint32_t groupIndex = (word << 5u) | static_cast<uint32_t>(std::countr_zero(bits));
+            bits &= bits - 1u;
+            const bool parentMissing = !IsGroupSelectedParentResident(groupIndex, meshManager);
+            const uint32_t missing = FindMissingGroupDependency(groupIndex, false);
+            if (!parentMissing && missing == UINT32_MAX) {
+                continue;
+            }
+            ++violations;
+            if (m_residencyViolationCount++ < 32u) {
+                spdlog::error("CLod streaming invariant: group {} is resident without {} (tick {})", groupIndex,
+                    parentMissing ? std::string("its coarser group") : "its dependency " + std::to_string(missing), m_streamingDiagnosticTick);
+            }
+        }
+    }
+    if (m_streamingDiagnosticTick % 1200u == 0u) {
+        spdlog::info("CLod streaming: residency validated at tick {}, {} violations so far", m_streamingDiagnosticTick, m_residencyViolationCount);
+    }
+    TracyPlot("CLodStreaming.ResidencyViolations", static_cast<int64_t>(violations));
 }
 
 void CLodStreamingSystem::TouchGroupPages(uint32_t groupIndex) {

@@ -18,11 +18,13 @@
 // describes what the builder wrote and not what any frame drew.
 //
 // The layout the builder writes, which this reverses:
-//   - A node N owns a geometry group G_N and a page-less children group P_N. Every segment of G_N refines into P_N.
-//     P_N carries (sphere(N), E(N)); G_N carries its parent's (sphere, error), or FLT_MAX at the root.
-//   - Every child of N (a node's G_M, or a portal proxy) names G_N as its parentGroupId and carries P_N's bounds.
-//   - A proxy is a CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY group whose firstMeshlet is its assembly instance, and the
-//     instance's stackDepth is the part ordinal.
+//   - A node N is what refines into one group, P_N, which carries (sphere(N), E(N)). P_N holds the clusters of N's child
+//     nodes, which refine into theirs, and N's portals. A node with no parent has its clusters in a group of its own, with
+//     FLT_MAX, as does a portal with no parent.
+//   - Folded nodes' clusters refine into nothing: those of one group are read as one node.
+//   - A node's voxel clusters are in groups of their own beside the parent's P, which carry its bounds and name it as their
+//     parent (parentGroupId).
+//   - A portal's node names its group and its assembly instance, whose stackDepth is the part ordinal.
 namespace org::clod::eval {
 
 // What one cut costs: a cut T draws the node groups with E(N) <= T < E(parent), and opens the portals of every node
@@ -68,7 +70,7 @@ struct MergePart {
 };
 
 struct MergeNode {
-	uint32_t group = 0;  // G_N
+	uint32_t group = 0;  // the group its clusters are in
 	uint32_t childrenGroup = UINT32_MAX;  // P_N; none for a folded node
 	bool folded = false;  // its clusters are terminal: its children's exact triangles, with no portals under it
 	int32_t parent = -1;  // node index, -1 at the root
@@ -84,7 +86,7 @@ struct MergeNode {
 };
 
 struct MergePortal {
-	uint32_t group = 0;  // its proxy
+	uint32_t group = 0;  // the group it opens from
 	uint32_t instance = 0;
 	uint32_t part = 0;
 	uint32_t transform = 0;
@@ -108,8 +110,7 @@ struct MergeHierarchy {
 	uint32_t materialSlots = 0;
 	bool partsFile = false;  // the root's cache names its parts (externalParts)
 	bool partsOpen = false;  // and every part in it opened
-	std::vector<int32_t> nodeOfGroup;  // G_N or P_N -> node, else -1
-	std::vector<int32_t> portalOfGroup;  // proxy -> portal, else -1
+	std::vector<int32_t> nodeOfGroup;  // P_N -> node, else -1
 	std::vector<std::string> problems;  // where the cache breaks the rules above
 
 	uint64_t NodeTriangles() const;

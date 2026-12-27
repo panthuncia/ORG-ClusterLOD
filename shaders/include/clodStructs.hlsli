@@ -239,9 +239,8 @@ struct CLodRuntimeAssemblyTransform
 };
 
 static const uint CLOD_GROUP_FLAG_IS_VOXEL = 1u << 0;
-static const uint CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY = 1u << 1;
+static const uint CLOD_GROUP_FLAG_HAS_PORTALS = 1u << 1; // ClusterLODShaderTypes.h
 static const uint CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL = 1u << 2;
-static const uint CLOD_GROUP_FLAG_MERGE_CHILD = 1u << 3; // streaming parent is parentGroupId (ClusterLODShaderTypes.h)
 // Forked DAGs (ClusterLODShaderTypes.h): branch-only groups, and the voxel-branch boundary records of shared groups.
 static const uint CLOD_GROUP_FLAG_BRANCH_TRIANGLE = 1u << 4;
 static const uint CLOD_GROUP_FLAG_BRANCH_VOXEL = 1u << 5;

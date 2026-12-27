@@ -14,11 +14,10 @@ struct PartsCounts {
 	uint32_t portals = 0;
 	uint32_t topPortals = 0;  // portals with no parent: open at every distance
 	uint32_t parts = 0;       // distinct parts the portals open
-	// Per group that stands for portals: how many it has, and how many distinct parts they open. A merged node's portals count
-	// for the page-less children group they share; in the voxel branch a node has its own.
+	// Per group with portals: how many it has, and how many distinct parts they open. In the voxel branch a merged node has its own.
 	std::vector<uint32_t> portalsPerGroup;
 	std::vector<uint32_t> partsPerGroup;
-	// Groups with pages that no cluster refines into and no merged node owns: what is pinned today.
+	// Groups with pages and nothing coarser: what is pinned.
 	uint32_t coarsestGroups = 0;
 	uint32_t coarsestClusters = 0;
 	uint32_t coarsestPages = 0;

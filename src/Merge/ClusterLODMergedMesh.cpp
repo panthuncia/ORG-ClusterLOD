@@ -71,7 +71,7 @@ namespace
 	// Nothing replaces a coarsest group: its error is the largest float, over every cut.
 	constexpr float kLargestCut = (std::numeric_limits<float>::max)() * 0.5f;
 
-	constexpr uint32_t kNotClusters = CLOD_GROUP_FLAG_IS_ASSEMBLY_PROXY | CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL | CLOD_GROUP_FLAG_BRANCH_SHADOW;
+	constexpr uint32_t kNotClusters = CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL | CLOD_GROUP_FLAG_BRANCH_SHADOW;
 
 	// A mesh's hierarchy as one branch sees it.
 	struct BranchView

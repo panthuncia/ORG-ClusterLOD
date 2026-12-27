@@ -281,6 +281,10 @@ struct ClusterLODPrebuiltData
 	std::vector<uint32_t> lodLevelRoots;
 	std::vector<ClusterLODAssemblyTransform> assemblyTransforms;
 	std::vector<ClusterLODAssemblyInstance> assemblyInstances;
+	// By instance (assemblyInstances), in its part's space: the error of the part's cut that is as good as what the portal replaces.
+	// The part's groups above it are those that cut and everything coarser need, so streaming has them in before the group with the
+	// portal is of use. The largest float: the coarsest groups are enough.
+	std::vector<float> portalEntryErrors;
 	std::vector<ClusterLODAssemblyBoneRemap> assemblyBoneRemaps;
 	std::vector<uint32_t> assemblyBoneRemapIndices;
 	org::clod::SkeletonReference assemblySkeletonArtifact; // BasicRenderer: SkeletonArtifactReference, the same type
@@ -831,6 +835,9 @@ struct ClusterLODRuntimeSummary
 	std::vector<float> groupErrorByLocal;
 	std::vector<uint32_t> firstGroupVertexByLocal;
 	std::vector<GroupRange> baseRanges;
+	// Groups with portals that nothing stands in for: not in the base, but read early, because until they are in, what they hold is
+	// missing.
+	std::vector<GroupRange> topPortalRanges;
 };
 
 } // namespace org::clod

@@ -1,6 +1,8 @@
 #include "VirtualGeometry/Streaming/CLodStreamingSystem.h"
 
 #include <algorithm>
+#include <bit>
+#include <span>
 #include <vector>
 
 #include <spdlog/spdlog.h>
@@ -33,6 +35,7 @@ void CLodStreamingSystem::RebuildStreamingDomainFromSnapshot(ICLodGeometryStorag
     }
     m_usedGroupsWordsCpu.clear();
     m_streamingResidentGroupsCount = 0u;
+    ForgetGroupDependencies();
     ForgetGroupLoadFailures(0u, UINT32_MAX);
 
     EnsureStreamingStorageCapacity(snapshot.maxGroupIndex);
@@ -69,6 +72,7 @@ void CLodStreamingSystem::RebuildStreamingDomainFromSnapshot(ICLodGeometryStorag
             initializedGroups,
             queuedPinnedGroups);
     }
+    QueueTopPortalGroups(snapshot.topPortalRanges);
     MarkStreamingActiveGroupsBitsDirty();
     MarkStreamingNonResidentBitsDirtyAll();
     TracyPlot("CLodStreaming.Domain.FallbackFullReset", static_cast<int64_t>(1));
@@ -159,8 +163,19 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
             ++activeRangesAdded;
             setBitRange(m_streamingActiveGroupsBitsCpu, event.groupsBase, event.groupCount, true);
             for (const auto& pinnedRange : event.baseRanges) {
-                if ((pinnedRange.branches & m_activeBranches) != 0u) {
-                    setBitRange(m_streamingPinnedGroupsBitsCpu, pinnedRange.groupsBase, pinnedRange.groupCount, true);
+                if ((pinnedRange.branches & m_activeBranches) == 0u) {
+                    continue;
+                }
+                const uint32_t pinnedEnd = std::min(pinnedRange.groupsBase + pinnedRange.groupCount, m_streamingStorageGroupCapacity);
+                for (uint32_t groupIndex = pinnedRange.groupsBase; groupIndex < pinnedEnd; ++groupIndex) {
+                    if (IsGroupPinned(groupIndex)) {
+                        continue;
+                    }
+                    setBitRange(m_streamingPinnedGroupsBitsCpu, groupIndex, 1u, true);
+                    // Of a range that was active already, as what portals enter: loaded now, unless it is in or under way.
+                    if (!IsGroupResident(groupIndex) && !IsStreamingRequestInProgress(groupIndex)) {
+                        setBitRange(m_streamingResidencyInitializedBitsCpu, groupIndex, 1u, false);
+                    }
                 }
             }
             MarkStreamingActiveGroupsBitsDirty();
@@ -170,6 +185,7 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
                 event.groupCount,
                 initializedGroups,
                 queuedPinnedGroups);
+            QueueTopPortalGroups(event.topPortalRanges);
             break;
         case org::clod::CLodStreamingDomainEventKind::ActiveRangeRemoved:
             ++activeRangesRemoved;
@@ -219,6 +235,19 @@ void CLodStreamingSystem::ApplyActiveBranches(ICLodGeometryStorage* meshManager,
     m_activeBranches = branches;
     meshManager->SetCLodActiveBranches(branches);
     std::fill(m_parentGroupByGroup.begin(), m_parentGroupByGroup.end(), UINT32_MAX);
+    ForgetGroupDependencies();
+    // What was resident under the other branches' parents and dependencies stays only if it has its new ones.
+    for (uint32_t word = 0u; word < m_streamingActiveGroupsBitsCpu.size(); ++word) {
+        uint32_t bits = m_streamingActiveGroupsBitsCpu[word] & ~m_streamingNonResidentBitsCpu[word];
+        while (bits != 0u) {
+            const uint32_t groupIndex = (word << 5u) | static_cast<uint32_t>(std::countr_zero(bits));
+            bits &= bits - 1u;
+            if (IsGroupResident(groupIndex) && (!IsGroupSelectedParentResident(groupIndex, meshManager) ||
+                    FindMissingGroupDependency(groupIndex, false) != UINT32_MAX)) {
+                ForceGroupAndDescendantsNonResident(groupIndex, meshManager, false);
+            }
+        }
+    }
 
     org::clod::CLodStreamingDomainSnapshot snapshot{};
     meshManager->GetCLodStreamingDomainSnapshot(snapshot);
@@ -259,10 +288,27 @@ void CLodStreamingSystem::ApplyActiveBranches(ICLodGeometryStorage* meshManager,
     for (const uint32_t groupIndex : reinitialize) {
         InitializeActiveRange(meshManager, groupIndex, 1u, initializedGroups, queuedPinnedGroups);
     }
+    QueueTopPortalGroups(snapshot.topPortalRanges);
     MarkStreamingActiveGroupsBitsDirty();
     spdlog::info(
         "CLod streaming: active branches {} (triangle={} voxel={}): pinned {} groups, unpinned {}, queued {}",
         branches, (branches & 1u) != 0u, (branches & 2u) != 0u, pinned, unpinned, queuedPinnedGroups);
+}
+
+void CLodStreamingSystem::QueueTopPortalGroups(std::span<const org::clod::CLodActiveGroupRange> ranges) {
+    for (const auto& range : ranges) {
+        if ((range.branches & m_activeBranches) == 0u) {
+            continue;
+        }
+        const uint32_t end = std::min(range.groupsBase + range.groupCount, m_streamingStorageGroupCapacity);
+        for (uint32_t groupIndex = range.groupsBase; groupIndex < end; ++groupIndex) {
+            if (!IsGroupResident(groupIndex) && !IsStreamingRequestInProgress(groupIndex)) {
+                CLodStreamingRequest request{};
+                request.groupGlobalIndex = groupIndex;
+                QueueLoadRequestWithParents(request, 0u, 0u);
+            }
+        }
+    }
 }
 
 void CLodStreamingSystem::SetGroupUsesPinnedStorage(uint32_t groupIndex, bool usesPinnedStorage) {

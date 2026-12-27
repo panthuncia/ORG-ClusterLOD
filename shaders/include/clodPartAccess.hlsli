@@ -199,7 +199,8 @@ uint CLodStreamedGroupCount()
     return runtimeState[0].activeGroupScanCount;
 }
 
-// Whether a group's pages are in. Groups without pages read as resident.
+// Whether a group can be used: its pages are in, its coarser group is resident, and so is what its portals enter
+// (CLodStreamingSystem). Groups without pages have a bit like any other.
 bool CLodGroupIsResident(uint groupIndex)
 {
     if (groupIndex >= CLodStreamedGroupCount())
@@ -242,6 +243,7 @@ GroupPageMapEntry CLodLoadPageMapEntry(uint pageMapIndex)
 // Whether streaming gave up loading a group that is not resident and has pages: nothing more of it will arrive.
 bool CLodGroupIsUnloadable(CLodGpuGroup group)
 {
+    if (group.pageCount == 0u) return false;
     const GroupPageMapEntry entry = CLodLoadPageMapEntry(group.pageMapBase);
     return entry.slabDescriptorIndex == 0u && entry.slabByteOffset == CLOD_PAGE_MAP_UNLOADABLE_BYTE_OFFSET;
 }

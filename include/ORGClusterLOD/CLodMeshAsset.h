@@ -130,6 +130,7 @@ namespace org::clod {
 		std::vector<ClusterLODExternalPart> m_externalParts;
 		std::vector<uint32_t> m_paletteParts;
 		std::vector<ClusterLODAssemblyInstance> m_assemblyInstances;
+		std::vector<float> m_portalEntryErrors;
 		std::vector<ClusterLODAssemblyBoneRemap> m_assemblyBoneRemaps;
 		std::vector<uint32_t> m_assemblyBoneRemapIndices;
 		std::vector<ClusterLODPartRecord> m_partRecords;

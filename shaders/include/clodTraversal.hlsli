@@ -249,6 +249,20 @@ static bool g_clodMayStream = true;
 // CLOD_PC_RT_ONLY_*_BIT), so its clusters go to the ray tracing view's list only.
 static bool g_clodRtOnly = false;
 
+// Set while the record lies behind a portal whose group is wanted but not in yet: what stands in for that group is drawn, and
+// the record only asks for the groups it wants. Without it, nested merged geometry would arrive one level per round trip.
+static bool g_clodRequestOnly = false;
+
+// Whether this traversal can ask for groups at all.
+bool CLodMayRequestGroups()
+{
+#if !CLOD_RT_VIEW || CLOD_RT_VIEW_STREAMS
+    return g_clodMayStream;
+#else
+    return false;
+#endif
+}
+
 bool CLodUnifiedRtCovered(ClodMeshTemplate meshTemplate, CLodMeshMetadata metadata)
 {
 #if CLOD_UNIFIED_RT
@@ -330,17 +344,24 @@ void CLodRequestGroupLoad(
 #if CLOD_RT_VIEW || CLOD_UNIFIED_RT
 #include "CLodShaders/include/clodRayTracingGroups.hlsli"
 
-// Whether a CLAS can be built from a resident group at all: a property of the group, not of the CLAS cache, which this
+// Whether this view can draw a resident group: whether a CLAS can be built from its clusters, if it has any. A property of the group, not of the CLAS cache, which this
 // view never consults. The cache builds what this view's cluster list ends up naming (rayTracingSceneBuild.hlsl), so a
 // group that could never have a CLAS is treated as not resident, and its coarser parent stands in.
 bool CLodRtGroupUsable(CLodGpuGroup group)
 {
+    const uint clusters = CLodRtGroupClusterCount(group);
+    if (clusters == 0u)
+    {
+        return (group.flags & (CLOD_GROUP_FLAG_IS_VOXEL | CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL)) == 0u;
+    }
     uint slab = 0u;
     uint signature = 0u;
-    return CLodRtGroupBuildable(group, CLodRtGroupClusterCount(group), slab, signature);
+    return CLodRtGroupBuildable(group, clusters, slab, signature);
 }
 #endif
 
+// Whether a group the cut wants is usable, asking for it if it isn't. The clusters that refine into the group hide, and its own
+// clusters draw and its portals are entered, on this one answer, so nothing is drawn twice or missing while groups stream.
 bool CLodTouchAndRequestGroupResident(
     uint groupGlobalIndex,
     uint drawRecordIndex,
@@ -354,22 +375,16 @@ bool CLodTouchAndRequestGroupResident(
         CLodMarkGroupTouched(groupGlobalIndex);
     }
 #endif
-    const CLodGpuGroup group = CLodLoadGroup(groupGlobalIndex);
-    if (group.pageCount == 0u)
-    {
-        return true;
-    }
-
     if (CLodGroupIsResident(groupGlobalIndex))
     {
         WGTelemetryAdd(WG_COUNTER_STREAM_RESIDENT_HITS, 1u);
 #if CLOD_RT_VIEW
-        if (!CLodRtGroupUsable(group))
+        if (!CLodRtGroupUsable(CLodLoadGroup(groupGlobalIndex)))
         {
             return false;
         }
 #elif CLOD_UNIFIED_RT
-        if (g_clodUnifiedRt && !CLodRtGroupUsable(group))
+        if (g_clodUnifiedRt && !CLodRtGroupUsable(CLodLoadGroup(groupGlobalIndex)))
         {
             return false;
         }
@@ -388,68 +403,108 @@ bool CLodTouchAndRequestGroupResident(
     return false;
 }
 
-bool CLodPortalWantsTraversal(
-    CLodMeshMetadata clodMeshMetadata,
+// The pages this shadow view draws around the bounds lack a group that is not in yet: they are drawn again when it arrives
+// (CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies). False when nothing records that.
+bool CLodRecordShadowRedrawForGroup(
+    uint groupGlobalIndex,
+    float3 groupWorldCenter,
+    float groupWorldRadius,
+    float groupErrorOverDistance,
+    float3 boundsCenterWorld,
+    float boundsRadiusWorld,
+    ClodCullingCamera lodCam,
+    uint drawRecordIndex,
+    uint viewId)
+{
+    // The missing group in front of this one is recorded, and drawing it again finds this one.
+    if (g_clodRequestOnly)
+    {
+        return true;
+    }
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+    if (CLodWorkGraphVirtualShadowPredictiveLodInvalidationEnabled())
+    {
+        // A local face wants the group at mip m while its error, unscaled by CLodVirtualShadowLocalLodErrorScale, over
+        // 2^m is above the threshold. The sun's clips have one resolution each.
+        uint coarsestMip = kVsmLocalMipCount - 1u;
+        if (g_clodLocalShadowLodSlice != kVsmInvalidSlice)
+        {
+            const float unscaledEOD =
+                groupErrorOverDistance / CLodVirtualShadowLocalLodErrorScale(groupWorldCenter, groupWorldRadius);
+            coarsestMip = (uint)clamp(
+                floor(log2(unscaledEOD / max(lodCam.errorOverDistanceThreshold, 1.0e-30f))),
+                0.0f,
+                (float)(kVsmLocalMipCount - 1u));
+        }
+        CLodAppendVirtualShadowPredictiveInvalidationCandidate(
+            boundsCenterWorld,
+            boundsRadiusWorld,
+            viewId,
+            groupGlobalIndex,
+            drawRecordIndex,
+            coarsestMip);
+        return true;
+    }
+#endif
+    return false;
+}
+
+// Whether a portal is wanted, on the terms its group's clusters are drawn on (CLodPrepareRenderableLeaf). Its part is drawn if
+// the group is usable too; if not, the part may still be traversed to ask for what it needs (g_clodRequestOnly). alwaysWanted is
+// for portals whose bounds say nothing about where their part is (animated parts).
+bool CLodPortalWanted(
     ClusterLODNode node,
     bool parentAllowsRefine,
     float4x4 objectModelMatrix,
     float lodUniformScale,
     ClodCullingCamera lodCam,
     bool lodCameraIsOrtho,
-    bool forceLodDecision,
+    bool alwaysWanted,
     uint drawRecordIndex,
-    uint viewId)
+    uint viewId,
+    out bool usable)
 {
-    const CLodGpuGroup storedProxyGroup = CLodLoadNodeGroup(node);
-    if (!CLodGroupInViewBranch(storedProxyGroup))
+    usable = false;
+    const CLodGpuGroup storedGroup = CLodLoadNodeGroup(node);
+    if (!CLodGroupInViewBranch(storedGroup))
     {
         return false;
     }
-    if (forceLodDecision)
-    {
-        return true;
-    }
-    const CLodGpuGroup proxyGroup = CLodViewGroup(storedProxyGroup);
-    const bool structuralRootProxy = proxyGroup.parentGroupId < 0 && proxyGroup.pageCount == 0u;
-    if (!parentAllowsRefine)
-    {
-        return structuralRootProxy;
-    }
+    const CLodGpuGroup group = CLodViewGroup(storedGroup);
 
-    const float3 proxyWorldCenter = mul(float4(proxyGroup.bounds.centerAndRadius.xyz, 1.0f), objectModelMatrix).xyz;
-    const float proxyWorldRadius = proxyGroup.bounds.centerAndRadius.w * lodUniformScale;
-    const float proxyErrorOverDistance = ProjectedGeometricError(
-        proxyWorldCenter,
-        proxyWorldRadius,
-        CLodGroupSelectionError(proxyGroup, lodCam),
+    const float3 groupWorldCenter = mul(float4(group.bounds.centerAndRadius.xyz, 1.0f), objectModelMatrix).xyz;
+    const float groupWorldRadius = group.bounds.centerAndRadius.w * lodUniformScale;
+    const float errorOverDistance = ProjectedGeometricError(
+        groupWorldCenter,
+        groupWorldRadius,
+        CLodGroupSelectionError(group, lodCam),
         lodUniformScale,
         lodCam.viewZ,
         lodCam.zNear,
         lodCameraIsOrtho);
-    if (proxyErrorOverDistance > lodCam.errorOverDistanceThreshold)
+    bool wanted = alwaysWanted || (parentAllowsRefine && errorOverDistance > lodCam.errorOverDistanceThreshold);
+#if CLOD_RT_VIEW || CLOD_UNIFIED_RT
+    // Voxels have no triangles to build a CLAS from, so where they would stand in, rays take the parts at any distance.
+#if CLOD_UNIFIED_RT && !CLOD_RT_VIEW
+    if (g_clodUnifiedRt)
+#endif
     {
-        return true;
+        wanted = wanted || (parentAllowsRefine && group.parentGroupId >= 0 &&
+            (CLodLoadGroup(uint(group.parentGroupId)).flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u);
     }
-
-    if (structuralRootProxy)
+#endif
+    if (!wanted)
     {
-        return true;
+        return false;
     }
-
-    if (proxyGroup.parentGroupId >= 0)
+    usable = CLodTouchAndRequestGroupResident(node.range.ownerGroupId, drawRecordIndex, viewId, errorOverDistance);
+    // With a coarser group, the clusters that refine into this one stand in, and record it.
+    if (!usable && group.parentGroupId < 0 && !CLodRecordShadowRedrawForGroup(node.range.ownerGroupId, groupWorldCenter, groupWorldRadius,
+        errorOverDistance, groupWorldCenter, groupWorldRadius, lodCam, drawRecordIndex, viewId))
     {
-        const uint parentGroupGlobalIndex = uint(proxyGroup.parentGroupId);
-        if (!CLodTouchAndRequestGroupResident(
-                parentGroupGlobalIndex,
-                drawRecordIndex,
-                viewId,
-                proxyErrorOverDistance))
-        {
-            return true;
-        }
+        CLodNoteVirtualShadowWorkDropped(1u);
     }
-
-    return false;
+    return true;
 }
 
 bool CLodRefinedChildSuppressesParent(
@@ -517,31 +572,17 @@ bool CLodRefinedChildSuppressesParent(
         WGTelemetryAdd(WG_COUNTER_SEGMENT_EVALUATE_NON_RESIDENT_REFINED_CHILD_THREADS, 1);
     }
 
-#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
-    if (CLodWorkGraphVirtualShadowPredictiveLodInvalidationEnabled())
-    {
-        // A local face wants the child at mip m while its error, unscaled by CLodVirtualShadowLocalLodErrorScale, over
-        // 2^m is above the threshold. The sun's clips have one resolution each.
-        uint coarsestMip = kVsmLocalMipCount - 1u;
-        if (g_clodLocalShadowLodSlice != kVsmInvalidSlice)
-        {
-            const float unscaledEOD =
-                childBoundaryEOD / CLodVirtualShadowLocalLodErrorScale(childWorldCenter, childWorldRadius);
-            coarsestMip = (uint)clamp(
-                floor(log2(unscaledEOD / max(lodCam.errorOverDistanceThreshold, 1.0e-30f))),
-                0.0f,
-                (float)(kVsmLocalMipCount - 1u));
-        }
-        const bool useChildPredictiveBounds = predictiveRadiusWorld < 0.0f;
-        CLodAppendVirtualShadowPredictiveInvalidationCandidate(
-            useChildPredictiveBounds ? childWorldCenter : predictiveCenterWorld,
-            useChildPredictiveBounds ? childWorldRadius : predictiveRadiusWorld,
-            viewId,
-            childGroupGlobalIndex,
-            drawRecordIndex,
-            coarsestMip);
-    }
-#endif
+    const bool useChildPredictiveBounds = predictiveRadiusWorld < 0.0f;
+    CLodRecordShadowRedrawForGroup(
+        childGroupGlobalIndex,
+        childWorldCenter,
+        childWorldRadius,
+        childBoundaryEOD,
+        useChildPredictiveBounds ? childWorldCenter : predictiveCenterWorld,
+        useChildPredictiveBounds ? childWorldRadius : predictiveRadiusWorld,
+        lodCam,
+        drawRecordIndex,
+        viewId);
 
     return false;
 }
@@ -641,8 +682,7 @@ bool CLodPrepareRenderableLeaf(
         // A coarser group stands in for any other missing group. For a root nothing does (a small mesh is often one group), and
         // the caster is missing from the pages this frame renders. One that can never load is not waited for: its pages would
         // stay dirty and be rendered every frame.
-        if ((leaf.group.parentGroupId < 0 || CLodLoadGroup(uint(leaf.group.parentGroupId)).pageCount == 0u) &&
-            !CLodGroupIsUnloadable(leaf.group))
+        if (!g_clodRequestOnly && leaf.group.parentGroupId < 0 && !CLodGroupIsUnloadable(leaf.group))
         {
             CLodNoteVirtualShadowWorkDropped(1u);
         }
