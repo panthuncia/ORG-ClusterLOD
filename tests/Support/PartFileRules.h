@@ -382,6 +382,8 @@ private:
 			broken.Seal(entry);
 			std::ranges::copy(page, pages[entry]->Bytes().begin());
 			refused += CLodCache::ValidatePart(broken.tables, broken.index, [&](uint32_t e) { return std::span<const std::byte>(pages[e]->Bytes()); }, m_references).empty() ? 0u : 1u;
+			ClusterLODPrebuiltData read; // what it gives does not matter: it must stay in the pages
+			(void)CLodCache::ReadPart(broken.tables, broken.index, [&](uint32_t e) { return std::span<const std::byte>(pages[e]->Bytes()); }, read);
 			std::ranges::copy(m_valid.pages[entry], pages[entry]->Bytes().begin());
 		}
 		std::fprintf(stdout, "  damaged at random: %u of %u refused\n", refused, kRounds);

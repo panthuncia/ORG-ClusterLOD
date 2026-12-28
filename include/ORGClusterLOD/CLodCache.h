@@ -67,7 +67,8 @@ inline constexpr uint32_t kSchemaVersion = 88;
 // Bump when the builder's output changes for the same settings and page layout, and say in OutdatedByBuilder (CLodCache.cpp) which
 // older entries that concerns: those are rebuilt, the others stay in use. Not part of an entry's key.
 // 10: at most eight groups in a page, the base in pages of its own, and pages that wait for each other in no circle.
-inline constexpr uint32_t kBuilderRevision = 10;
+// 11: the voxel clusters of a part with two branches name the voxel version of what they refine into.
+inline constexpr uint32_t kBuilderRevision = 11;
 
 struct CacheKey {
 	std::string sourceIdentifier;
@@ -131,6 +132,26 @@ std::wstring GetCacheFilePathForSource(const std::wstring& fileName, const std::
 std::filesystem::path RelativeMetadataPath(const CacheKey& key, uint64_t buildConfigHash);
 
 std::optional<CacheData> TryLoad(const CacheKey& key, uint64_t expectedBuildConfigHash);
+// The entry that a host's own cache names (ClusterLODPrebuiltData::cacheSource), so that it stores the name and no copy of the entry. Does
+// not keep it in memory: it is the caller's. Nothing when the entry is gone, is from another build or was marked damaged.
+std::optional<ClusterLODPrebuiltData> TryLoadReferenced(const ClusterLODCacheSource& source);
+// A finished part as tools and builders read it: from its file's pages (ReadPart), not from the tables that the renderer uploads.
+class OpenedPart {
+public:
+	const ClusterLODPrebuiltData& Tables() const { return m_tables; }
+	uint64_t ContentHash() const { return m_contentHash; } // of its pages (PartIndex::contentHash)
+	// A page by its number in the tables. Empty for one that is not there.
+	std::span<const std::byte> Page(uint32_t page) const;
+
+private:
+	OpenedPart() = default;
+	friend std::shared_ptr<const OpenedPart> OpenPart(const ClusterLODCacheSource&, std::string*);
+	ClusterLODPrebuiltData m_tables;
+	uint64_t m_contentHash = 0;
+	std::shared_ptr<const MappedContainerLease> m_container;
+};
+// Null, with the reason, when the entry or its pages cannot be read.
+std::shared_ptr<const OpenedPart> OpenPart(const ClusterLODCacheSource& source, std::string* outError = nullptr);
 // Deletes an entry's files, forgets its metadata in memory, and stops the cache pack serving it. False, with both files
 // kept, when its metadata could not be deleted.
 bool Remove(const CacheKey& key, uint64_t buildConfigHash);
@@ -257,7 +278,7 @@ OpenedMetadata OpenMetadataFile(const std::filesystem::path& metadataPath);
 
 // Finds referenced parts among the cache's current entries.
 ReferencedPartSource CachedParts();
-// ValidatePart for an entry on disk. visit: gets every page of a valid one.
+// ValidatePart for an entry on disk, and whether tools read it from its pages as its tables say. visit: gets every page of a valid one.
 std::vector<std::string> ValidateContainer(const CacheData& data, const std::filesystem::path& containerPath, const ReferencedPartSource& references, size_t maxFindings = 8,
 	const std::function<void(std::span<const std::byte> page)>& visit = {});
 

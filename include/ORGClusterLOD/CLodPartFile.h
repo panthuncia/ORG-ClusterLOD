@@ -61,4 +61,15 @@ uint32_t PageContentStamp(std::span<const std::byte> page);
 std::vector<std::string> ValidatePart(const ClusterLODPrebuiltData& tables, const PartIndex& index,
 	const std::function<std::span<const std::byte>(uint32_t entry)>& page, const ReferencedPartSource& references = {}, size_t maxFindings = 8);
 
+// A part as its file's pages have it: groups, segments, nodes, portals and part instances are read from the pages, in the numbers the index
+// gives them. This is how tools and builders read a finished part (CLodCache::OpenPart); the entry's own tables are the renderer's, until it
+// reads the pages too.
+// entry gives what no page has: the part's name, size, references and page places, how it was built (a group's depth, method and vertex
+// numbers), its parent groups, which the pages have as links, and the tables' node numbers of parts and levels. Pages may be any bytes.
+// segmentBounds, groupChunks and groupDiskLocators stay empty. Returns what is wrong, or nothing.
+std::string ReadPart(const ClusterLODPrebuiltData& entry, const PartIndex& index, const std::function<std::span<const std::byte>(uint32_t entry)>& page,
+	ClusterLODPrebuiltData& out);
+// Where what ReadPart gives is not what the entry's tables say.
+std::vector<std::string> FindReadDifferences(const ClusterLODPrebuiltData& read, const ClusterLODPrebuiltData& entry);
+
 }

@@ -24,8 +24,9 @@ public:
 	// mismatch says so plainly, because the fix is rebuilding the caches or this tool.
 	static std::unique_ptr<CachedMesh> Open(const std::filesystem::path& metadataPath, std::string& outError);
 
-	const ClusterLODPrebuiltData& Prebuilt() const { return m_opened.data.prebuiltData; }
-	// The entry as the cache has it, with the index of its pages.
+	// The part as its pages have it (CLodCache::ReadPart).
+	const ClusterLODPrebuiltData& Prebuilt() const { return m_part; }
+	// The entry as the cache has it: the renderer's tables, and the index of the pages.
 	const CLodCache::CacheData& Data() const { return m_opened.data; }
 	// How to read the hierarchy; Prebuilt() is for the rest of the entry (its pages' locators, chunks and cache source).
 	CLodPartView Part() const { return Prebuilt(); }
@@ -48,6 +49,8 @@ public:
 
 	uint32_t PageCount() const { return static_cast<uint32_t>(Prebuilt().pageDiskLocators.size()); }
 	std::span<const std::byte> Page(uint32_t meshPageIndex) const;
+	// A page by its entry in the part's index, which also counts those without clusters.
+	std::span<const std::byte> Entry(uint32_t entry) const;
 	bool IsVoxelPage(uint32_t meshPageIndex) const;
 
 	// Calls back for every meshlet of a triangle group's segment. Returns false if the metadata and
@@ -62,6 +65,7 @@ public:
 private:
 	std::filesystem::path m_metadataPath;
 	CLodCache::OpenedMetadata m_opened;
+	ClusterLODPrebuiltData m_part;
 	std::string m_nameSuffix;
 	uint32_t m_branch = 3u;
 	std::shared_ptr<const CLodCache::MappedContainerLease> m_container;

@@ -611,6 +611,8 @@ struct PageCosts {
 	struct Sections
 	{
 		uint64_t headers = 0, nodes = 0, instances = 0, portals = 0, directory = 0, runs = 0, links = 0, clusters = 0, rounding = 0; // to the pool's page sizes
+		uint64_t finerRounding = 0;    // if the pool also had the page sizes in the middle between two of today's
+		uint64_t hierarchyRounding = 0; // of rounding, and of the class above, what pages take more because their nodes, portals and instances are in them
 	};
 	std::array<Sections, 2> sections; // of all pages, and of those of the base
 
@@ -622,7 +624,7 @@ struct PageCosts {
 		for (const auto& [targets, count] : other.links) links[targets] += count;
 		for (size_t s = 0; s < sections.size(); ++s) {
 			for (const auto field : { &Sections::headers, &Sections::nodes, &Sections::instances, &Sections::portals, &Sections::directory, &Sections::runs, &Sections::links,
-				&Sections::clusters, &Sections::rounding }) sections[s].*field += other.sections[s].*field;
+				&Sections::clusters, &Sections::rounding, &Sections::finerRounding, &Sections::hierarchyRounding }) sections[s].*field += other.sections[s].*field;
 		}
 	}
 	// A page's bytes by section.
@@ -649,6 +651,10 @@ struct PageCosts {
 			sections[s].headers += plan.endBytes - named;
 			sections[s].clusters += bytes.size() - plan.endBytes;
 			sections[s].rounding += pool - bytes.size();
+			sections[s].finerRounding += (bytes.size() <= pool / 4u * 3u && pool > 4096u ? pool / 4u * 3u : pool) - bytes.size();
+			const uint64_t ownEnd = plan.runs != 0u ? plan.runs : plan.links != 0u ? plan.links : plan.endBytes, start = sizeof(CLodPageHeader) + sizeof(CLodPartPageHeader);
+			const uint64_t without = bytes.size() - (ownEnd - start);
+			sections[s].hierarchyRounding += pool - std::bit_ceil(std::max<uint64_t>(without, 4096u));
 		}
 	}
 	std::string Text() const
@@ -665,9 +671,9 @@ struct PageCosts {
 		for (const auto& [targets, count] : links) text += std::format(" {}: {}", targets, count);
 		for (size_t s = 0; s < sections.size(); ++s) {
 			const Sections& of = sections[s];
-			text += std::format("\n    MiB of {}: headers {:.1f}, nodes {:.1f}, part instances {:.1f}, portals {:.1f}, directory {:.1f}, runs {:.1f}, links {:.1f}, clusters {:.1f}, rounding {:.1f}",
+			text += std::format("\n    MiB of {}: headers {:.1f}, nodes {:.1f}, part instances {:.1f}, portals {:.1f}, directory {:.1f}, runs {:.1f}, links {:.1f}, clusters {:.1f}, rounding {:.1f} ({:.1f} with sizes in between; {:.1f} of the pool from the hierarchy)",
 				s == 0u ? "all pages" : "the base", of.headers / kMiB, of.nodes / kMiB, of.instances / kMiB, of.portals / kMiB, of.directory / kMiB, of.runs / kMiB, of.links / kMiB,
-				of.clusters / kMiB, of.rounding / kMiB);
+				of.clusters / kMiB, of.rounding / kMiB, of.finerRounding / kMiB, of.hierarchyRounding / kMiB);
 		}
 		return text + "\n";
 	}

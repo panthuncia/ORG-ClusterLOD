@@ -6,6 +6,8 @@
 #include <map>
 #include <unordered_map>
 
+#include <oneapi/tbb/parallel_for.h>
+
 #include <ORGClusterLOD/CLodCache.h>
 #include <ORGClusterLOD/CLodPageDecoder.h>
 #include <ORGClusterLOD/CLodPartView.h>
@@ -139,62 +141,69 @@ namespace {
 			CheckLinks();
 		}
 
+		// Pages do not depend on each other here, and hashing them is most of the work.
 		void CheckPages()
 		{
 			pages.resize(index.pages.size());
-			for (uint32_t entry = 0; entry < pages.size(); ++entry) {
-				Page& page = pages[entry];
-				const PartIndexPage& place = index.pages[entry];
-				const std::span<const std::byte> bytes = bytesOf(entry);
-				if (bytes.size() != place.bytes) {
-					Report("entry {}: {} bytes instead of {}", entry, bytes.size(), place.bytes);
-					continue;
-				}
-				if (PageChecksum(bytes) != place.checksum) Report("entry {}: its checksum differs", entry);
-				page.kind = GetPageKind(bytes);
-				std::string error;
-				if (LoadMagic(bytes) != place.kind) {
-					Report("entry {}: not of the kind that the index says", entry);
-				} else if (page.kind == PageKind::Triangle) {
-					if (TrianglePage triangles; TrianglePage::Parse(bytes, triangles, &error)) {
-						page.part = triangles.Part();
-						for (uint32_t c = 0; c < triangles.MeshletCount(); ++c) {
-							const TriangleMeshlet meshlet = triangles.Meshlet(c);
-							const CLodClusterCullHeader cull{ .kindFlagsAndBoneCount = meshlet.descriptor.kindFlagsAndBoneCount };
-							page.clusters.push_back({ .kind = CLodClusterCullKind(cull), .link = CLodClusterCullLink(cull), .run = meshlet.descriptor.run, .slot = meshlet.descriptor.materialSlot, .refined = meshlet.refinedGroup });
-						}
-					}
-				} else if (page.kind == PageKind::Voxel) {
-					if (VoxelPage voxels; VoxelPage::Parse(bytes, voxels, &error)) {
-						page.part = voxels.Part();
-						for (uint32_t c = 0; c < voxels.ClusterCount(); ++c) {
-							const CLodVoxelClusterRecord cluster = voxels.Cluster(c);
-							const CLodClusterCullHeader cull{ .kindFlagsAndBoneCount = cluster.kindFlagsAndBoneCount };
-							page.clusters.push_back({ .kind = CLodClusterCullKind(cull), .link = CLodClusterCullLink(cull), .run = cluster.run, .refined = cluster.refinedGroup });
-						}
-					}
-				} else if (PartSections::Parse(bytes, page.part, &error) && page.part.Plan().endBytes != bytes.size()) {
-					error = "bytes behind its sections";
-				}
-				if (!error.empty()) {
-					Report("entry {}: {}", entry, error);
-					continue;
-				}
-				const CLodPartPageHeader& header = page.part.Header();
-				if (header.contentStamp != PageContentStamp(bytes)) Report("entry {}: its content stamp differs", entry);
-				if (header.entry != entry || header.flags != place.flags || header.owner != 0u) Report("entry {}: its header is entry {}'s, with flags {:#x} and owner {}", entry, header.entry, header.flags, header.owner);
-				if (header.materialSlotCount != std::max(tables.materialSlotCount, 1u) || header.vertexFlags != tables.vertexFlags) Report("entry {}: its material slots or vertex flags are not the part's", entry);
-				if (header.directoryEntries != (entry == 0u ? pages.size() : 0u)) Report("entry {}: a directory of {} pages", entry, header.directoryEntries);
-				for (uint32_t i = 0; i < header.directoryEntries; ++i) {
-					if (page.part.DirectoryWord(i) != 0u) {
-						Report("entry {}: its directory is not empty", entry);
-						break;
-					}
-				}
-				if (page.part.Counts().nodes > CLOD_PAGE_MAX_NODES) Report("entry {}: {} nodes", entry, page.part.Counts().nodes);
-				if (page.kind == PageKind::Hierarchy && (page.part.Counts().runs != 0u || page.part.Counts().nodes == 0u)) Report("entry {}: a hierarchy page has nodes and no runs", entry);
-				page.nodeSeen.assign(page.part.Counts().nodes, 0u);
+			std::vector<std::vector<std::string>> found(pages.size());
+			tbb::parallel_for(size_t{ 0 }, pages.size(), [&](size_t entry) { CheckPage(static_cast<uint32_t>(entry), found[entry]); });
+			for (std::vector<std::string>& ofPage : found) for (std::string& finding : ofPage) Report("{}", finding);
+		}
+
+		void CheckPage(uint32_t entry, std::vector<std::string>& found)
+		{
+			const auto note = [&]<typename... Args>(std::format_string<Args...> text, Args&&... args) { found.push_back(std::format(text, std::forward<Args>(args)...)); };
+			Page& page = pages[entry];
+			const PartIndexPage& place = index.pages[entry];
+			const std::span<const std::byte> bytes = bytesOf(entry);
+			if (bytes.size() != place.bytes) {
+				note("entry {}: {} bytes instead of {}", entry, bytes.size(), place.bytes);
+				return;
 			}
+			if (PageChecksum(bytes) != place.checksum) note("entry {}: its checksum differs", entry);
+			page.kind = GetPageKind(bytes);
+			std::string error;
+			if (LoadMagic(bytes) != place.kind) {
+				note("entry {}: not of the kind that the index says", entry);
+			} else if (page.kind == PageKind::Triangle) {
+				if (TrianglePage triangles; TrianglePage::Parse(bytes, triangles, &error)) {
+					page.part = triangles.Part();
+					for (uint32_t c = 0; c < triangles.MeshletCount(); ++c) {
+						const TriangleMeshlet meshlet = triangles.Meshlet(c);
+						const CLodClusterCullHeader cull{ .kindFlagsAndBoneCount = meshlet.descriptor.kindFlagsAndBoneCount };
+						page.clusters.push_back({ .kind = CLodClusterCullKind(cull), .link = CLodClusterCullLink(cull), .run = meshlet.descriptor.run, .slot = meshlet.descriptor.materialSlot, .refined = meshlet.refinedGroup });
+					}
+				}
+			} else if (page.kind == PageKind::Voxel) {
+				if (VoxelPage voxels; VoxelPage::Parse(bytes, voxels, &error)) {
+					page.part = voxels.Part();
+					for (uint32_t c = 0; c < voxels.ClusterCount(); ++c) {
+						const CLodVoxelClusterRecord cluster = voxels.Cluster(c);
+						const CLodClusterCullHeader cull{ .kindFlagsAndBoneCount = cluster.kindFlagsAndBoneCount };
+						page.clusters.push_back({ .kind = CLodClusterCullKind(cull), .link = CLodClusterCullLink(cull), .run = cluster.run, .refined = cluster.refinedGroup });
+					}
+				}
+			} else if (PartSections::Parse(bytes, page.part, &error) && page.part.Plan().endBytes != bytes.size()) {
+				error = "bytes behind its sections";
+			}
+			if (!error.empty()) {
+				note("entry {}: {}", entry, error);
+				return;
+			}
+			const CLodPartPageHeader& header = page.part.Header();
+			if (header.contentStamp != PageContentStamp(bytes)) note("entry {}: its content stamp differs", entry);
+			if (header.entry != entry || header.flags != place.flags || header.owner != 0u) note("entry {}: its header is entry {}'s, with flags {:#x} and owner {}", entry, header.entry, header.flags, header.owner);
+			if (header.materialSlotCount != std::max(tables.materialSlotCount, 1u) || header.vertexFlags != tables.vertexFlags) note("entry {}: its material slots or vertex flags are not the part's", entry);
+			if (header.directoryEntries != (entry == 0u ? pages.size() : 0u)) note("entry {}: a directory of {} pages", entry, header.directoryEntries);
+			for (uint32_t i = 0; i < header.directoryEntries; ++i) {
+				if (page.part.DirectoryWord(i) != 0u) {
+					note("entry {}: its directory is not empty", entry);
+					break;
+				}
+			}
+			if (page.part.Counts().nodes > CLOD_PAGE_MAX_NODES) note("entry {}: {} nodes", entry, page.part.Counts().nodes);
+			if (page.kind == PageKind::Hierarchy && (page.part.Counts().runs != 0u || page.part.Counts().nodes == 0u)) note("entry {}: a hierarchy page has nodes and no runs", entry);
+			page.nodeSeen.assign(page.part.Counts().nodes, 0u);
 		}
 
 		static uint32_t LoadMagic(std::span<const std::byte> bytes)
@@ -418,15 +427,11 @@ namespace {
 					begin[s] = { entryOfPage[p], segment.firstMeshletInPage };
 					tabled[entryOfPage[p]] += segment.meshletCount;
 					for (uint32_t c = segment.firstMeshletInPage; c < segment.firstMeshletInPage + segment.meshletCount; ++c) {
-						// Voxel clusters of a forked part can name the triangle version of what they refine into
-						// (docs/open-defects.md of SARP); links go by the tables.
-						const auto same = [&](int32_t refined) { return refined == segment.refinedGroup || (parents.forked && page.kind == PageKind::Voxel && refined >= 0 && segment.refinedGroup >= 0); };
-						if (c >= page.clusters.size() || page.clusters[c].group != g || !same(page.clusters[c].refined)) {
+						if (c >= page.clusters.size() || page.clusters[c].group != g || page.clusters[c].refined != segment.refinedGroup) {
 							if (c >= page.clusters.size()) Report("entry {}: the tables name cluster {} of group {}, of {}", entryOfPage[p], c, g, page.clusters.size());
 							else Report("entry {}: cluster {} is of group {} and refines into {}, the tables say {} and {}", entryOfPage[p], c, page.clusters[c].group, page.clusters[c].refined, g, segment.refinedGroup);
 							break;
 						}
-						page.clusters[c].refined = segment.refinedGroup;
 					}
 				}
 			}

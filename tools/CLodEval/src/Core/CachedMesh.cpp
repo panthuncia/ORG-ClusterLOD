@@ -57,8 +57,13 @@ std::unique_ptr<CachedMesh> CachedMesh::Open(const std::filesystem::path& metada
 	const auto containerBytes = std::filesystem::file_size(mesh->m_opened.containerPath, sizeError);
 	mesh->m_containerBytes = sizeError ? 0u : containerBytes;
 
-	if (!CLodCache::AcquireMappedContainer(mesh->m_opened.containerPath.wstring(), mesh->PageCount(), mesh->m_container)) {
-		outError = std::format("could not map container '{}' with {} pages", mesh->m_opened.containerPath.string(), mesh->PageCount());
+	const CLodCache::CacheData& entry = mesh->m_opened.data;
+	if (!CLodCache::AcquireMappedContainer(mesh->m_opened.containerPath.wstring(), static_cast<uint32_t>(entry.prebuiltData.pageDiskLocators.size()), mesh->m_container)) {
+		outError = std::format("could not map container '{}' with {} pages", mesh->m_opened.containerPath.string(), entry.prebuiltData.pageDiskLocators.size());
+		return nullptr;
+	}
+	if (const std::string error = CLodCache::ReadPart(entry.prebuiltData, entry.partIndex, [&](uint32_t page) { return mesh->Entry(page); }, mesh->m_part); !error.empty()) {
+		outError = std::format("'{}': {}", mesh->m_opened.containerPath.string(), error);
 		return nullptr;
 	}
 	return mesh;
@@ -99,11 +104,11 @@ std::unique_ptr<CachedMesh> CachedMesh::BranchView(uint32_t branch, std::string 
 
 	const ClusterLODPrebuiltData& source = Prebuilt();
 	const CLodPartView partView = Part();
-	ClusterLODPrebuiltData& out = view->m_opened.data.prebuiltData;
+	ClusterLODPrebuiltData& out = view->m_part;
+	out = source;
 	const uint32_t groupCount = static_cast<uint32_t>(partView.Groups().size());
 	std::vector<int32_t> renamed(groupCount, -1);
 	out.groups.clear();
-	out.groupChunks.clear();
 	out.groupPageReferences.clear();
 	out.groupPageReferenceOffsets.assign(1u, 0u);
 	for (uint32_t index = 0; index < groupCount; ++index) {
@@ -125,7 +130,6 @@ std::unique_ptr<CachedMesh> CachedMesh::BranchView(uint32_t branch, std::string 
 		group.parentGroupId = rename(group.parentGroupId);
 		group.branchGroupId = -1;
 		group.flags &= ~CLOD_GROUP_BRANCH_FLAGS;
-		if (index < source.groupChunks.size()) out.groupChunks.push_back(source.groupChunks[index]);
 		const uint32_t begin = partView.GroupPageReferenceOffsets()[index];
 		const uint32_t end = partView.GroupPageReferenceOffsets()[index + 1u];
 		out.groupPageReferences.insert(out.groupPageReferences.end(), partView.GroupPageReferences().begin() + begin, partView.GroupPageReferences().begin() + end);
@@ -154,6 +158,14 @@ std::unique_ptr<CachedMesh> CachedMesh::BranchView(uint32_t branch, std::string 
 		part.groupCount = static_cast<uint32_t>(out.groups.size());
 	}
 	return view;
+}
+
+std::span<const std::byte> CachedMesh::Entry(uint32_t entry) const
+{
+	const std::vector<CLodCache::PartIndexPage>& pages = m_opened.data.partIndex.pages;
+	std::span<const std::byte> bytes;
+	if (entry >= pages.size() || !m_container->GetBlob(pages[entry].offset, pages[entry].bytes, bytes)) return {};
+	return bytes;
 }
 
 std::span<const std::byte> CachedMesh::Page(uint32_t meshPageIndex) const

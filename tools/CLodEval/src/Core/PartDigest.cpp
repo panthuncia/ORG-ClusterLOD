@@ -7,8 +7,9 @@
 #include <functional>
 #include <map>
 #include <span>
-#include <unordered_map>
 #include <utility>
+
+#include <oneapi/tbb/parallel_for.h>
 
 namespace org::clod::eval {
 
@@ -152,6 +153,7 @@ std::optional<PartDigest> DigestPart(const CachedMesh& mesh, std::string& outErr
 {
 	const ClusterLODPrebuiltData& data = mesh.Prebuilt();
 	const CLodPartView part = mesh.Part();
+	const std::vector<BoundingSphere>& segmentBounds = mesh.Data().prebuiltData.segmentBounds; // no page has them
 	PartDigest out;
 	out.key = data.cacheSource.sourceIdentifier + "|" + data.cacheSource.primPath + "|" + data.cacheSource.subsetName;
 
@@ -160,10 +162,19 @@ std::optional<PartDigest> DigestPart(const CachedMesh& mesh, std::string& outErr
 		CLodCache::TrianglePage triangles;
 		CLodCache::VoxelPage voxels;
 	};
-	std::unordered_map<uint32_t, ParsedPage> pages;
+	// Pages and groups each on their own, as one part can be most of a cache. What is found first is in their order.
+	std::vector<ParsedPage> pages(mesh.PageCount());
+	std::vector<std::string> pageErrors(pages.size());
+	tbb::parallel_for(size_t{ 0 }, pages.size(), [&](size_t pageIndex) {
+		const std::span<const std::byte> bytes = mesh.Page(static_cast<uint32_t>(pageIndex));
+		ParsedPage& page = pages[pageIndex];
+		page.triangle = CLodCache::GetPageKind(bytes) == CLodCache::PageKind::Triangle && CLodCache::TrianglePage::Parse(bytes, page.triangles, &pageErrors[pageIndex]);
+		page.voxel = CLodCache::GetPageKind(bytes) == CLodCache::PageKind::Voxel && CLodCache::VoxelPage::Parse(bytes, page.voxels, &pageErrors[pageIndex]);
+	});
 	const uint32_t groupCount = static_cast<uint32_t>(part.Groups().size());
 	out.groups.resize(groupCount);
-	for (uint32_t g = 0; g < groupCount; ++g) {
+	std::vector<std::string> groupErrors(groupCount);
+	tbb::parallel_for(0u, groupCount, [&](uint32_t g) {
 		const ClusterLODGroup group = part.Groups()[g];
 		GroupDigest& digest = out.groups[g];
 		Hasher record;
@@ -181,25 +192,19 @@ std::optional<PartDigest> DigestPart(const CachedMesh& mesh, std::string& outErr
 			if (segment.meshletCount == 0u) continue;
 			uint32_t pageIndex = 0;
 			if (!CLodCache::ResolveSegmentMeshPage(part, g, segment, pageIndex)) {
-				outError = std::format("group {} segment {} has no page", g, s);
-				return std::nullopt;
+				groupErrors[g] = std::format("group {} segment {} has no page", g, s);
+				return;
 			}
 			const std::span<const std::byte> bytes = mesh.Page(pageIndex);
-			auto [found, added] = pages.try_emplace(pageIndex);
-			ParsedPage& page = found->second;
-			if (added) {
-				std::string error;
-				page.triangle = CLodCache::GetPageKind(bytes) == CLodCache::PageKind::Triangle && CLodCache::TrianglePage::Parse(bytes, page.triangles, &error);
-				page.voxel = CLodCache::GetPageKind(bytes) == CLodCache::PageKind::Voxel && CLodCache::VoxelPage::Parse(bytes, page.voxels, &error);
-				if (!page.triangle && !page.voxel) {
-					outError = std::format("page {} cannot be read: {}", pageIndex, error);
-					return std::nullopt;
-				}
+			if (pageIndex >= pages.size() || (!pages[pageIndex].triangle && !pages[pageIndex].voxel)) {
+				groupErrors[g] = std::format("page {} cannot be read: {}", pageIndex, pageIndex < pages.size() ? pageErrors[pageIndex] : "it is not there");
+				return;
 			}
+			const ParsedPage& page = pages[pageIndex];
 			const uint32_t available = page.triangle ? page.triangles.MeshletCount() : page.voxels.ClusterCount();
 			if (segment.firstMeshletInPage > available || segment.meshletCount > available - segment.firstMeshletInPage) {
-				outError = std::format("group {} segment {} leaves page {}", g, s, pageIndex);
-				return std::nullopt;
+				groupErrors[g] = std::format("group {} segment {} leaves page {}", g, s, pageIndex);
+				return;
 			}
 			for (uint32_t c = segment.firstMeshletInPage; c < segment.firstMeshletInPage + segment.meshletCount; ++c) {
 				const uint64_t hash = page.triangle ? HashCluster(page.triangles, bytes, c) : HashCluster(page.voxels, bytes, c);
@@ -208,6 +213,10 @@ std::optional<PartDigest> DigestPart(const CachedMesh& mesh, std::string& outErr
 				++digest.clusterCount;
 			}
 		}
+	});
+	if (const auto error = std::ranges::find_if(groupErrors, [](const std::string& text) { return !text.empty(); }); error != groupErrors.end()) {
+		outError = *error;
+		return std::nullopt;
 	}
 
 	// A node by what is below it. Portals within the part are followed: what they open belongs to it.
@@ -304,7 +313,7 @@ std::optional<PartDigest> DigestPart(const CachedMesh& mesh, std::string& outErr
 				hash.Word(static_cast<uint32_t>(part.Segments()[index].refinedGroup));
 				hash.Word(part.Segments()[index].meshletCount);
 				ofGroup.refined[part.Segments()[index].refinedGroup] += part.Segments()[index].meshletCount;
-				if (index < part.SegmentBounds().size()) hash.Sphere(part.SegmentBounds()[index].sphere);
+				if (index < segmentBounds.size()) hash.Sphere(segmentBounds[index].sphere);
 			}
 		}
 		state[index] = 2u;

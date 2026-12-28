@@ -120,7 +120,33 @@ float ClusterLODMergePartInfo::CutErrorWithin(float maxError) const
 
 ClusterLODMergePartInfo DescribeClusterLODMergePart(const org::clod::CLodMeshAsset& mesh, bool skinned)
 {
-	return DescribeClusterLODMergePart(mesh.GetPrebuiltData(), skinned);
+	std::string error;
+	const auto part = skinned ? nullptr : CLodCache::OpenPart(mesh.CacheSource(), &error);
+	ClusterLODMergePartInfo info;
+	if (!part) {
+		info.reason = skinned ? "skinned" : error;
+		return info;
+	}
+	info = DescribeClusterLODMergePart(part->Tables(), false);
+	info.contentHash = part->ContentHash();
+	if (!info.valid) return info;
+	// Its full detail: the clusters of the groups that are not coarser versions of others.
+	const CLodPartView view(part->Tables());
+	std::unordered_map<uint32_t, CLodCache::TrianglePage> pages;
+	info.finestTriangles = 0u;
+	for (uint32_t g = 0; g < view.Groups().size(); ++g) {
+		const ClusterLODGroup group = view.Groups()[g];
+		if ((group.flags & (kNotClusters | CLOD_GROUP_FLAG_IS_VOXEL)) != 0u || group.depth != 0) continue;
+		for (uint32_t s = group.firstSegment; s < group.firstSegment + group.segmentCount; ++s) {
+			const ClusterLODGroupSegment segment = view.Segments()[s];
+			uint32_t number = 0;
+			if (!CLodCache::ResolveSegmentMeshPage(view, g, segment, number)) continue;
+			const auto [page, added] = pages.try_emplace(number);
+			if (added) (void)CLodCache::TrianglePage::Parse(part->Page(number), page->second); // ReadPart parsed it already
+			for (uint32_t c = 0; c < segment.meshletCount; ++c) info.finestTriangles += page->second.Meshlet(segment.firstMeshletInPage + c).triangleCount;
+		}
+	}
+	return info;
 }
 
 ClusterLODMergePartInfo DescribeClusterLODMergePart(const ClusterLODPrebuiltData& mesh, bool skinned)
@@ -170,7 +196,7 @@ ClusterLODMergePartInfo DescribeClusterLODMergePart(const ClusterLODPrebuiltData
 }
 
 // page: a page of the mesh by number, null when it cannot be read.
-static ClusterLODMergeCut ExtractCut(const ClusterLODPrebuiltData& data, const std::function<const std::vector<std::byte>*(uint32_t)>& pageBlob,
+static ClusterLODMergeCut ExtractCut(const ClusterLODPrebuiltData& data, const std::function<std::span<const std::byte>(uint32_t)>& pageBlob,
 	uint32_t branch, float maxError, const ClusterLODPortalPartCut& portalPart)
 {
 	ClusterLODMergeCut result;
@@ -181,9 +207,8 @@ static ClusterLODMergeCut ExtractCut(const ClusterLODPrebuiltData& data, const s
 	const auto appendTriangles = [&](ClusterLODMergeGeometry& g, uint32_t groupIndex, const ClusterLODGroupSegment& segment) {
 		uint32_t meshPage = 0;
 		if (!CLodCache::ResolveSegmentMeshPage(data, groupIndex, segment, meshPage)) return false;
-		const auto* blob = pageBlob(meshPage);
 		CLodCache::TrianglePage page;
-		if (!blob || !CLodCache::TrianglePage::Parse(*blob, page) || segment.firstMeshletInPage + segment.meshletCount > page.MeshletCount()) return false;
+		if (!CLodCache::TrianglePage::Parse(pageBlob(meshPage), page) || segment.firstMeshletInPage + segment.meshletCount > page.MeshletCount()) return false;
 		for (uint32_t m = 0; m < segment.meshletCount; ++m) {
 			const uint32_t meshletIndex = segment.firstMeshletInPage + m;
 			const CLodCache::TriangleMeshlet meshlet = page.Meshlet(meshletIndex);
@@ -303,33 +328,16 @@ static ClusterLODMergeCut ExtractCut(const ClusterLODPrebuiltData& data, const s
 ClusterLODMergeCut ExtractClusterLODMergeCut(
 	const org::clod::CLodMeshAsset& mesh, uint32_t branch, float maxError, const ClusterLODPortalPartCut& portalPart)
 {
-	const ClusterLODPrebuiltData data = mesh.GetPrebuiltData();
-	// The mapped reader: the pack holds the container once the pack build has deleted loose files.
-	uint32_t pageCount = 0;
-	if (!CLodCache::ReadContainerPageCount(data.cacheSource, pageCount)) {
-		ClusterLODMergeCut result;
-		result.reason = "container unavailable";
-		return result;
-	}
-	const std::wstring containerPath = CLodCache::ResolveContainerPath(data.cacheSource);
-	std::unordered_map<uint32_t, std::vector<std::byte>> pages;
-	auto pageBlob = [&](uint32_t meshPage) -> const std::vector<std::byte>* {
-		if (const auto it = pages.find(meshPage); it != pages.end()) return &it->second;
-		CLodCache::LoadedGroupPayload payload;
-		const uint32_t index[1] = { meshPage };
-		if (!CLodCache::LoadMeshPagesSelectiveMapped(containerPath, data.pageDiskLocators, std::span<const uint32_t>(index, 1),
-				std::vector<bool>(1, true), payload) || payload.pageBlobs.empty()) {
-			return nullptr;
-		}
-		return &pages.emplace(meshPage, std::move(payload.pageBlobs.front())).first->second;
-	};
-	return ExtractCut(data, pageBlob, branch, maxError, portalPart);
+	ClusterLODMergeCut unread;
+	const auto part = CLodCache::OpenPart(mesh.CacheSource(), &unread.reason);
+	if (!part) return unread;
+	return ExtractCut(part->Tables(), [&](uint32_t page) { return part->Page(page); }, branch, maxError, portalPart);
 }
 
 ClusterLODMergeCut ExtractClusterLODMergeCut(const ClusterLODPrebuildArtifacts& mesh, uint32_t branch, float maxError)
 {
 	const auto& pages = mesh.cacheBuildData.meshPageBlobs;
-	return ExtractCut(mesh.prebuiltData, [&](uint32_t page) { return page < pages.size() ? &pages[page] : nullptr; }, branch, maxError, {});
+	return ExtractCut(mesh.prebuiltData, [&](uint32_t page) { return page < pages.size() ? std::span<const std::byte>(pages[page]) : std::span<const std::byte>(); }, branch, maxError, {});
 }
 
 ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODPrebuildArtifacts* const> parts,
@@ -446,24 +454,20 @@ std::string ClusterLODExternalPartMismatch(const ClusterLODExternalPart& expecte
 	return {};
 }
 
-bool LoadClusterLODMergeEmbeddedMesh(ClusterLODPrebuiltData data, ClusterLODMergeEmbeddedMesh& out, std::string* outReason)
+bool LoadClusterLODMergeEmbeddedMesh(const ClusterLODCacheSource& source, ClusterLODMergeEmbeddedMesh& out, std::string* outReason)
 {
-	const auto fail = [&](std::string reason) {
-		if (outReason) *outReason = std::move(reason);
+	const auto part = CLodCache::OpenPart(source, outReason);
+	if (!part) return false;
+	if (part->Tables().externalParts.empty()) {
+		if (outReason) *outReason = "not a merged mesh (no external parts)";
 		return false;
-	};
-	if (data.externalParts.empty()) return fail("not a merged mesh (no external parts)");
-	uint32_t pageCount = 0;
-	if (!CLodCache::ReadContainerPageCount(data.cacheSource, pageCount)) return fail("container unavailable");
-	if (pageCount != data.pageDiskLocators.size()) {
-		return fail(std::format("the container has {} pages, the metadata locates {}", pageCount, data.pageDiskLocators.size()));
 	}
-	CLodCache::LoadedGroupPayload payload;
-	if (!CLodCache::LoadMeshPagesSelectiveMapped(CLodCache::ResolveContainerPath(data.cacheSource), data.pageDiskLocators, 0u, pageCount, {}, payload)) {
-		return fail("its pages could not be read");
+	out.data = part->Tables();
+	out.meshPageBlobs.clear();
+	for (uint32_t page = 0; page < out.data.pageDiskLocators.size(); ++page) {
+		const std::span<const std::byte> bytes = part->Page(page);
+		out.meshPageBlobs.emplace_back(bytes.begin(), bytes.end());
 	}
-	out.meshPageBlobs = std::move(payload.pageBlobs);
-	out.data = std::move(data);
 	return true;
 }
 

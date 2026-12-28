@@ -21,7 +21,7 @@
 
 namespace org::clod {
 
-// What a merge needs to know of a part mesh before it takes geometry from it. Read from the hierarchy alone, no pages.
+// What a merge needs to know of a part mesh before it takes geometry from it.
 struct ClusterLODMergePartInfo
 {
 	bool valid = false;
@@ -32,6 +32,7 @@ struct ClusterLODMergePartInfo
 	float radius = 0.0f;             // the mesh's own size (its object bounds), for ClusterLODMergeEntryError
 	bool hasVoxelBranch = false;     // a forked part (CLOD_GROUP_FLAG_BRANCH_*)
 	uint64_t finestTriangles = 0;    // the part's full detail, in its own pages
+	uint64_t contentHash = 0;        // of the pages of a part read from the cache: a merged mesh's links name them
 	// Every error at which a cut of the mesh changes, ascending, in part space. A merged mesh's cuts also change with those of
 	// the parts it opens, which are not here.
 	std::vector<float> cutErrors;
@@ -109,7 +110,7 @@ struct ClusterLODAssemblyInstanceSpec
 [[nodiscard]] std::string ValidateClusterLODMergedMeshParts(const ClusterLODPrebuiltData& prebuiltData,
 	std::span<const org::clod::CLodMeshAsset* const> parts, const std::function<bool(std::size_t part)>& partHasMaterial);
 
-// A merged mesh's cache data with all of its pages read (from the cache or the pack), for a merge that embeds it.
-[[nodiscard]] bool LoadClusterLODMergeEmbeddedMesh(ClusterLODPrebuiltData data, ClusterLODMergeEmbeddedMesh& out, std::string* outReason = nullptr);
+// A merged mesh with all of its pages, read from its cache entry, for a merge that embeds it.
+[[nodiscard]] bool LoadClusterLODMergeEmbeddedMesh(const ClusterLODCacheSource& source, ClusterLODMergeEmbeddedMesh& out, std::string* outReason = nullptr);
 
 } // namespace org::clod

@@ -737,7 +737,9 @@ namespace CLodCache {
 		// Whether an older builder wrote the entry and today's would write another: such an entry is a miss.
 		bool OutdatedByBuilder(const CacheData& data)
 		{
-			return data.builderRevision < 10u; // every entry of the schema
+			if (data.builderRevision < 10u) return true; // every entry of the schema
+			// 11: parts with a triangle and a voxel branch, whose voxel clusters named the triangle version of what they refine into.
+			return data.builderRevision < 11u && std::ranges::any_of(data.prebuiltData.groups, [](const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_FLAG_BRANCH_VOXEL) != 0u; });
 		}
 
 		static constexpr uint32_t kContainerMagic = 0x444F4C43u; // CLOD
@@ -1587,7 +1589,8 @@ namespace CLodCache {
 		return std::filesystem::path(directory) / BuildCacheFileName(key, buildConfigHash);
 	}
 
-	static std::shared_ptr<const CacheData> LoadShared(const CacheKey& key, uint64_t expectedBuildConfigHash)
+	// keep: in memory, for whoever loads it next.
+	static std::shared_ptr<CacheData> Load(const CacheKey& key, uint64_t expectedBuildConfigHash, bool keep)
 	{
 		ZoneScopedN("CLodCache::TryLoad");
 		const CacheLookup lookup = BuildCacheLookup(key, expectedBuildConfigHash);
@@ -1598,7 +1601,7 @@ namespace CLodCache {
 		if (auto memoryCached = TryLoadMetadataFromMemoryCache(lookup.metadataPath)) {
 			if (memoryCached->buildConfigHash == expectedBuildConfigHash &&
 				memoryCached->schemaVersion == kSchemaVersion) {
-				return memoryCached;
+				return keep ? std::const_pointer_cast<CacheData>(memoryCached) : std::make_shared<CacheData>(*memoryCached);
 			}
 		}
 		// ReadMetadataBlob reads the pack first: only a loose file needs the existence check, which is a filesystem call.
@@ -1647,7 +1650,7 @@ namespace CLodCache {
 		const uint32_t pageCount = out.prebuiltData.voxelPageBase + out.prebuiltData.voxelPageCount;
 		const bool hasContainerLocators = pageCount > 0u && (out.prebuiltData.pageDiskLocators.size() == pageCount);
 		if (hasContainerLocators) {
-			return StoreMetadataInMemoryCache(lookup.metadataPath, std::move(out));
+			return keep ? std::const_pointer_cast<CacheData>(StoreMetadataInMemoryCache(lookup.metadataPath, std::move(out))) : std::make_shared<CacheData>(std::move(out));
 		}
 
 		spdlog::warn(
@@ -1655,6 +1658,51 @@ namespace CLodCache {
 			ws2s(lookup.metadataPath),
 			pageCount);
 		return nullptr;
+	}
+
+	static std::shared_ptr<const CacheData> LoadShared(const CacheKey& key, uint64_t expectedBuildConfigHash)
+	{
+		return Load(key, expectedBuildConfigHash, true);
+	}
+
+	std::optional<ClusterLODPrebuiltData> TryLoadReferenced(const ClusterLODCacheSource& source)
+	{
+		try {
+			const std::shared_ptr<CacheData> loaded = Load({ source.sourceIdentifier, source.primPath, source.subsetName }, source.buildConfigHash, false);
+			return loaded ? std::optional(std::move(loaded->prebuiltData)) : std::nullopt;
+		} catch (const std::exception& e) { // the name comes from a file, which can be damaged: it may not even be text
+			spdlog::warn("A CLod cache entry could not be looked up: {}", e.what());
+			return std::nullopt;
+		}
+	}
+
+	std::span<const std::byte> OpenedPart::Page(uint32_t page) const
+	{
+		std::span<const std::byte> bytes;
+		if (page >= m_tables.pageDiskLocators.size() || !m_container->GetBlob(m_tables.pageDiskLocators[page].blobOffset, m_tables.pageDiskLocators[page].blobSizeBytes, bytes)) return {};
+		return bytes;
+	}
+
+	std::shared_ptr<const OpenedPart> OpenPart(const ClusterLODCacheSource& source, std::string* outError)
+	{
+		const auto fail = [&](std::string error) -> std::shared_ptr<const OpenedPart> {
+			if (outError) *outError = std::move(error);
+			return nullptr;
+		};
+		const std::shared_ptr<CacheData> loaded = Load({ source.sourceIdentifier, source.primPath, source.subsetName }, source.buildConfigHash, false);
+		if (!loaded) return fail("its cache entry is missing");
+		const std::shared_ptr<OpenedPart> part(new OpenedPart());
+		if (!AcquireMappedContainer(ResolveContainerPath(loaded->prebuiltData.cacheSource), static_cast<uint32_t>(loaded->prebuiltData.pageDiskLocators.size()), part->m_container)) {
+			return fail("its container is unavailable");
+		}
+		const auto page = [&](uint32_t entry) {
+			std::span<const std::byte> bytes;
+			const PartIndexPage& place = loaded->partIndex.pages[entry];
+			return part->m_container->GetBlob(place.offset, place.bytes, bytes) ? bytes : std::span<const std::byte>();
+		};
+		if (std::string error = ReadPart(loaded->prebuiltData, loaded->partIndex, page, part->m_tables); !error.empty()) return fail(std::move(error));
+		part->m_contentHash = loaded->partIndex.contentHash;
+		return part;
 	}
 
 	std::optional<CacheData> TryLoad(const CacheKey& key, uint64_t expectedBuildConfigHash)
@@ -1671,6 +1719,11 @@ namespace CLodCache {
 		if (!container.Open(containerPath.wstring())) return { "the container cannot be read" };
 		const auto page = [&](uint32_t entry) { return container.At(data.partIndex.pages[entry].offset, data.partIndex.pages[entry].bytes); };
 		std::vector<std::string> findings = ValidatePart(data.prebuiltData, data.partIndex, page, references, maxFindings);
+		if (findings.empty()) {
+			ClusterLODPrebuiltData read;
+			if (std::string error = ReadPart(data.prebuiltData, data.partIndex, page, read); !error.empty()) findings.push_back("read from its pages: " + error);
+			else findings = FindReadDifferences(read, data.prebuiltData);
+		}
 		for (uint32_t entry = 0; visit && findings.empty() && entry < data.partIndex.pages.size(); ++entry) visit(page(entry));
 		return findings;
 #else

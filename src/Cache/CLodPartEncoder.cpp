@@ -854,6 +854,15 @@ struct PartEncoder::Impl
 				const size_t at = moved.descriptorOffset + size_t{ c } * sizeof(CLodVoxelClusterRecord);
 				cluster(at, c);
 				StoreAt(out, at + offsetof(CLodVoxelClusterRecord, run), static_cast<uint16_t>(page.runOfCluster[c]));
+				// The builder may have renamed what the clusters refine into after it wrote the page (a fork's voxel branch).
+				const CLodVoxelClusterRecord record = LoadAt<CLodVoxelClusterRecord>(out, at);
+				if (record.refinedGroup == page.refinedOfCluster[c]) continue;
+				StoreAt(out, at + offsetof(CLodVoxelClusterRecord, refinedGroup), page.refinedOfCluster[c]);
+				for (uint32_t cube = record.firstCube; cube < record.firstCube + record.cubeCount; ++cube) {
+					const size_t cubeAt = moved.cubeRecordsOffset + size_t{ cube } * sizeof(CLodVoxelCubeRecord) + offsetof(CLodVoxelCubeRecord, refinedGroup);
+					if (cubeAt + sizeof(int32_t) > out.size()) Fail(std::format("page {}'s cluster {} has cubes outside it", p, c));
+					if (LoadAt<int32_t>(out, cubeAt) == record.refinedGroup) StoreAt(out, cubeAt, page.refinedOfCluster[c]);
+				}
 			}
 		} else {
 			for (const size_t field : { offsetof(CLodPageHeader, descriptorOffset), offsetof(CLodPageHeader, boneIndexStreamOffset), offsetof(CLodPageHeader, attributeDescriptorOffset),

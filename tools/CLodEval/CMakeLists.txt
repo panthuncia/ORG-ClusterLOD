@@ -80,6 +80,7 @@ target_link_libraries(CLodEvalCore
         nlohmann_json::nlohmann_json
     PRIVATE
         lz4::lz4
+        TBB::tbb
 )
 target_compile_definitions(CLodEvalCore PRIVATE
     CLOD_EVAL_SOURCE_DIR="${CLOD_EVAL_PROVENANCE_DIR}"

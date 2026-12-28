@@ -166,6 +166,7 @@ add_library(CLodCacheFormat STATIC
     src/Cache/CLodCache.cpp
     src/Cache/CLodOpacityMicromapCache.cpp
     src/Cache/CLodPartEncoder.cpp
+    src/Cache/CLodPartReader.cpp
     src/Cache/CLodPartTargets.cpp
     src/Cache/CLodPartTargets.h
     src/Cache/CLodPartValidator.cpp
