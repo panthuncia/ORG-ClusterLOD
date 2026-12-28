@@ -274,9 +274,9 @@ struct ClusterLODExternalPart
 	uint32_t meshIndex = 0;
 	uint32_t nodeCount = 0;
 	uint32_t flags = 0;
-	// The host's encoding of the material that palette slots take from the part, so that they have it before the part is loaded. Empty for
-	// a part no slot names, or when the host gives none.
-	std::vector<std::byte> material;
+	// The material that palette slots take from the part, so that they have it before the part is loaded: the name of the host's encoding
+	// of it in the cache (CLodCache::SaveMaterial). 0 for a part no slot names, or when the host gives none.
+	uint64_t material = 0;
 
 	bool operator==(const ClusterLODExternalPart&) const = default;
 };

@@ -10,8 +10,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <format>
+#include <functional>
 #include <system_error>
 #include <fstream>
+#include <initializer_list>
 #include <limits>
 #include <list>
 #include <memory>
@@ -474,7 +477,7 @@ namespace CLodCache {
 		}
 
 		static constexpr uint32_t kMaterialSlotSectionTag = 0x4C4F534Du; // MSOL
-		static constexpr uint32_t kExternalPartSectionTag = 0x5450584Du; // MXPT
+		static constexpr uint32_t kExternalPartSectionTag = 0x3250584Du; // MXP2: the parts' materials by name (SaveMaterial)
 		static constexpr uint32_t kPortalEntrySectionTag = 0x544E4550u; // PENT
 		static constexpr uint32_t kBuilderRevisionSectionTag = 0x56455242u; // BREV
 
@@ -493,15 +496,15 @@ namespace CLodCache {
 				WritePod(out, part.meshIndex);
 				WritePod(out, part.nodeCount);
 				WritePod(out, part.flags);
-				WriteVectorPod(out, part.material);
+				WritePod(out, part.material);
 			}
 			WriteVectorPod(out, data.paletteParts);
 		}
 
 		bool ReadExternalParts(const std::vector<std::byte>& in, size_t& offset, ClusterLODPrebuiltData& data)
 		{
-			// What WriteExternalParts writes for a part whose strings and variant are empty: six lengths, two hashes, four words.
-			constexpr size_t kSmallestPart = 6u * sizeof(uint64_t) + 2u * sizeof(uint64_t) + 4u * sizeof(uint32_t);
+			// What WriteExternalParts writes for a part whose strings and variant are empty: five lengths, three hashes, four words.
+			constexpr size_t kSmallestPart = 5u * sizeof(uint64_t) + 3u * sizeof(uint64_t) + 4u * sizeof(uint32_t);
 			uint64_t count = 0;
 			if (!ReadPod(in, offset, count) || count > (in.size() - offset) / kSmallestPart) return false;
 			data.externalParts.resize(static_cast<size_t>(count));
@@ -511,7 +514,7 @@ namespace CLodCache {
 					!ReadString(in, offset, part.assetKey) || !ReadPod(in, offset, part.variantHash) ||
 					!ReadVectorPod(in, offset, part.variant) || !ReadPod(in, offset, part.partIndex) ||
 					!ReadPod(in, offset, part.meshIndex) || !ReadPod(in, offset, part.nodeCount) || !ReadPod(in, offset, part.flags) ||
-					!ReadVectorPod(in, offset, part.material)) {
+					!ReadPod(in, offset, part.material)) {
 					return false;
 				}
 			}
@@ -984,14 +987,15 @@ namespace CLodCache {
 			return true;
 		}
 
-		bool WriteMetadataBlob(const std::wstring& cachePath, const std::vector<std::byte>& blob)
+		// Writes a file beside its place and then moves it there, so that no reader sees half of it. what: for messages.
+		bool ReplaceCacheFile(const std::wstring& cachePath, std::initializer_list<std::span<const std::byte>> contents, std::string_view what)
 		{
 			static std::atomic<uint64_t> tempCounter{ 0 };
 			static std::array<std::mutex, 64> replacementLocks;
 
 			const std::filesystem::path finalPath(cachePath);
 			std::wstringstream tempName;
-			tempName << L".clodmeta."
+			tempName << L".clodtemp."
 					 << std::hash<std::thread::id>{}(std::this_thread::get_id())
 					 << L"." << tempCounter.fetch_add(1, std::memory_order_relaxed)
 					 << L".tmp";
@@ -1004,22 +1008,11 @@ namespace CLodCache {
 			{
 				std::ofstream file(tempPath, std::ios::binary | std::ios::trunc);
 				if (!file.is_open()) {
-					spdlog::warn("Failed to open temporary CLod metadata file: {}", ws2s(tempPath));
+					spdlog::warn("Failed to open temporary {} file: {}", what, ws2s(tempPath));
 					return false;
 				}
-
-				if (blob.size() > static_cast<std::size_t>((std::numeric_limits<std::streamsize>::max)())) {
-					cleanupTemp();
-					return false;
-				}
-				const uint32_t magic = kMetadataMagic;
-				const uint32_t version = kMetadataVersion;
-				const uint64_t blobSize = static_cast<uint64_t>(blob.size());
-				file.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
-				file.write(reinterpret_cast<const char*>(&version), sizeof(version));
-				file.write(reinterpret_cast<const char*>(&blobSize), sizeof(blobSize));
-				if (!blob.empty()) {
-					file.write(reinterpret_cast<const char*>(blob.data()), static_cast<std::streamsize>(blob.size()));
+				for (const std::span<const std::byte> bytes : contents) {
+					if (!bytes.empty()) file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
 				}
 				if (!file.good()) {
 					cleanupTemp();
@@ -1041,7 +1034,7 @@ namespace CLodCache {
 					}
 					std::error_code existsEc;
 					if (std::filesystem::exists(cachePath, existsEc)) {
-						spdlog::debug("CLod metadata already exists after replace race: {}", ws2s(cachePath));
+						spdlog::debug("{} already exists after replace race: {}", what, ws2s(cachePath));
 						cleanupTemp();
 						return true;
 					}
@@ -1051,13 +1044,20 @@ namespace CLodCache {
 					}
 				}
 				if (ec) {
-					spdlog::warn("Failed to replace CLod metadata '{}' with '{}': {}",
-						ws2s(cachePath), ws2s(tempPath), ec.message());
+					spdlog::warn("Failed to replace {} '{}' with '{}': {}",
+						what, ws2s(cachePath), ws2s(tempPath), ec.message());
 					cleanupTemp();
 					return false;
 				}
 			}
 			return true;
+		}
+
+		bool WriteMetadataBlob(const std::wstring& cachePath, const std::vector<std::byte>& blob)
+		{
+			struct { uint32_t magic = kMetadataMagic, version = kMetadataVersion; uint64_t blobSize = 0; } prefix;
+			prefix.blobSize = blob.size();
+			return ReplaceCacheFile(cachePath, { std::as_bytes(std::span(&prefix, 1u)), blob }, "CLod metadata");
 		}
 
 		// A metadata file's bytes held in memory (the cache pack): its prefix, then the blob.
@@ -1886,15 +1886,14 @@ namespace CLodCache {
 		return Save(MergedMeshCacheKey(assetKey), MergedMeshBuildConfigHash(assetKey), prebuiltData, payload);
 	}
 
-	std::vector<std::string> ListMergedMeshes(std::string_view assetKeyPrefix)
+	// Every current merged mesh on disk, loose or in the pack; one that is in both, twice.
+	static void ForEachMergedMesh(const std::function<void(const ClusterLODPrebuiltData&)>& visit)
 	{
-		std::unordered_set<std::string> keys;
 		const auto consider = [&](std::span<const std::byte> fileBytes) {
 			std::vector<std::byte> blob;
 			CacheData data;
 			if (!ParseMetadataFileBytes(fileBytes, blob) || !DeserializeMetadata(blob, data) || OutdatedByBuilder(data)) return;
-			const ClusterLODCacheSource& source = data.prebuiltData.cacheSource;
-			if (source.primPath == kMergedMeshPrimPath && source.sourceIdentifier.starts_with(assetKeyPrefix)) keys.insert(source.sourceIdentifier);
+			if (data.prebuiltData.cacheSource.primPath == kMergedMeshPrimPath) visit(data.prebuiltData);
 		};
 		const std::filesystem::path directory = GetCacheRootPath() / kMergedMeshSubdirectory;
 		CachePack::ForEachEntryUnder(directory, [&](const std::filesystem::path& path, const CachePack::Entry& entry) {
@@ -1907,9 +1906,78 @@ namespace CLodCache {
 			std::vector<std::byte> bytes;
 			if (ReadFileSharingDelete(it->path(), bytes)) consider(bytes);
 		}
+	}
+
+	std::vector<std::string> ListMergedMeshes(std::string_view assetKeyPrefix)
+	{
+		std::unordered_set<std::string> keys;
+		ForEachMergedMesh([&](const ClusterLODPrebuiltData& data) {
+			if (data.cacheSource.sourceIdentifier.starts_with(assetKeyPrefix)) keys.insert(data.cacheSource.sourceIdentifier);
+		});
 		std::vector<std::string> out(keys.begin(), keys.end());
 		std::sort(out.begin(), out.end());
 		return out;
+	}
+
+	namespace {
+		constexpr const wchar_t* kMaterialSubdirectory = L"clod\\materials";
+
+		uint64_t MaterialName(std::span<const std::byte> encoded) { return std::max<uint64_t>(HashPageBytes(0x434C4F444D415400ull, encoded), 1u); }
+		std::wstring MaterialFileName(uint64_t material) { return s2ws(std::format("{:016x}.clodmat", material)); }
+
+		// The bytes of an entry as they are.
+		bool ReadMaterialFile(uint64_t material, std::vector<std::byte>& bytes)
+		{
+			const std::wstring path = BuildCacheFilePath(MaterialFileName(material), kMaterialSubdirectory);
+			if (CachePack::Entry packed{}; CachePack::Find(path, packed)) {
+				bytes.assign(packed.data, packed.data + packed.size);
+				return true;
+			}
+			return ReadFileSharingDelete(path, bytes);
+		}
+	}
+
+	std::optional<uint64_t> SaveMaterial(std::span<const std::byte> encoded)
+	{
+		if (encoded.empty()) return 0u;
+		const uint64_t material = MaterialName(encoded);
+		if (std::vector<std::byte> there; ReadMaterialFile(material, there)) {
+			if (std::ranges::equal(there, encoded)) return material;
+			if (MaterialName(there) == material) {
+				spdlog::error("Two different materials have the name {:016x}", material);
+				return std::nullopt;
+			}
+		}
+		if (!ReplaceCacheFile(GetCacheFilePath(MaterialFileName(material), kMaterialSubdirectory), { encoded }, "CLod material")) return std::nullopt;
+		return material;
+	}
+
+	std::vector<std::byte> TryLoadMaterial(uint64_t material)
+	{
+		std::vector<std::byte> bytes;
+		if (material == 0u || !ReadMaterialFile(material, bytes) || MaterialName(bytes) != material) return {};
+		return bytes;
+	}
+
+	size_t RemoveUnusedMaterials()
+	{
+		std::unordered_set<std::wstring> used;
+		ForEachMergedMesh([&](const ClusterLODPrebuiltData& data) {
+			for (const ClusterLODExternalPart& part : data.externalParts) if (part.material != 0u) used.insert(MaterialFileName(part.material));
+		});
+		std::unordered_set<std::wstring> unused; // paths
+		const auto consider = [&](const std::filesystem::path& path) {
+			if (path.extension() == L".clodmat" && !used.contains(path.filename().wstring())) unused.insert(path.wstring());
+		};
+		const std::filesystem::path directory = GetCacheRootPath() / kMaterialSubdirectory;
+		CachePack::ForEachEntryUnder(directory, [&](const std::filesystem::path& path, const CachePack::Entry&) { consider(path); });
+		std::error_code ec;
+		for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) consider(it->path());
+		for (const std::wstring& path : unused) {
+			CachePack::NoteFileChanged(path);
+			RemoveFileWithRetry(path, ec);
+		}
+		return unused.size();
 	}
 
 	bool LoadMeshPagesSelective(std::ifstream& file,

@@ -789,7 +789,7 @@ namespace CachePack {
 				continue;
 			}
 			const auto extension = it->path().extension();
-			if (extension != L".clodbin" && extension != L".clodmeta" && extension != L".nifmeta" && extension != L".clodomm") {
+			if (extension != L".clodbin" && extension != L".clodmeta" && extension != L".nifmeta" && extension != L".clodomm" && extension != L".clodmat") {
 				continue;
 			}
 			Source source{};
@@ -836,12 +836,12 @@ namespace CachePack {
 
 		// Only current CLod entries: a schema or settings change leaves every older build beside the new one, and packing
 		// those made the pack several times larger than what any load reads. An entry is its metadata file's stem; its
-		// container and micromaps go with it. Payload caches (.nifmeta) are kept as they are.
+		// container and micromaps go with it. Payload caches (.nifmeta) and materials (.clodmat) are kept as they are.
 		std::vector<std::uint8_t> live(candidates.size(), 0u);
 		std::vector<std::size_t> metadata;
 		for (std::size_t i = 0; i < candidates.size(); ++i) {
 			if (candidates[i].path.extension() == L".clodmeta") metadata.push_back(i);
-			else if (candidates[i].path.extension() == L".nifmeta") live[i] = 1u;
+			else if (candidates[i].path.extension() == L".nifmeta" || candidates[i].path.extension() == L".clodmat") live[i] = 1u;
 		}
 		const std::uint64_t fingerprint = CLodCache::CurrentSettingsFingerprint();
 		const std::vector<Verdict> known = ReadVerdicts(fingerprint);

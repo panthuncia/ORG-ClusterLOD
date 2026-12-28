@@ -4,6 +4,7 @@
 // can be rebuilt independently. This binary links neither the renderer nor the generator.
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -16,6 +17,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <mutex>
 #include <numeric>
 #include <optional>
 #include <set>
@@ -606,14 +608,48 @@ struct PageCosts {
 	uint64_t bytes = 0, poolBytes = 0, basePoolBytes = 0;
 	std::vector<uint32_t> dependencies; // by page, as listed: without the base, and the first page of a group for all of them
 	std::map<uint32_t, uint64_t> links; // by targets
-	uint64_t materialBytes = 0;
+	struct Sections
+	{
+		uint64_t headers = 0, nodes = 0, instances = 0, portals = 0, directory = 0, runs = 0, links = 0, clusters = 0, rounding = 0; // to the pool's page sizes
+	};
+	std::array<Sections, 2> sections; // of all pages, and of those of the base
 
 	void Add(const PageCosts& other)
 	{
 		parts += other.parts, pages += other.pages, hierarchyPages += other.hierarchyPages, basePages += other.basePages, multiPageGroups += other.multiPageGroups;
-		bytes += other.bytes, poolBytes += other.poolBytes, basePoolBytes += other.basePoolBytes, materialBytes += other.materialBytes;
+		bytes += other.bytes, poolBytes += other.poolBytes, basePoolBytes += other.basePoolBytes;
 		dependencies.insert(dependencies.end(), other.dependencies.begin(), other.dependencies.end());
 		for (const auto& [targets, count] : other.links) links[targets] += count;
+		for (size_t s = 0; s < sections.size(); ++s) {
+			for (const auto field : { &Sections::headers, &Sections::nodes, &Sections::instances, &Sections::portals, &Sections::directory, &Sections::runs, &Sections::links,
+				&Sections::clusters, &Sections::rounding }) sections[s].*field += other.sections[s].*field;
+		}
+	}
+	// A page's bytes by section.
+	void AddSections(std::span<const std::byte> bytes)
+	{
+		CLodCache::PartSections part;
+		if (!CLodCache::PartSections::Parse(bytes, part)) return;
+		const CLodPartSectionsPlan& plan = part.Plan();
+		const uint32_t starts[] = { plan.nodes, plan.nodeSkinning, plan.nodeBones, plan.voxelBoundaries, plan.instances, plan.portals, plan.boneRemaps, plan.directory, plan.runs,
+			plan.links, static_cast<uint32_t>(plan.endBytes) };
+		uint64_t Sections::* const of[] = { &Sections::nodes, &Sections::nodes, &Sections::nodes, &Sections::nodes, &Sections::instances, &Sections::portals, &Sections::instances,
+			&Sections::directory, &Sections::runs, &Sections::links };
+		const uint64_t pool = std::bit_ceil(std::max<uint64_t>(bytes.size(), 4096u));
+		for (size_t s = 0; s < sections.size(); ++s) {
+			if (s == 1u && (part.Header().flags & (CLOD_PAGE_FLAG_BASE_TRIANGLE | CLOD_PAGE_FLAG_BASE_VOXEL)) == 0u) continue;
+			uint64_t named = 0;
+			for (size_t i = 0; i + 1u < std::size(starts); ++i) {
+				if (starts[i] == 0u) continue;
+				size_t next = i + 1u;
+				while (starts[next] == 0u) ++next;
+				sections[s].*of[i] += starts[next] - starts[i];
+				named += starts[next] - starts[i];
+			}
+			sections[s].headers += plan.endBytes - named;
+			sections[s].clusters += bytes.size() - plan.endBytes;
+			sections[s].rounding += pool - bytes.size();
+		}
 	}
 	std::string Text() const
 	{
@@ -627,7 +663,12 @@ struct PageCosts {
 			static_cast<double>(bytes) / kMiB, static_cast<double>(poolBytes) / kMiB, static_cast<double>(basePoolBytes) / kMiB, sum / static_cast<double>(std::max<size_t>(1u, sorted.size())),
 			at(0.5), at(0.9), at(0.99), sorted.empty() ? 0u : sorted.back());
 		for (const auto& [targets, count] : links) text += std::format(" {}: {}", targets, count);
-		if (materialBytes != 0u) text += std::format("\n    materials of other parts' slots: {:.1f} MiB", static_cast<double>(materialBytes) / kMiB);
+		for (size_t s = 0; s < sections.size(); ++s) {
+			const Sections& of = sections[s];
+			text += std::format("\n    MiB of {}: headers {:.1f}, nodes {:.1f}, part instances {:.1f}, portals {:.1f}, directory {:.1f}, runs {:.1f}, links {:.1f}, clusters {:.1f}, rounding {:.1f}",
+				s == 0u ? "all pages" : "the base", of.headers / kMiB, of.nodes / kMiB, of.instances / kMiB, of.portals / kMiB, of.directory / kMiB, of.runs / kMiB, of.links / kMiB,
+				of.clusters / kMiB, of.rounding / kMiB);
+		}
 		return text + "\n";
 	}
 };
@@ -666,6 +707,9 @@ int CommandValidate(const Arguments& arguments)
 		bool merged = false;
 	};
 	std::vector<Row> rows(paths.size());
+	std::mutex materialsMutex;
+	std::map<uint64_t, uint64_t> materials; // bytes, by name
+	uint64_t materialReferences = 0;
 	const CLodCache::ReferencedPartSource references = CLodCache::CachedParts();
 	ForEachParallel(paths.size(), arguments, [&](size_t index) {
 		Row& row = rows[index];
@@ -683,7 +727,10 @@ int CommandValidate(const Arguments& arguments)
 			row.name.clear();
 			return;
 		}
-		row.findings = CLodCache::ValidateContainer(data, mesh->ContainerPath(), references, 8u, [&](std::span<const std::byte> page) { CountLinks(page, row.costs.links); });
+		row.findings = CLodCache::ValidateContainer(data, mesh->ContainerPath(), references, 8u, [&](std::span<const std::byte> page) {
+			CountLinks(page, row.costs.links);
+			row.costs.AddSections(page);
+		});
 		if (!row.findings.empty()) return;
 		row.merged = !tables.externalParts.empty();
 		PageCosts& costs = row.costs;
@@ -700,7 +747,17 @@ int CommandValidate(const Arguments& arguments)
 			costs.basePoolBytes += base ? pool : 0u;
 			costs.dependencies.push_back(page.dependencyCount);
 		}
-		for (const ClusterLODExternalPart& part : tables.externalParts) costs.materialBytes += part.material.size();
+		for (const ClusterLODExternalPart& part : tables.externalParts) {
+			if (part.material == 0u) continue;
+			std::unique_lock lock(materialsMutex);
+			++materialReferences;
+			if (materials.contains(part.material)) continue;
+			lock.unlock();
+			const size_t bytes = CLodCache::TryLoadMaterial(part.material).size();
+			if (bytes == 0u) row.findings.push_back(std::format("the material {:016x} of '{}' is missing or damaged", part.material, part.assetKey));
+			lock.lock();
+			if (bytes != 0u) materials.emplace(part.material, bytes);
+		}
 	});
 	size_t invalid = 0;
 	PageCosts all, merged;
@@ -724,6 +781,9 @@ int CommandValidate(const Arguments& arguments)
 	}
 	std::cout << std::format("validate: {} valid, {} not ({:.1f} s)\n  all: {}", all.parts, invalid, std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(), all.Text());
 	if (merged.parts != 0u) std::cout << "  with other parts: " << merged.Text();
+	uint64_t distinct = 0;
+	for (const auto& [name, bytes] : materials) distinct += bytes;
+	if (materialReferences != 0u) std::cout << std::format("  {} slots of other parts name {} materials, {:.1f} MiB\n", materialReferences, materials.size(), static_cast<double>(distinct) / 1048576.0);
 	return invalid == 0u ? kExitOk : kExitDiffers;
 }
 

@@ -158,6 +158,17 @@ bool SaveMergedMesh(std::string_view assetKey, const ClusterLODPrebuiltData& pre
 bool RemoveMergedMesh(std::string_view assetKey);
 // The asset keys of the merged meshes on disk (loose or in the pack) whose keys start with the prefix, sorted.
 std::vector<std::string> ListMergedMeshes(std::string_view assetKeyPrefix);
+
+// Materials that part references name (ClusterLODExternalPart::material), as their host encodes them, in cache/clod/materials: each is stored
+// once, under the hash of its bytes, however many references name it.
+// The name of an encoded material (0 for none). Keeps an entry that is already there and whole, and replaces a damaged one. nullopt when it
+// could not be written.
+std::optional<uint64_t> SaveMaterial(std::span<const std::byte> encoded);
+// Nothing when the entry is missing or its bytes are not the ones it was named for: only what saves merged meshes can write it again.
+std::vector<std::byte> TryLoadMaterial(uint64_t material);
+// Deletes the materials that no current merged mesh names. Not while another thread or process saves merged meshes. Returns how many.
+size_t RemoveUnusedMaterials();
+
 // Whether a .clodmeta file is what TryLoad would read for its own key today: the current schema, a builder revision that still
 // holds for it, and the build config
 // hash ComputeBuildConfigHash gives its source now (which its file name also encodes). False for older builds left

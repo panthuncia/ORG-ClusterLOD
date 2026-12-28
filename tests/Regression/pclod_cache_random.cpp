@@ -187,7 +187,7 @@ Entry RandomEntry(Random& random, bool compact)
 		part.meshIndex = random.Below(100u);
 		part.nodeCount = random.Below(100u);
 		part.flags = random.Below(4u);
-		part.material = RandomBytes(random, random.Below(30u));
+		part.material = random.Chance(50) ? 0u : random.Next();
 		d.externalParts.push_back(std::move(part));
 	}
 	if (!d.externalParts.empty()) {
