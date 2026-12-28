@@ -103,6 +103,7 @@ struct CLodDiskStreamingCompletion {
 struct CLodStreamingDomainSnapshot {
 	std::vector<CLodActiveGroupRange> activeRanges;
 	std::vector<CLodActiveGroupRange> baseRanges;
+	std::vector<CLodActiveGroupRange> earlyRanges; // as CLodStreamingDomainEvent's
 	uint32_t maxGroupIndex = 0;
 	// The parts by name that had no groups when a root named them (CLodStreamingDomainEvent's part events).
 	struct Part {
@@ -135,6 +136,8 @@ struct CLodStreamingDomainEvent {
 	uint32_t maxTraversalDepth = 0;
 	// The groups to pin: empty for a mesh that only portals enter. An ActiveRangeAdded for a range that is active already adds these.
 	std::vector<CLodActiveGroupRange> baseRanges;
+	// ActiveRangeAdded: groups to read before a view asks, at the lowest priority. They are not pinned.
+	std::vector<CLodActiveGroupRange> earlyRanges;
 	uint32_t priority = 0; // PartLoaded
 };
 

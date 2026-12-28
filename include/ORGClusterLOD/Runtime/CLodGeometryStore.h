@@ -444,6 +444,8 @@ namespace org::clod {
 		static LinkEntries MakeLinkEntries(const CLodSharedStreamingState& entered, std::span<const uint32_t> groups);
 		// Fills state.linkTargetsByLocal for the given link groups, from state.portalLinks.
 		void ResolveLinkTargets(CLodSharedStreamingState& state, std::span<const uint32_t> groups);
+		// What the portals into meshes embedded in this one need to open: one level finer than the base, which stands for all of them.
+		static void AppendEarlyRanges(std::vector<CLodActiveGroupRange>& out, const CLodSharedStreamingState& state);
 		// The words of the given link groups in m_clodLinkTargets, and where each group's start. False when the table has no room.
 		bool WriteLinkTargets(CLodSharedStreamingState& state, std::span<const uint32_t> groups, std::vector<std::pair<uint32_t, uint32_t>>& outFirstWords);
 		// Fills in the portals of one waiting root. False when a table has to grow first.

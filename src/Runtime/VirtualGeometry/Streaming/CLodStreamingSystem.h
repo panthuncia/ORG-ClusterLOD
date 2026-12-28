@@ -180,6 +180,7 @@ private:
     void ForgetGroupLoadFailures(uint32_t begin, uint32_t end);
     void EnsureStreamingStorageCapacity(uint32_t requiredGroupCount);
     void ProcessStreamingDomainEvents();
+    void QueueEarlyLoads(const std::vector<CLodActiveGroupRange>& ranges);
     void RebuildStreamingDomainFromSnapshot(ICLodGeometryStorage* meshManager);
     void ApplyActiveBranches(ICLodGeometryStorage* meshManager, uint32_t branches);
     void ReleaseUnwantedGroup(uint32_t groupIndex, ICLodGeometryStorage* meshManager);

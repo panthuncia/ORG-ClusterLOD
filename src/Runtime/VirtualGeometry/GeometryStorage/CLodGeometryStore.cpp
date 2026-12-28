@@ -1388,6 +1388,7 @@ void CLodGeometryStore::PublishCLodStreamingDomainEventForSharedState(
 	event.maxTraversalDepth = sharedState->maxTraversalDepth;
 	if (sharedState->basePinned) {
 		AppendGlobalRanges(event.baseRanges, sharedState->baseRanges, sharedState->groupsBase, sharedState->groupCount);
+		if (kind == CLodStreamingDomainEventKind::ActiveRangeAdded) AppendEarlyRanges(event.earlyRanges, *sharedState);
 	}
 	PublishCLodStreamingDomainEvent(std::move(event));
 }
@@ -2084,6 +2085,7 @@ void CLodGeometryStore::GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingD
 	std::lock_guard publicationLock(m_authoringMutex);
 	outSnapshot.activeRanges.clear();
 	outSnapshot.baseRanges.clear();
+	outSnapshot.earlyRanges.clear();
 	outSnapshot.maxGroupIndex = 0;
 
 	// From the shared states, as the domain events: a portal part is active without a tracked instance of its own.
@@ -2101,6 +2103,7 @@ void CLodGeometryStore::GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingD
 
 		if (state->basePinned) {
 			AppendGlobalRanges(outSnapshot.baseRanges, state->baseRanges, state->groupsBase, state->groupCount);
+			AppendEarlyRanges(outSnapshot.earlyRanges, *state);
 		}
 	}
 	outSnapshot.parts.clear();

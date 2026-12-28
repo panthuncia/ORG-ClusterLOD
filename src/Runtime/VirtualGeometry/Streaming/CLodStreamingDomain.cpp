@@ -77,6 +77,7 @@ void CLodStreamingSystem::RebuildStreamingDomainFromSnapshot(ICLodGeometryStorag
             initializedGroups,
             queuedPinnedGroups);
     }
+    QueueEarlyLoads(snapshot.earlyRanges);
     MarkStreamingActiveGroupsBitsDirty();
     MarkStreamingNonResidentBitsDirtyAll();
     TracyPlot("CLodStreaming.Domain.FallbackFullReset", static_cast<int64_t>(1));
@@ -189,6 +190,7 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
                 event.groupCount,
                 initializedGroups,
                 queuedPinnedGroups);
+            QueueEarlyLoads(event.earlyRanges);
             break;
         case org::clod::CLodStreamingDomainEventKind::ActiveRangeRemoved:
             ++activeRangesRemoved;
@@ -230,6 +232,24 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
     TracyPlot("CLodStreaming.Domain.ActiveRangesRemoved", static_cast<int64_t>(activeRangesRemoved));
     TracyPlot("CLodStreaming.Domain.InitializedActiveGroups", static_cast<int64_t>(initializedGroups));
     TracyPlot("CLodStreaming.Domain.QueuedPinnedGroups", static_cast<int64_t>(queuedPinnedGroups));
+}
+
+// Before any view asks, so that what a root's base stands for is not on screen for long when a view comes near.
+void CLodStreamingSystem::QueueEarlyLoads(const std::vector<CLodActiveGroupRange>& ranges) {
+    for (const auto& range : ranges) {
+        if ((range.branches & m_activeBranches) == 0u) {
+            continue;
+        }
+        const uint32_t end = std::min(range.groupsBase + range.groupCount, m_streamingStorageGroupCapacity);
+        for (uint32_t groupIndex = range.groupsBase; groupIndex < end; ++groupIndex) {
+            if (IsGroupPinned(groupIndex) || IsGroupResident(groupIndex) || IsStreamingRequestInProgress(groupIndex)) {
+                continue;
+            }
+            CLodStreamingRequest load{};
+            load.groupGlobalIndex = groupIndex;
+            QueueLoadRequestWithParents(load, 1u, 0u);
+        }
+    }
 }
 
 // Gives back what a group that is no longer wanted holds outside the page LRU: pinned pages (its own, or one it shares with a pinned

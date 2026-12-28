@@ -372,6 +372,12 @@ public:
 		event.maxTraversalDepth = 8;
 		if (mesh.placed) {
 			event.baseRanges.push_back({ .groupsBase = mesh.base, .groupCount = 1u, .branches = 3u });
+			// Never a link group: those have nothing to read.
+			for (uint32_t local = 1u; local < mesh.Count(); ++local) {
+				if (mesh.portals.contains(local)) continue;
+				event.earlyRanges.push_back({ .groupsBase = mesh.base + local, .groupCount = 1u, .branches = 3u });
+				break;
+			}
 		}
 		m_events.push_back(std::move(event));
 	}

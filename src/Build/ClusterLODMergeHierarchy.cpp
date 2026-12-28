@@ -1166,6 +1166,8 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 				for (const ClusterLODExternalPart& part : mesh.externalParts) {
 					auto [it, added] = ordinalOf.try_emplace(ExternalPartKey(part), static_cast<uint32_t>(externalParts.size()));
 					if (added) externalParts.push_back(part);
+					// Only the part that a palette slot names has the material's name, and another mesh's slot may name another part.
+					else if (externalParts[it->second].material == 0u) externalParts[it->second].material = part.material;
 					embeddedPartOrdinals[e].push_back(it->second);
 				}
 				embeddedPaletteBase[e] = static_cast<uint32_t>(paletteParts.size());

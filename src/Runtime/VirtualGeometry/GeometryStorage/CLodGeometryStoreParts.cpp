@@ -327,6 +327,16 @@ void CLodGeometryStore::ResolveLinkTargets(CLodSharedStreamingState& state, std:
 	for (const uint32_t group : groups) resolve(group, resolve);
 }
 
+void CLodGeometryStore::AppendEarlyRanges(std::vector<CLodActiveGroupRange>& out, const CLodSharedStreamingState& state) {
+	if (state.portalLinks == nullptr || state.portalLinks->inside.empty()) return;
+	for (const auto& [group, targets] : state.portalLinks->entered) {
+		if (std::ranges::all_of(targets, [](const auto& target) { return (target.first & kOtherMesh) != 0u; })) continue;
+		const auto needed = state.linkTargetsByLocal.find(group);
+		if (needed == state.linkTargetsByLocal.end()) continue;
+		for (const LinkTarget& target : needed->second) out.push_back({ .groupsBase = target.group, .groupCount = 1u, .branches = target.branches });
+	}
+}
+
 bool CLodGeometryStore::WriteLinkTargets(CLodSharedStreamingState& state, std::span<const uint32_t> groups, std::vector<std::pair<uint32_t, uint32_t>>& outFirstWords) {
 	std::vector<uint32_t> words;
 	for (const uint32_t group : groups) {
