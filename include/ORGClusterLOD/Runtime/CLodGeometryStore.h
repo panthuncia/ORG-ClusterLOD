@@ -259,6 +259,10 @@ namespace org::clod {
 			std::unique_ptr<org::BufferView> standInGroupView;
 			std::shared_ptr<CLodSharedStreamingState> state; // once registered
 			std::optional<LinkEntries> entries;              // of state, once a root needed them
+			// The groups that a portal needs, by how many of the entries its error reaches and the branches. Thousands of roots
+			// open the same parts, and nothing else about the root or the portal matters. Not kept while a part has shut portals of its own:
+			// what is behind those changes as their parts arrive.
+			std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, uint32_t>>> needed;
 			std::vector<std::weak_ptr<CLodSharedStreamingState>> waitingRoots;
 			uint32_t rootsToAttach = 0;                      // of m_rootsToAttach: those that name it
 			bool failed = false;

@@ -679,8 +679,9 @@ int main(int argc, char** argv) {
 	// Other processes build the cache and then spoil it, so that nothing of it is in memory or open here, nor while it is spoiled.
 	const bool builds = argc > 2 && (std::string_view(argv[1]) == "build" || std::string_view(argv[1]) == "spoil");
 	const std::string mode = argc > 1 ? argv[1] : "order";
-	const fs::path root = builds ? fs::path(argv[2])
-								 : fs::temp_directory_path() / ("clod_parts_by_name_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	// The process id: tests that start side by side can read the same tick.
+	const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+	const fs::path root = builds ? fs::path(argv[2]) : fs::temp_directory_path() / std::format("clod_parts_by_name_{}_{}", _getpid(), stamp);
 	std::error_code ec;
 	fs::create_directories(root, ec);
 	_putenv_s("ORGCLOD_CACHE_PACK", "0");

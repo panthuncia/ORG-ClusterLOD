@@ -26,7 +26,9 @@ namespace org::clod {
 
 namespace {
 
-constexpr uint32_t kMaxPartReads = 8u;
+// Many roots open the same parts, and each arrival of some of its parts rewrites a root's rows. With reads in larger bursts a root gets
+// more of its parts at once.
+constexpr uint32_t kMaxPartReads = 64u;
 // One service pass registers and attaches for this long at most, and holds the authoring mutex for less at a time.
 constexpr std::chrono::microseconds kPartWorkPerPass{ 4000 };
 constexpr std::chrono::microseconds kPartWorkPerLock{ 1000 };
@@ -256,15 +258,13 @@ void CLodGeometryStore::ResolveLinkTargets(CLodSharedStreamingState& state, std:
 	// two branches have different parents implies neither, because streaming keeps the parents of the active branches only.
 	std::vector<std::pair<uint32_t, uint32_t>> found; // group (global), branches
 	std::unordered_set<uint32_t> resolved;
-	const auto append = [&](const CLodSharedStreamingState& entered, const LinkEntries& target, const std::vector<LinkEntries::Entry>& entries, float entryError,
-							uint32_t branches, const auto& resolve) {
-		if (branches == 0u) return;
+	const auto append = [&](const CLodSharedStreamingState& entered, const LinkEntries& target, std::span<const LinkEntries::Entry> entries, uint32_t branches,
+							const auto& resolve) {
 		const bool voxel = target.forked && branches == CLOD_BRANCH_VOXEL;
 		const auto& parents = voxel ? entered.voxelParents : entered.parents;
 		std::unordered_set<uint32_t> needed;
 		std::unordered_set<uint32_t> implied;
 		for (const auto& candidate : entries) {
-			if (candidate.error <= entryError && candidate.error != FLT_MAX) break;
 			if ((entered.groups[candidate.group].flags & CLOD_GROUP_FLAG_HAS_PORTALS) == 0u) {
 				needed.insert(candidate.group);
 				continue;
@@ -285,6 +285,23 @@ void CLodGeometryStore::ResolveLinkTargets(CLodSharedStreamingState& state, std:
 			if (!implied.contains(local)) found.emplace_back(entered.groupsBase + local, branches);
 		}
 	};
+	// The entries are by falling error: a portal reaches the first ones.
+	const auto enter = [&](const CLodSharedStreamingState& entered, const LinkEntries& target, const std::vector<LinkEntries::Entry>& entries, float entryError,
+						   uint32_t branches, PortalPart* part, const auto& resolve) {
+		if (branches == 0u) return;
+		const auto end = std::ranges::partition_point(entries, [&](const auto& entry) { return entry.error > entryError || entry.error == FLT_MAX; });
+		const std::span reached(entries.begin(), end);
+		if (part == nullptr || part->state->portalLinks != nullptr) return append(entered, target, reached, branches, resolve);
+		const auto [known, added] = part->needed.try_emplace(uint64_t{ reached.size() } << 32u | branches);
+		if (added) {
+			std::vector<std::pair<uint32_t, uint32_t>> outer;
+			outer.swap(found);
+			append(entered, target, reached, branches, resolve);
+			known->second = std::move(found);
+			found = std::move(outer);
+		}
+		found.insert(found.end(), known->second.begin(), known->second.end());
+	};
 	const auto resolve = [&](uint32_t group, const auto& self) -> void {
 		if (!resolved.insert(group).second) return;
 		const auto groupTargets = links.entered.find(group);
@@ -295,8 +312,10 @@ void CLodGeometryStore::ResolveLinkTargets(CLodSharedStreamingState& state, std:
 		for (const auto& [key, entryError] : groupTargets->second) {
 			const CLodSharedStreamingState* entered = &state;
 			const LinkEntries* target = nullptr;
+			PortalPart* opened = nullptr;
 			if ((key & kOtherMesh) != 0u) {
-				PortalPart& part = *links.parts[static_cast<uint32_t>(key)];
+				opened = links.parts[static_cast<uint32_t>(key)].get();
+				PortalPart& part = *opened;
 				if (part.state == nullptr) {
 					found.emplace_back(part.standInGroup, groupBranches);
 					continue;
@@ -312,8 +331,8 @@ void CLodGeometryStore::ResolveLinkTargets(CLodSharedStreamingState& state, std:
 				target = &links.inside.at(key);
 			}
 			const uint32_t triangleBranches = groupBranches & (target->forked ? CLOD_BRANCH_TRIANGLE : CLOD_BRANCH_ALL);
-			append(*entered, *target, target->triangle, entryError, triangleBranches, self);
-			if (target->forked) append(*entered, *target, target->voxel, entryError, groupBranches & CLOD_BRANCH_VOXEL, self);
+			enter(*entered, *target, target->triangle, entryError, triangleBranches, opened, self);
+			if (target->forked) enter(*entered, *target, target->voxel, entryError, groupBranches & CLOD_BRANCH_VOXEL, opened, self);
 		}
 		std::sort(found.begin(), found.end());
 		auto& targets = state.linkTargetsByLocal[group];
