@@ -7,7 +7,6 @@
 
 #include "ORGModuleServices/Modules/orgLoadingUtils.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
-#include "CLodShaders/include/vertexFlags.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
@@ -22,9 +21,9 @@ struct CLodReyesSourceTriangle
 
 // The skinning slot a draw's clusters are drawn with (the ordinary rasters' in clodRasterCluster.hlsli, and the resolve's): the
 // draw's own skeleton this frame where the host makes one (a wind pose), else the mesh's. A rigid mesh has none.
-uint CLodReyesSkinningSlot(uint drawRecordIndex, uint vertexFlags, uint sourceSkinningInstanceSlot)
+uint CLodReyesSkinningSlot(uint drawRecordIndex, CLodPageHeader hdr, uint sourceSkinningInstanceSlot)
 {
-    if ((vertexFlags & VERTEX_SKINNED) == 0u)
+    if (!CLodPageIsSkinned(hdr))
     {
         return 0xFFFFFFFFu;
     }
@@ -32,18 +31,18 @@ uint CLodReyesSkinningSlot(uint drawRecordIndex, uint vertexFlags, uint sourceSk
 }
 
 // The skinning slot a shadow cluster is drawn with: pages of the static layer hold the bind pose.
-uint CLodReyesShadowSkinningSlot(uint4 packedCluster, uint vertexFlags, uint sourceSkinningInstanceSlot)
+uint CLodReyesShadowSkinningSlot(uint4 packedCluster, CLodPageHeader hdr, uint sourceSkinningInstanceSlot)
 {
     if (!CLodVisibleClusterUsesDynamicShadowLayer(packedCluster))
     {
         return 0xFFFFFFFFu;
     }
-    return CLodReyesSkinningSlot(CLodVisibleClusterInstanceID(packedCluster), vertexFlags, sourceSkinningInstanceSlot);
+    return CLodReyesSkinningSlot(CLodVisibleClusterInstanceID(packedCluster), hdr, sourceSkinningInstanceSlot);
 }
 
-bool CLodReyesVertexIsSkinned(uint vertexFlags, uint skinningInstanceSlot)
+bool CLodReyesVertexIsSkinned(CLodPageHeader hdr, uint skinningInstanceSlot)
 {
-    return (vertexFlags & VERTEX_SKINNED) != 0u && ClodHostIsValidSkinningSlot(skinningInstanceSlot);
+    return CLodPageIsSkinned(hdr) && ClodHostIsValidSkinningSlot(skinningInstanceSlot);
 }
 
 SkinningInfluences CLodReyesLoadSkinningInfluences(
@@ -52,7 +51,6 @@ SkinningInfluences CLodReyesLoadSkinningInfluences(
     CLodMeshletDescriptor desc,
     uint pageByteOffset,
     uint pagePoolSlabDescriptorIndex,
-    CLodMeshMetadata metadata,
     uint assemblyTransformIndex)
 {
     SkinningInfluences skinning = (SkinningInfluences)0;
@@ -70,7 +68,7 @@ SkinningInfluences CLodReyesLoadSkinningInfluences(
         skinning.weights0 = LoadFloat4(weightAddress, slab);
         skinning.weights1 = LoadFloat4(weightAddress + 16u, slab);
     }
-    return ResolveAssemblySkinningInfluences(skinning, metadata, assemblyTransformIndex);
+    return ResolveAssemblySkinningInfluences(skinning, assemblyTransformIndex);
 }
 
 float3 CLodReyesLoadSourcePosition(
@@ -79,17 +77,15 @@ float3 CLodReyesLoadSourcePosition(
     CLodMeshletDescriptor desc,
     uint pageByteOffset,
     uint pagePoolSlabDescriptorIndex,
-    uint vertexFlags,
     uint skinningInstanceSlot,
-    CLodMeshMetadata metadata,
     uint assemblyTransformIndex)
 {
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pagePoolSlabDescriptorIndex)];
     float3 position = CLodLoadMeshletPosition(slab, pageByteOffset, hdr, desc, meshletLocalVertex);
-    if (CLodReyesVertexIsSkinned(vertexFlags, skinningInstanceSlot))
+    if (CLodReyesVertexIsSkinned(hdr, skinningInstanceSlot))
     {
         const SkinningInfluences skinning = CLodReyesLoadSkinningInfluences(
-            meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex, metadata, assemblyTransformIndex);
+            meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex, assemblyTransformIndex);
         position = ApplyAssemblySkinningToPosition(skinningInstanceSlot, skinning, assemblyTransformIndex, position);
     }
     return position;
@@ -101,15 +97,13 @@ CLodReyesSourceTriangle CLodReyesLoadSourceTriangle(
     CLodMeshletDescriptor desc,
     uint pageByteOffset,
     uint pagePoolSlabDescriptorIndex,
-    uint vertexFlags,
     uint skinningInstanceSlot,
-    CLodMeshMetadata metadata,
     uint assemblyTransformIndex)
 {
     CLodReyesSourceTriangle source;
-    source.position0 = CLodReyesLoadSourcePosition(meshletLocalVertices.x, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex, vertexFlags, skinningInstanceSlot, metadata, assemblyTransformIndex);
-    source.position1 = CLodReyesLoadSourcePosition(meshletLocalVertices.y, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex, vertexFlags, skinningInstanceSlot, metadata, assemblyTransformIndex);
-    source.position2 = CLodReyesLoadSourcePosition(meshletLocalVertices.z, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex, vertexFlags, skinningInstanceSlot, metadata, assemblyTransformIndex);
+    source.position0 = CLodReyesLoadSourcePosition(meshletLocalVertices.x, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex, skinningInstanceSlot, assemblyTransformIndex);
+    source.position1 = CLodReyesLoadSourcePosition(meshletLocalVertices.y, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex, skinningInstanceSlot, assemblyTransformIndex);
+    source.position2 = CLodReyesLoadSourcePosition(meshletLocalVertices.z, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex, skinningInstanceSlot, assemblyTransformIndex);
     return source;
 }
 

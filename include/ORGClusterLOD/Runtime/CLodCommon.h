@@ -193,13 +193,10 @@ struct CLodVoxelRasterWorkRecord
     uint32_t cubeRecordsOffset = 0u;
     uint32_t firstCube = 0u;
     uint32_t cubeCount = 0u;
-    uint32_t assemblyTransformBase = 0u;
-    uint32_t assemblyBoneRemapBase = 0u;
-    uint32_t assemblyBoneRemapCount = 0u;
     std::array<float, 4> aabbMinAndVoxelWidth{};
 };
 
-static_assert(sizeof(CLodVoxelRasterWorkRecord) == 68u, "CLodVoxelRasterWorkRecord size must match HLSL");
+static_assert(sizeof(CLodVoxelRasterWorkRecord) == 56u, "CLodVoxelRasterWorkRecord size must match HLSL");
 
 struct CLodVoxelRasterDispatchCommand
 {

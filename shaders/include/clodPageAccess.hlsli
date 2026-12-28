@@ -27,6 +27,28 @@ CLodPageRun CLodLoadPageRun(uint slabDescriptorIndex, uint pageByteOffset, uint 
     return CLodPageRun_Load(slab, pageByteOffset + runsOffset * CLOD_PAGE_SECTION_UNIT + run * CLOD_PAGE_RUN_STRIDE);
 }
 
+// Whether a triangle page's clusters follow a skeleton. Its part's vertices say so in every page: a merged or assembled root's own
+// record says nothing of the parts its portals reach.
+bool CLodPageIsSkinned(CLodPageHeader header)
+{
+    return (header.attributeMask & CLOD_PAGE_ATTRIBUTE_JOINTS) != 0u;
+}
+
+// A name for a cluster's group that holds as long as its part is loaded, wherever its page is: the owner and the run's group.
+uint CLodClusterGroupName(uint pageAddress, uint localMeshlet)
+{
+    const CLodPagePlace page = CLodPagePlaceOf(pageAddress);
+    const CLodPartPageHeader part = CLodLoadPartPageHeader(page.slabDescriptorIndex, page.slabByteOffset);
+    const CLodPageHeader header = LoadPageHeader(page.slabDescriptorIndex, page.slabByteOffset);
+    // Both kinds of page have their descriptor offset at the same place.
+    const uint run = header.formatAndKind == CLOD_VOXEL_PAGE_MAGIC
+        ? CLodLoadVoxelClusterFromPage(page.slabDescriptorIndex, page.slabByteOffset, header.descriptorOffset, localMeshlet).run
+        : CLodMeshletDescriptor_Load(ResourceDescriptorHeap[NonUniformResourceIndex(page.slabDescriptorIndex)],
+            page.slabByteOffset + header.descriptorOffset + localMeshlet * CLOD_MESHLET_DESCRIPTOR_STRIDE).run;
+    const uint group = CLodLoadPageRun(page.slabDescriptorIndex, page.slabByteOffset, part.runsOffset, run).group;
+    return part.owner * 0x9E3779B1u ^ group;
+}
+
 // Load a CLodMeshletDescriptor from a slab ByteAddressBuffer.
 CLodMeshletDescriptor LoadMeshletDescriptor(uint slabDescriptorIndex, uint pageByteOffset, uint descriptorOffset, uint meshletIndex)
 {

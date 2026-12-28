@@ -21,8 +21,6 @@ struct CLodMeshMetadata
     uint assemblyTransformCount;
     uint assemblyInstanceBase;
     uint assemblyInstanceCount;
-    uint assemblyBoneRemapBase;
-    uint assemblyBoneRemapCount;
     uint nodeSkinningInfoBase;
     uint nodeSkinningInfoCount;
     uint nodeBoneIndexBase;
@@ -38,7 +36,7 @@ struct CLodMeshMetadata
     uint meshFlags; // CLOD_MESH_FLAG_*
     uint vertexByteSize; // the host's vertex stride
     uint numVertices; // the host mesh's vertex count
-    uint2 pad0;
+    uint4 pad0;
 };
 
 static const uint CLOD_MESH_FLAG_PART_PORTAL_ROOT = 1u << 0;
@@ -214,11 +212,12 @@ struct ClusterLODAssemblyInstance
     uint stackDepth;
 };
 
-struct ClusterLODAssemblyBoneRemap
+// What a placement gives the part an assembly transform places (CLodAssemblyPlacement).
+struct CLodAssemblyPlacement
 {
-    uint remapIndexBase;
-    uint remapIndexCount;
-    uint flags;
+    uint materialBase; // first palette row of the part
+    uint boneRemapBase; // into CLod::AssemblyBoneRemapIndices
+    uint boneRemapCount; // 0: the part's joints are the draw's
     uint reserved;
 };
 
@@ -276,9 +275,6 @@ struct CLodVoxelRasterWorkRecord
     uint cubeRecordsOffset;
     uint firstCube;
     uint cubeCount;
-    uint assemblyTransformBase;
-    uint assemblyBoneRemapBase;
-    uint assemblyBoneRemapCount;
     float4 aabbMinAndVoxelWidth;
 };
 

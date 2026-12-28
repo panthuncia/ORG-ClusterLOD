@@ -1,15 +1,30 @@
-# Fails if a shader reads a part's tables itself instead of through shaders/include/clodPartAccess.hlsli (docs/glossary.md).
+# Fails if a shader reads a part's tables itself instead of through shaders/include/clodPartAccess.hlsli (docs/glossary.md),
+# or if a shader after culling looks a cluster up through its group: it finds everything by the page the cluster is in (clodPageAccess.hlsli).
 # Run as: cmake "-DCLOD_SHADER_ROOTS=<folder>;<folder>..." -P <this file>. A host passes its own shader folders too.
 if(NOT CLOD_SHADER_ROOTS)
     message(FATAL_ERROR "CLOD_SHADER_ROOTS is not set")
 endif()
 
 set(_tables
-    AssemblyBoneRemapIndices AssemblyBoneRemaps AssemblyInstances AssemblyMaterialBases AssemblyTransforms GroupPageMap Groups
+    AssemblyBoneRemapIndices AssemblyInstances AssemblyPlacements AssemblyTransforms GroupPageMap Groups
     LevelInfos LinkTargets MeshMetadata NodeBoneIndices NodeSkinningInfos Nodes Segments StreamingNonResidentBits StreamingRuntimeState)
 list(JOIN _tables "|" _names)
 
+# Lookups through a group, segment, page map or metadata row, and who may still make them.
+set(_groupLookups
+    "CLodLoad(Group|NodeGroup|RefinedGroup|ClusterGroup|ClusterPart|Segment|NodeSegment|GroupSegment|PageMapEntry|MeshMetadata|DrawMeshMetadata)"
+    CLodTryLoadVoxelPageForSegment CLodGroupIsResident CLodVisibleClusterGroupID "ClodLoadMeshMetadataIndex(ForDraw)?")
+list(JOIN _groupLookups "|" _groupLookups)
+set(_groupLookupFiles
+    clodPartAccess clodScene clodDrawMesh visibleClusterPacking # the lookups themselves
+    clodTraversal clodClusterCull computeCulling workGraphCulling clodVoxelRasterWork # traversal and culling, until stage 7
+    clodSourceGroupValidation # compares both ways, until stage 7
+    rayTracedVisibility # one read of the draw's part record, which stage 7 keeps
+    clodRayTracingCache clodRayTracingGroups rayTracingSceneBuild pathTrace.lib) # ray tracing
+list(JOIN _groupLookupFiles "|" _groupLookupFiles)
+
 set(_violations "")
+set(_groupViolations "")
 set(_count 0)
 foreach(_root IN LISTS CLOD_SHADER_ROOTS)
     if(NOT IS_DIRECTORY "${_root}")
@@ -20,6 +35,15 @@ foreach(_root IN LISTS CLOD_SHADER_ROOTS)
         math(EXPR _count "${_count} + 1")
         if(_file MATCHES "/clodPartAccess\\.hlsli$")
             continue()
+        endif()
+        if(NOT _file MATCHES "/(${_groupLookupFiles})\\.(hlsl|hlsli|brsl)$")
+            file(STRINGS "${_file}" _lines REGEX "(${_groupLookups}) *\\(")
+            foreach(_line IN LISTS _lines)
+                string(REGEX REPLACE "//.*$" "" _code "${_line}")
+                if(_code MATCHES "(^|[^A-Za-z0-9_])(${_groupLookups}) *\\(")
+                    string(APPEND _groupViolations "  ${_file}: ${_line}\n")
+                endif()
+            endforeach()
         endif()
         file(STRINGS "${_file}" _lines REGEX "CLod::(${_names})")
         foreach(_line IN LISTS _lines)
@@ -35,5 +59,8 @@ if(_count EQUAL 0)
 endif()
 if(_violations)
     message(FATAL_ERROR "These shaders read a part's tables directly. Use clodPartAccess.hlsli:\n${_violations}")
+endif()
+if(_groupViolations)
+    message(FATAL_ERROR "These shaders look a cluster up through its group. Use its page (clodPageAccess.hlsli):\n${_groupViolations}")
 endif()
 message(STATUS "CLodPartAccessAudit: ${_count} shaders, none reads a part's tables directly")

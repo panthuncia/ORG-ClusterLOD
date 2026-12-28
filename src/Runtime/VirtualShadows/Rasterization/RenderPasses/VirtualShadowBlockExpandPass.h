@@ -93,9 +93,7 @@ public:
         auto* builder = &declaration;
         builder->ShaderResource(
             org::clod::res::MeshTemplates,
-            org::clod::res::MeshMetadata,
             org::clod::res::AssemblyTransforms,
-            org::clod::res::AssemblyBoneRemaps,
             org::clod::res::AssemblyBoneRemapIndices,
             org::clod::in::view::Cameras,
             org::vsm::res::ClipmapInfo,

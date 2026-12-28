@@ -75,10 +75,9 @@ namespace org::clod {
 		size_t nodeSkinningInfos = 0;
 		size_t nodeBoneIndices = 0;
 		size_t assemblyTransforms = 0;
-		size_t assemblyMaterialBases = 0;
+		size_t assemblyPlacements = 0;
 		size_t linkTargets = 0;
 		size_t assemblyInstances = 0;
-		size_t assemblyBoneRemaps = 0;
 		size_t assemblyBoneRemapIndices = 0;
 		size_t levelInfos = 0;
 		size_t meshMetadata = 0;
@@ -322,7 +321,6 @@ namespace org::clod {
 			uint32_t vertexFlags = 0;
 			bool skinned = false;
 			bool hasVoxels = false;
-			std::unique_ptr<org::BufferView> ownedAssemblyMaterialBasesView;
 			std::vector<std::unique_ptr<org::BufferView>> ownedLinkTargetsViews;
 			std::vector<ClusterLODGroupChunk> baselineGroupChunks;
 			std::vector<uint8_t> groupResidentFlags;
@@ -376,8 +374,8 @@ namespace org::clod {
 			std::unique_ptr<org::BufferView> nodeSkinningInfosView;
 			std::unique_ptr<org::BufferView> nodeBoneIndicesView;
 			std::unique_ptr<org::BufferView> assemblyTransformsView;
+			std::unique_ptr<org::BufferView> assemblyPlacementsView;
 			std::unique_ptr<org::BufferView> assemblyInstancesView;
-			std::unique_ptr<org::BufferView> assemblyBoneRemapsView;
 			std::unique_ptr<org::BufferView> assemblyBoneRemapIndicesView;
 			bool hasPortalParts = false;
 			bool adopted = false; // its streaming state is listed under the asset that CLod loaded
@@ -478,10 +476,9 @@ namespace org::clod {
 		std::shared_ptr<org::DynamicBuffer> m_clusterLODNodeBoneIndices;
 		std::shared_ptr<org::DynamicBuffer> m_clusterLODAssemblyTransforms;
 		std::shared_ptr<org::DynamicBuffer> m_clusterLODAssemblyInstances;
-		std::shared_ptr<org::DynamicBuffer> m_clusterLODAssemblyBoneRemaps;
 		std::shared_ptr<org::DynamicBuffer> m_clusterLODAssemblyBoneRemapIndices;
 		std::shared_ptr<org::DynamicBuffer> m_clodGroupPageMap;
-		std::shared_ptr<org::DynamicBuffer> m_clodAssemblyMaterialBases; // uint per assembly transform
+		std::shared_ptr<org::DynamicBuffer> m_clodAssemblyPlacements; // CLodAssemblyPlacement per assembly transform
 		std::shared_ptr<org::DynamicBuffer> m_clodLinkTargets; // uint per target of a link group (PackCLodLinkTarget)
 		uint64_t m_activeMeshletCount = 0;
 

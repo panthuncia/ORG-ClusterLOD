@@ -4,7 +4,7 @@
 // Hierarchy-root material palettes (docs/merge_hierarchies.md).
 //
 // Every cluster names a part-local material slot in its page descriptor (word 15). A cluster reached through a portal
-// adds that placement's material base (CLod::AssemblyMaterialBases, one per assembly transform), and
+// adds that placement's material base (CLod::AssemblyPlacements, one per assembly transform), and
 // the drawing root's palette (ClodMeshTemplate::materialSlotBase/Count) maps the sum to a material. Culling
 // writes the sum into the visible cluster's side band (.y), so later passes never touch the page for it.
 //
@@ -34,42 +34,14 @@ uint CLodLoadMeshletMaterialSlot(uint slabDescriptorIndex, uint pageByteOffset, 
 
 uint CLodAssemblyMaterialBase(uint assemblyTransformIndex)
 {
-    if (assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
-    {
-        return 0u;
-    }
-    return CLodLoadAssemblyMaterialBase(assemblyTransformIndex);
+    return CLodLoadAssemblyPlacement(assemblyTransformIndex).materialBase;
 }
 
-// Whether the part owning a group has material slots. A part with one slot stores 0 in word 15, so its slot is 0 with or
-// without this check; it stays as a guard.
-bool CLodGroupPartHasMaterialSlots(uint globalGroupIndex)
+// A cluster's palette index from its descriptor's materialSlot, for passes without culling's side band. A part with one slot
+// stores 0 there.
+uint CLodPaletteIndexFromDescriptor(ClodMeshTemplate meshTemplate, uint assemblyTransformIndex, uint descriptorMaterialSlot)
 {
-    return CLodLoadClusterPart(globalGroupIndex).materialSlotCount > 1u;
-}
-
-// A cluster's palette index from its descriptor's materialSlot, for passes without culling's
-// side band. The word is only taken as a slot when the group's part has material slots.
-uint CLodPaletteIndexFromDescriptor(ClodMeshTemplate meshTemplate, uint globalGroupIndex, uint assemblyTransformIndex, uint descriptorWord15)
-{
-    if (!CLodTemplateHasPalette(meshTemplate))
-    {
-        return 0u;
-    }
-    return CLodAssemblyMaterialBase(assemblyTransformIndex) +
-        (CLodGroupPartHasMaterialSlots(globalGroupIndex) ? descriptorWord15 : 0u);
-}
-
-// The CLod::MeshMetadata row with a cluster's geometry (vertex layout flags, vertex size and count): its draw's own, unless
-// a part portal reached it, when it is the part's, found through the cluster's group. Its material still comes from the
-// drawing root (CLodResolveMaterialSlot).
-uint CLodClusterGeometryMetadataIndex(uint drawMetadataIndex, uint globalGroupIndex, uint assemblyTransformIndex)
-{
-    if (assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
-    {
-        return drawMetadataIndex;
-    }
-    return CLodLoadClusterGroup(globalGroupIndex).partIndex;
+    return CLodTemplateHasPalette(meshTemplate) ? CLodAssemblyMaterialBase(assemblyTransformIndex) + descriptorMaterialSlot : 0u;
 }
 
 // The material slot a cluster of meshTemplate draws with: its palette row for paletteIndex, or the template's one slot

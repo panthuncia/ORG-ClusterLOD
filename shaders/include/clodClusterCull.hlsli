@@ -462,7 +462,6 @@ void ClusterCullBody(
                                 pageSlabDesc,
                                 pageSlabOff,
                                 skinningInstanceSlot,
-                                clodMeshMetadata,
                                 b.assemblyTransformIndex);
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
                             if (dynamicWindBoundsCacheEligible)
@@ -659,9 +658,7 @@ void ClusterCullBody(
                                 pageHeader,
                                 pageSlabDesc,
                                 pageSlabOff,
-                                meshVertexFlags,
                                 skinningInstanceSlot,
-                                clodMeshMetadata,
                                 b.assemblyTransformIndex);
                         }
                         else

@@ -203,7 +203,7 @@ void SWRecordCacheTelemetry(SWClusterWork work, CLodRasterCluster cluster)
     {
         InterlockedAdd(cacheTelemetry[244u], cluster.vertexCount);
     }
-    else if ((cluster.vertexFlags & VERTEX_SKINNED) != 0u)
+    else if (cluster.skinned != 0u)
     {
         InterlockedAdd(cacheTelemetry[245u], cluster.vertexCount);
     }
@@ -224,7 +224,7 @@ float3 SWLoadVertexPosition(SWClusterWork work, CLodRasterCluster cluster, ByteA
     return CLodRasterSkinPosition(cluster, slab, vertexIndex, position);
 #elif !CLOD_WG_RIGID_SW_RASTER && defined(CLOD_SW_RASTER_EMBEDDED_WORK_GRAPH)
     // Compute dispatches one PSO per bucket, so only the work graph's single library sees both.
-    if ((cluster.vertexFlags & VERTEX_SKINNED) != 0u)
+    if (cluster.skinned != 0u)
     {
         return CLodRasterSkinPosition(cluster, slab, vertexIndex, position);
     }

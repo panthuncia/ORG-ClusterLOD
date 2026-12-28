@@ -9,8 +9,6 @@
 
 struct MeshletResolveData {
     uint2 drawcallAndMeshlet;
-    uint2 objAndMesh;             // x: the draw record; y: its mesh's CLod::MeshMetadata row.
-    uint4 meshInfo;
     uint materialSlot;            // The host material slot (clod/clodMaterialSlot.hlsli); CLod does not read it.
     uint vertexCount;
     uint triangleCount;
@@ -175,17 +173,14 @@ void ApplyClodSkinningToFrame(
     inout float3 normalOS,
     inout float4 tangentOS)
 {
-    if ((d.meshInfo.y & VERTEX_SKINNED) == 0u)
+    if ((d.pageAttributeMask & CLOD_PAGE_ATTRIBUTE_JOINTS) == 0u)
     {
         return;
     }
 
     SkinningInfluences skinning = DecodePackedJoints(meshletLocalVertex, d);
     skinning = DecodePackedWeights(meshletLocalVertex, d, skinning);
-    skinning = ResolveAssemblySkinningInfluences(
-        skinning,
-        CLodLoadMeshMetadata(d.objAndMesh.y),
-        assemblyTransformIndex);
+    skinning = ResolveAssemblySkinningInfluences(skinning, assemblyTransformIndex);
     float4x4 skinMatrix = BuildAssemblyLocalSkinMatrix(
         d.skinningInstanceSlot, skinning, assemblyTransformIndex);
     positionOS = mul(float4(positionOS, 1.0f), skinMatrix).xyz;
@@ -221,7 +216,6 @@ MeshletResolveData LoadMeshletResolveData(uint clusterIndex)
     ClodMeshTemplate inst = ClodLoadMeshTemplateForDraw(d.drawcallAndMeshlet.x);
     inst.skinningInstanceSlot = ClodHostResolveSkinningSlot(
         d.drawcallAndMeshlet.x, inst.skinningInstanceSlot);
-    d.objAndMesh = uint2(d.drawcallAndMeshlet.x, ClodLoadMeshMetadataIndexForDraw(d.drawcallAndMeshlet.x));
     d.skinningInstanceSlot = inst.skinningInstanceSlot;
 
     uint resolveTransformIndex = CLOD_ASSEMBLY_TRANSFORM_SENTINEL;
@@ -234,8 +228,6 @@ MeshletResolveData LoadMeshletResolveData(uint clusterIndex)
 #else
     resolveTransformIndex = g_clodRtHitTransformIndex;
 #endif
-    const CLodMeshMetadata geometryMesh = CLodLoadMeshMetadata(CLodClusterGeometryMetadataIndex(
-        d.objAndMesh.y, CLodVisibleClusterGroupID(packedCluster), resolveTransformIndex));
 
     const uint pageSlabDesc = CLodVisibleClusterPageSlabDescriptorIndex(packedCluster);
     const uint pageSlabOff = CLodVisibleClusterPageSlabByteOffset(packedCluster);
@@ -244,7 +236,6 @@ MeshletResolveData LoadMeshletResolveData(uint clusterIndex)
     CLodMeshletDescriptor desc = LoadMeshletDescriptor(
         pageSlabDesc, pageSlabOff, hdr.descriptorOffset, d.drawcallAndMeshlet.y);
 
-    d.meshInfo = uint4(geometryMesh.vertexByteSize, geometryMesh.vertexFlags, geometryMesh.numVertices, 0);
     uint paletteIndex = 0u;
     if (CLodTemplateHasPalette(inst))
     {
@@ -259,8 +250,7 @@ MeshletResolveData LoadMeshletResolveData(uint clusterIndex)
 #endif
         if (!fromSideBand)
         {
-            paletteIndex = CLodPaletteIndexFromDescriptor(inst, CLodVisibleClusterGroupID(packedCluster), resolveTransformIndex,
-                desc.materialSlot);
+            paletteIndex = CLodPaletteIndexFromDescriptor(inst, resolveTransformIndex, desc.materialSlot);
         }
     }
     d.materialSlot = CLodResolveMaterialSlot(inst, paletteIndex);
@@ -295,17 +285,14 @@ void ApplyPreviousClodSkinningToPosition(
     uint assemblyTransformIndex,
     inout float3 positionOS)
 {
-    if ((d.meshInfo.y & VERTEX_SKINNED) == 0u)
+    if ((d.pageAttributeMask & CLOD_PAGE_ATTRIBUTE_JOINTS) == 0u)
     {
         return;
     }
 
     SkinningInfluences skinning = DecodePackedJoints(meshletLocalVertex, d);
     skinning = DecodePackedWeights(meshletLocalVertex, d, skinning);
-    skinning = ResolveAssemblySkinningInfluences(
-        skinning,
-        CLodLoadMeshMetadata(d.objAndMesh.y),
-        assemblyTransformIndex);
+    skinning = ResolveAssemblySkinningInfluences(skinning, assemblyTransformIndex);
     const float4x4 previousSkinMatrix = BuildPreviousAssemblyLocalSkinMatrix(
         d.skinningInstanceSlot, skinning, assemblyTransformIndex);
     positionOS = mul(float4(positionOS, 1.0f), previousSkinMatrix).xyz;

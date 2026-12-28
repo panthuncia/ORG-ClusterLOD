@@ -39,10 +39,8 @@ uint CLodRtHitPaletteIndex(uint drawRecord, uint transformIndex, CLodRtClasInfo 
     }
     const CLodPagePlace page = CLodPagePlaceOf(info.pageAddress);
     const CLodPageHeader header = LoadPageHeader(page.slabDescriptorIndex, page.slabByteOffset);
-    const uint slot = CLodGroupPartHasMaterialSlots(CLodRtClasGroup(info))
-        ? CLodLoadMeshletMaterialSlot(page.slabDescriptorIndex, page.slabByteOffset, header.descriptorOffset, info.localMeshlet)
-        : 0u;
-    return CLodAssemblyMaterialBase(transformIndex) + slot;
+    return CLodPaletteIndexFromDescriptor(meshTemplate, transformIndex,
+        CLodLoadMeshletMaterialSlot(page.slabDescriptorIndex, page.slabByteOffset, header.descriptorOffset, info.localMeshlet));
 }
 
 // One record per (draw, CLAS, placement): a part's CLAS is shared by every placement that reached it.

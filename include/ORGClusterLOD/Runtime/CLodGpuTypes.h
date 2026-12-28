@@ -47,8 +47,6 @@ struct CLodMeshMetadata
     uint32_t assemblyTransformCount;
     uint32_t assemblyInstanceBase;
     uint32_t assemblyInstanceCount;
-    uint32_t assemblyBoneRemapBase;
-    uint32_t assemblyBoneRemapCount;
     uint32_t nodeSkinningInfoBase;
     uint32_t nodeSkinningInfoCount;
     uint32_t nodeBoneIndexBase;
@@ -64,9 +62,20 @@ struct CLodMeshMetadata
     uint32_t meshFlags = 0u; // CLOD_MESH_FLAG_*
     uint32_t vertexByteSize = 0u; // the host's vertex stride
     uint32_t numVertices = 0u; // the host mesh's vertex count
-    uint32_t pad0[2]{};
+    uint32_t pad0[4]{};
 };
 static_assert(sizeof(CLodMeshMetadata) == 144, "CLodMeshMetadata must match the HLSL structured-buffer layout");
+
+// What a placement gives the part an assembly transform places; one row per CLod::AssemblyTransforms row.
+struct CLodAssemblyPlacement
+{
+    uint32_t materialBase = 0; // first palette row of the part
+    uint32_t boneRemapBase = 0; // into CLod::AssemblyBoneRemapIndices
+    uint32_t boneRemapCount = 0; // 0: the part's joints are the draw's
+    uint32_t reserved = 0;
+};
+static_assert(sizeof(CLodAssemblyPlacement) == 16, "CLodAssemblyPlacement must match the HLSL structured-buffer layout");
+
 // A hierarchy root: its portals open other meshes (parts) with transforms, which ray tracing places per row.
 inline constexpr uint32_t CLOD_MESH_FLAG_PART_PORTAL_ROOT = 1u << 0;
 

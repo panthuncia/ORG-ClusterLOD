@@ -102,44 +102,18 @@ ClusterLODAssemblyTransform CLodLoadAssemblyTransform(uint assemblyTransformInde
     return transforms[assemblyTransformIndex];
 }
 
-// The first palette row of the part a transform places; 0 without one.
-uint CLodLoadAssemblyMaterialBase(uint assemblyTransformIndex)
+// What a transform's placement gives its part; zeros for no transform.
+CLodAssemblyPlacement CLodLoadAssemblyPlacement(uint assemblyTransformIndex)
 {
-    StructuredBuffer<uint> bases = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyMaterialBases)];
-    uint count = 0u;
-    uint stride = 0u;
-    bases.GetDimensions(count, stride);
-    return assemblyTransformIndex < count ? bases[assemblyTransformIndex] : 0u;
-}
-
-// The bone remap of the part's localTransformIndex-th transform (below metadata.assemblyBoneRemapCount).
-ClusterLODAssemblyBoneRemap CLodLoadAssemblyBoneRemap(CLodMeshMetadata metadata, uint localTransformIndex)
-{
-    StructuredBuffer<ClusterLODAssemblyBoneRemap> remaps = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyBoneRemaps)];
-    return remaps[metadata.assemblyBoneRemapBase + localTransformIndex];
-}
-
-bool CLodTryLoadAssemblyBoneRemap(CLodMeshMetadata metadata, uint localTransformIndex, out ClusterLODAssemblyBoneRemap remap)
-{
-    remap = (ClusterLODAssemblyBoneRemap)0;
-    if (localTransformIndex >= metadata.assemblyBoneRemapCount)
+    if (assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
     {
-        return false;
+        return (CLodAssemblyPlacement)0;
     }
-    StructuredBuffer<ClusterLODAssemblyBoneRemap> remaps = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyBoneRemaps)];
-    uint count = 0u;
-    uint stride = 0u;
-    remaps.GetDimensions(count, stride);
-    const uint remapIndex = metadata.assemblyBoneRemapBase + localTransformIndex;
-    if (remapIndex < metadata.assemblyBoneRemapBase || remapIndex >= count)
-    {
-        return false;
-    }
-    remap = remaps[remapIndex];
-    return true;
+    StructuredBuffer<CLodAssemblyPlacement> placements = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyPlacements)];
+    return placements[assemblyTransformIndex];
 }
 
-// The host joint a remap gives a part's joint, by index from the remap's remapIndexBase.
+// The draw's joint for a part's joint, by index from the placement's boneRemapBase.
 uint CLodLoadAssemblyBoneRemapIndex(uint remapIndex)
 {
     StructuredBuffer<uint> remapIndices = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyBoneRemapIndices)];

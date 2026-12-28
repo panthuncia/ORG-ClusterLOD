@@ -16,11 +16,6 @@ CLodMeshMetadata CLodLoadDrawMeshMetadata(ClodDrawRecord record)
     return CLodLoadMeshMetadata(ClodLoadMeshMetadataIndex(record));
 }
 
-CLodMeshMetadata CLodLoadDrawMeshMetadataForDraw(uint drawRecordIndex)
-{
-    return CLodLoadDrawMeshMetadata(ClodHostLoadDrawRecord(drawRecordIndex));
-}
-
 // The raster material a draw's displacement bound comes from: an ordinary template's own, and for a hierarchy root the record the
 // host keeps behind its palette, which holds the largest displacement of the palette's rows in the root's space. For bounds and to
 // tell whether any of the draw's clusters may displace; which ones do is their own material's to say (CLodClusterRasterMaterial).

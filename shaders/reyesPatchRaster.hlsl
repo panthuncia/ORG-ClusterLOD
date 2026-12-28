@@ -2,7 +2,6 @@
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
-#include "CLodShaders/include/vertexFlags.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
@@ -76,17 +75,15 @@ float3 DecodeSkinnedNormal(
     CLodMeshletDescriptor desc,
     uint pageByteOffset,
     uint pagePoolSlabDescriptorIndex,
-    uint vertexFlags,
     uint skinningInstanceSlot,
-    CLodMeshMetadata metadata,
     uint assemblyTransformIndex)
 {
     float3 localNormal = DecodeCompressedNormal(meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex);
 
-    if (CLodReyesVertexIsSkinned(vertexFlags, skinningInstanceSlot))
+    if (CLodReyesVertexIsSkinned(hdr, skinningInstanceSlot))
     {
         const SkinningInfluences skinning = CLodReyesLoadSkinningInfluences(
-            meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex, metadata, assemblyTransformIndex);
+            meshletLocalVertex, hdr, desc, pageByteOffset, pagePoolSlabDescriptorIndex, assemblyTransformIndex);
         localNormal = mul(localNormal, (float3x3)BuildAssemblyLocalSkinMatrix(
             skinningInstanceSlot, skinning, assemblyTransformIndex));
     }
@@ -564,12 +561,9 @@ void ReyesPatchRasterCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     const CLodMeshletDescriptor meshletDesc = LoadMeshletDescriptor(pageSlabDescriptorIndex, pageSlabByteOffset, hdr.descriptorOffset, localMeshletIndex);
 
     const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(diceEntry.instanceID);
-    const uint meshVertexFlags = CLodLoadDrawMeshMetadataForDraw(diceEntry.instanceID).vertexFlags;
     StructuredBuffer<uint2> visibleClusterTransformIndices = ResourceDescriptorHeap[
         CLOD_REYES_PATCH_RASTER_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
     const uint assemblyTransformIndex = visibleClusterTransformIndices[diceEntry.visibleClusterIndex].x;
-    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(diceEntry.instanceID);
-    const CLodMeshMetadata clodMetadata = CLodLoadMeshMetadata(clodMeshMetadataIndex);
     const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(
         diceEntry.instanceID, assemblyTransformIndex);
     const ClodCullingCamera camera = ClodLoadCullingCamera(diceEntry.viewID);
@@ -585,10 +579,10 @@ void ReyesPatchRasterCS(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     const uint3 sourceTriangle = DecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset, meshletDesc.triangleByteOffset, sourceTriangleIndex);
     const uint skinningInstanceSlot =
-        CLodReyesSkinningSlot(diceEntry.instanceID, meshVertexFlags, meshInstance.skinningInstanceSlot);
+        CLodReyesSkinningSlot(diceEntry.instanceID, hdr, meshInstance.skinningInstanceSlot);
     const CLodReyesSourceTriangle source = CLodReyesLoadSourceTriangle(
         sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex,
-        meshVertexFlags, skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+        skinningInstanceSlot, assemblyTransformIndex);
     const float3 sourcePosition0 = source.position0;
     const float3 sourcePosition1 = source.position1;
     const float3 sourcePosition2 = source.position2;
@@ -603,9 +597,9 @@ void ReyesPatchRasterCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     float2 sourceUv2 = float2(0.0f, 0.0f);
     if (displacementEnabled)
     {
-        sourceNormal0 = DecodeSkinnedNormal(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
-        sourceNormal1 = DecodeSkinnedNormal(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
-        sourceNormal2 = DecodeSkinnedNormal(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, meshVertexFlags, skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+        sourceNormal0 = DecodeSkinnedNormal(sourceTriangle.x, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, skinningInstanceSlot, assemblyTransformIndex);
+        sourceNormal1 = DecodeSkinnedNormal(sourceTriangle.y, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, skinningInstanceSlot, assemblyTransformIndex);
+        sourceNormal2 = DecodeSkinnedNormal(sourceTriangle.z, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex, skinningInstanceSlot, assemblyTransformIndex);
         if (displacementUvSet < hdr.attributeSetCount)
         {
             sourceUv0 = DecodeCompressedUV(sourceTriangle.x, displacementUvSet, hdr, meshletDesc, localMeshletIndex, pageSlabByteOffset, pageSlabDescriptorIndex);

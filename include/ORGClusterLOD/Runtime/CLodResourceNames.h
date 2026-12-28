@@ -37,9 +37,8 @@ namespace org::clod::res {
 	inline constexpr std::string_view NodeBoneIndices = "CLod::NodeBoneIndices";
 	inline constexpr std::string_view AssemblyTransforms = "CLod::AssemblyTransforms";
 	inline constexpr std::string_view AssemblyInstances = "CLod::AssemblyInstances";
-	inline constexpr std::string_view AssemblyMaterialBases = "CLod::AssemblyMaterialBases";
+	inline constexpr std::string_view AssemblyPlacements = "CLod::AssemblyPlacements";
 	inline constexpr std::string_view LinkTargets = "CLod::LinkTargets";
-	inline constexpr std::string_view AssemblyBoneRemaps = "CLod::AssemblyBoneRemaps";
 	inline constexpr std::string_view AssemblyBoneRemapIndices = "CLod::AssemblyBoneRemapIndices";
 	inline constexpr std::string_view LevelInfos = "CLod::LevelInfos";
 	inline constexpr std::string_view StreamingLoadCounter = "CLod::StreamingLoadCounter";

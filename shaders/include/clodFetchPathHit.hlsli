@@ -69,7 +69,7 @@ bool ClodFetchPathHitCluster(
     geo.packedVisibleCluster = g_clodRtPackedCluster;
     geo.triangleIndex = primitive;
     geo.meshletIndex = md.drawcallAndMeshlet.y;
-    geo.geometryGroupIndex = CLodRtClasGroup(info);
+    geo.pageAddress = info.pageAddress;
     geo.drawRecordIndex = drawRecord;
     geo.assemblyTransformIndex = g_clodRtHitTransformIndex;
     geo.materialSlot = md.materialSlot;
@@ -90,7 +90,7 @@ void ClodFetchPathHitSurface(
     const uint3 triIdx = DecodeTriangleCompact(primitive, geo.md);
     g_clodUvRemapTriangle = primitive; // stage 6 step 2: the triangle a UV remap is read for (clodUvRemap.hlsli)
     const ClodResolvedTriangle tri = CLodResolveLoadTriangle(triIdx, geo.md, g_clodRtHitTransformIndex);
-    const ClodInstanceTransform obj = ClodLoadAssemblyInstanceTransformForDraw(geo.md.objAndMesh.x, g_clodRtHitTransformIndex);
+    const ClodInstanceTransform obj = ClodLoadAssemblyInstanceTransformForDraw(geo.md.drawcallAndMeshlet.x, g_clodRtHitTransformIndex);
     const float3 edge1WS = mul(float4(tri.p1 - tri.p0, 0.0f), obj.model).xyz;
     const float3 edge2WS = mul(float4(tri.p2 - tri.p0, 0.0f), obj.model).xyz;
     float3 windingNormalWS;

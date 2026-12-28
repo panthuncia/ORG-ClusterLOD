@@ -7,66 +7,30 @@
 #include "CLodHost/clod_deformation.hlsli"
 #include "CLodShaders/include/clodPartAccess.hlsli"
 
-uint ResolveAssemblyBoneIndex(
-    uint localJointId,
-    CLodMeshMetadata metadata,
-    uint assemblyTransformIndex)
+uint ResolveAssemblyBoneIndex(uint localJointId, uint assemblyTransformIndex)
 {
-    if (assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL ||
-        metadata.assemblyBoneRemapCount == 0u ||
-        assemblyTransformIndex < metadata.assemblyTransformBase)
-    {
-        return localJointId;
-    }
-
-    const uint localTransformIndex = assemblyTransformIndex - metadata.assemblyTransformBase;
-    if (localTransformIndex >= metadata.assemblyBoneRemapCount)
-    {
-        return localJointId;
-    }
-
-    const ClusterLODAssemblyBoneRemap remap = CLodLoadAssemblyBoneRemap(metadata, localTransformIndex);
-    if (remap.remapIndexBase == CLOD_ASSEMBLY_BONE_REMAP_SENTINEL ||
-        localJointId >= remap.remapIndexCount)
-    {
-        return localJointId;
-    }
-
-    return CLodLoadAssemblyBoneRemapIndex(remap.remapIndexBase + localJointId);
+    const CLodAssemblyPlacement placement = CLodLoadAssemblyPlacement(assemblyTransformIndex);
+    return localJointId < placement.boneRemapCount
+        ? CLodLoadAssemblyBoneRemapIndex(placement.boneRemapBase + localJointId)
+        : localJointId;
 }
 
-SkinningInfluences ResolveAssemblySkinningInfluences(
-    SkinningInfluences skinning,
-    CLodMeshMetadata metadata,
-    uint assemblyTransformIndex)
+SkinningInfluences ResolveAssemblySkinningInfluences(SkinningInfluences skinning, uint assemblyTransformIndex)
 {
-    if (assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL ||
-        metadata.assemblyBoneRemapCount == 0u ||
-        assemblyTransformIndex < metadata.assemblyTransformBase)
+    const CLodAssemblyPlacement placement = CLodLoadAssemblyPlacement(assemblyTransformIndex);
+    if (placement.boneRemapCount == 0u)
     {
         return skinning;
     }
 
-    const uint localTransformIndex = assemblyTransformIndex - metadata.assemblyTransformBase;
-    if (localTransformIndex >= metadata.assemblyBoneRemapCount)
-    {
-        return skinning;
-    }
-
-    const ClusterLODAssemblyBoneRemap remap = CLodLoadAssemblyBoneRemap(metadata, localTransformIndex);
-    if (remap.remapIndexBase == CLOD_ASSEMBLY_BONE_REMAP_SENTINEL)
-    {
-        return skinning;
-    }
-
-    skinning.joints0.x = skinning.joints0.x < remap.remapIndexCount ? CLodLoadAssemblyBoneRemapIndex(remap.remapIndexBase + skinning.joints0.x) : skinning.joints0.x;
-    skinning.joints0.y = skinning.joints0.y < remap.remapIndexCount ? CLodLoadAssemblyBoneRemapIndex(remap.remapIndexBase + skinning.joints0.y) : skinning.joints0.y;
-    skinning.joints0.z = skinning.joints0.z < remap.remapIndexCount ? CLodLoadAssemblyBoneRemapIndex(remap.remapIndexBase + skinning.joints0.z) : skinning.joints0.z;
-    skinning.joints0.w = skinning.joints0.w < remap.remapIndexCount ? CLodLoadAssemblyBoneRemapIndex(remap.remapIndexBase + skinning.joints0.w) : skinning.joints0.w;
-    skinning.joints1.x = skinning.joints1.x < remap.remapIndexCount ? CLodLoadAssemblyBoneRemapIndex(remap.remapIndexBase + skinning.joints1.x) : skinning.joints1.x;
-    skinning.joints1.y = skinning.joints1.y < remap.remapIndexCount ? CLodLoadAssemblyBoneRemapIndex(remap.remapIndexBase + skinning.joints1.y) : skinning.joints1.y;
-    skinning.joints1.z = skinning.joints1.z < remap.remapIndexCount ? CLodLoadAssemblyBoneRemapIndex(remap.remapIndexBase + skinning.joints1.z) : skinning.joints1.z;
-    skinning.joints1.w = skinning.joints1.w < remap.remapIndexCount ? CLodLoadAssemblyBoneRemapIndex(remap.remapIndexBase + skinning.joints1.w) : skinning.joints1.w;
+    skinning.joints0.x = skinning.joints0.x < placement.boneRemapCount ? CLodLoadAssemblyBoneRemapIndex(placement.boneRemapBase + skinning.joints0.x) : skinning.joints0.x;
+    skinning.joints0.y = skinning.joints0.y < placement.boneRemapCount ? CLodLoadAssemblyBoneRemapIndex(placement.boneRemapBase + skinning.joints0.y) : skinning.joints0.y;
+    skinning.joints0.z = skinning.joints0.z < placement.boneRemapCount ? CLodLoadAssemblyBoneRemapIndex(placement.boneRemapBase + skinning.joints0.z) : skinning.joints0.z;
+    skinning.joints0.w = skinning.joints0.w < placement.boneRemapCount ? CLodLoadAssemblyBoneRemapIndex(placement.boneRemapBase + skinning.joints0.w) : skinning.joints0.w;
+    skinning.joints1.x = skinning.joints1.x < placement.boneRemapCount ? CLodLoadAssemblyBoneRemapIndex(placement.boneRemapBase + skinning.joints1.x) : skinning.joints1.x;
+    skinning.joints1.y = skinning.joints1.y < placement.boneRemapCount ? CLodLoadAssemblyBoneRemapIndex(placement.boneRemapBase + skinning.joints1.y) : skinning.joints1.y;
+    skinning.joints1.z = skinning.joints1.z < placement.boneRemapCount ? CLodLoadAssemblyBoneRemapIndex(placement.boneRemapBase + skinning.joints1.z) : skinning.joints1.z;
+    skinning.joints1.w = skinning.joints1.w < placement.boneRemapCount ? CLodLoadAssemblyBoneRemapIndex(placement.boneRemapBase + skinning.joints1.w) : skinning.joints1.w;
     return skinning;
 }
 

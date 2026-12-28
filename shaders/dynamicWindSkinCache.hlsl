@@ -72,8 +72,7 @@ bool DWKeyMatches(RWByteAddressBuffer hashTable, uint offset, uint drawRecordInd
 bool DWLoadCluster(uint sortedClusterIndex, out uint4 packedCluster,
     out uint assemblyTransformIndex, out uint drawRecordIndex, out uint localMeshletIndex,
     out uint slabDescriptor, out uint slabOffset, out uint skinningSlot,
-    out CLodPageHeader pageHeader, out CLodMeshletDescriptor meshletDescriptor,
-    out CLodMeshMetadata metadata)
+    out CLodPageHeader pageHeader, out CLodMeshletDescriptor meshletDescriptor)
 {
     packedCluster = 0u.xxxx;
     assemblyTransformIndex = DW_SKIN_CACHE_INVALID;
@@ -84,7 +83,6 @@ bool DWLoadCluster(uint sortedClusterIndex, out uint4 packedCluster,
     skinningSlot = DW_SKIN_CACHE_INVALID;
     pageHeader = (CLodPageHeader)0;
     meshletDescriptor = (CLodMeshletDescriptor)0;
-    metadata = (CLodMeshMetadata)0;
     ByteAddressBuffer clusters =
         ResourceDescriptorHeap[CLOD_RASTER_COMPACTED_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX];
     StructuredBuffer<uint2> assemblyTransforms =
@@ -98,9 +96,7 @@ bool DWLoadCluster(uint sortedClusterIndex, out uint4 packedCluster,
 
     const ClodDrawRecord instanceDrawRecord = ClodHostLoadDrawRecord(drawRecordIndex);
     const ClodMeshTemplate instanceData = ClodLoadMeshTemplate(instanceDrawRecord);
-    const CLodMeshMetadata mesh = CLodLoadMeshMetadata(ClodLoadMeshMetadataIndex(instanceDrawRecord));
-    if ((mesh.vertexFlags & VERTEX_SKINNED) == 0u ||
-        !ClodHostIsValidSkinningSlot(instanceData.skinningInstanceSlot)) return false;
+    if (!ClodHostIsValidSkinningSlot(instanceData.skinningInstanceSlot)) return false;
     const ClodSkinningInfo sourceInfo = ClodHostLoadSkinningInfo(instanceData.skinningInstanceSlot);
     if ((ClodHostSkinFlags(sourceInfo) & CLOD_HOST_SKIN_FLAG_DYNAMIC_WIND) == 0u) return false;
     StructuredBuffer<uint> dynamicWindVisibleMembership =
@@ -111,8 +107,8 @@ bool DWLoadCluster(uint sortedClusterIndex, out uint4 packedCluster,
     if (!ClodHostIsValidSkinningSlot(skinningSlot) ||
         ClodHostSkinBoneCount(ClodHostLoadSkinningInfo(skinningSlot)) == 0u) return false;
 
-    metadata = mesh;
     pageHeader = LoadPageHeader(slabDescriptor, slabOffset);
+    if (!CLodPageIsSkinned(pageHeader)) return false;
     meshletDescriptor = LoadMeshletDescriptor(
         slabDescriptor, slabOffset, pageHeader.descriptorOffset, localMeshletIndex);
     return true;
@@ -163,10 +159,9 @@ void DynamicWindSkinCacheBuildCS(uint GI : SV_GroupIndex, uint3 groupId : SV_Gro
     uint assemblyTransformIndex, drawRecordIndex, localMeshletIndex, slabDescriptor, slabOffset, skinningSlot;
     CLodPageHeader pageHeader;
     CLodMeshletDescriptor meshletDescriptor;
-    CLodMeshMetadata metadata;
     if (!DWLoadCluster(sortedClusterIndex, packedCluster, assemblyTransformIndex,
         drawRecordIndex, localMeshletIndex, slabDescriptor, slabOffset, skinningSlot,
-        pageHeader, meshletDescriptor, metadata)) return;
+        pageHeader, meshletDescriptor)) return;
     DWTelemetryAdd(DW_COUNTER_ELIGIBLE, 1u);
     const uint vertexCount = CLodDescVertexCount(meshletDescriptor);
     DWTelemetryAdd(DW_COUNTER_REQUESTED_VERTICES, vertexCount);
@@ -267,10 +262,9 @@ void DynamicWindSkinCacheSkinWorkCS(uint GI : SV_GroupIndex, uint3 groupId : SV_
     uint assemblyTransformIndex, drawRecordIndex, localMeshletIndex, slabDescriptor, slabOffset, skinningSlot;
     CLodPageHeader pageHeader;
     CLodMeshletDescriptor meshletDescriptor;
-    CLodMeshMetadata metadata;
     if (!DWLoadCluster(sortedClusterIndex, packedCluster, assemblyTransformIndex,
         drawRecordIndex, localMeshletIndex, slabDescriptor, slabOffset, skinningSlot,
-        pageHeader, meshletDescriptor, metadata)) return;
+        pageHeader, meshletDescriptor)) return;
 
     const uint positionBase = hashTable.Load(entryOffset + 28u);
     if (positionBase == DW_SKIN_CACHE_INVALID) return;
@@ -285,7 +279,7 @@ void DynamicWindSkinCacheSkinWorkCS(uint GI : SV_GroupIndex, uint3 groupId : SV_
             vertex, pageHeader, meshletDescriptor, slabOffset, slabDescriptor);
         skinning = CLodPageDecodePackedWeights(
             vertex, pageHeader, meshletDescriptor, slabOffset, slabDescriptor, skinning);
-        skinning = ResolveAssemblySkinningInfluences(skinning, metadata, assemblyTransformIndex);
+        skinning = ResolveAssemblySkinningInfluences(skinning, assemblyTransformIndex);
         positions[positionBase + vertex] = ApplyAssemblySkinningToPosition(
             skinningSlot, skinning, assemblyTransformIndex, localPosition);
     }
@@ -301,10 +295,9 @@ void DynamicWindSkinCacheResolveCS(uint GI : SV_GroupIndex, uint3 groupId : SV_G
     uint assemblyTransformIndex, drawRecordIndex, localMeshletIndex, slabDescriptor, slabOffset, skinningSlot;
     CLodPageHeader pageHeader;
     CLodMeshletDescriptor meshletDescriptor;
-    CLodMeshMetadata metadata;
     if (!DWLoadCluster(sortedClusterIndex, packedCluster, assemblyTransformIndex,
         drawRecordIndex, localMeshletIndex, slabDescriptor, slabOffset, skinningSlot,
-        pageHeader, meshletDescriptor, metadata)) return;
+        pageHeader, meshletDescriptor)) return;
     RWByteAddressBuffer hashTable =
         ResourceDescriptorHeap[CLOD_RASTER_DYNAMIC_WIND_SKIN_CACHE_HASH_DESCRIPTOR_INDEX];
     const uint hash = DWHash(drawRecordIndex, assemblyTransformIndex, slabDescriptor,

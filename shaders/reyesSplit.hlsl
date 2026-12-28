@@ -557,8 +557,6 @@ void ReyesSplitCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     const CLodMeshletDescriptor meshletDesc = LoadMeshletDescriptor(pageSlabDescriptorIndex, pageSlabByteOffset, hdr.descriptorOffset, splitEntry.localMeshletIndex);
 
     const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(splitEntry.instanceID);
-    const CLodMeshMetadata clodMetadata = CLodLoadDrawMeshMetadataForDraw(splitEntry.instanceID);
-    const uint meshVertexFlags = clodMetadata.vertexFlags;
     StructuredBuffer<uint2> visibleClusterTransformIndices = ResourceDescriptorHeap[CLOD_REYES_SPLIT_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
     const uint assemblyTransformIndex = visibleClusterTransformIndices[splitEntry.visibleClusterIndex].x;
     const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(splitEntry.instanceID, assemblyTransformIndex);
@@ -571,8 +569,8 @@ void ReyesSplitCS(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     const uint routeKind = CLodReyesDecodeRouteKind(splitEntry.flags);
     const uint skinningInstanceSlot = routeKind == CLOD_REYES_ROUTE_FINE_MICROPOLY_VSM
-        ? CLodReyesShadowSkinningSlot(packedCluster, meshVertexFlags, meshInstance.skinningInstanceSlot)
-        : CLodReyesSkinningSlot(splitEntry.instanceID, meshVertexFlags, meshInstance.skinningInstanceSlot);
+        ? CLodReyesShadowSkinningSlot(packedCluster, hdr, meshInstance.skinningInstanceSlot)
+        : CLodReyesSkinningSlot(splitEntry.instanceID, hdr, meshInstance.skinningInstanceSlot);
 
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pageSlabDescriptorIndex)];
     const uint3 sourceTriangle = CLodDecodeTriangle(
@@ -581,7 +579,7 @@ void ReyesSplitCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         min(sourceTriangleIndex, max(1u, CLodDescTriangleCount(meshletDesc)) - 1u));
     const CLodReyesSourceTriangle source = CLodReyesLoadSourceTriangle(
         sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex,
-        meshVertexFlags, skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+        skinningInstanceSlot, assemblyTransformIndex);
     const float3 sourcePosition0OS = source.position0;
     const float3 sourcePosition1OS = source.position1;
     const float3 sourcePosition2OS = source.position2;
@@ -603,7 +601,7 @@ void ReyesSplitCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float3 currentPosition1WS = mul(float4(currentPosition1OS, 1.0f), objectData.model).xyz;
     const float3 currentPosition2WS = mul(float4(currentPosition2OS, 1.0f), objectData.model).xyz;
 
-    const bool skinned = (meshVertexFlags & VERTEX_SKINNED) != 0u;
+    const bool skinned = CLodPageIsSkinned(hdr);
 
     if (ReyesPatchShouldCull(
             currentPosition0WS,

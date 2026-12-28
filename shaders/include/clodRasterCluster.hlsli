@@ -80,7 +80,7 @@ struct CLodRasterCluster
     uint attributeBitstreamDirectoryOffset;
 
     uint rasterMaterial; // The host's raster material for the slot (CLodHost/clod_material_raster.hlsli), opaque to CLod.
-    uint vertexFlags;
+    uint skinned; // its page has joints
     uint reverseWinding;
     uint dynamicShadowLayer;
 
@@ -91,43 +91,24 @@ struct CLodRasterCluster
     uint singleRemappedJoint;
 };
 
-void CLodRasterLoadAssemblyBoneRemap(uint drawRecordIndex, inout CLodRasterCluster cluster)
+void CLodRasterLoadAssemblyBoneRemap(inout CLodRasterCluster cluster)
 {
-    cluster.activeBoneRemapIndexBase = CLOD_ASSEMBLY_BONE_REMAP_SENTINEL;
+    cluster.activeBoneRemapIndexBase = 0u;
     cluster.activeBoneRemapIndexCount = 0u;
     cluster.singleRemappedJoint = 0u;
 
 #if !CLOD_RASTER_CLUSTER_RIGID_ONLY
-    if ((cluster.vertexFlags & VERTEX_SKINNED) == 0u ||
-        cluster.assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
+    if (cluster.skinned == 0u)
     {
         return;
     }
 
-    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(drawRecordIndex);
-    const CLodMeshMetadata metadata = CLodLoadMeshMetadata(clodMeshMetadataIndex);
-    if (cluster.assemblyTransformIndex < metadata.assemblyTransformBase)
+    const CLodAssemblyPlacement placement = CLodLoadAssemblyPlacement(cluster.assemblyTransformIndex);
+    cluster.activeBoneRemapIndexBase = placement.boneRemapBase;
+    cluster.activeBoneRemapIndexCount = placement.boneRemapCount;
+    if (placement.boneRemapCount == 1u)
     {
-        return;
-    }
-
-    const uint localTransformIndex = cluster.assemblyTransformIndex - metadata.assemblyTransformBase;
-    if (localTransformIndex >= metadata.assemblyBoneRemapCount)
-    {
-        return;
-    }
-
-    const ClusterLODAssemblyBoneRemap remap = CLodLoadAssemblyBoneRemap(metadata, localTransformIndex);
-    if (remap.remapIndexBase == CLOD_ASSEMBLY_BONE_REMAP_SENTINEL || remap.remapIndexCount == 0u)
-    {
-        return;
-    }
-
-    cluster.activeBoneRemapIndexBase = remap.remapIndexBase;
-    cluster.activeBoneRemapIndexCount = remap.remapIndexCount;
-    if (remap.remapIndexCount == 1u)
-    {
-        cluster.singleRemappedJoint = CLodLoadAssemblyBoneRemapIndex(remap.remapIndexBase);
+        cluster.singleRemappedJoint = CLodLoadAssemblyBoneRemapIndex(placement.boneRemapBase);
     }
 #endif
 }
@@ -186,15 +167,11 @@ uint CLodLoadRasterCluster(CLodRasterClusterSource source, out CLodRasterCluster
     // Mesh and skinning.
     const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(cluster.drawRecordIndex);
     const ClodMeshTemplate meshInstance = ClodLoadMeshTemplate(drawRecord);
-    const CLodMeshMetadata geometryData = CLodLoadMeshMetadata(CLodClusterGeometryMetadataIndex(
-        ClodLoadMeshMetadataIndex(drawRecord), CLodVisibleClusterGroupID(packedCluster),
-        source.assemblyTransformIndex));
     const uint paletteIndex = source.paletteIndex != CLOD_PALETTE_INDEX_FROM_PAGE
         ? source.paletteIndex
-        : CLodPaletteIndexFromDescriptor(meshInstance, CLodVisibleClusterGroupID(packedCluster), source.assemblyTransformIndex,
-            descriptor.materialSlot);
+        : CLodPaletteIndexFromDescriptor(meshInstance, source.assemblyTransformIndex, descriptor.materialSlot);
     cluster.rasterMaterial = ClodHostRasterMaterial(CLodResolveMaterialSlot(meshInstance, paletteIndex));
-    cluster.vertexFlags = geometryData.vertexFlags;
+    cluster.skinned = CLodPageIsSkinned(pageHeader) ? 1u : 0u;
 
 #if CLOD_RASTER_CLUSTER_RIGID_ONLY
     cluster.skinningInstanceSlot = 0xFFFFFFFFu;
@@ -204,13 +181,13 @@ uint CLodLoadRasterCluster(CLodRasterClusterSource source, out CLodRasterCluster
 #else
     const bool allowDeformation = true;
 #endif
-    cluster.skinningInstanceSlot = allowDeformation && (geometryData.vertexFlags & VERTEX_SKINNED) != 0u
+    cluster.skinningInstanceSlot = allowDeformation && cluster.skinned != 0u
         ? (source.hasResolvedSkinningSlot
             ? source.resolvedSkinningSlot
             : ClodHostResolveSkinningSlot(cluster.drawRecordIndex, meshInstance.skinningInstanceSlot))
         : 0xFFFFFFFFu;
 #endif
-    CLodRasterLoadAssemblyBoneRemap(cluster.drawRecordIndex, cluster);
+    CLodRasterLoadAssemblyBoneRemap(cluster);
 
     // Transform.
     row_major float4x4 model;

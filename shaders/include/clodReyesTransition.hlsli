@@ -4,7 +4,6 @@
 #include "CLodShaders/include/clodScene.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
-#include "CLodShaders/include/vertexFlags.hlsli"
 
 float CLodReyesFadeStartDistance(float fadeStartDistance)
 {
@@ -103,7 +102,6 @@ ClodBoundingSphere CLodComputeSkinnedMeshletBoundsForPose(
     uint pageSlabDescriptorIndex,
     uint pageSlabByteOffset,
     uint skinningInstanceSlot,
-    CLodMeshMetadata metadata,
     uint assemblyTransformIndex,
     bool previousPose)
 {
@@ -131,7 +129,6 @@ ClodBoundingSphere CLodComputeSkinnedMeshletBoundsForPose(
     {
         const uint jointIndex = ResolveAssemblyBoneIndex(
             slab.Load(boneListBase + boneIndex * 4u),
-            metadata,
             assemblyTransformIndex);
         if (jointIndex >= ClodHostSkinSourceBoneCount(skinningInfo))
         {
@@ -180,7 +177,6 @@ ClodBoundingSphere CLodComputeSkinnedMeshletBounds(
     uint pageSlabDescriptorIndex,
     uint pageSlabByteOffset,
     uint skinningInstanceSlot,
-    CLodMeshMetadata metadata,
     uint assemblyTransformIndex)
 {
     return CLodComputeSkinnedMeshletBoundsForPose(
@@ -189,7 +185,6 @@ ClodBoundingSphere CLodComputeSkinnedMeshletBounds(
         pageSlabDescriptorIndex,
         pageSlabByteOffset,
         skinningInstanceSlot,
-        metadata,
         assemblyTransformIndex,
         false);
 }
@@ -199,12 +194,10 @@ ClodBoundingSphere CLodComputePreviousMeshletBounds(
     CLodPageHeader pageHeader,
     uint pageSlabDescriptorIndex,
     uint pageSlabByteOffset,
-    uint vertexFlags,
     uint skinningInstanceSlot,
-    CLodMeshMetadata metadata,
     uint assemblyTransformIndex)
 {
-    if ((vertexFlags & VERTEX_SKINNED) != 0u)
+    if (CLodPageIsSkinned(pageHeader))
     {
         return CLodComputeSkinnedMeshletBoundsForPose(
             desc,
@@ -212,7 +205,6 @@ ClodBoundingSphere CLodComputePreviousMeshletBounds(
             pageSlabDescriptorIndex,
             pageSlabByteOffset,
             skinningInstanceSlot,
-            metadata,
             assemblyTransformIndex,
             true);
     }
@@ -226,12 +218,10 @@ ClodBoundingSphere CLodComputeMeshletBounds(
     CLodPageHeader pageHeader,
     uint pageSlabDescriptorIndex,
     uint pageSlabByteOffset,
-    uint vertexFlags,
     uint skinningInstanceSlot,
-    CLodMeshMetadata metadata,
     uint assemblyTransformIndex)
 {
-    if ((vertexFlags & VERTEX_SKINNED) != 0u)
+    if (CLodPageIsSkinned(pageHeader))
     {
         return CLodComputeSkinnedMeshletBounds(
             desc,
@@ -239,7 +229,6 @@ ClodBoundingSphere CLodComputeMeshletBounds(
             pageSlabDescriptorIndex,
             pageSlabByteOffset,
             skinningInstanceSlot,
-            metadata,
             assemblyTransformIndex);
     }
 

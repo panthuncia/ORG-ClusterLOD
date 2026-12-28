@@ -2,7 +2,6 @@
 #include "CLodShaders/include/clodRasterTypes.hlsli"
 #include "CLodShaders/include/clodClusterTypes.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
-#include "CLodShaders/include/vertexFlags.hlsli"
 #include "CLodShaders/include/clodSkinning.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
@@ -236,9 +235,6 @@ void BuildReyesRasterWorkCS(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     const CLodReyesDiceQueueEntry diceEntry = diceQueue[diceIndex];
     const ClodMeshTemplate meshInstance = ClodLoadMeshTemplateForDraw(diceEntry.instanceID);
-    const uint meshVertexFlags = CLodLoadDrawMeshMetadataForDraw(diceEntry.instanceID).vertexFlags;
-    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(diceEntry.instanceID);
-    const CLodMeshMetadata clodMetadata = CLodLoadMeshMetadata(clodMeshMetadataIndex);
     uint assemblyTransformIndex = CLOD_ASSEMBLY_TRANSFORM_SENTINEL;
     uint paletteIndex = 0u;
     if (CLOD_REYES_BUILD_RASTER_WORK_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX != 0xFFFFFFFFu)
@@ -265,10 +261,10 @@ void BuildReyesRasterWorkCS(uint3 dispatchThreadId : SV_DispatchThreadID)
             ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pageSlabDescriptorIndex)];
             const uint3 sourceTriangle = CLodDecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset + meshletDesc.triangleByteOffset, sourceTriangleIndex);
             const uint skinningInstanceSlot =
-                CLodReyesSkinningSlot(diceEntry.instanceID, meshVertexFlags, meshInstance.skinningInstanceSlot);
+                CLodReyesSkinningSlot(diceEntry.instanceID, hdr, meshInstance.skinningInstanceSlot);
             const CLodReyesSourceTriangle source = CLodReyesLoadSourceTriangle(
                 sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex,
-                meshVertexFlags, skinningInstanceSlot, clodMetadata, assemblyTransformIndex);
+                skinningInstanceSlot, assemblyTransformIndex);
             const ClodHostDisplacementMaterial displacementMaterial = ClodHostLoadDisplacementMaterial(diceEntry.materialIndex);
             const float displacementMagnitude = ClodHostDisplacementMagnitude(displacementMaterial);
             const ClodInstanceTransform objectData = ClodLoadAssemblyInstanceTransformForDraw(

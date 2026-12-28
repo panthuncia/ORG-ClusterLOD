@@ -928,7 +928,6 @@ uint VoxelRasterPrepareCube(
 #if PSO_SKINNED
     in const ClodMeshTemplate meshInstance,
     in const ClodInstanceTransform objectData,
-    in const CLodMeshMetadata metadata,
     uint assemblyTransformIndex,
 #endif
     in const ClodCullingCamera camera,
@@ -987,7 +986,7 @@ uint VoxelRasterPrepareCube(
     row_major matrix inverseSkinMatrix = IdentitySkinMatrix();
     if (dominantBoneIndex != CLOD_VOXEL_STATIC_BONE_INDEX)
     {
-        const uint expandedBoneIndex = ResolveAssemblyBoneIndex(dominantBoneIndex, metadata, assemblyTransformIndex);
+        const uint expandedBoneIndex = ResolveAssemblyBoneIndex(dominantBoneIndex, assemblyTransformIndex);
         skinMatrix = LoadAssemblyLocalBoneSkinMatrix(
             meshInstance.skinningInstanceSlot, expandedBoneIndex, assemblyTransformIndex);
         inverseSkinMatrix = LoadAssemblyLocalBoneInverseSkinMatrix(
@@ -1002,7 +1001,7 @@ uint VoxelRasterPrepareCube(
     {
         if (dominantBoneIndex != CLOD_VOXEL_STATIC_BONE_INDEX)
         {
-            const uint expandedBoneIndex = ResolveAssemblyBoneIndex(dominantBoneIndex, metadata, assemblyTransformIndex);
+            const uint expandedBoneIndex = ResolveAssemblyBoneIndex(dominantBoneIndex, assemblyTransformIndex);
             const float4x4 skinMatrix = LoadAssemblyLocalBoneSkinMatrix(
                 meshInstance.skinningInstanceSlot, expandedBoneIndex, assemblyTransformIndex);
             const float4x4 inverseSkinMatrix = LoadAssemblyLocalBoneInverseSkinMatrix(
@@ -1030,7 +1029,7 @@ uint VoxelRasterPrepareCube(
     uint expandedBoneIndex = dominantBoneIndex;
     if (dominantBoneIndex != CLOD_VOXEL_STATIC_BONE_INDEX)
     {
-        expandedBoneIndex = ResolveAssemblyBoneIndex(dominantBoneIndex, metadata, assemblyTransformIndex);
+        expandedBoneIndex = ResolveAssemblyBoneIndex(dominantBoneIndex, assemblyTransformIndex);
         const float4x4 skinMatrix = LoadAssemblyLocalBoneSkinMatrix(
             meshInstance.skinningInstanceSlot, expandedBoneIndex, assemblyTransformIndex);
 #if !CLOD_VOXEL_RASTER_DEFER_INVERSE_SKIN_TRANSFORM
@@ -1376,7 +1375,6 @@ void VoxelRasterRasterizeClusterDirect(
 #if PSO_SKINNED
     ClodMeshTemplate meshInstance,
     ClodInstanceTransform objectData,
-    CLodMeshMetadata metadata,
     uint assemblyTransformIndex,
 #endif
     ClodCullingCamera camera,
@@ -1412,7 +1410,6 @@ void VoxelRasterRasterizeClusterDirect(
 #if PSO_SKINNED
             meshInstance,
             objectData,
-            metadata,
             assemblyTransformIndex,
 #endif
             camera,
@@ -1529,7 +1526,6 @@ uint VoxelRasterPrepareQueuedCubeCandidate(
 #if PSO_SKINNED
     ClodMeshTemplate meshInstance,
     ClodInstanceTransform objectData,
-    CLodMeshMetadata metadata,
     uint assemblyTransformIndex,
 #endif
     ClodCullingCamera camera,
@@ -1551,7 +1547,6 @@ uint VoxelRasterPrepareQueuedCubeCandidate(
 #if PSO_SKINNED
         meshInstance,
         objectData,
-        metadata,
         assemblyTransformIndex,
 #endif
         camera,
@@ -1656,7 +1651,6 @@ void VoxelRasterPrepareQueuedCubeBatch(
 #if PSO_SKINNED
     ClodMeshTemplate meshInstance,
     ClodInstanceTransform objectData,
-    CLodMeshMetadata metadata,
     uint assemblyTransformIndex,
 #endif
     ClodCullingCamera camera,
@@ -1683,7 +1677,6 @@ void VoxelRasterPrepareQueuedCubeBatch(
 #if PSO_SKINNED
             meshInstance,
             objectData,
-            metadata,
             assemblyTransformIndex,
 #endif
             camera,
@@ -2095,7 +2088,6 @@ void VoxelRasterRasterizeClusterQueued(
     uint drawRecordIndex,
     ClodMeshTemplate meshInstance,
     ClodInstanceTransform objectData,
-    CLodMeshMetadata metadata,
     uint assemblyTransformIndex,
 #endif
     ClodCullingCamera camera,
@@ -2136,7 +2128,6 @@ void VoxelRasterRasterizeClusterQueued(
 #if PSO_SKINNED
             meshInstance,
             objectData,
-            metadata,
             assemblyTransformIndex,
 #endif
             camera,
@@ -2308,10 +2299,6 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
 #if !PSO_SKINNED || !CLOD_VOXEL_RASTER_DEFER_TRACE_BASIS_ACTIVE
     objectData.modelInverse = gs_voxelRasterObjectData.modelInverse;
 #endif
-    CLodMeshMetadata metadata = (CLodMeshMetadata)0;
-    metadata.assemblyTransformBase = work.assemblyTransformBase;
-    metadata.assemblyBoneRemapBase = work.assemblyBoneRemapBase;
-    metadata.assemblyBoneRemapCount = work.assemblyBoneRemapCount;
     const uint visibleClusterAssemblyTransformIndex = work.assemblyTransformIndex;
     ClodCullingCamera camera = (ClodCullingCamera)0;
     camera.positionWorldSpace = gs_voxelRasterCamera.positionWorldSpace;
@@ -2428,7 +2415,6 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
 #if PSO_SKINNED
         meshInstance,
         objectData,
-        metadata,
         visibleClusterAssemblyTransformIndex,
 #endif
         camera,
@@ -2461,7 +2447,6 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
         work.drawRecordIndex,
         meshInstance,
         objectData,
-        metadata,
         visibleClusterAssemblyTransformIndex,
 #endif
         camera,

@@ -1244,7 +1244,7 @@ void CLodRtRecordDemandIdentity(uint4 packed, uint groupGlobal, uint draw, uint 
         const CLodPageHeader header = LoadPageHeader(slab, pageOffset);
         if (page == CLOD_PAGE_NONE || header.formatAndKind != CLOD_TRIANGLE_PAGE_MAGIC || header.descriptorOffset == 0u || localMeshlet >= header.meshletCount) return;
         const CLodMeshletDescriptor descriptor = LoadMeshletDescriptor(slab, pageOffset, header.descriptorOffset, localMeshlet);
-        paletteIndex = CLodPaletteIndexFromDescriptor(meshTemplate, groupGlobal, transformIndex, descriptor.materialSlot);
+        paletteIndex = CLodPaletteIndexFromDescriptor(meshTemplate, transformIndex, descriptor.materialSlot);
     }
     const uint rasterMaterial = ClodHostRasterMaterial(CLodResolveMaterialSlot(meshTemplate, paletteIndex));
     const uint ommIdentity = ClodHostOmmIdentity(rasterMaterial);

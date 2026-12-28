@@ -150,7 +150,6 @@ void CLodAppendVoxelRasterClusterWork(
                 voxelPage.slabDescriptorIndex,
                 voxelPage.slabByteOffset,
                 voxelSkinningInstanceSlot,
-                clodMeshMetadata,
                 assemblyTransformIndex);
             if (!all(liveBounds.sphere == clusterCullHeader.bounds))
             {
@@ -257,9 +256,6 @@ void CLodAppendVoxelRasterClusterWork(
         record.cubeRecordsOffset = voxelPageHeader.cubeRecordsOffset;
         record.firstCube = voxelCluster.firstCube;
         record.cubeCount = voxelCluster.cubeCount;
-        record.assemblyTransformBase = clodMeshMetadata.assemblyTransformBase;
-        record.assemblyBoneRemapBase = clodMeshMetadata.assemblyBoneRemapBase;
-        record.assemblyBoneRemapCount = clodMeshMetadata.assemblyBoneRemapCount;
         record.aabbMinAndVoxelWidth = voxelCluster.aabbMinAndVoxelWidth;
         if (clusterUsesSkinnedCubes)
         {

@@ -114,8 +114,6 @@ void VsmLoadClusterScreenCoverage(
     meshInst.skinningInstanceSlot = CLodVisibleClusterUsesDynamicShadowLayer(packedCluster)
         ? ClodHostResolveSkinningSlot(instanceID, meshInst.skinningInstanceSlot)
         : 0xFFFFFFFFu;
-    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(instanceID);
-    const CLodMeshMetadata metadata = CLodLoadMeshMetadata(clodMeshMetadataIndex);
 #endif
 
     outHasClipmapInfo = false;
@@ -171,7 +169,7 @@ void VsmLoadClusterScreenCoverage(
 #if defined(PSO_SKINNED)
         SkinningInfluences skinning = CLodPageDecodePackedJoints(v, hdr, desc, pageSlabByteOffset, pageSlabDescriptorIndex);
         skinning = CLodPageDecodePackedWeights(v, hdr, desc, pageSlabByteOffset, pageSlabDescriptorIndex, skinning);
-        skinning = ResolveAssemblySkinningInfluences(skinning, metadata, assemblyTransformIndex);
+        skinning = ResolveAssemblySkinningInfluences(skinning, assemblyTransformIndex);
         localPos = mul(float4(localPos, 1.0f), BuildAssemblyLocalSkinMatrix(
             meshInst.skinningInstanceSlot, skinning, assemblyTransformIndex)).xyz;
 #endif

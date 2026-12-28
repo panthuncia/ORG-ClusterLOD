@@ -75,7 +75,7 @@ struct ClodGeometrySample
     uint4 packedVisibleCluster;
     uint triangleIndex;           // Meshlet-local triangle (Reyes: the source triangle; voxels: the cube in the cluster).
     uint meshletIndex;            // The cluster's meshlet in its page (voxels: the cluster in its voxel page).
-    uint geometryGroupIndex;
+    uint pageAddress; // the page the cluster is in (clodPageAddress.hlsli)
     uint drawRecordIndex;         // The instance draw record (ClodMeshTemplate row).
     uint instanceTransformIndex;  // Vis keys only: the instance's PerInstanceTransformBuffer row (ClodFetchStableSceneId).
     uint assemblyTransformIndex;  // The placement's assembly transform, or CLOD_ASSEMBLY_TRANSFORM_SENTINEL.
@@ -255,7 +255,7 @@ uint ClodTriangleFeatureFlags(MeshletResolveData md, ClodResolvedTriangle tri)
 {
     uint flags = 0u;
 #if defined(PSO_CLOD_SKINNING)
-    if ((md.meshInfo.y & VERTEX_SKINNED) != 0u)
+    if ((md.pageAttributeMask & CLOD_PAGE_ATTRIBUTE_JOINTS) != 0u)
     {
         flags |= CLOD_GEOMETRY_FEATURE_SKINNED;
     }
@@ -599,7 +599,6 @@ bool ClodFetchVoxel(
 {
 
     const uint drawRecordIndex = CLodVisibleClusterInstanceID(packedCluster);
-    const uint localGroupId = CLodVisibleClusterGroupID(packedCluster);
     const uint pageAddress = CLodVisibleClusterPage(packedCluster);
     const uint pageLocalClusterIndex = CLodVisibleClusterLocalMeshletIndex(packedCluster);
 
@@ -617,11 +616,7 @@ bool ClodFetchVoxel(
     instanceData.skinningInstanceSlot = ClodHostResolveSkinningSlot(
         drawRecordIndex, instanceData.skinningInstanceSlot);
     const ClodInstanceTransform obj = ClodLoadAssemblyInstanceTransformForDraw(drawRecordIndex, assemblyTransformIndex);
-    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(drawRecordIndex);
-    const CLodMeshMetadata metadata = CLodLoadMeshMetadata(clodMeshMetadataIndex);
-
-    const CLodGpuGroup group = CLodLoadClusterGroup(localGroupId);
-    if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u || pageAddress == CLOD_PAGE_NONE)
+    if (pageAddress == CLOD_PAGE_NONE)
     {
         return false;
     }
@@ -664,7 +659,6 @@ bool ClodFetchVoxel(
     {
         const uint expandedBoneIndex = ResolveAssemblyBoneIndex(
             cube.dominantBoneIndex,
-            metadata,
             assemblyTransformIndex);
         skinMatrix = LoadAssemblyLocalBoneSkinMatrix(
             instanceData.skinningInstanceSlot, expandedBoneIndex, assemblyTransformIndex);
@@ -712,7 +706,6 @@ bool ClodFetchVoxel(
         attributeSample.sggxAxisAndSigmas.xy,
         max(attributeSample.sggxAxisAndSigmas.zw, float2(1.0e-4f, 1.0e-4f)));
     const uint sampleSeed = CLodVoxelHash(
-        localGroupId * 0x9E3779B9u ^
         pageAddress * 0x85EBCA6Bu ^
         pageLocalClusterIndex * 0xC2B2AE35u ^
         cube.cubeCoord * 0x27D4EB2Fu ^
@@ -756,7 +749,7 @@ bool ClodFetchVoxel(
     geo.packedVisibleCluster = packedCluster;
     geo.triangleIndex = cubeLocalIndex;
     geo.meshletIndex = pageLocalClusterIndex;
-    geo.geometryGroupIndex = localGroupId;
+    geo.pageAddress = pageAddress;
     geo.drawRecordIndex = drawRecordIndex;
     geo.assemblyTransformIndex = assemblyTransformIndex;
     geo.featureFlags |= CLOD_GEOMETRY_FEATURE_VOXEL;
@@ -908,7 +901,7 @@ bool ClodFetchVisKey(uint64_t vis, uint2 pixel, bool isBackface, ClodCamera cam,
 
     // Only the model up front: the normal matrix's inverse is composed just before the surface, the previous model at the
     // motion vector, and the scene IDs are read at the end (ClodComposeAssemblyModel).
-    const uint instanceTransformIndex = ClodHostLoadDrawRecord(md.objAndMesh.x).instanceTransformIndex;
+    const uint instanceTransformIndex = ClodHostLoadDrawRecord(md.drawcallAndMeshlet.x).instanceTransformIndex;
     ClodInstanceTransform obj = (ClodInstanceTransform)0;
     obj.model = ClodComposeAssemblyModel(instanceTransformIndex, assemblyTransformIndex);
     // After the model: composing it takes two matrices, which would sit on top of the triangle's 18 floats.
@@ -920,8 +913,8 @@ bool ClodFetchVisKey(uint64_t vis, uint2 pixel, bool isBackface, ClodCamera cam,
     geo.packedVisibleCluster = packedVisibleCluster;
     geo.triangleIndex = meshletTriangleIndex;
     geo.meshletIndex = md.drawcallAndMeshlet.y;
-    geo.geometryGroupIndex = CLodVisibleClusterGroupID(packedVisibleCluster);
-    geo.drawRecordIndex = md.objAndMesh.x;
+    geo.pageAddress = CLodVisibleClusterPage(packedVisibleCluster);
+    geo.drawRecordIndex = md.drawcallAndMeshlet.x;
     geo.instanceTransformIndex = instanceTransformIndex;
     geo.assemblyTransformIndex = assemblyTransformIndex;
     geo.featureFlags = ClodTriangleFeatureFlags(md, tri);

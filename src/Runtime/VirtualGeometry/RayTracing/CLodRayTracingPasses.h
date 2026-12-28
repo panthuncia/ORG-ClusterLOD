@@ -155,7 +155,7 @@ public:
             m_system->DeclareSceneClas(builder, bindings.transients);
             // Read by the cache's shaders, and by the CLAS build, which builds from the pages' vertices and indices.
             if (m_slabs) builder.AccelerationStructureBuildInput(org::modules::ResourceGroupResolver(m_slabs));
-            builder.ShaderResource(org::clod::res::MeshTemplates, org::clod::res::AssemblyMaterialBases, org::clod::res::MeshMetadata, org::clod::res::Groups,
+            builder.ShaderResource(org::clod::res::MeshTemplates, org::clod::res::AssemblyPlacements, org::clod::res::MeshMetadata, org::clod::res::Groups,
                 org::clod::res::Segments, org::clod::res::GroupPageMap, // The cache finds a group's pages, to build it.
                 org::clod::res::StreamingRuntimeState, org::clod::res::StreamingNonResidentBits); // And builds again only resident groups.
             org::clod::DeclareCLodSceneImports(builder);
@@ -169,7 +169,7 @@ public:
             bindings.tlasInstances = m_system->DeclareSceneTlas(builder, Kept, bindings.transients);
             builder.ShaderResource(
                 org::clod::res::MeshTemplates,
-                org::clod::res::AssemblyMaterialBases,
+                org::clod::res::AssemblyPlacements,
                 org::clod::res::MeshMetadata,
                 org::clod::res::Groups,
                 org::clod::res::AssemblyTransforms);
@@ -352,12 +352,11 @@ public:
         if (m_slabs) builder.ShaderResource(org::modules::ResourceGroupResolver(m_slabs));
         builder.ShaderResource(
             org::clod::in::view::Cameras,
-            org::clod::res::AssemblyMaterialBases,
+            org::clod::res::AssemblyPlacements,
             org::clod::res::MeshTemplates,
             org::clod::res::MeshMetadata,
             org::clod::res::Groups,
             org::clod::res::AssemblyTransforms,
-            org::clod::res::AssemblyBoneRemaps,
             org::clod::res::AssemblyBoneRemapIndices);
         org::clod::DeclareCLodSceneImports(builder);
         org::clod::DeclareCLodDeformationImports(builder);

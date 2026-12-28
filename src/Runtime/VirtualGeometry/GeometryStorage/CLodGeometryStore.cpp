@@ -130,11 +130,10 @@ void CLodMeshTableBytes::Add(const CLodMeshAsset& asset, bool skinned) {
 		nodeBoneIndices += std::max<size_t>(asset.NodeBoneIndices().size(), 1u) * sizeof(uint32_t);
 	}
 	assemblyTransforms += asset.AssemblyTransforms().size() * sizeof(ClusterLODAssemblyTransform);
-	assemblyMaterialBases += asset.AssemblyTransforms().size() * sizeof(uint32_t);
+	assemblyPlacements += asset.AssemblyTransforms().size() * sizeof(CLodAssemblyPlacement);
 	linkTargets += asset.AssemblyInstances().size() * sizeof(uint32_t); // nearly always one per portal at most
 	groups += asset.ExternalParts().size() * sizeof(CLodGpuGroup); // the groups that stand for missing parts
 	assemblyInstances += asset.AssemblyInstances().size() * sizeof(ClusterLODAssemblyInstance);
-	assemblyBoneRemaps += asset.AssemblyBoneRemaps().size() * sizeof(ClusterLODAssemblyBoneRemap);
 	assemblyBoneRemapIndices += asset.AssemblyBoneRemapIndices().size() * sizeof(uint32_t);
 	levelInfos += asset.LodLevelRoots().size() * sizeof(CLodHierarchyLevelInfo);
 	meshMetadata += sizeof(CLodMeshMetadata);
@@ -142,8 +141,8 @@ void CLodMeshTableBytes::Add(const CLodMeshAsset& asset, bool skinned) {
 }
 
 size_t CLodMeshTableBytes::Total() const {
-	return groups + segments + nodes + nodeSkinningInfos + nodeBoneIndices + assemblyTransforms + assemblyInstances +
-		assemblyBoneRemaps + assemblyBoneRemapIndices + levelInfos + meshMetadata + pageMap;
+	return groups + segments + nodes + nodeSkinningInfos + nodeBoneIndices + assemblyTransforms + assemblyPlacements + assemblyInstances +
+		assemblyBoneRemapIndices + linkTargets + levelInfos + meshMetadata + pageMap;
 }
 
 CLodGeometryStore::CLodGeometryStore() {
@@ -164,10 +163,9 @@ CLodGeometryStore::CLodGeometryStore() {
 	m_clusterLODNodeBoneIndices = org::DynamicBuffer::CreateShared(sizeof(uint32_t), 10000, "clusterLODNodeBoneIndices");
 	m_clusterLODAssemblyTransforms = org::DynamicBuffer::CreateShared(sizeof(ClusterLODAssemblyTransform), 10000, "clusterLODAssemblyTransforms");
 	m_clusterLODAssemblyInstances = org::DynamicBuffer::CreateShared(sizeof(ClusterLODAssemblyInstance), 10000, "clusterLODAssemblyInstances");
-	m_clusterLODAssemblyBoneRemaps = org::DynamicBuffer::CreateShared(sizeof(ClusterLODAssemblyBoneRemap), 10000, "clusterLODAssemblyBoneRemaps");
 	m_clusterLODAssemblyBoneRemapIndices = org::DynamicBuffer::CreateShared(sizeof(uint32_t), 10000, "clusterLODAssemblyBoneRemapIndices");
 	m_clodGroupPageMap = org::DynamicBuffer::CreateShared(sizeof(GroupPageMapEntry), 10000, "clodGroupPageMap");
-	m_clodAssemblyMaterialBases = org::DynamicBuffer::CreateShared(sizeof(uint32_t), 10000, "clodAssemblyMaterialBases");
+	m_clodAssemblyPlacements = org::DynamicBuffer::CreateShared(sizeof(CLodAssemblyPlacement), 10000, "clodAssemblyPlacements");
 	m_clodLinkTargets = org::DynamicBuffer::CreateShared(sizeof(uint32_t), 10000, "clodLinkTargets");
 
 	m_clodGroupPageMap->SetUploadPolicyTag(org::runtime::UploadPolicyTag::Coalesced);
@@ -183,7 +181,6 @@ CLodGeometryStore::CLodGeometryStore() {
 	org::memory::SetResourceUsageHint(*m_clusterLODNodeBoneIndices, "Cluster LOD data");
 	org::memory::SetResourceUsageHint(*m_clusterLODAssemblyTransforms, "Cluster LOD data");
 	org::memory::SetResourceUsageHint(*m_clusterLODAssemblyInstances, "Cluster LOD data");
-	org::memory::SetResourceUsageHint(*m_clusterLODAssemblyBoneRemaps, "Cluster LOD data");
 	org::memory::SetResourceUsageHint(*m_clusterLODAssemblyBoneRemapIndices, "Cluster LOD data");
 	org::memory::SetResourceUsageHint(*m_clodGroupPageMap, "Cluster LOD streaming");
 
@@ -199,10 +196,9 @@ CLodGeometryStore::CLodGeometryStore() {
 	m_resources[org::clod::res::NodeBoneIndices] = m_clusterLODNodeBoneIndices;
 	m_resources[org::clod::res::AssemblyTransforms] = m_clusterLODAssemblyTransforms;
 	m_resources[org::clod::res::AssemblyInstances] = m_clusterLODAssemblyInstances;
-	m_resources[org::clod::res::AssemblyBoneRemaps] = m_clusterLODAssemblyBoneRemaps;
 	m_resources[org::clod::res::AssemblyBoneRemapIndices] = m_clusterLODAssemblyBoneRemapIndices;
 	m_resources[org::clod::res::GroupPageMap] = m_clodGroupPageMap;
-	m_resources[org::clod::res::AssemblyMaterialBases] = m_clodAssemblyMaterialBases;
+	m_resources[org::clod::res::AssemblyPlacements] = m_clodAssemblyPlacements;
 	m_resources[org::clod::res::LinkTargets] = m_clodLinkTargets;
 
 	// Page pool
@@ -255,9 +251,8 @@ std::vector<CLodStoreTable> CLodGeometryStore::PublishedTables() const {
 		{ org::ResourceIdentifier{ org::clod::res::NodeBoneIndices }, m_clusterLODNodeBoneIndices, 11ull, uint32_t(sizeof(uint32_t)) },
 		{ org::ResourceIdentifier{ org::clod::res::AssemblyTransforms }, m_clusterLODAssemblyTransforms, 12ull, uint32_t(sizeof(ClusterLODAssemblyTransform)) },
 		{ org::ResourceIdentifier{ org::clod::res::AssemblyInstances }, m_clusterLODAssemblyInstances, 13ull, uint32_t(sizeof(ClusterLODAssemblyInstance)) },
-		{ org::ResourceIdentifier{ org::clod::res::AssemblyBoneRemaps }, m_clusterLODAssemblyBoneRemaps, 14ull, uint32_t(sizeof(ClusterLODAssemblyBoneRemap)) },
 		{ org::ResourceIdentifier{ org::clod::res::AssemblyBoneRemapIndices }, m_clusterLODAssemblyBoneRemapIndices, 15ull, uint32_t(sizeof(uint32_t)) },
-		{ org::ResourceIdentifier{ org::clod::res::AssemblyMaterialBases }, m_clodAssemblyMaterialBases, 17ull, uint32_t(sizeof(uint32_t)) },
+		{ org::ResourceIdentifier{ org::clod::res::AssemblyPlacements }, m_clodAssemblyPlacements, 17ull, uint32_t(sizeof(CLodAssemblyPlacement)) },
 		{ org::ResourceIdentifier{ org::clod::res::LinkTargets }, m_clodLinkTargets, 18ull, uint32_t(sizeof(uint32_t)) },
 	};
 }
@@ -347,10 +342,9 @@ bool CLodGeometryStore::CanAllocate(const CLodMeshTableBytes& bytes) const {
 		m_clusterLODNodeSkinningInfos->CanAllocateBytes(bytes.nodeSkinningInfos) &&
 		m_clusterLODNodeBoneIndices->CanAllocateBytes(bytes.nodeBoneIndices) &&
 		m_clusterLODAssemblyTransforms->CanAllocateBytes(bytes.assemblyTransforms) &&
-		m_clodAssemblyMaterialBases->CanAllocateBytes(bytes.assemblyMaterialBases) &&
+		m_clodAssemblyPlacements->CanAllocateBytes(bytes.assemblyPlacements) &&
 		m_clodLinkTargets->CanAllocateBytes(bytes.linkTargets) &&
 		m_clusterLODAssemblyInstances->CanAllocateBytes(bytes.assemblyInstances) &&
-		m_clusterLODAssemblyBoneRemaps->CanAllocateBytes(bytes.assemblyBoneRemaps) &&
 		m_clusterLODAssemblyBoneRemapIndices->CanAllocateBytes(bytes.assemblyBoneRemapIndices) &&
 		m_clodHierarchyLevelInfos->CanAllocateBytes(bytes.levelInfos) &&
 		m_clodMeshMetadata->CanAllocateBytes(bytes.meshMetadata) &&
@@ -364,10 +358,9 @@ void CLodGeometryStore::RequestReserve(const CLodMeshTableBytes& bytes) {
 	m_clusterLODNodeSkinningInfos->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.nodeSkinningInfos, 512ull * 1024ull));
 	m_clusterLODNodeBoneIndices->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.nodeBoneIndices, 512ull * 1024ull));
 	m_clusterLODAssemblyTransforms->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.assemblyTransforms, 512ull * 1024ull));
-	m_clodAssemblyMaterialBases->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.assemblyMaterialBases, 128ull * 1024ull));
+	m_clodAssemblyPlacements->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.assemblyPlacements, 128ull * 1024ull));
 	m_clodLinkTargets->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.linkTargets, 128ull * 1024ull));
 	m_clusterLODAssemblyInstances->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.assemblyInstances, 512ull * 1024ull));
-	m_clusterLODAssemblyBoneRemaps->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.assemblyBoneRemaps, 512ull * 1024ull));
 	m_clusterLODAssemblyBoneRemapIndices->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.assemblyBoneRemapIndices, 512ull * 1024ull));
 	m_clodHierarchyLevelInfos->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.levelInfos, 256ull * 1024ull));
 	m_clodMeshMetadata->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.meshMetadata, 256ull * 1024ull));
@@ -381,10 +374,9 @@ void CLodGeometryStore::ReserveCpuShadows(const CLodMeshTableBytes& bytes) {
 	m_clusterLODNodeSkinningInfos->ReserveCpuShadowAdditionalBytes(bytes.nodeSkinningInfos);
 	m_clusterLODNodeBoneIndices->ReserveCpuShadowAdditionalBytes(bytes.nodeBoneIndices);
 	m_clusterLODAssemblyTransforms->ReserveCpuShadowAdditionalBytes(bytes.assemblyTransforms);
-	m_clodAssemblyMaterialBases->ReserveCpuShadowAdditionalBytes(bytes.assemblyMaterialBases);
+	m_clodAssemblyPlacements->ReserveCpuShadowAdditionalBytes(bytes.assemblyPlacements);
 	m_clodLinkTargets->ReserveCpuShadowAdditionalBytes(bytes.linkTargets);
 	m_clusterLODAssemblyInstances->ReserveCpuShadowAdditionalBytes(bytes.assemblyInstances);
-	m_clusterLODAssemblyBoneRemaps->ReserveCpuShadowAdditionalBytes(bytes.assemblyBoneRemaps);
 	m_clusterLODAssemblyBoneRemapIndices->ReserveCpuShadowAdditionalBytes(bytes.assemblyBoneRemapIndices);
 	m_clodHierarchyLevelInfos->ReserveCpuShadowAdditionalBytes(bytes.levelInfos);
 	m_clodMeshMetadata->ReserveCpuShadowAdditionalBytes(bytes.meshMetadata);
@@ -704,13 +696,6 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 			asset.AssemblyTransforms().size() * sizeof(ClusterLODAssemblyTransform),
 			sizeof(ClusterLODAssemblyTransform));
 	}
-	std::unique_ptr<org::BufferView> clusterLODAssemblyMaterialBasesView = nullptr;
-	if (!asset.AssemblyTransforms().empty()) {
-		// One per assembly transform: the palette offset of the placement that transform is of.
-		std::vector<uint32_t> materialBases = asset.AssemblyTransformMaterialBases();
-		materialBases.resize(asset.AssemblyTransforms().size(), 0u);
-		clusterLODAssemblyMaterialBasesView = allocations.Add(*m_clodAssemblyMaterialBases, materialBases.data(), materialBases.size() * sizeof(uint32_t), sizeof(uint32_t));
-	}
 	std::unique_ptr<org::BufferView> clusterLODAssemblyInstancesView = nullptr;
 	if (!asset.AssemblyInstances().empty()) {
 		clusterLODAssemblyInstancesView = allocations.Add(*m_clusterLODAssemblyInstances, asset.AssemblyInstances().data(),
@@ -723,33 +708,28 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 			asset.AssemblyBoneRemapIndices().size() * sizeof(uint32_t),
 			sizeof(uint32_t));
 	}
-	std::unique_ptr<org::BufferView> clusterLODAssemblyBoneRemapsView = nullptr;
-	if (!asset.AssemblyBoneRemaps().empty()) {
-		std::vector<ClusterLODAssemblyBoneRemap> gpuBoneRemaps = asset.AssemblyBoneRemaps();
-		const uint64_t globalRemapIndexBase = clusterLODAssemblyBoneRemapIndicesView != nullptr
+	std::unique_ptr<org::BufferView> clodAssemblyPlacementsView = nullptr;
+	if (!asset.AssemblyTransforms().empty()) {
+		const auto& materialBases = asset.AssemblyTransformMaterialBases();
+		const auto& boneRemaps = asset.AssemblyBoneRemaps();
+		// The asset's remaps count into its own indices, the rows into the store's.
+		const uint64_t remapIndexBase = clusterLODAssemblyBoneRemapIndicesView != nullptr
 			? clusterLODAssemblyBoneRemapIndicesView->GetOffset() / sizeof(uint32_t)
 			: 0u;
-		if (globalRemapIndexBase > (std::numeric_limits<uint32_t>::max)()) {
-			spdlog::error("CLodGeometryStore::RegisterMesh: CLOD assembly bone-remap index base exceeds uint32_t range for mesh globalID={}", registration.meshIdentity);
+		if (remapIndexBase + asset.AssemblyBoneRemapIndices().size() > (std::numeric_limits<uint32_t>::max)()) {
+			spdlog::error("CLodGeometryStore::RegisterMesh: bone remap indices exceed 32 bits for mesh globalID={}", registration.meshIdentity);
 			return false;
 		}
-		for (ClusterLODAssemblyBoneRemap& remap : gpuBoneRemaps) {
-			if (remap.remapIndexBase == CLOD_ASSEMBLY_BONE_REMAP_SENTINEL) {
-				continue;
+		std::vector<CLodAssemblyPlacement> placements(asset.AssemblyTransforms().size());
+		for (size_t transform = 0; transform < placements.size(); ++transform) {
+			if (transform < materialBases.size()) placements[transform].materialBase = materialBases[transform];
+			if (transform < boneRemaps.size() && boneRemaps[transform].remapIndexBase != CLOD_ASSEMBLY_BONE_REMAP_SENTINEL) {
+				placements[transform].boneRemapBase = static_cast<uint32_t>(remapIndexBase + boneRemaps[transform].remapIndexBase);
+				placements[transform].boneRemapCount = boneRemaps[transform].remapIndexCount;
 			}
-			const uint64_t rebasedIndex = globalRemapIndexBase + remap.remapIndexBase;
-			if (rebasedIndex > (std::numeric_limits<uint32_t>::max)()) {
-				spdlog::error("CLodGeometryStore::RegisterMesh: CLOD assembly bone-remap index exceeds uint32_t range for mesh globalID={}", registration.meshIdentity);
-				return false;
-			}
-			// remapIndexBase is mesh-local in cached/prebuilt CLOD data, but the shader
-			// indexes the globally aggregated remap-index buffer. Rebase exactly once at
-			// upload so every shader consumer can use the stored index directly.
-			remap.remapIndexBase = static_cast<uint32_t>(rebasedIndex);
 		}
-		clusterLODAssemblyBoneRemapsView = allocations.Add(*m_clusterLODAssemblyBoneRemaps, gpuBoneRemaps.data(),
-			gpuBoneRemaps.size() * sizeof(ClusterLODAssemblyBoneRemap),
-			sizeof(ClusterLODAssemblyBoneRemap));
+		clodAssemblyPlacementsView = allocations.Add(*m_clodAssemblyPlacements, placements.data(),
+			placements.size() * sizeof(CLodAssemblyPlacement), sizeof(CLodAssemblyPlacement));
 	}
 	if (!clusterLODGroupsView || !clusterLODSegmentsView || !clusterLODNodesView ||
 		(requiresNodeSkinningSidecar && (!clusterLODNodeSkinningInfosView || !clusterLODNodeBoneIndicesView))) {
@@ -758,7 +738,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 	}
 	if ((!asset.AssemblyTransforms().empty() && !clusterLODAssemblyTransformsView) ||
 		(!asset.AssemblyInstances().empty() && !clusterLODAssemblyInstancesView) ||
-		(!asset.AssemblyBoneRemaps().empty() && !clusterLODAssemblyBoneRemapsView) ||
+		(!asset.AssemblyTransforms().empty() && !clodAssemblyPlacementsView) ||
 		(!asset.AssemblyBoneRemapIndices().empty() && !clusterLODAssemblyBoneRemapIndicesView)) {
 		spdlog::error("CLodGeometryStore::RegisterMesh: failed to allocate logical CLOD assembly views for mesh globalID={}", registration.meshIdentity);
 		return false;
@@ -1087,10 +1067,6 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 			? static_cast<uint32_t>(clusterLODAssemblyInstancesView->GetOffset() / sizeof(ClusterLODAssemblyInstance))
 			: 0u;
 		clodMeshMetadata.assemblyInstanceCount = static_cast<uint32_t>(asset.AssemblyInstances().size());
-		clodMeshMetadata.assemblyBoneRemapBase = clusterLODAssemblyBoneRemapsView != nullptr
-			? static_cast<uint32_t>(clusterLODAssemblyBoneRemapsView->GetOffset() / sizeof(ClusterLODAssemblyBoneRemap))
-			: 0u;
-		clodMeshMetadata.assemblyBoneRemapCount = static_cast<uint32_t>(asset.AssemblyBoneRemaps().size());
 		clodMeshMetadata.nodeSkinningInfoBase = static_cast<uint32_t>(nodeSkinningInfoBase64);
 		clodMeshMetadata.nodeSkinningInfoCount = requiresNodeSkinningSidecar
 			? static_cast<uint32_t>(asset.NodeSkinningInfos().size())
@@ -1131,7 +1107,6 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 			}
 		}
 		m_clusterLODGroups->UpdateView(clusterLODGroupsView.get(), gpuGroups.data());
-		sharedState->ownedAssemblyMaterialBasesView = std::move(clusterLODAssemblyMaterialBasesView);
 		{
 			const auto& nodes = asset.Nodes();
 			const auto& lodLevelRootsForLog = asset.LodLevelRoots();
@@ -1204,8 +1179,8 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		registered.nodeSkinningInfosView = std::move(clusterLODNodeSkinningInfosView);
 		registered.nodeBoneIndicesView = std::move(clusterLODNodeBoneIndicesView);
 		registered.assemblyTransformsView = std::move(clusterLODAssemblyTransformsView);
+		registered.assemblyPlacementsView = std::move(clodAssemblyPlacementsView);
 		registered.assemblyInstancesView = std::move(clusterLODAssemblyInstancesView);
-		registered.assemblyBoneRemapsView = std::move(clusterLODAssemblyBoneRemapsView);
 		registered.assemblyBoneRemapIndicesView = std::move(clusterLODAssemblyBoneRemapIndicesView);
 		registered.hasPortalParts = opensParts;
 		if (const auto& state = registered.streaming; state->portalLinks != nullptr) {

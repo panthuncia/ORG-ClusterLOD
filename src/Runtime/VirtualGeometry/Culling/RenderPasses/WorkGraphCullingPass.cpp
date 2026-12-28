@@ -280,14 +280,13 @@ org::ResourceBindingToken WorkGraphCullingPass::DeclareSceneInputs(org::PassBuil
         org::clod::res::NodeBoneIndices,
         org::clod::res::AssemblyInstances,
         org::clod::res::AssemblyTransforms,
-        org::clod::res::AssemblyBoneRemaps,
         org::clod::res::AssemblyBoneRemapIndices,
         org::clod::res::StreamingNonResidentBits,
         org::clod::res::MeshMetadata,
         org::clod::res::LevelInfos,
         org::clod::res::GroupPageMap,
         org::clod::in::view::Cameras,
-        org::clod::res::AssemblyMaterialBases,
+        org::clod::res::AssemblyPlacements,
         org::clod::res::LinkTargets);
     org::clod::DeclareCLodSceneImports(builder);
     org::clod::DeclareCLodDeformationImports(builder);

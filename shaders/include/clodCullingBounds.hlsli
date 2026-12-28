@@ -99,15 +99,7 @@ uint CLodResolveAnimatedNodeCullSphereForPose(
 		(assemblyTransformIndex < metadata.assemblyTransformBase ||
 		 assemblyTransformIndex - metadata.assemblyTransformBase >= metadata.assemblyTransformCount))
 		return CLOD_NODE_CULL_INVALID_FALLBACK;
-	ClusterLODAssemblyBoneRemap activeBoneRemap = (ClusterLODAssemblyBoneRemap)0;
-	bool hasActiveBoneRemap = false;
-	if (assemblyTransformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL && metadata.assemblyBoneRemapCount != 0u)
-	{
-		const uint localTransformIndex = assemblyTransformIndex - metadata.assemblyTransformBase;
-		if (!CLodTryLoadAssemblyBoneRemap(metadata, localTransformIndex, activeBoneRemap))
-			return CLOD_NODE_CULL_INVALID_FALLBACK;
-		hasActiveBoneRemap = activeBoneRemap.remapIndexBase != CLOD_ASSEMBLY_BONE_REMAP_SENTINEL;
-	}
+	const CLodAssemblyPlacement placement = CLodLoadAssemblyPlacement(assemblyTransformIndex);
 	const uint assemblyBoneRemapIndexDimension = CLodAssemblyBoneRemapIndexCount();
     CLodTelemetryExplicitNodeBoneCount(boneCount);
     float3 mergedCenter = 0.0f.xxx;
@@ -118,11 +110,11 @@ uint CLodResolveAnimatedNodeCullSphereForPose(
     {
 		const uint localJoint = CLodLoadNodeBone(firstNodeBone + bone);
 		uint jointIndex = localJoint;
-		if (hasActiveBoneRemap)
+		if (placement.boneRemapCount != 0u)
 		{
-			const uint remapIndex = activeBoneRemap.remapIndexBase + localJoint;
-			if (localJoint >= activeBoneRemap.remapIndexCount ||
-				remapIndex < activeBoneRemap.remapIndexBase || remapIndex >= assemblyBoneRemapIndexDimension)
+			const uint remapIndex = placement.boneRemapBase + localJoint;
+			if (localJoint >= placement.boneRemapCount ||
+				remapIndex < placement.boneRemapBase || remapIndex >= assemblyBoneRemapIndexDimension)
 				return CLOD_NODE_CULL_INVALID_FALLBACK;
 			jointIndex = CLodLoadAssemblyBoneRemapIndex(remapIndex);
 		}
