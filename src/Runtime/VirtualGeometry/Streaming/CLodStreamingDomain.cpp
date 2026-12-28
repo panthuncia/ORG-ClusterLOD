@@ -37,6 +37,12 @@ void CLodStreamingSystem::RebuildStreamingDomainFromSnapshot(ICLodGeometryStorag
     m_streamingResidentGroupsCount = 0u;
     ForgetGroupLoadFailures(0u, UINT32_MAX);
 
+    m_partStandIns.clear();
+    for (auto& part : snapshot.parts) {
+        m_partStandIns[part.standInGroup] = { part.loaded, std::move(part.baseRanges) };
+        if (part.failed) m_unloadableGroups.insert(part.standInGroup);
+    }
+
     EnsureStreamingStorageCapacity(snapshot.maxGroupIndex);
     m_streamingActiveGroupScanCount = snapshot.maxGroupIndex;
 
@@ -193,6 +199,27 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
             MarkStreamingActiveGroupsBitsDirty();
             releaseRemovedRange(event.groupsBase, event.groupCount);
             ForgetGroupLoadFailures(event.groupsBase, rangeEnd);
+            break;
+        case org::clod::CLodStreamingDomainEventKind::PartNamed:
+            m_partStandIns.try_emplace(event.groupsBase);
+            break;
+        case org::clod::CLodStreamingDomainEventKind::PartLoaded: {
+            PartStandIn& standIn = m_partStandIns[event.groupsBase];
+            standIn = { true, event.baseRanges };
+            if (event.priority != 0u) {
+                CLodStreamingRequest load{};
+                load.groupGlobalIndex = event.groupsBase;
+                QueueLoadRequestWithParents(load, event.priority, 0u);
+            }
+#if CLOD_WITH_VIRTUAL_SHADOWS
+            // Shadow pages drawn without the part are drawn again, and then wait for its groups.
+            QueueVirtualShadowUpgradeForPromotion(event.groupsBase);
+#endif
+            break;
+        }
+        case org::clod::CLodStreamingDomainEventKind::PartFailed:
+            m_partStandIns.try_emplace(event.groupsBase);
+            m_unloadableGroups.insert(event.groupsBase);
             break;
         default:
             break;

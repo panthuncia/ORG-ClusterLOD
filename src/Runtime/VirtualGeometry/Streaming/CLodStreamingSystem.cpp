@@ -1534,6 +1534,7 @@ void CLodStreamingSystem::RunStreamingServiceWork() {
             ZoneScopedN("CLodStreamingSystem::RunStreamingServiceWork::PollCompletedReadbackSlots");
             measure(readbackUs, [this] { PollCompletedReadbackSlots(); });
         }
+        meshManager->ServiceCLodParts();
         {
             ZoneScopedN("CLodStreamingSystem::RunStreamingServiceWork::ProcessStreamingRequestsBudgeted");
             measure(requestsUs, [this] { ProcessStreamingRequestsBudgeted(); });

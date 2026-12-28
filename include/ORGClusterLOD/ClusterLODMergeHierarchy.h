@@ -51,7 +51,7 @@ struct ClusterLODMergeGeometry
 struct ClusterLODMergeItem
 {
 	uint32_t geometry = 0;           // into the geometries span
-	uint32_t part = 0;               // the root's part ordinal (Mesh::SetPortalParts)
+	uint32_t part = 0;               // into the root's external parts
 	uint32_t partNode = 0;           // the part-local node the portal opens: its root, or an inner part root
 	uint32_t partTraversalDepth = 0; // traversal levels below partNode
 	DirectX::XMFLOAT4X4 partToHierarchy = {}; // row-vector: p_hierarchy = p_part * M

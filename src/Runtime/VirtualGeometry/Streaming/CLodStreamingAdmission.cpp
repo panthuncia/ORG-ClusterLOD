@@ -121,6 +121,19 @@ uint32_t CLodStreamingSystem::QueueLoadRequestWithParents(
     }
 
     uint32_t queuedCount = 0u;
+    if (const auto standIn = m_partStandIns.find(requestedLoad.groupGlobalIndex); standIn != m_partStandIns.end()) {
+        if (standIn->second.loaded) {
+            // Of a frame whose tables are older than the part: it wants what the part's portals enter.
+            ForEachPartBaseGroup(standIn->second, [&](uint32_t baseGroup) {
+                CLodStreamingRequest baseLoad = requestedLoad;
+                baseLoad.groupGlobalIndex = baseGroup;
+                queuedCount += QueueLoadRequestWithParents(baseLoad, requestedPriority, readbackDecodedNs);
+            });
+        } else if (m_geometryStorage != nullptr && !m_unloadableGroups.contains(requestedLoad.groupGlobalIndex)) {
+            m_geometryStorage->RequestCLodPart(requestedLoad.groupGlobalIndex, requestedPriority);
+        }
+        return queuedCount;
+    }
     std::vector<uint32_t>& ancestors = m_missingAncestorsScratch;
     ancestors.clear();
     AppendMissingAncestors(requestedLoad.groupGlobalIndex, ancestors);

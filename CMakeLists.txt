@@ -416,6 +416,7 @@ set(CLOD_RUNTIME_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/RenderPasses/WorkGraphCullingPass.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GeometryStorage/CLodDiskStreaming.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GeometryStorage/CLodGeometryStore.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GeometryStorage/CLodGeometryStoreParts.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GeometryStorage/CLodPagePool.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodBuildContext.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GraphIntegration/CLodDiagnosticsRegistry.cpp"

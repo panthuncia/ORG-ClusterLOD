@@ -4,10 +4,12 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <queue>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -24,6 +26,7 @@
 #include <ORGClusterLOD/Runtime/CLodSceneLayouts.h>
 #include <ORGClusterLOD/CLodCache.h>
 #include <ORGClusterLOD/Runtime/CLodDiskStreaming.h>
+#include <ORGClusterLOD/Runtime/CLodRuntime.h>
 
 namespace org { class Buffer; class DynamicBuffer; class ResourceGroup; class BufferView; class Resource; }
 
@@ -35,6 +38,11 @@ namespace org { class Buffer; class DynamicBuffer; class ResourceGroup; class Bu
 //
 // Registration is serialized by AuthoringMutex(). A host that writes rows of its own in the same transaction (BasicRenderer:
 // its mesh records) holds it across both, so that a publication cut taken under it sees both or neither.
+//
+// Parts by name (CLodGeometryStoreParts.cpp). A root names the parts that its portals open by their cache entries. One that is not
+// registered yet gets a group of its own that is never resident, and the root's link groups need that group: the coarser geometry in the
+// root stands in, and the request for the group is the request for the part. The part is then read and registered in the background, and
+// the portals of every root that waits for it are filled in. A frame's tables are one publication cut, so it sees either state whole.
 namespace org::clod {
 
 	// What registering an asset takes besides the asset.
@@ -46,7 +54,8 @@ namespace org::clod {
 		uint32_t vertexFlags = 0;
 		uint32_t vertexByteSize = 0;       // also the streaming payload's vertex size
 		uint32_t numVertices = 0;
-		// The assets of the parts the asset's part portals open, in portal order. Each is registered before the asset.
+		// The assets of the parts the asset's part portals open, in portal order, from a host that registered them before the asset. Empty:
+		// the store finds them by their names in the cache (CLodMeshAsset::ExternalParts), and loads each one when a view needs it.
 		std::vector<const CLodMeshAsset*> portalParts;
 	};
 
@@ -103,6 +112,12 @@ namespace org::clod {
 		uint32_t clodMeshMetadataIndex = 0;
 		bool registered = false;
 		bool wasInactive = false;
+	};
+
+	// A part that a root named and that has its groups now.
+	struct CLodAttachedPart {
+		ClusterLODExternalPart name;
+		bool hasVoxels = false;
 	};
 
 	// One table the host publishes: its name, buffer, catalog variant and row stride.
@@ -163,6 +178,17 @@ namespace org::clod {
 
 		// Streaming events go out through observer (the host's residency publication), in the order they happen.
 		void SetDomainEventObserver(std::function<void(const org::clod::CLodStreamingDomainEvent&)> observer);
+		// Called after portals of waiting roots were filled in, with the parts that have their groups since the last call, on a background
+		// thread and without AuthoringMutex(): the host has to publish the tables. Set before anything is registered.
+		void SetPartsObserver(std::function<void(std::span<const CLodAttachedPart>)> observer);
+		// Whether a part that a root names holds voxels; none while it is not loaded. The caller holds AuthoringMutex().
+		std::optional<bool> PartHasVoxels(const ClusterLODExternalPart& name) const;
+		// The background work on parts ends with the store, or here when the host's task runner goes first.
+		void StopPartLoads();
+		// ICLodGeometryStorage's (Runtime/CLodGeometryStorage.h). Any thread.
+		void RequestCLodPart(uint32_t standInGroup, uint32_t priority);
+		void ServiceCLodParts();
+		CLodPartLoadStats GetCLodPartLoadStats() const;
 		void SetDirectStorageEnabled(bool enabled);
 		uint64_t DiskStreamingGeneration() const;
 		std::shared_ptr<PagePool> GetCLodPagePoolShared() const { return m_clodPagePool; }
@@ -210,6 +236,65 @@ namespace org::clod {
 		void SetCLodStreamingWakeFunction(std::function<void()> fn);
 
 	private:
+		struct CLodSharedStreamingState;
+
+		struct LinkTarget {
+			uint32_t group = 0;    // global
+			uint32_t branches = 0; // the CLOD_BRANCH_* of the views that need it
+		};
+		// The groups that a portal can enter, by branch, those with the largest errors first, so that what a portal needs is a prefix.
+		struct LinkEntries {
+			struct Entry {
+				uint32_t group = 0;  // local
+				float error = 0.0f;  // of what replaces the group; the largest float when nothing does
+			};
+			std::vector<Entry> triangle; // or both branches, without forks
+			std::vector<Entry> voxel;
+			bool forked = false;
+		};
+		// A part that portals of other meshes open.
+		struct PortalPart {
+			ClusterLODExternalPart name;
+			uint32_t standInGroup = UINT32_MAX;              // global; it stays a group that is never resident once the part is loaded
+			std::unique_ptr<org::BufferView> standInGroupView;
+			std::shared_ptr<CLodSharedStreamingState> state; // once registered
+			std::optional<LinkEntries> entries;              // of state, once a root needed them
+			std::vector<std::weak_ptr<CLodSharedStreamingState>> waitingRoots;
+			uint32_t rootsToAttach = 0;                      // of m_rootsToAttach: those that name it
+			bool failed = false;
+			bool loadedByStore = false;
+			bool adopted = false;                            // by a host's mesh of the same entry
+			// Under m_partLoadsMutex.
+			enum class Stage : uint8_t { Named, Requested, Reading, Done };
+			Stage stage = Stage::Named;
+			uint32_t priority = 0; // the highest that asked for it
+		};
+		// The parts that were registered since the root's portals were last written. They are attached together: a link group is resolved
+		// with every part that is registered, so the portals to all of those must open in the same cut. It is also less work in a burst.
+		struct RootParts {
+			std::weak_ptr<CLodSharedStreamingState> root;
+			std::vector<std::shared_ptr<PortalPart>> parts;
+		};
+		// What it takes to resolve a root's link groups again when one of its parts is loaded.
+		struct PortalLinks {
+			struct Portal {
+				uint32_t row = 0;                    // global
+				uint32_t part = 0;
+				ClusterLODAssemblyInstance instance; // as in the table, but for its target node, which is the part's
+			};
+			std::vector<Portal> portals;
+			std::vector<std::shared_ptr<PortalPart>> parts; // by place in the root's list; null for one that no portal opens
+			// By where a portal leads: a part of the root by its node, another mesh by its place in parts (PortalTargetKey). Each group's
+			// have the smallest error at which one of its portals enters.
+			std::unordered_map<uint64_t, LinkEntries> inside;
+			std::unordered_map<uint32_t, std::unordered_map<uint64_t, float>> entered;
+			std::unordered_map<uint32_t, CLodGpuGroup> rows;  // of the link groups, as in the table, which takes whole rows and is not read back
+			std::vector<std::vector<uint32_t>> groupsByPart; // the link groups that need a part, also through a portal in the root
+			uint32_t missing = 0;
+			std::shared_ptr<RootParts> toAttach; // while it is in m_rootsToAttach
+		};
+		struct ReadPart;
+
 		// The disk source (org::clod::CLodMeshDiskSource) is the part CLod disk streaming reads.
 		struct CLodSharedStreamingState : org::clod::CLodMeshDiskSource {
 			struct ResidentGroupAllocations {
@@ -228,8 +313,13 @@ namespace org::clod {
 			uint32_t clodMeshMetadataIndex = 0;
 			uint32_t groupsBase = 0;
 			uint32_t groupCount = 0;
+			uint32_t nodesBase = 0;
+			CLodMeshMetadata metadata{}; // as in the table
+			uint32_t vertexFlags = 0;
+			bool skinned = false;
+			bool hasVoxels = false;
 			std::unique_ptr<org::BufferView> ownedAssemblyMaterialBasesView;
-			std::unique_ptr<org::BufferView> ownedLinkTargetsView;
+			std::vector<std::unique_ptr<org::BufferView>> ownedLinkTargetsViews;
 			std::vector<ClusterLODGroupChunk> baselineGroupChunks;
 			std::vector<uint8_t> groupResidentFlags;
 			std::vector<ResidentGroupAllocations> residentGroupAllocations;
@@ -240,6 +330,9 @@ namespace org::clod {
 			// The other meshes its portals open. They are only reached through what draws this one, which keeps them active, so that they
 			// can stream. It does not pin them.
 			std::vector<std::shared_ptr<CLodSharedStreamingState>> portalParts;
+			// How many templates keep portalParts active: what a part that is loaded later starts with.
+			uint32_t portalActivations = 0;
+			std::unique_ptr<PortalLinks> portalLinks; // while a part is missing
 
 			// Copies of hierarchy data needed at streaming-apply time.
 			// (The asset releases its CPU copies after setup via ReleaseHierarchyCpuData.)
@@ -262,10 +355,6 @@ namespace org::clod {
 			std::vector<ClusterLODRuntimeSummary::GroupRange> baseRanges;
 
 			// Per link group (a local index), the groups that must be in for its portals to open (CLod::LinkTargets).
-			struct LinkTarget {
-				uint32_t group = 0;    // global
-				uint32_t branches = 0; // the CLOD_BRANCH_* of the views that need it
-			};
 			std::unordered_map<uint32_t, std::vector<LinkTarget>> linkTargetsByLocal;
 
 			// GroupPageMap buffer view for this mesh's page map entries.
@@ -287,6 +376,7 @@ namespace org::clod {
 			std::unique_ptr<org::BufferView> assemblyBoneRemapsView;
 			std::unique_ptr<org::BufferView> assemblyBoneRemapIndicesView;
 			bool hasPortalParts = false;
+			bool adopted = false; // its streaming state is listed under the asset that CLod loaded
 			std::shared_ptr<CLodSharedStreamingState> streaming;
 		};
 
@@ -344,10 +434,30 @@ namespace org::clod {
 		std::shared_ptr<CLodSharedStreamingState> FindSharedState(const CLodMeshAsset* asset) const;
 		void RaiseActiveMaxTraversalDepth(uint32_t meshTraversalDepth);
 		// One more, or one fewer, template that draws the mesh.
-		void ActivatePortalParts(const CLodSharedStreamingState& mesh);
-		void DeactivatePortalParts(const CLodSharedStreamingState& mesh);
-		// Fills state.linkTargetsByLocal. False when a portal names a part that isn't registered.
-		bool ResolveLinkTargets(const CLodMeshRegistration& registration, CLodSharedStreamingState& state) const;
+		void ActivatePortalParts(CLodSharedStreamingState& mesh);
+		void DeactivatePortalParts(CLodSharedStreamingState& mesh);
+
+		// Parts by name (CLodGeometryStoreParts.cpp). All of these with AuthoringMutex() held, unless they say otherwise.
+		// The parts and portals of a root, with stand-in groups for the parts that are missing. False when a part the host gave is not registered.
+		bool MakePortalLinks(const CLodMeshRegistration& registration, CLodSharedStreamingState& state);
+		std::shared_ptr<PortalPart> FindOrNamePart(const ClusterLODExternalPart& name);
+		static LinkEntries MakeLinkEntries(const CLodSharedStreamingState& entered, std::span<const uint32_t> groups);
+		// Fills state.linkTargetsByLocal for the given link groups, from state.portalLinks.
+		void ResolveLinkTargets(CLodSharedStreamingState& state, std::span<const uint32_t> groups);
+		// The words of the given link groups in m_clodLinkTargets, and where each group's start. False when the table has no room.
+		bool WriteLinkTargets(CLodSharedStreamingState& state, std::span<const uint32_t> groups, std::vector<std::pair<uint32_t, uint32_t>>& outFirstWords);
+		// Fills in the portals of one waiting root. False when a table has to grow first.
+		bool AttachParts(std::span<const std::shared_ptr<PortalPart>> parts, CLodSharedStreamingState& root);
+		// The registration of a part that the store loaded, for a host's mesh of the same entry. False when there is none, or it differs.
+		bool AdoptLoadedPart(const CLodMeshRegistration& registration);
+		// False when a table has to grow first.
+		bool RegisterReadPart(ReadPart& read, std::vector<CLodAttachedPart>& outAttached);
+		void FailPart(PortalPart& part, std::string_view reason);
+		void FinishPart(PortalPart& part, CLodStreamingDomainEvent event);
+		void FinishLoadedPart(PortalPart& part);
+		// Background tasks, without AuthoringMutex().
+		void StartPartRead(const std::shared_ptr<ICLodTaskScope>& scope, std::shared_ptr<PortalPart> part);
+		void RegisterReadParts(const CLodTaskContext& context);
 
 		std::unordered_map<org::ResourceIdentifier, std::shared_ptr<org::Resource>, org::ResourceIdentifier::Hasher> m_resources;
 
@@ -385,6 +495,27 @@ namespace org::clod {
 		std::atomic<uint32_t> m_clodActiveBranches{ 3u };
 		std::function<void(const org::clod::CLodStreamingDomainEvent&)> m_domainEventObserver;
 		std::unique_ptr<org::clod::CLodDiskStreamingPipeline> m_clodDiskStreaming;
+
+		// Parts by name. m_authoringMutex:
+		std::unordered_map<std::string, std::shared_ptr<PortalPart>> m_portalParts;          // by name and content
+		std::unordered_map<std::string, std::shared_ptr<CLodSharedStreamingState>> m_statesByEntry; // of the meshes whose entry and content are known
+		std::deque<std::shared_ptr<RootParts>> m_rootsToAttach;
+		uint32_t m_loadedParts = 0;
+		uint32_t m_failedParts = 0;
+		uint64_t m_loadedPartTableBytes = 0;
+		// m_partLoadsMutex, which is taken last:
+		mutable std::mutex m_partLoadsMutex;
+		std::unordered_map<uint32_t, std::shared_ptr<PortalPart>> m_partsByStandIn;
+		std::priority_queue<std::pair<uint32_t, uint32_t>> m_partRequests; // priority, stand-in group; one that rose is there again
+		std::vector<std::shared_ptr<ReadPart>> m_readParts;
+		uint32_t m_partReadsInFlight = 0;
+		uint32_t m_partsWaiting = 0;
+		bool m_partsRegistering = false;
+		bool m_partsUnattached = false; // m_rootsToAttach is not empty
+		bool m_partLoadsStopped = false;
+		std::shared_ptr<ICLodTaskScope> m_partScope;
+		std::function<void(std::span<const CLodAttachedPart>)> m_partsObserver;
+		std::function<void()> m_partWake;
 
 		// Incremental debug-stats counters — updated in place by residency mutations.
 		std::atomic<uint32_t> m_debugResidentGroups{0};

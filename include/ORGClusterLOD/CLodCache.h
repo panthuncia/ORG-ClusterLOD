@@ -182,6 +182,16 @@ std::vector<std::string> ListMergedMeshes(std::string_view assetKeyPrefix);
 
 // Materials that part references name (ClusterLODExternalPart::material), as their host encodes them, in cache/clod/materials: each is stored
 // once, under the hash of its bytes, however many references name it.
+// What this process has read from the cache so far. An entry that memory still had is not a read; one that the pack holds is.
+struct ReadCounts {
+	uint64_t entries = 0;           // metadata of meshes, merged ones not counted
+	uint64_t mergedMeshes = 0;
+	uint64_t materials = 0;
+	uint64_t containers = 0;        // page files opened, each once
+	uint64_t containerReopens = 0;
+};
+ReadCounts GetReadCounts();
+
 // The name of an encoded material (0 for none). Keeps an entry that is already there and whole, and replaces a damaged one. nullopt when it
 // could not be written.
 std::optional<uint64_t> SaveMaterial(std::span<const std::byte> encoded);

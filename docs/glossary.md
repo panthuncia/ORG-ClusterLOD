@@ -11,6 +11,7 @@ Names go as the code they belong to is replaced (BasicRenderer `docs/clod-unifie
 | **Part instance** | Another part (or a subtree of this one), a transform and a material base | `ClusterLODAssemblyTransform`, `assemblyTransformMaterialBases` |
 | **Portal** | A member of a group that opens a part instance at a target node | `CLOD_NODE_PORTAL` nodes, `ClusterLODAssemblyInstance` |
 | **Link group** | A group of portals and nothing else. Clusters that refine into it stand for what the portals enter | `CLOD_GROUP_FLAG_HAS_PORTALS` |
+| **Stand-in group** | A group without clusters that is never resident. Link groups name it while a part is not loaded, so their portals stay shut, and a view's request for it is a request for the part | `CLodGeometryStore::RequestCLodPart`, `CLOD_PORTAL_PART_NOT_LOADED` |
 | **Link target** | A group of another part that must be in for a link group's portals to open | `CLodLoadLinkTarget`, `CLodGeometryStore::ResolveLinkTargets` |
 | **Parents** | Every group whose clusters refine into a group. Simplifying regroups clusters, so there can be several, and a group is used only while all of them are in: where one is missing, something coarser is drawn that does not hide for the group | `ClusterLODRuntimeSummary::parents`, `CLodStreamingSystem::ParentGroups` |
 | **Source** | The group whose clusters refine into a link group: its parent | `parentGroupId` |

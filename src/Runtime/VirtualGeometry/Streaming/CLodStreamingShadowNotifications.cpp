@@ -203,7 +203,15 @@ void CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies(
          inputIndex < requests.size();
          ++inputIndex) {
         const auto& request = requests[inputIndex];
-        const uint32_t sourceGroup = request.dependencyKey; // CLod's dependency key is the source group
+        uint32_t sourceGroup = request.dependencyKey; // CLod's dependency key is the source group
+        if (const auto standIn = m_partStandIns.find(sourceGroup); standIn != m_partStandIns.end() && standIn->second.loaded) {
+            // Drawn with tables older than the part.
+            bool found = false;
+            ForEachPartBaseGroup(standIn->second, [&](uint32_t baseGroup) {
+                if (!found) sourceGroup = baseGroup;
+                found = true;
+            });
+        }
         if (sourceGroup >= m_virtualShadowResidencyGenerationByGroup.size()) {
             m_virtualShadowResidencyGenerationByGroup.resize(
                 static_cast<size_t>(sourceGroup) + 1u,

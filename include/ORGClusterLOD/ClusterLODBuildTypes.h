@@ -184,6 +184,8 @@ struct ClusterLODCacheSource
 	std::string subsetName;
 	uint64_t buildConfigHash = 0;
 	std::wstring containerFileName;
+	// The hash of what the entry's pages hold, set when the entry is read from the cache: 0 when it is not known.
+	uint64_t contentHash = 0;
 };
 
 // Voxel group data model
@@ -277,6 +279,9 @@ struct ClusterLODExternalPart
 	// The material that palette slots take from the part, so that they have it before the part is loaded: the name of the host's encoding
 	// of it in the cache (CLodCache::SaveMaterial). 0 for a part no slot names, or when the host gives none.
 	uint64_t material = 0;
+	// ClusterLODCacheSource::contentHash of the part that the links into it were built against. Set when the entry is read: 0 when it is
+	// not known.
+	uint64_t content = 0;
 
 	bool operator==(const ClusterLODExternalPart&) const = default;
 };

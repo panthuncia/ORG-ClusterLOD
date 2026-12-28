@@ -1,6 +1,7 @@
 #include <ORGClusterLOD/Runtime/CLodGeometryStore.h>
 
 #include "Resources/ResourceGroup.h"
+#include "VirtualGeometry/GeometryStorage/CLodGeometryStoreInternals.h"
 #include <ORGModuleServices/Buffers/BufferView.h>
 #include <ORGModuleServices/Buffers/DynamicBuffer.h>
 #include <ORGClusterLOD/Runtime/CLodRuntime.h>
@@ -132,6 +133,7 @@ void CLodMeshTableBytes::Add(const CLodMeshAsset& asset, bool skinned) {
 	assemblyTransforms += asset.AssemblyTransforms().size() * sizeof(ClusterLODAssemblyTransform);
 	assemblyMaterialBases += asset.AssemblyTransforms().size() * sizeof(uint32_t);
 	linkTargets += asset.AssemblyInstances().size() * sizeof(uint32_t); // nearly always one per portal at most
+	groups += asset.ExternalParts().size() * sizeof(CLodGpuGroup); // the groups that stand for missing parts
 	assemblyInstances += asset.AssemblyInstances().size() * sizeof(ClusterLODAssemblyInstance);
 	assemblyBoneRemaps += asset.AssemblyBoneRemaps().size() * sizeof(ClusterLODAssemblyBoneRemap);
 	assemblyBoneRemapIndices += asset.AssemblyBoneRemapIndices().size() * sizeof(uint32_t);
@@ -227,7 +229,9 @@ CLodGeometryStore::CLodGeometryStore() {
 	// The PagePoolSlabBase descriptor is resolved per-pass from the first slab.
 }
 
-CLodGeometryStore::~CLodGeometryStore() = default;
+CLodGeometryStore::~CLodGeometryStore() {
+	StopPartLoads();
+}
 
 std::vector<CLodStoreTable> CLodGeometryStore::PublishedTables() const {
 	// GroupPageMap is mutable CLOD residency state, not immutable
@@ -460,7 +464,8 @@ void CLodGeometryStore::RaiseActiveMaxTraversalDepth(uint32_t meshTraversalDepth
 	}
 }
 
-void CLodGeometryStore::ActivatePortalParts(const CLodSharedStreamingState& mesh) {
+void CLodGeometryStore::ActivatePortalParts(CLodSharedStreamingState& mesh) {
+	++mesh.portalActivations;
 	for (const auto& part : mesh.portalParts) {
 		if (part->activeInstanceCount++ == 0u && part->groupCount > 0u) {
 			PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeAdded, part);
@@ -468,7 +473,8 @@ void CLodGeometryStore::ActivatePortalParts(const CLodSharedStreamingState& mesh
 	}
 }
 
-void CLodGeometryStore::DeactivatePortalParts(const CLodSharedStreamingState& mesh) {
+void CLodGeometryStore::DeactivatePortalParts(CLodSharedStreamingState& mesh) {
+	if (mesh.portalActivations != 0u) --mesh.portalActivations;
 	for (const auto& part : mesh.portalParts) {
 		if (part->activeInstanceCount == 0u || --part->activeInstanceCount != 0u) continue;
 		if (part->groupCount > 0u) PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeRemoved, part);
@@ -656,6 +662,13 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		return false;
 	}
 	CLodMeshAsset& asset = *registration.asset;
+	if (AdoptLoadedPart(registration)) {
+		return true;
+	}
+	const auto& assemblyInstances = asset.AssemblyInstances();
+	const bool opensParts = !registration.portalParts.empty() || std::ranges::any_of(assemblyInstances, [](const ClusterLODAssemblyInstance& instance) {
+		return (instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u;
+	});
 	const uint32_t totalPageMapEntries = TotalPageMapEntries(asset);
 	const auto& nodeSkinningInfos = asset.NodeSkinningInfos();
 	const auto& nodeBoneIndices = asset.NodeBoneIndices();
@@ -775,6 +788,11 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		auto sharedState = std::make_shared<CLodSharedStreamingState>();
 		sharedState->maxTraversalDepth = asset.MaxTraversalDepth();
 		sharedState->vertexByteSize = registration.vertexByteSize;
+		sharedState->vertexFlags = registration.vertexFlags;
+		sharedState->skinned = registration.skinned;
+		sharedState->hasVoxels = asset.VoxelPageCount() != 0u;
+		sharedState->groupsBase = groupsBase;
+		sharedState->nodesBase = static_cast<uint32_t>(clusterLODNodesView->GetOffset() / sizeof(ClusterLODNode));
 		sharedState->cacheSource = asset.CacheSource();
 		sharedState->pageDiskLocators = asset.PageDiskLocators();
 		{
@@ -839,6 +857,9 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 			sharedState->voxelChildren = summary.voxelParents.Inverse();
 			sharedState->groupErrorByLocal = summary.groupErrorByLocal;
 			sharedState->baseRanges = summary.baseRanges;
+		}
+		if (!MakePortalLinks(registration, *sharedState)) {
+			return false;
 		}
 
 		std::unique_ptr<org::BufferView> hierarchyLevelInfoView = nullptr;
@@ -936,7 +957,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 			// quadric error and the appearance channel is 0, so every selection rule draws exactly what the quadric error does.
 			{
 				const auto& groups = asset.Groups();
-				bool channels = asset.AssemblyInstances().empty() && registration.portalParts.empty() &&
+				bool channels = asset.AssemblyInstances().empty() && !opensParts &&
 					std::any_of(gpuNodes.begin(), gpuNodes.end(), [](const ClusterLODNode& node) {
 						return (node.traversalMetric.channelFlags & CLOD_NODE_CHANNELS_PRESENT) != 0u;
 					});
@@ -980,29 +1001,21 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 			m_clusterLODNodes->UpdateView(clusterLODNodesView.get(), gpuNodes.data());
 			if (clusterLODAssemblyInstancesView) {
 				std::vector<ClusterLODAssemblyInstance> gpuInstances = asset.AssemblyInstances();
-				const auto& portalParts = registration.portalParts;
 				for (ClusterLODAssemblyInstance& instance : gpuInstances) {
+					if (instance.transformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL) instance.transformIndex += assemblyTransformBase;
 					if ((instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u) {
-						const RegisteredMesh* part = instance.stackDepth < portalParts.size()
-							? FindRegisteredMesh(portalParts[instance.stackDepth]) : nullptr;
-						if (part == nullptr || part->nodesView == nullptr) {
-							spdlog::error("CLodGeometryStore::RegisterMesh: hierarchy root globalID={} names part {} before it is registered",
-								registration.meshIdentity, instance.stackDepth);
-							return false;
+						const auto& part = sharedState->portalLinks->parts[instance.stackDepth];
+						if (part->state == nullptr) {
+							sharedState->portalLinks->portals.push_back({ static_cast<uint32_t>(assemblyInstanceBase + (&instance - gpuInstances.data())),
+								instance.stackDepth, instance });
+							instance.stackDepth = CLOD_PORTAL_PART_NOT_LOADED;
+						} else {
+							instance.targetNode += part->state->nodesBase;
+							instance.stackDepth = 1u;
 						}
-						// A portal replaces the traversal's assembly transform instead of composing with it, so a part's own
-						// portals would draw in the wrong place: merging embeds merged meshes instead (ClusterLODMergeHierarchy.h).
-						if (part->hasPortalParts) {
-							spdlog::error("CLodGeometryStore::RegisterMesh: hierarchy root globalID={} opens part {}, which has portals of its own",
-								registration.meshIdentity, instance.stackDepth);
-							return false;
-						}
-						instance.targetNode += static_cast<uint32_t>(part->nodesView->GetOffset() / sizeof(ClusterLODNode));
-						instance.stackDepth = 1u;
 					} else {
 						instance.targetNode += nodesBase;
 					}
-					if (instance.transformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL) instance.transformIndex += assemblyTransformBase;
 				}
 				m_clusterLODAssemblyInstances->UpdateView(clusterLODAssemblyInstancesView.get(), gpuInstances.data());
 			}
@@ -1013,7 +1026,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		clodMeshMetadata.vertexFlags = registration.vertexFlags;
 		clodMeshMetadata.vertexByteSize = registration.vertexByteSize;
 		clodMeshMetadata.numVertices = registration.numVertices;
-		clodMeshMetadata.meshFlags = registration.portalParts.empty() ? 0u : CLOD_MESH_FLAG_PART_PORTAL_ROOT;
+		clodMeshMetadata.meshFlags = opensParts ? CLOD_MESH_FLAG_PART_PORTAL_ROOT : 0u;
 		{
 			// What it takes to know an instance selects exactly the coarsest level, without traversing it.
 			const auto& groups = asset.Groups();
@@ -1086,6 +1099,7 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		clodMeshMetadata.meshIdentityLo = static_cast<uint32_t>(meshIdentity);
 		clodMeshMetadata.meshIdentityHi = static_cast<uint32_t>(meshIdentity >> 32u);
 		clodMeshMetadata.materialSlotCount = asset.MaterialSlotCount();
+		sharedState->metadata = clodMeshMetadata;
 		sharedState->ownedMeshMetadataView = allocations.Add(*m_clodMeshMetadata, &clodMeshMetadata, sizeof(CLodMeshMetadata), sizeof(CLodMeshMetadata));
 		if (!sharedState->ownedMeshMetadataView) {
 			spdlog::error("CLodGeometryStore::RegisterMesh: failed to allocate logical mesh metadata view for mesh globalID={}", registration.meshIdentity);
@@ -1097,27 +1111,19 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		// Every group names its part (this metadata row): whatever reaches a group (a portal, a run record) finds the part's
 		// tables from it, so no traversal record has to name a part.
 		for (CLodGpuGroup& group : gpuGroups) group.partIndex = sharedState->clodMeshMetadataIndex;
-		sharedState->groupsBase = groupsBase;
-		if (!ResolveLinkTargets(registration, *sharedState)) {
-			return false;
-		}
-		if (!sharedState->linkTargetsByLocal.empty()) {
-			std::vector<uint32_t> words;
-			std::vector<std::pair<uint32_t, uint32_t>> firsts; // group, its first word
-			for (const auto& [group, targets] : sharedState->linkTargetsByLocal) {
-				firsts.emplace_back(group, static_cast<uint32_t>(words.size()));
-				for (const auto& target : targets) words.push_back(target.group | (target.branches << CLodLinkTargetBranchShift));
-				// Nothing behind the portals: one target that no view needs.
-				if (targets.empty()) words.push_back(0u);
-				words.back() |= CLodLinkTargetLastBit;
-			}
-			sharedState->ownedLinkTargetsView = allocations.Add(*m_clodLinkTargets, words.data(), words.size() * sizeof(uint32_t), sizeof(uint32_t));
-			if (!sharedState->ownedLinkTargetsView) {
+		if (sharedState->portalLinks != nullptr) {
+			std::vector<uint32_t> linkGroups;
+			for (const auto& [group, _] : sharedState->portalLinks->entered) linkGroups.push_back(group);
+			ResolveLinkTargets(*sharedState, linkGroups);
+			std::vector<std::pair<uint32_t, uint32_t>> firstWords;
+			if (!WriteLinkTargets(*sharedState, linkGroups, firstWords)) {
 				spdlog::error("CLodGeometryStore::RegisterMesh: failed to allocate link targets for mesh globalID={}", registration.meshIdentity);
 				return false;
 			}
-			const uint32_t base = static_cast<uint32_t>(sharedState->ownedLinkTargetsView->GetOffset() / sizeof(uint32_t));
-			for (const auto& [group, first] : firsts) gpuGroups[group].firstSegment = base + first;
+			for (const auto& [group, first] : firstWords) {
+				gpuGroups[group].firstSegment = first;
+				if (sharedState->portalLinks->missing != 0u) sharedState->portalLinks->rows.emplace(group, gpuGroups[group]);
+			}
 		}
 		m_clusterLODGroups->UpdateView(clusterLODGroupsView.get(), gpuGroups.data());
 		sharedState->ownedAssemblyMaterialBasesView = std::move(clusterLODAssemblyMaterialBasesView);
@@ -1161,7 +1167,6 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 					levelRoot != nullptr ? levelRoot->traversalMetric.lodBoundingSphere.w : 0.0f);
 			}
 		}
-		sharedState->groupsBase = groupsBase;
 		sharedState->groupCount = static_cast<uint32_t>(baselineGroupChunks.size());
 		sharedState->baselineGroupChunks = std::move(baselineGroupChunks);
 		sharedState->groupResidentFlags = std::move(groupResidentFlags);
@@ -1197,11 +1202,17 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		registered.assemblyInstancesView = std::move(clusterLODAssemblyInstancesView);
 		registered.assemblyBoneRemapsView = std::move(clusterLODAssemblyBoneRemapsView);
 		registered.assemblyBoneRemapIndicesView = std::move(clusterLODAssemblyBoneRemapIndicesView);
-		registered.hasPortalParts = !registration.portalParts.empty();
-		if (registered.streaming) {
-			for (const CLodMeshAsset* part : registration.portalParts) {
-				if (auto state = part ? FindSharedState(part) : nullptr) registered.streaming->portalParts.push_back(std::move(state));
+		registered.hasPortalParts = opensParts;
+		if (const auto& state = registered.streaming; state->portalLinks != nullptr) {
+			for (const auto& part : state->portalLinks->parts) {
+				if (part == nullptr) continue;
+				if (part->state != nullptr) state->portalParts.push_back(part->state);
+				else if (!part->failed && (part->waitingRoots.empty() || part->waitingRoots.back().lock() != state)) part->waitingRoots.push_back(state);
 			}
+			if (state->portalLinks->missing == 0u) state->portalLinks.reset();
+		}
+		if (const std::string entry = CLodEntryKey(asset.CacheSource()); !entry.empty() && !opensParts) {
+			m_statesByEntry.try_emplace(entry, registered.streaming);
 		}
 	}
 	allocations.Commit();
@@ -1212,156 +1223,6 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		asset.ReleaseGroupChunkMetadataCpuData();
 	}
 
-	return true;
-}
-
-bool CLodGeometryStore::ResolveLinkTargets(const CLodMeshRegistration& registration, CLodSharedStreamingState& state) const {
-	const CLodPartView part = registration.asset->Part();
-	const auto groupPortals = part.GroupPortals();
-	if (groupPortals.empty()) {
-		return true;
-	}
-	ZoneScopedN("CLodGeometryStore::ResolveLinkTargets");
-
-	// What a portal enters: its groups in a branch, those with the largest errors first, so that what a portal needs is a prefix.
-	struct Entered {
-		uint32_t local = 0;
-		float error = 0.0f; // of what replaces the group; the largest float when nothing does
-	};
-	struct Target {
-		const CLodSharedStreamingState* state = nullptr;
-		std::vector<Entered> triangle; // or both branches, without forks
-		std::vector<Entered> voxel;
-		bool forked = false;
-	};
-	const auto makeTarget = [](const CLodSharedStreamingState& entered, std::span<const uint32_t> locals) {
-		Target target;
-		target.state = &entered;
-		target.forked = !entered.voxelParents.Empty();
-		const auto append = [&](std::vector<Entered>& out, uint32_t branch, const ClusterLODGroupRelation& parents) {
-			for (const uint32_t local : locals) {
-				if ((ClusterLODGroupBranches(entered.groups[local].flags) & branch) == 0u) continue;
-				const uint32_t first = ClusterLODFirstUsedWith(entered.groups, local);
-				const ClusterLODGroup& group = entered.groups[first];
-				float error = group.bounds.error;
-				if (branch == CLOD_BRANCH_VOXEL && group.branchGroupId >= 0 && static_cast<size_t>(group.branchGroupId) < entered.groups.size()) {
-					error = entered.groups[static_cast<size_t>(group.branchGroupId)].bounds.error;
-				}
-				if (parents.Of(first).empty()) error = FLT_MAX;
-				out.push_back({ local, error });
-			}
-			std::stable_sort(out.begin(), out.end(), [](const Entered& a, const Entered& b) { return a.error > b.error; });
-		};
-		append(target.triangle, CLOD_BRANCH_TRIANGLE, entered.parents);
-		if (target.forked) append(target.voxel, CLOD_BRANCH_VOXEL, entered.voxelParents);
-		return target;
-	};
-
-	const auto portals = part.Portals();
-	const auto entryErrors = part.PortalEntryErrors();
-	const auto nodes = part.Nodes();
-	// By where the portals lead: a part of this mesh by its node, another mesh by its place in portalParts.
-	std::unordered_map<uint64_t, Target> targets;
-	const auto targetKey = [](const ClusterLODAssemblyInstance& portal) {
-		return (portal.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u
-			? (uint64_t{ 1u } << 32u) | portal.stackDepth : uint64_t{ portal.targetNode };
-	};
-	// Each group's targets, each with the smallest error a portal of the group enters it at.
-	std::unordered_map<uint32_t, std::unordered_map<uint64_t, float>> entered;
-	for (const auto& [group, portalIndex] : groupPortals) {
-		const ClusterLODAssemblyInstance portal = portals[portalIndex];
-		const uint64_t key = targetKey(portal);
-		const float entryError = portalIndex < entryErrors.size() ? entryErrors[portalIndex] : FLT_MAX;
-		const auto [smallest, added] = entered[group].try_emplace(key, entryError);
-		if (!added) smallest->second = std::min(smallest->second, entryError);
-		if (targets.contains(key)) continue;
-
-		std::vector<uint32_t> locals;
-		if ((portal.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u) {
-			const RegisteredMesh* other = portal.stackDepth < registration.portalParts.size()
-				? FindRegisteredMesh(registration.portalParts[portal.stackDepth]) : nullptr;
-			if (other == nullptr || other->streaming == nullptr) {
-				spdlog::error("CLodGeometryStore: hierarchy root globalID={} names part {} before it is registered", registration.meshIdentity, portal.stackDepth);
-				return false;
-			}
-			locals.resize(other->streaming->groups.size());
-			std::iota(locals.begin(), locals.end(), 0u);
-			targets.emplace(key, makeTarget(*other->streaming, locals));
-			continue;
-		}
-		// Behind a further portal is that portal's group's to ask for.
-		std::vector<uint32_t> stack{ portal.targetNode };
-		while (!stack.empty()) {
-			const uint32_t nodeIndex = stack.back();
-			stack.pop_back();
-			if (nodeIndex >= nodes.size()) continue;
-			const ClusterLODNode node = nodes[nodeIndex];
-			if (node.range.kind == CLOD_NODE_INTERNAL) {
-				for (uint32_t child = 0u; child <= node.range.countMinusOne; ++child) stack.push_back(node.range.indexOrOffset + child);
-			} else if (node.range.ownerGroupId < state.groups.size()) {
-				locals.push_back(node.range.ownerGroupId);
-			}
-		}
-		std::sort(locals.begin(), locals.end());
-		locals.erase(std::unique(locals.begin(), locals.end()), locals.end());
-		targets.emplace(key, makeTarget(state, locals));
-	}
-
-	// Of the groups a portal needs, only those no other one implies: a resident group's coarser groups are resident. A group whose
-	// two branches have different parents implies neither, because streaming keeps the parents of the active branches only.
-	std::vector<std::pair<uint32_t, uint32_t>> found; // group (global), branches
-	std::unordered_set<uint32_t> resolved;
-	const auto append = [&](const Target& target, const std::vector<Entered>& groups, float entryError, uint32_t branches, const auto& resolve) {
-		if (branches == 0u) return;
-		const CLodSharedStreamingState& entered = *target.state;
-		const bool voxel = target.forked && branches == CLOD_BRANCH_VOXEL;
-		const auto& parents = voxel ? entered.voxelParents : entered.parents;
-		std::unordered_set<uint32_t> needed;
-		std::unordered_set<uint32_t> implied;
-		for (const Entered& candidate : groups) {
-			if (candidate.error <= entryError && candidate.error != FLT_MAX) break;
-			if ((entered.groups[candidate.local].flags & CLOD_GROUP_FLAG_HAS_PORTALS) == 0u) {
-				needed.insert(candidate.local);
-				continue;
-			}
-			// A link group behind the portal needs its own targets in.
-			if (&entered == &state) resolve(candidate.local, resolve);
-			const auto links = entered.linkTargetsByLocal.find(candidate.local);
-			if (links == entered.linkTargetsByLocal.end()) continue;
-			for (const auto& link : links->second) {
-				if ((link.branches & branches) != 0u) found.emplace_back(link.group, link.branches & branches);
-			}
-		}
-		for (const uint32_t local : needed) {
-			if (target.forked && !std::ranges::equal(entered.parents.Of(local), entered.voxelParents.Of(local))) continue;
-			implied.insert_range(parents.Of(local));
-		}
-		for (const uint32_t local : needed) {
-			if (!implied.contains(local)) found.emplace_back(entered.groupsBase + local, branches);
-		}
-	};
-	const auto resolve = [&](uint32_t group, const auto& self) -> void {
-		if (!resolved.insert(group).second) return;
-		const auto groupTargets = entered.find(group);
-		if (groupTargets == entered.end()) return;
-		std::vector<std::pair<uint32_t, uint32_t>> outer;
-		outer.swap(found);
-		const uint32_t groupBranches = ClusterLODGroupBranches(state.groups[group].flags);
-		for (const auto& [key, entryError] : groupTargets->second) {
-			const Target& target = targets.at(key);
-			const uint32_t triangleBranches = groupBranches & (target.forked ? CLOD_BRANCH_TRIANGLE : CLOD_BRANCH_ALL);
-			append(target, target.triangle, entryError, triangleBranches, self);
-			if (target.forked) append(target, target.voxel, entryError, groupBranches & CLOD_BRANCH_VOXEL, self);
-		}
-		std::sort(found.begin(), found.end());
-		auto& links = state.linkTargetsByLocal[group];
-		for (const auto& [targetGroup, branches] : found) {
-			if (!links.empty() && links.back().group == targetGroup) links.back().branches |= branches;
-			else links.push_back({ targetGroup, branches });
-		}
-		found.swap(outer);
-	};
-	for (const auto& [group, _] : entered) resolve(group, resolve);
 	return true;
 }
 
@@ -1496,22 +1357,20 @@ void CLodGeometryStore::PublishCLodStreamingDomainEvent(org::clod::CLodStreaming
 	}
 }
 
-namespace {
-	void AppendGlobalRanges(
-		std::vector<CLodActiveGroupRange>& out,
-		std::span<const ClusterLODRuntimeSummary::GroupRange> localRanges,
-		uint32_t groupsBase,
-		uint32_t groupCount) {
-		for (const auto& localRange : localRanges) {
-			if (localRange.groupCount == 0u || localRange.firstGroup >= groupCount) {
-				continue;
-			}
-			CLodActiveGroupRange range{};
-			range.groupsBase = groupsBase + localRange.firstGroup;
-			range.groupCount = std::min<uint32_t>(localRange.groupCount, groupCount - localRange.firstGroup);
-			range.branches = localRange.branches;
-			out.push_back(range);
+void AppendGlobalRanges(
+	std::vector<CLodActiveGroupRange>& out,
+	std::span<const ClusterLODRuntimeSummary::GroupRange> localRanges,
+	uint32_t groupsBase,
+	uint32_t groupCount) {
+	for (const auto& localRange : localRanges) {
+		if (localRange.groupCount == 0u || localRange.firstGroup >= groupCount) {
+			continue;
 		}
+		CLodActiveGroupRange range{};
+		range.groupsBase = groupsBase + localRange.firstGroup;
+		range.groupCount = std::min<uint32_t>(localRange.groupCount, groupCount - localRange.firstGroup);
+		range.branches = localRange.branches;
+		out.push_back(range);
 	}
 }
 
@@ -1884,6 +1743,10 @@ void CLodGeometryStore::SetCLodStreamingUploadFunction(PagePool::UploadFn fn) {
 }
 
 void CLodGeometryStore::SetCLodStreamingWakeFunction(std::function<void()> fn) {
+	{
+		std::lock_guard lock(m_partLoadsMutex);
+		m_partWake = fn;
+	}
 	m_clodDiskStreaming->SetWakeFunction(std::move(fn));
 }
 
@@ -2226,7 +2089,7 @@ void CLodGeometryStore::GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingD
 	// From the shared states, as the domain events: a portal part is active without a tracked instance of its own.
 	for (const auto& [_, registered] : m_registeredMeshes) {
 		const auto& state = registered.streaming;
-		if (state == nullptr || state->activeInstanceCount == 0u || state->groupCount == 0u) {
+		if (state == nullptr || registered.adopted || state->activeInstanceCount == 0u || state->groupCount == 0u) {
 			continue;
 		}
 
@@ -2239,6 +2102,16 @@ void CLodGeometryStore::GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingD
 		if (state->basePinned) {
 			AppendGlobalRanges(outSnapshot.baseRanges, state->baseRanges, state->groupsBase, state->groupCount);
 		}
+	}
+	outSnapshot.parts.clear();
+	for (const auto& [_, part] : m_portalParts) {
+		if (part->standInGroup == UINT32_MAX) continue;
+		auto& listed = outSnapshot.parts.emplace_back();
+		listed.standInGroup = part->standInGroup;
+		listed.loaded = part->state != nullptr;
+		listed.failed = part->failed;
+		if (part->state) AppendGlobalRanges(listed.baseRanges, part->state->baseRanges, part->state->groupsBase, part->state->groupCount);
+		outSnapshot.maxGroupIndex = std::max(outSnapshot.maxGroupIndex, part->standInGroup + 1u);
 	}
 }
 

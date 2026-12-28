@@ -36,6 +36,10 @@ public:
 	// Marks a non-resident group in the page map as one that will not be loaded (CLOD_PAGE_MAP_UNLOADABLE_BYTE_OFFSET), for
 	// culling. Committing the group or evicting it with its page map entries removes the mark.
 	virtual void MarkCLodGroupUnloadable(uint32_t) {}
+	// Asks for the part that a group of a PartNamed event stands for. ServiceCLodParts, called once a service pass, starts the reads and
+	// registers what was read, in the background and a bounded amount each time.
+	virtual void RequestCLodPart(uint32_t, uint32_t /*priority*/) {}
+	virtual void ServiceCLodParts() {}
 	virtual bool CommitCLodGroupResidency(uint32_t, const ClusterLODGroupChunk&,
 		std::span<const uint32_t>, std::span<const GroupPageMapEntry>,
 		std::span<const PagePool::PageAllocation>, uint64_t = 0u) = 0;

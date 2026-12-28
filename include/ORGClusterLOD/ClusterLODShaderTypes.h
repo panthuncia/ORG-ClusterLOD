@@ -146,9 +146,12 @@ static constexpr uint32_t CLOD_NODE_PORTAL = 3u;
 static constexpr uint32_t CLOD_ASSEMBLY_TRANSFORM_SENTINEL = 0xFFFFFFFFu;
 static constexpr uint32_t CLOD_ASSEMBLY_BONE_REMAP_SENTINEL = 0xFFFFFFFFu;
 static constexpr uint32_t CLOD_ASSEMBLY_MAX_STACK_DEPTH = 8u;
+// The stack depth of a portal whose part is not loaded: beyond the maximum, so that no traversal follows the portal.
+static constexpr uint32_t CLOD_PORTAL_PART_NOT_LOADED = 0xFFFFFFFFu;
 // A part portal (docs/merge_hierarchies.md): the instance opens a node of another registered mesh, the part, instead
 // of a part library copied into this one. Before upload, targetNode is the node within the part and stackDepth
-// the part's ordinal in Mesh::GetPortalParts(); registration rewrites targetNode to the part's global node.
+// the part's place in the root's external parts; the geometry store writes the part's global node and depth 1 once
+// the part is registered, and CLOD_PORTAL_PART_NOT_LOADED until then.
 static constexpr uint32_t CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL = 1u << 31;
 
 struct ClusterLODAssemblyTransform

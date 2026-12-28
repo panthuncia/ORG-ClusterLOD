@@ -663,6 +663,20 @@ private:
     // Failed loads in a row, only for groups whose last load failed; and the groups that reached the limit.
     std::unordered_map<uint32_t, uint32_t> m_groupLoadFailures;
     std::unordered_set<uint32_t> m_unloadableGroups;
+    // The groups that stand for parts (CLodStreamingDomainEventKind::PartNamed). One whose part failed is an unloadable group too.
+    struct PartStandIn {
+        bool loaded = false;
+        std::vector<CLodActiveGroupRange> baseRanges; // of a loaded part
+    };
+    std::unordered_map<uint32_t, PartStandIn> m_partStandIns;
+    // Calls visit(group) for the coarsest groups, in the active branches, of the loaded part that standIn stands for.
+    template <typename Visit>
+    void ForEachPartBaseGroup(const PartStandIn& standIn, Visit&& visit) const {
+        for (const auto& range : standIn.baseRanges) {
+            if ((range.branches & m_activeBranches) == 0u) continue;
+            for (uint32_t group = range.groupsBase; group < range.groupsBase + range.groupCount; ++group) visit(group);
+        }
+    }
     bool m_pageLruInitialized = false;
     uint32_t m_streamingResidentGroupsCount = 0u;
     uint32_t m_streamingActiveGroupScanCount = 0u;

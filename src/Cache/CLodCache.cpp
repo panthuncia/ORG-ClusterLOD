@@ -51,6 +51,12 @@ namespace org::clod {
 
 namespace CLodCache {
 
+	namespace {
+		struct {
+			std::atomic<uint64_t> entries, mergedMeshes, materials, containers, containerReopens;
+		} g_readCounts; // ReadCounts
+	}
+
 	struct MappedContainerLease::Impl {
 #ifdef _WIN32
 		~Impl() {
@@ -265,6 +271,7 @@ namespace CLodCache {
 		{
 			std::lock_guard cacheLock(cacheMutex);
 			const bool firstOpen = openedPaths.insert(containerPath).second;
+			++(firstOpen ? g_readCounts.containers : g_readCounts.containerReopens);
 			basic_telemetry::AddCounter(firstOpen
 				? "CLodCache.MappedContainer.FirstOpens"
 				: "CLodCache.MappedContainer.Reopens");
@@ -1618,6 +1625,7 @@ namespace CLodCache {
 				return nullptr;
 			}
 		}
+		++(key.primPath == kMergedMeshPrimPath ? g_readCounts.mergedMeshes : g_readCounts.entries);
 		TracyPlot("CLOD.Cache.LoadMetadataBytes", static_cast<int64_t>(bytes.size()));
 		{
 			ZoneScopedN("CLodCache::TryLoad::DeserializeMetadata");
@@ -1645,6 +1653,10 @@ namespace CLodCache {
 		}
 		if (out.prebuiltData.cacheSource.containerFileName.empty()) {
 			out.prebuiltData.cacheSource.containerFileName = lookup.containerFileName;
+		}
+		out.prebuiltData.cacheSource.contentHash = out.partIndex.contentHash;
+		for (size_t i = 0; i < out.prebuiltData.externalParts.size() && i < out.partIndex.referenceContent.size(); ++i) {
+			out.prebuiltData.externalParts[i].content = out.partIndex.referenceContent[i];
 		}
 
 		const uint32_t pageCount = out.prebuiltData.voxelPageBase + out.prebuiltData.voxelPageCount;
@@ -2009,7 +2021,13 @@ namespace CLodCache {
 	{
 		std::vector<std::byte> bytes;
 		if (material == 0u || !ReadMaterialFile(material, bytes) || MaterialName(bytes) != material) return {};
+		++g_readCounts.materials;
 		return bytes;
+	}
+
+	ReadCounts GetReadCounts()
+	{
+		return { g_readCounts.entries, g_readCounts.mergedMeshes, g_readCounts.materials, g_readCounts.containers, g_readCounts.containerReopens };
 	}
 
 	size_t RemoveUnusedMaterials()
