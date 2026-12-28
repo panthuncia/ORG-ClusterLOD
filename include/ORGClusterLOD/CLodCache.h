@@ -68,7 +68,8 @@ inline constexpr uint32_t kSchemaVersion = 87;
 // 6: a merged node's children are one group with clusters and portals, and portals store how far into their parts they enter
 // (merged meshes and assemblies).
 // 8: a merged node's children are a group each, portals in groups of their own (merged meshes).
-inline constexpr uint32_t kBuilderRevision = 8;
+// 9: a leaf joined over several segments of a merged node has at most eight (CLOD_LEAF_MAX_SEGMENTS).
+inline constexpr uint32_t kBuilderRevision = 9;
 
 struct CacheKey {
 	std::string sourceIdentifier;

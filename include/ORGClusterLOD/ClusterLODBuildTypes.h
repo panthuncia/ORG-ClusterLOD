@@ -110,6 +110,7 @@ struct ClusterLODNodeRange
 // can span several segments, for groups with the same bounds and error: one behind the other in one page, the first one's group in
 // the low bits, and the number of further ones above. clodPartAccess.hlsli reads them.
 static constexpr uint32_t CLOD_LEAF_MORE_SEGMENTS_SHIFT = 24;
+static constexpr uint32_t CLOD_LEAF_MAX_SEGMENTS = 8; // culling asks for what each refines into, one after the other
 static constexpr uint32_t CLOD_LEAF_REFINED_GROUP_MASK = (1u << CLOD_LEAF_MORE_SEGMENTS_SHIFT) - 1u;
 
 [[nodiscard]] constexpr uint32_t ClusterLODLeafSegmentCount(const ClusterLODNodeRange& leaf)
@@ -857,8 +858,10 @@ struct ClusterLODGroupRelation
 	{
 		return group < GroupCount() ? std::span(groups).subspan(offsets[group], offsets[group + 1u] - offsets[group]) : std::span<const uint32_t>{};
 	}
+	// Empty for an empty one: a part without forks has neither parents nor children of its own for the voxel branch.
 	[[nodiscard]] ClusterLODGroupRelation Inverse() const
 	{
+		if (Empty()) return {};
 		std::vector<std::pair<uint32_t, uint32_t>> pairs;
 		pairs.reserve(groups.size());
 		for (uint32_t group = 0; group < GroupCount(); ++group) {

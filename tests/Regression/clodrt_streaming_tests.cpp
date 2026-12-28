@@ -3,6 +3,7 @@
 //   F1  a mesh removed and added again while its pinned coarsest group loads must still get that group
 //   F2  a mesh removed while a group waits for its upload fence must give the group's pages back
 //   F4  the streaming domain snapshot must hold every active range, a hierarchy root's portal parts included
+//   F5  the store must name the same edges from both ends, whichever branches are drawn, for a mesh without forks
 // The argument names the one to run. Returns 0 pass, 1 bug, 2 broken control or setup.
 #include <algorithm>
 #include <chrono>
@@ -387,19 +388,23 @@ int TestRemoveWhileUploading() {
 
 // ---- F4
 
-std::shared_ptr<clod::CLodMeshAsset> OneGroupAsset() {
+// Groups of one segment each, every one refining into the one before it.
+std::shared_ptr<clod::CLodMeshAsset> ChainAsset(uint32_t groupCount) {
 	ClusterLODPrebuiltData data;
-	ClusterLODGroup group{};
-	group.bounds.radius = 1.0f;
-	group.segmentCount = 1;
-	group.meshletCount = 1;
-	group.parentGroupId = -1;
-	data.groups = { group };
-	ClusterLODGroupSegment segment{};
-	segment.refinedGroup = -1;
-	segment.meshletCount = 1;
-	data.segments = { segment };
-	data.groupChunks.resize(1);
+	for (uint32_t g = 0; g < groupCount; ++g) {
+		ClusterLODGroup group{};
+		group.bounds.radius = 1.0f;
+		group.firstSegment = g;
+		group.segmentCount = 1;
+		group.meshletCount = 1;
+		group.parentGroupId = -1;
+		data.groups.push_back(group);
+		ClusterLODGroupSegment segment{};
+		segment.refinedGroup = static_cast<int32_t>(g) - 1;
+		segment.meshletCount = 1;
+		data.segments.push_back(segment);
+	}
+	data.groupChunks.resize(groupCount);
 	ClusterLODNode node{};
 	node.range.kind = CLOD_NODE_SEGMENT_LEAF;
 	data.nodes = { node };
@@ -408,6 +413,8 @@ std::shared_ptr<clod::CLodMeshAsset> OneGroupAsset() {
 	data.maxDepth = 1;
 	return std::make_shared<clod::CLodMeshAsset>(std::optional<ClusterLODPrebuiltData>(std::move(data)));
 }
+
+std::shared_ptr<clod::CLodMeshAsset> OneGroupAsset() { return ChainAsset(1); }
 
 bool Holds(const clod::CLodStreamingDomainSnapshot& snapshot, const clod::CLodStreamingDomainEvent& range) {
 	return std::any_of(snapshot.activeRanges.begin(), snapshot.activeRanges.end(), [&](const clod::CLodActiveGroupRange& active) {
@@ -479,6 +486,53 @@ int TestPortalPartSnapshot() {
 	return kPass;
 }
 
+// ---- F5
+
+int TestRelatedGroups() {
+	constexpr uint32_t kGroups = 3;
+	clod::CLodGeometryStore store;
+	const auto asset = ChainAsset(kGroups);
+	{
+		std::lock_guard lock(store.AuthoringMutex());
+		clod::CLodMeshRegistration registration;
+		registration.asset = asset;
+		registration.meshIdentity = 1;
+		if (!store.RegisterMesh(registration)) {
+			std::puts("CONTROL broken: the store refused the mesh");
+			return kBroken;
+		}
+	}
+	clod::CLodStaticTemplateDesc desc;
+	desc.asset = asset.get();
+	store.CreateStaticTemplates({ &desc, 1 });
+	std::vector<clod::CLodStreamingDomainEvent> events;
+	uint64_t generation = 0;
+	store.DrainCLodStreamingDomainEvents(events, generation);
+	const auto range = std::ranges::find(events, clod::CLodStreamingDomainEventKind::ActiveRangeAdded, &clod::CLodStreamingDomainEvent::kind);
+	if (range == events.end() || range->groupCount != kGroups) {
+		std::puts("CONTROL broken: the mesh's groups are not active");
+		return kBroken;
+	}
+	std::puts("CONTROL ok");
+	for (const uint32_t branches : { CLOD_BRANCH_TRIANGLE, CLOD_BRANCH_VOXEL, CLOD_BRANCH_ALL }) {
+		store.SetCLodActiveBranches(branches);
+		for (uint32_t g = 0; g < kGroups; ++g) {
+			std::vector<uint32_t> parents, children;
+			store.GetCLodParentGroups(range->groupsBase + g, parents);
+			store.GetCLodChildGroups(range->groupsBase + g, children);
+			const std::vector<uint32_t> coarser = g + 1u < kGroups ? std::vector{ range->groupsBase + g + 1u } : std::vector<uint32_t>{};
+			const std::vector<uint32_t> finer = g > 0u ? std::vector{ range->groupsBase + g - 1u } : std::vector<uint32_t>{};
+			if (parents != coarser || children != finer) {
+				std::printf("BUG clodrt-F5: with branches %u, group %u has %zu parents (expected %zu) and %zu children (expected %zu)\n", branches, g, parents.size(),
+					coarser.size(), children.size(), finer.size());
+				return kBug;
+			}
+		}
+	}
+	std::puts("PASS clodrt-F5");
+	return kPass;
+}
+
 int Run(std::string_view id) {
 	Microsoft::WRL::ComPtr<IDXGIFactory6> factory;
 	Microsoft::WRL::ComPtr<IDXGIAdapter> warp;
@@ -506,7 +560,8 @@ int Run(std::string_view id) {
 	if (id == "F1") return TestReaddWhileLoading();
 	if (id == "F2") return TestRemoveWhileUploading();
 	if (id == "F4") return TestPortalPartSnapshot();
-	std::puts("usage: Regression_clodrt_streaming F1|F2|F4");
+	if (id == "F5") return TestRelatedGroups();
+	std::puts("usage: Regression_clodrt_streaming F1|F2|F4|F5");
 	return kBroken;
 }
 

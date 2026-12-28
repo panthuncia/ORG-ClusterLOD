@@ -464,6 +464,7 @@ int CommandPartsCensus(const Arguments& arguments)
 		bool opened = false;
 		std::string name;
 		PartsCounts counts;
+		uint32_t traversalDepth = 0; // with its parts'
 	};
 	std::vector<Row> rows(paths.size());
 	std::atomic<size_t> next{ 0u };
@@ -471,7 +472,8 @@ int CommandPartsCensus(const Arguments& arguments)
 		for (size_t index = next.fetch_add(1u); index < paths.size(); index = next.fetch_add(1u)) {
 			const CLodCache::OpenedMetadata opened = CLodCache::OpenMetadataFile(paths[index]);
 			if (opened.status != CLodCache::OpenMetadataStatus::Ok) continue;
-			rows[index] = { true, opened.data.prebuiltData.cacheSource.sourceIdentifier, CountParts(opened.data.prebuiltData) };
+			rows[index] = { true, opened.data.prebuiltData.cacheSource.sourceIdentifier, CountParts(opened.data.prebuiltData),
+				opened.data.prebuiltData.maxTraversalDepth };
 		}
 	};
 	const uint32_t threadCount = arguments.Has("--threads") ? static_cast<uint32_t>(std::stoul(arguments.Value("--threads")))
@@ -483,7 +485,7 @@ int CommandPartsCensus(const Arguments& arguments)
 
 	std::ofstream csv(arguments.Value("--out"));
 	csv << "path,source,portals,top_portals,parts,portal_groups,max_parts_per_group,coarsest_groups,coarsest_clusters,coarsest_pages,pages,"
-		"shared_pages,mixed_parent_pages,max_page_dependencies,problems,refined_groups,several_parent_groups\n";
+		"shared_pages,mixed_parent_pages,max_page_dependencies,problems,refined_groups,several_parent_groups,traversal_depth\n";
 	// Roots have portals; the rest are ordinary meshes and the parts the roots open.
 	std::vector<uint32_t> partsPerRoot, partsPerGroup, portalsPerGroup, dependencies, coarsest[2], coarsestClusters[2];
 	uint64_t opened = 0, shared = 0, mixed = 0, problems = 0;
@@ -494,9 +496,9 @@ int CommandPartsCensus(const Arguments& arguments)
 		++opened;
 		std::string name = row.name;
 		std::ranges::replace(name, ',', ';');
-		csv << std::format("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", paths[&row - rows.data()].generic_string(), name, c.portals, c.topPortals, c.parts,
+		csv << std::format("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", paths[&row - rows.data()].generic_string(), name, c.portals, c.topPortals, c.parts,
 			c.partsPerGroup.size(), largest(c.partsPerGroup), c.coarsestGroups, c.coarsestClusters, c.coarsestPages, c.dependenciesPerPage.size(),
-			c.sharedPages, c.mixedParentPages, largest(c.dependenciesPerPage), c.problems, c.refinedGroups, c.severalParentGroups);
+			c.sharedPages, c.mixedParentPages, largest(c.dependenciesPerPage), c.problems, c.refinedGroups, c.severalParentGroups, row.traversalDepth);
 		if (c.portals != 0u) partsPerRoot.push_back(c.parts);
 		partsPerGroup.insert(partsPerGroup.end(), c.partsPerGroup.begin(), c.partsPerGroup.end());
 		portalsPerGroup.insert(portalsPerGroup.end(), c.portalsPerGroup.begin(), c.portalsPerGroup.end());

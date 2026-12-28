@@ -873,7 +873,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             WGTelemetryAdd(WG_COUNTER_ASSEMBLY_PART_VOXEL_LEAF_RECORDS, 1);
         }
 
-        if (!forceLodDecision && CLodRefinedChildrenSuppressLeaf(
+        if (!forceLodDecision && CLodRefinedChildSuppressesLeaf(
             node,
             objectModelMatrix,
             lodUniformScale,

@@ -372,20 +372,14 @@ bool CLodViewCanDrawGroup(uint groupGlobalIndex)
 #endif
 }
 
-// Whether a group the cut wants is in, asking for it if it isn't.
-bool CLodTouchAndRequestGroupResident(
+// Whether a group is in, asking for it if it isn't, for those who do not draw it. Only what is drawn or entered counts as used
+// (CLodTouchAndRequestGroupResident): a group's own leaf nodes, or a link's portal nodes, are visited wherever something refines into it.
+bool CLodRequestGroupResident(
     uint groupGlobalIndex,
     uint drawRecordIndex,
     uint viewId,
     float requestPriorityErrorOverDistance)
 {
-#if !CLOD_RT_VIEW || CLOD_RT_VIEW_STREAMS
-    // Normally the ray tracing view uses what raster keeps resident and has no say in it, and a missing group means
-    // its coarser parent is used. When rays replace raster for these draws, nothing else would ask for them.
-    if (g_clodMayStream) {
-        CLodMarkGroupTouched(groupGlobalIndex);
-    }
-#endif
     if (CLodGroupIsResident(groupGlobalIndex))
     {
         WGTelemetryAdd(WG_COUNTER_STREAM_RESIDENT_HITS, 1u);
@@ -403,15 +397,33 @@ bool CLodTouchAndRequestGroupResident(
     return false;
 }
 
+// Whether a group the cut wants is in, asking for it if it isn't, and noting its use.
+bool CLodTouchAndRequestGroupResident(
+    uint groupGlobalIndex,
+    uint drawRecordIndex,
+    uint viewId,
+    float requestPriorityErrorOverDistance)
+{
+#if !CLOD_RT_VIEW || CLOD_RT_VIEW_STREAMS
+    // Normally the ray tracing view uses what raster keeps resident and has no say in it, and a missing group means
+    // its coarser parent is used. When rays replace raster for these draws, nothing else would ask for them.
+    if (g_clodMayStream) {
+        CLodMarkGroupTouched(groupGlobalIndex);
+    }
+#endif
+    return CLodRequestGroupResident(groupGlobalIndex, drawRecordIndex, viewId, requestPriorityErrorOverDistance);
+}
+
 // Whether what a cluster refines into, and wants, can take its place, asking for what isn't in. A cluster hides on this answer, and
 // the portals of a link group open on it (CLodPortalWanted), so nothing is drawn twice or missing while groups stream.
-// missingGroup: one that isn't in, for CLodRecordShadowRedrawForGroup.
+// noteUse: for the portals. missingGroup: one that isn't in, for CLodRecordShadowRedrawForGroup.
 bool CLodRefinedGroupUsable(
     uint groupGlobalIndex,
     CLodGpuGroup group,
     uint drawRecordIndex,
     uint viewId,
     float requestPriorityErrorOverDistance,
+    bool noteUse,
     out uint missingGroup)
 {
 #if CLOD_VIEW_BRANCH_VOXEL
@@ -435,7 +447,17 @@ bool CLodRefinedGroupUsable(
             inView = (CLodLinkTargetBranches(linkTarget) & viewBranch) != 0u;
             last = CLodLinkTargetIsLast(linkTarget);
         }
-        if (inView && !CLodTouchAndRequestGroupResident(needed, drawRecordIndex, viewId, requestPriorityErrorOverDistance))
+        if (!inView)
+        {
+            continue;
+        }
+#if !CLOD_RT_VIEW || CLOD_RT_VIEW_STREAMS
+        if (noteUse && g_clodMayStream)
+        {
+            CLodMarkGroupTouched(needed);
+        }
+#endif
+        if (!CLodRequestGroupResident(needed, drawRecordIndex, viewId, requestPriorityErrorOverDistance))
         {
             usable = false;
             missingGroup = needed;
@@ -542,12 +564,12 @@ bool CLodPortalWanted(
     }
     uint missingGroup = 0u;
     const bool targetsUsable =
-        CLodRefinedGroupUsable(node.range.ownerGroupId, group, drawRecordIndex, viewId, errorOverDistance, missingGroup);
+        CLodRefinedGroupUsable(node.range.ownerGroupId, group, drawRecordIndex, viewId, errorOverDistance, true, missingGroup);
     bool sourceUsable = true;
     if (group.parentGroupId >= 0)
     {
         const uint sourceGroup = uint(group.parentGroupId);
-        sourceUsable = CLodTouchAndRequestGroupResident(sourceGroup, drawRecordIndex, viewId, errorOverDistance);
+        sourceUsable = CLodRequestGroupResident(sourceGroup, drawRecordIndex, viewId, errorOverDistance);
 #if CLOD_RT_VIEW || CLOD_UNIFIED_RT
         // Rays draw no voxels, neither these nor anything coarser.
         const bool sourceIsVoxel = (CLodLoadGroup(sourceGroup).flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u;
@@ -628,6 +650,7 @@ bool CLodRefinedChildSuppressesParent(
         drawRecordIndex,
         viewId,
         requestPriorityErrorOverDistance,
+        false,
         missingGroup))
     {
         return true;
@@ -654,7 +677,7 @@ bool CLodRefinedChildSuppressesParent(
 }
 
 // Whether everything a leaf's clusters refine into takes their place. If not, each cluster is decided by itself.
-bool CLodRefinedChildrenSuppressLeaf(
+bool CLodRefinedChildSuppressesLeaf(
     ClusterLODNode node,
     float4x4 objectModelMatrix,
     float lodUniformScale,
@@ -664,26 +687,29 @@ bool CLodRefinedChildrenSuppressLeaf(
     uint viewId,
     float errorOverDistance)
 {
+    const int refinedGroup = CLodLeafRefinedGroup(node);
+    bool suppressed = CLodRefinedChildSuppressesParent(
+        0u,
+        uint(refinedGroup),
+        refinedGroup >= 0,
+        objectModelMatrix,
+        lodUniformScale,
+        lodCam,
+        lodCameraIsOrtho,
+        drawRecordIndex,
+        viewId,
+        errorOverDistance,
+        0.0f.xxx,
+        -1.0f,
+        true,
+        false);
+    // The other segments' groups are wanted when the first one's is: the builder joins only those with the same bounds and error.
     const uint more = CLodLeafMoreSegments(node);
-    bool suppressed = true;
-    for (uint segment = 0u; segment <= more && suppressed; ++segment)
+    for (uint segment = 1u; segment <= more && suppressed; ++segment)
     {
-        const int refinedGroup = CLodLeafRefinedGroup(node, segment);
-        suppressed = CLodRefinedChildSuppressesParent(
-            0u,
-            uint(refinedGroup),
-            refinedGroup >= 0,
-            objectModelMatrix,
-            lodUniformScale,
-            lodCam,
-            lodCameraIsOrtho,
-            drawRecordIndex,
-            viewId,
-            errorOverDistance,
-            0.0f.xxx,
-            -1.0f,
-            true,
-            false);
+        const uint next = uint(CLodLoadSegment(node.range.indexOrOffset + segment).refinedGroup);
+        uint missingGroup;
+        suppressed = CLodRefinedGroupUsable(next, CLodLoadGroup(next), drawRecordIndex, viewId, errorOverDistance, false, missingGroup);
     }
     return suppressed;
 }

@@ -407,6 +407,7 @@ std::vector<uint32_t> PagePool::AllocatePinnedPages(std::span<const uint32_t> pa
 		}
 		pageIDs.push_back(freePages.back());
 		freePages.pop_back();
+		m_pinnedPageBytes.fetch_add(m_config.pageSizes[classIndex], std::memory_order_relaxed);
 	}
 	return pageIDs;
 }
@@ -428,6 +429,7 @@ void PagePool::FreePinnedPages(const std::vector<uint32_t>& pageIDs) {
 			pageSize = m_slabs[slabIndex].pageSize;
 		}
 		m_freePinnedPageIDs[SelectPageSizeClassIndex(pageSize)].push_back(pageID);
+		m_pinnedPageBytes.fetch_sub(pageSize, std::memory_order_relaxed);
 	}
 }
 

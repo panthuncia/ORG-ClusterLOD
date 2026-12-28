@@ -75,6 +75,7 @@ public:
 	Traffic& GetTraffic() { return m_traffic; }
 	const Traffic& GetTraffic() const { return m_traffic; }
 	uint64_t GetPinnedSlabBytes() const { return m_pinnedSlabBytes.load(std::memory_order_relaxed); }
+	uint64_t GetPinnedPageBytes() const { return m_pinnedPageBytes.load(std::memory_order_relaxed); } // of those, in use
 	uint64_t GetGeneralSlabBytes() const { return m_generalSlabBytes.load(std::memory_order_relaxed); }
 	bool CanGrow() const { return m_generalSlabCount < m_config.numStreamingSlabs; }
 
@@ -189,6 +190,7 @@ private:
 	uint32_t   m_generalSlabCount = 0;
 	Traffic    m_traffic;
 	std::atomic<uint64_t> m_pinnedSlabBytes{ 0 };
+	std::atomic<uint64_t> m_pinnedPageBytes{ 0 };
 	std::atomic<uint64_t> m_generalSlabBytes{ 0 };
 
 	// The streaming worker grows the slab table while other threads (graph

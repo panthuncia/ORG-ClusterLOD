@@ -265,7 +265,7 @@ namespace org::clod::clod_detail
 			{
 				const uint32_t first = grp.firstSegment + s;
 				TraversalLeafInfo leaf{ 2u, first, groupID, state.segments[first].refinedGroup };
-				while (joinSegments && s + 1u < grp.segmentCount && leaf.moreSegments + 1u < (1u << (32u - CLOD_LEAF_MORE_SEGMENTS_SHIFT)))
+				while (joinSegments && s + 1u < grp.segmentCount && leaf.moreSegments + 1u < CLOD_LEAF_MAX_SEGMENTS)
 				{
 					const ClusterLODGroupSegment& last = state.segments[first + leaf.moreSegments];
 					const ClusterLODGroupSegment& next = state.segments[first + leaf.moreSegments + 1u];

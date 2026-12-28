@@ -248,12 +248,10 @@ uint CLodLeafMoreSegments(ClusterLODNode node)
     return node.range.countMinusOne >> 24u;
 }
 
-// What a leaf's segment refines into, numbered from 0 to CLodLeafMoreSegments, or -1.
-int CLodLeafRefinedGroup(ClusterLODNode node, uint segment)
+// What a leaf's first segment refines into, or -1.
+int CLodLeafRefinedGroup(ClusterLODNode node)
 {
-    return segment == 0u
-        ? int(node.range.countMinusOne & 0xffffffu) - 1 // CLOD_LEAF_REFINED_GROUP_MASK
-        : CLodLoadSegment(node.range.indexOrOffset + segment).refinedGroup;
+    return int(node.range.countMinusOne & 0xffffffu) - 1; // CLOD_LEAF_REFINED_GROUP_MASK
 }
 
 // The run a triangle leaf draws: its segments as one, with the first one's refined group.

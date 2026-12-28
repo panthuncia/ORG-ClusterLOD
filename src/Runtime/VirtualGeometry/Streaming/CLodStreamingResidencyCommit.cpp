@@ -438,7 +438,9 @@ void CLodStreamingSystem::ValidateResidency(ICLodGeometryStorage* meshManager) {
             }
             ++violations;
             if (m_residencyViolationCount++ < 32u) {
-                spdlog::error("CLod streaming invariant: group {} is resident without all its coarser groups (tick {})", groupIndex, m_streamingDiagnosticTick);
+                const auto parents = ParentGroups(groupIndex);
+                const uint32_t missing = *std::ranges::find_if(parents, [this](uint32_t parent) { return !IsGroupResident(parent); });
+                spdlog::error("CLod streaming invariant: group {} is resident without group {}, one of its {} coarser groups (tick {})", groupIndex, missing, parents.size(), m_streamingDiagnosticTick);
             }
         }
     }
