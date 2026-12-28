@@ -1538,6 +1538,7 @@ bool CLodGeometryStore::GetCLodCompletionTarget(uint32_t groupGlobalIndex, org::
 	}
 	out.groupLocalIndex = localIndex;
 	out.groupsBase = sharedState->groupsBase;
+	out.partIndex = sharedState->clodMeshMetadataIndex;
 	out.baselineChunk = sharedState->baselineGroupChunks[localIndex];
 	out.source = std::move(sharedState);
 	return true;
@@ -1738,9 +1739,6 @@ std::pair<std::size_t, std::size_t> CLodGeometryStore::GetPendingCLodDirectStora
 
 void CLodGeometryStore::SetCLodStreamingUploadFunction(PagePool::UploadFn fn) {
 	m_clodStreamingUploadFn = std::move(fn);
-	if (m_clodPagePool != nullptr) {
-		m_clodPagePool->SetUploadFunction(m_clodStreamingUploadFn);
-	}
 }
 
 void CLodGeometryStore::SetCLodStreamingWakeFunction(std::function<void()> fn) {

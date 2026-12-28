@@ -99,10 +99,10 @@ public:
 	PagePool(const PagePool&) = delete;
 	PagePool& operator=(const PagePool&) = delete;
 
-	// Upload `dataSize` bytes of CPU data into the slab at the given page +
-	// intra-page byte offset. The data must fit within the allocation.
-	void UploadToPage(uint32_t globalPageID, uint32_t intraPageByteOffset,
-					  const void* data, size_t dataSize);
+	// Uploads a page as its file has it, with the number of the part that owns it in its header.
+	void UploadPage(uint32_t globalPageID, std::span<const std::byte> page, uint32_t part);
+	// The owner alone, for a page that was read straight into the pool. That read is done.
+	void UploadPageOwner(uint32_t globalPageID, uint32_t part);
 
 	// Accessors
 
@@ -173,8 +173,13 @@ public:
 	// Upload callback signature: (data, dataSize, target, dstOffset).
 	using UploadFn = std::function<void(const void*, size_t, org::runtime::UploadTarget, size_t)>;
 
-	// Install the generation-bound upload function used by UploadToPage. It fails if no owner is installed.
-	void SetUploadFunction(UploadFn fn) { m_uploadFn = std::move(fn); }
+	// (data, dataSize, target, dstOffset, part). With a part, the bytes are a whole page as its file has it, and its owner word
+	// (kPageOwnerByteOffset), which the file leaves 0, is written as *part in the same copy.
+	using PageUploadFn = std::function<void(const void*, size_t, org::runtime::UploadTarget, size_t, const uint32_t* part)>;
+	static constexpr uint32_t kPageOwnerByteOffset = 64u; // CLodPartPageHeader::owner
+
+	// Install the generation-bound upload function used by UploadPage. It fails if no owner is installed.
+	void SetUploadFunction(PageUploadFn fn) { m_uploadFn = std::move(fn); }
 
 private:
 	enum class SlabRole : uint8_t {
@@ -222,7 +227,8 @@ private:
 	std::shared_ptr<org::ResourceGroup> m_slabResourceGroup;
 
 	// Generation-bound upload function. Cleared when the streaming owner shuts down.
-	UploadFn m_uploadFn;
+	PageUploadFn m_uploadFn;
+	void UploadToPage(uint32_t globalPageID, uint32_t intraPageByteOffset, const void* data, size_t dataSize, const uint32_t* part);
 
 	uint32_t PageToSlabIndexLocked(uint32_t globalPageID) const;
 	uint64_t PageByteOffsetLocked(const Slab& slab, uint32_t globalPageID) const;

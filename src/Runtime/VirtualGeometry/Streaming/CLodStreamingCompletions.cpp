@@ -397,8 +397,7 @@ void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* me
                             ? preAlloc.meshPageKeys[seg]
                             : kInvalidCLodMeshPageKey;
                         LogPageOverwriteInvariant(page, groupIndex, seg, meshPageKey, "cpu-page-upload");
-                        pool->UploadToPage(
-                            page, 0, payload.data(), payload.size());
+                        pool->UploadPage(page, payload, completion.partIndex);
                         queuedPayloadBytes +=
                             static_cast<uint64_t>(payload.size());
                         queuedPayloadUpload = true;
@@ -411,6 +410,7 @@ void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* me
                         payloadValid = false;
                         break;
                     }
+                    if (needsFetch && payloadGpuReady && pool != nullptr) pool->UploadPageOwner(page, completion.partIndex);
                     if (!payloadGpuReady) {
                         completion.pageMapEntries[seg].pageAddress = pool != nullptr ? pool->GetPageAddress(page) : 0u;
                     }

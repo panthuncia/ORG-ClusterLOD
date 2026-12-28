@@ -6,6 +6,7 @@
 #include <tuple>
 #include <spdlog/spdlog.h>
 
+#include <ORGClusterLOD/Generated/CLodPageLayout.h>
 #include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGClusterLOD/Runtime/CLodRuntime.h>
 #include "Render/MemoryIntrospectionAPI.h"
@@ -233,8 +234,18 @@ std::pair<uint32_t, uint32_t> PagePool::AcquirePageIds(uint32_t count) {
 }
 
 // Upload
+void PagePool::UploadPage(uint32_t globalPageID, std::span<const std::byte> page, uint32_t part) {
+	static_assert(kPageOwnerByteOffset == sizeof(CLodPageHeader) + offsetof(CLodPartPageHeader, owner));
+	if (page.size() < kPageOwnerByteOffset + sizeof(part)) throw std::invalid_argument("PagePool: a page without room for its header");
+	UploadToPage(globalPageID, 0u, page.data(), page.size(), &part);
+}
+
+void PagePool::UploadPageOwner(uint32_t globalPageID, uint32_t part) {
+	UploadToPage(globalPageID, kPageOwnerByteOffset, &part, sizeof(part), nullptr);
+}
+
 void PagePool::UploadToPage(uint32_t globalPageID, uint32_t intraPageByteOffset,
-							const void* data, size_t dataSize) {
+							const void* data, size_t dataSize, const uint32_t* part) {
 	std::shared_ptr<org::Buffer> slabBuffer;
 	uint64_t slabOffset = 0u;
 	{
@@ -249,7 +260,7 @@ void PagePool::UploadToPage(uint32_t globalPageID, uint32_t intraPageByteOffset,
 	}
 	auto target = org::runtime::UploadTarget::FromShared(slabBuffer);
 	if (m_uploadFn) {
-		m_uploadFn(data, dataSize, target, slabOffset);
+		m_uploadFn(data, dataSize, target, slabOffset, part);
 	} else {
 		throw std::runtime_error("PagePool upload owner is not configured");
 	}

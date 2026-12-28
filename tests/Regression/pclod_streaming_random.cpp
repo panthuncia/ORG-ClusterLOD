@@ -578,6 +578,7 @@ private:
 		clod::CLodDiskStreamingCompletion completion;
 		completion.groupGlobalIndex = group;
 		completion.groupsBase = mesh.base;
+		completion.partIndex = mesh.base;
 		completion.meshPageIndices = mesh.groupPages[group - mesh.base];
 		const uint32_t dice = m_random.Below(100u);
 		if (faults && dice < 5u) return completion; // failed
@@ -663,7 +664,10 @@ private:
 		for (uint64_t at = (begin + kMarkStep - 1u) / kMarkStep * kMarkStep; at + 16u <= end; at += kMarkStep) {
 			uint64_t start[2];
 			std::memcpy(start, source + (at - begin), sizeof(start));
-			if (start[1] == kPageMark) tags[at] = start[0];
+			if (start[1] != kPageMark) continue;
+			uint32_t owner = 0u; // written by the upload: without its own part's number, a page is nobody's
+			std::memcpy(&owner, source + (at - begin) + clod::PagePool::kPageOwnerByteOffset, sizeof(owner));
+			if (owner == start[0] >> 32u) tags[at] = start[0];
 		}
 		for (const auto& [group, map] : m_seen) {
 			for (const MappedPage& page : map) {
@@ -793,7 +797,7 @@ Scene MakeScene(uint64_t seed) {
 			mesh.pageSizes.push_back(size);
 			return static_cast<uint32_t>(mesh.pageSizes.size()) - 1u;
 		};
-		mesh.groupPages.push_back({ add(random.Range(16u, 20000u)) }); // the root's own: it lives in pinned pages
+		mesh.groupPages.push_back({ add(random.Range(68u, 20000u)) }); // the root's own: it lives in pinned pages
 		for (uint32_t g = 1; g < groups; ++g) {
 			std::set<uint32_t> pages;
 			for (uint32_t i = random.Range(1u, 2u); i > 0u; --i) {
@@ -802,7 +806,7 @@ Scene MakeScene(uint64_t seed) {
 				if (count > 1u && random.Chance(35)) {
 					pages.insert(random.Chance(70) ? count - 1u : random.Range(1u, count - 1u));
 				} else {
-					static constexpr uint32_t kSizes[] = { 16u, 1000u, 16383u, 16384u, 16385u, 20000u, 32768u };
+					static constexpr uint32_t kSizes[] = { 68u, 1000u, 16383u, 16384u, 16385u, 20000u, 32768u };
 					const bool big = large && largePages < 2u && random.Chance(3); // two fill their slab
 					largePages += big ? 1u : 0u;
 					pages.insert(add(big ? 70000u : kSizes[random.Below(static_cast<uint32_t>(std::size(kSizes)))]));
@@ -867,7 +871,7 @@ void AddRoots(Scene& scene, uint64_t seed) {
 			mesh.groupPages.emplace_back();
 			if (g * mesh.branching + 1u < groups || random.Chance(30)) {
 				mesh.groupPages.back().push_back(static_cast<uint32_t>(mesh.pageSizes.size()));
-				mesh.pageSizes.push_back(random.Range(16u, 16384u));
+				mesh.pageSizes.push_back(random.Range(68u, 16384u));
 				continue;
 			}
 			if (random.Chance(15)) mesh.tops.insert(g);
@@ -906,8 +910,8 @@ public:
 		system.SetGeometryStorage(&storage);
 		auto& stream = system.*Get(PclodUploadStream{});
 		stream = std::make_unique<clod::CLodUploadStream>(256u * 1024u);
-		storage.GetCLodPagePool()->SetUploadFunction([&stream](const void* data, size_t size, org::runtime::UploadTarget target, size_t offset) {
-			stream->UploadPageData(data, size, std::move(target), offset);
+		storage.GetCLodPagePool()->SetUploadFunction([&stream](const void* data, size_t size, org::runtime::UploadTarget target, size_t offset, const uint32_t* part) {
+			stream->UploadPageData(data, size, std::move(target), offset, part);
 		});
 		storage.uploadPageMap = [&stream](const void* data, size_t size, org::runtime::UploadTarget target, size_t offset) {
 			stream->UploadData(data, size, std::move(target), offset);
@@ -1436,7 +1440,7 @@ int ControlResidency() {
 	const auto apply = [&](ModelGpu& gpu, const std::vector<std::pair<uint64_t, uint64_t>>& pages, uint32_t nonResident, const std::unordered_map<uint32_t, PageMap>& maps) {
 		clod::CLodUploadStream stream(64u * 1024u);
 		for (const auto& [offset, key] : pages) {
-			const uint64_t start[13] = { key, kPageMark };
+			const uint64_t start[13] = { key, kPageMark, 0u, 0u, 0u, 0u, 0u, 0u, key >> 32u };
 			stream.UploadData(start, sizeof(start), org::runtime::UploadTarget::FromShared(slab), offset);
 		}
 		const uint32_t words[3] = { ~0u, ~0u, nonResident };

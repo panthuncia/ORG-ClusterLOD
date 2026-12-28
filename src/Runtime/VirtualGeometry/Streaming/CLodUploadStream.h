@@ -83,16 +83,18 @@ public:
 
     void BeginBulkUpload();
     void EndBulkUpload();
+    // PagePool::PageUploadFn: with a part, `data` is a whole page and gets that owner in its header.
     void UploadPageData(
         const void* data,
         size_t size,
         org::runtime::UploadTarget target,
-        size_t destinationOffset);
+        size_t destinationOffset,
+        const uint32_t* part = nullptr);
     void UploadData(
         const void* data,
         size_t size,
         org::runtime::UploadTarget target,
-        size_t destinationOffset);
+        size_t destinationOffset) { Stage(data, size, std::move(target), destinationOffset, nullptr); }
     [[nodiscard]] bool HasPendingWork() const noexcept { return !m_copies.empty(); }
     std::shared_ptr<CLodUploadBatch> Seal(
         uint64_t generation,
@@ -116,6 +118,7 @@ private:
     };
 
     std::shared_ptr<CLodUploadPage> AcquirePage(size_t minimumSize);
+    void Stage(const void* data, size_t size, org::runtime::UploadTarget target, size_t destinationOffset, const uint32_t* part);
 
     size_t m_pageSize;
     uint64_t m_nextPageId = 0;

@@ -1,3 +1,4 @@
+#include <ORGClusterLOD/Runtime/CLodPagePool.h>
 #include "VirtualGeometry/Streaming/CLodUploadStream.h"
 
 #include <algorithm>
@@ -249,7 +250,8 @@ void CLodUploadStream::UploadPageData(
     const void* data,
     size_t size,
     org::runtime::UploadTarget target,
-    size_t destinationOffset) {
+    size_t destinationOffset,
+    const uint32_t* part) {
     if (m_bulkUploadActive && data != nullptr && size != 0u &&
         target.kind == org::runtime::UploadTarget::Kind::PinnedShared &&
         target.pinned != nullptr) {
@@ -259,23 +261,21 @@ void CLodUploadStream::UploadPageData(
             .destinationOffset = destinationOffset,
         };
         std::memcpy(upload.data.data(), data, size);
+        if (part != nullptr) std::memcpy(upload.data.data() + PagePool::kPageOwnerByteOffset, part, sizeof(*part));
         m_deferredUploads.push_back(std::move(upload));
         org::clod::CLodAddCounter("CLodStreaming.BulkJournalBytes",
             static_cast<std::int64_t>(size));
         return;
     }
-    UploadData(
-        data,
-        size,
-        std::move(target),
-        destinationOffset);
+    Stage(data, size, std::move(target), destinationOffset, part);
 }
 
-void CLodUploadStream::UploadData(
+void CLodUploadStream::Stage(
     const void* data,
     size_t size,
     org::runtime::UploadTarget target,
-    size_t destinationOffset) {
+    size_t destinationOffset,
+    const uint32_t* part) {
     if (!data || size == 0u) return;
     if (target.kind != org::runtime::UploadTarget::Kind::PinnedShared || !target.pinned) {
         spdlog::error("CLodUploadStream requires a pinned shared destination");
@@ -296,6 +296,7 @@ void CLodUploadStream::UploadData(
         return;
     }
     std::memcpy(static_cast<std::byte*>(mapped) + stagingOffset, data, size);
+    if (part != nullptr) std::memcpy(static_cast<std::byte*>(mapped) + stagingOffset + PagePool::kPageOwnerByteOffset, part, sizeof(*part));
     m_activePage->tail = stagingOffset + size;
     m_activePage->buffer->GetAPIResource().Unmap(stagingOffset, size);
 

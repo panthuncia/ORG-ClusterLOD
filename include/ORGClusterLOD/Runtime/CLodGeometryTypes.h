@@ -76,6 +76,7 @@ enum class CLodDiskStreamingPayloadKind : uint8_t {
 struct CLodDiskStreamingCompletion {
 	uint32_t groupGlobalIndex = 0;
 	uint32_t groupsBase = 0;
+	uint32_t partIndex = 0; // the owner its pages name
 	bool success = false;
 	// Without success: the request was dropped (its storage was rebuilt, its mesh is gone), which says nothing about the page.
 	bool cancelled = false;

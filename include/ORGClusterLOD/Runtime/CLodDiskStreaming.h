@@ -47,6 +47,7 @@ namespace org::clod {
 	struct CLodDiskCompletionTarget {
 		uint32_t groupLocalIndex = 0;
 		uint32_t groupsBase = 0;
+		uint32_t partIndex = 0;
 		ClusterLODGroupChunk baselineChunk{};
 		std::shared_ptr<CLodMeshDiskSource> source;
 	};
@@ -145,6 +146,7 @@ namespace org::clod {
 			uint64_t generation = 0;
 			std::shared_ptr<CLodMeshDiskSource> sharedState;
 			uint32_t groupLocalIndex = 0;
+			uint32_t partIndex = 0;
 			ClusterLODGroupChunk chunk{};
 			std::vector<PagePool::PageAllocation> pageAllocations;
 			std::vector<GroupPageMapEntry> pageMapEntries;
@@ -164,6 +166,7 @@ namespace org::clod {
 			ClusterLODCacheSource cacheSource{};
 			std::shared_ptr<CLodMeshDiskSource> sharedState;
 			uint32_t groupLocalIndex = 0;
+			uint32_t partIndex = 0;
 			ClusterLODGroupChunk chunk{};
 			std::vector<PagePool::PageAllocation> pageAllocations;
 			std::vector<GroupPageMapEntry> pageMapEntries;

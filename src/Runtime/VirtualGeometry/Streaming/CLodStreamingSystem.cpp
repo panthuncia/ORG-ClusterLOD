@@ -1400,12 +1400,8 @@ void CLodStreamingSystem::InstallStreamingUploadFunction(ICLodGeometryStorage* m
 
     auto pagePoolUploadFn = [stream = m_uploadStream.get()](
         const void* data, size_t size,
-        org::runtime::UploadTarget target, size_t offset) {
-        stream->UploadPageData(
-            data,
-            size,
-            std::move(target),
-            offset);
+        org::runtime::UploadTarget target, size_t offset, const uint32_t* part) {
+        stream->UploadPageData(data, size, std::move(target), offset, part);
     };
     auto meshUploadFn = [stream = m_uploadStream.get()](
         const void* data, size_t size,
@@ -1419,9 +1415,7 @@ void CLodStreamingSystem::InstallStreamingUploadFunction(ICLodGeometryStorage* m
     };
     meshManager->SetCLodStreamingUploadFunction(
         std::move(meshUploadFn));
-    // MeshManager forwards its generic upload callback into PagePool. Replace
-    // that forwarding callback last so page payloads use the bulk staging path
-    // without paying DynamicBuffer shadow-retention checks per page.
+    // Pages take the bulk staging path, without a dynamic buffer's shadow copy.
     pool->SetUploadFunction(std::move(pagePoolUploadFn));
 }
 

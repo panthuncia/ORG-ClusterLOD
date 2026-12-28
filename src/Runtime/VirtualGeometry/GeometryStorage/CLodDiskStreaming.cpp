@@ -785,6 +785,7 @@ CLodDiskStreamingPipeline::DiskStreamingApplyResult CLodDiskStreamingPipeline::P
 	const uint32_t localIndex = target.groupLocalIndex;
 	const std::shared_ptr<CLodMeshDiskSource>& sharedState = target.source;
 	outCompletion.groupsBase = target.groupsBase;
+	outCompletion.partIndex = target.partIndex;
 
 	// Start with baseline chunk and apply any disk-delivered metadata overrides.
 	ClusterLODGroupChunk chunk = target.baselineChunk;
@@ -823,6 +824,7 @@ CLodDiskStreamingPipeline::DiskStreamingApplyResult CLodDiskStreamingPipeline::P
 		launch.cacheSource = result.cacheSource;
 		launch.sharedState = sharedState;
 		launch.groupLocalIndex = localIndex;
+		launch.partIndex = target.partIndex;
 		launch.chunk = chunk;
 		launch.meshPageIndices = result.meshPageIndices;
 		launch.segmentNeedsFetch = result.segmentNeedsFetch;
@@ -1015,6 +1017,7 @@ void CLodDiskStreamingPipeline::FinalizePendingUploads(
 			completion.cancelled = cancelled;
 			if (success) {
 				completion.payloadKind = CLodDiskStreamingPayloadKind::GpuPagesReady;
+				completion.partIndex = pendingUpload.partIndex;
 				completion.chunk = pendingUpload.chunk;
 				completion.meshPageIndices = pendingUpload.meshPageIndices;
 				completion.preAllocatedPages = pendingUpload.pageIds;
@@ -1162,6 +1165,7 @@ bool CLodDiskStreamingPipeline::LaunchPendingGpuReads(rhi::Timeline waitTimeline
 		pendingUpload.generation = launch.generation;
 		pendingUpload.sharedState = std::move(launch.sharedState);
 		pendingUpload.groupLocalIndex = launch.groupLocalIndex;
+		pendingUpload.partIndex = launch.partIndex;
 		pendingUpload.chunk = launch.chunk;
 		pendingUpload.pageAllocations = std::move(launch.pageAllocations);
 		pendingUpload.pageMapEntries = std::move(launch.pageMapEntries);
