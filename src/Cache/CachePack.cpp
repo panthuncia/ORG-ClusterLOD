@@ -212,12 +212,16 @@ namespace CachePack {
 		std::transform(root.begin(), root.end(), root.begin(), normalize);
 		std::transform(prefix.begin(), prefix.end(), prefix.begin(), normalize);
 		while (!root.empty() && root.back() == L'\\') root.pop_back();
-		if (prefix.size() <= root.size() || !prefix.starts_with(root) || prefix[root.size()] != L'\\') {
+		while (!prefix.empty() && prefix.back() == L'\\') prefix.pop_back();
+		if (prefix == root) {
+			prefix.clear();
+		}
+		else if (prefix.size() > root.size() && prefix.starts_with(root) && prefix[root.size()] == L'\\') {
+			prefix = prefix.substr(root.size() + 1u) + L'\\';
+		}
+		else {
 			return;
 		}
-		prefix = prefix.substr(root.size() + 1u);
-		while (!prefix.empty() && prefix.back() == L'\\') prefix.pop_back();
-		prefix.push_back(L'\\');
 
 		std::size_t at = 0u;
 		std::wstring name;

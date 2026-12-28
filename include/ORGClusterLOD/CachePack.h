@@ -22,7 +22,7 @@ namespace org::clod::CachePack {
 	// False when there is no pack, it does not hold this file, or the file was rewritten after the pack was built.
 	bool Find(const std::filesystem::path& cachePath, Entry& outEntry);
 
-	// Every file the pack serves under a directory of cache/clod (as Find would serve it), with its full path.
+	// Every file the pack serves under cache/clod or a directory of it (as Find would serve it), with its full path.
 	void ForEachEntryUnder(const std::filesystem::path& directory, const std::function<void(const std::filesystem::path&, const Entry&)>& visit);
 
 	const std::wstring& PackFilePath();

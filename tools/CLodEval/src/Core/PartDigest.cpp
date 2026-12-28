@@ -1,0 +1,332 @@
+#include "Core/PartDigest.h"
+
+#include <algorithm>
+#include <bit>
+#include <cstring>
+#include <format>
+#include <functional>
+#include <span>
+#include <unordered_map>
+#include <utility>
+
+namespace org::clod::eval {
+
+namespace {
+	uint64_t Mix(uint64_t value)
+	{
+		value += 0x9E3779B97F4A7C15ull;
+		value = (value ^ (value >> 30u)) * 0xBF58476D1CE4E5B9ull;
+		value = (value ^ (value >> 27u)) * 0x94D049BB133111EBull;
+		return value ^ (value >> 31u);
+	}
+
+	class Hasher {
+	public:
+		void Word(uint64_t value) { m_hash = Mix(m_hash ^ value) + 0x632BE59BD9B4E019ull * ++m_count; }
+		void Float(float value) { Word(std::bit_cast<uint32_t>(value)); }
+		void Floats(std::initializer_list<float> values)
+		{
+			for (const float value : values) Float(value);
+		}
+		void Bytes(std::span<const std::byte> bytes)
+		{
+			Word(bytes.size());
+			for (size_t at = 0; at < bytes.size(); at += sizeof(uint64_t)) {
+				uint64_t word = 0;
+				std::memcpy(&word, bytes.data() + at, std::min(sizeof(word), bytes.size() - at));
+				Word(word);
+			}
+		}
+		void Text(std::string_view text) { Bytes(std::as_bytes(std::span(text.data(), text.size()))); }
+		void Sphere(const DirectX::XMFLOAT4& sphere) { Floats({ sphere.x, sphere.y, sphere.z, sphere.w }); }
+		uint64_t Value() const { return Mix(m_hash); }
+
+	private:
+		uint64_t m_hash = 0;
+		uint64_t m_count = 0;
+	};
+
+	uint32_t ReadWord(std::span<const std::byte> page, uint64_t offset)
+	{
+		uint32_t word = 0;
+		if (offset + sizeof(word) <= page.size()) std::memcpy(&word, page.data() + offset, sizeof(word));
+		return word;
+	}
+
+	uint64_t HashCluster(const CLodCache::TrianglePage& page, std::span<const std::byte> bytes, uint32_t index)
+	{
+		const CLodCache::TriangleMeshlet cluster = page.Meshlet(index);
+		const CLodMeshletDescriptor& descriptor = cluster.descriptor;
+		const CLodPageHeader& header = page.Header();
+		Hasher hash;
+		hash.Sphere(descriptor.bounds);
+		hash.Word(cluster.vertexCount);
+		hash.Word(cluster.triangleCount);
+		hash.Word(static_cast<uint32_t>(cluster.refinedGroup));
+		hash.Word(descriptor.sourceGroupLocalIndex);
+		hash.Word(descriptor.materialSlot);
+		hash.Word(CLodClusterCullFlags(CLodClusterCullHeader{ .kindFlagsAndBoneCount = descriptor.kindFlagsAndBoneCount }));
+		const uint32_t bones = CLodDescBoneCount(descriptor);
+		hash.Word(bones);
+		for (uint32_t b = 0; b < bones; ++b) hash.Word(ReadWord(bytes, header.boneIndexStreamOffset + 4ull * (descriptor.boneListOffset + b)));
+		const auto perVertex = [&](uint32_t mask, uint32_t offset, uint32_t stride) {
+			const bool present = (header.attributeMask & mask) != 0u;
+			hash.Word(present ? stride : 0u);
+			if (present) hash.Bytes(bytes.subspan(offset + static_cast<size_t>(descriptor.vertexAttributeOffset) * stride, static_cast<size_t>(cluster.vertexCount) * stride));
+		};
+		for (uint32_t v = 0; v < cluster.vertexCount; ++v) {
+			const DirectX::XMFLOAT3 position = page.Position(cluster, v);
+			hash.Floats({ position.x, position.y, position.z });
+		}
+		perVertex(CLOD_PAGE_ATTRIBUTE_NORMAL, header.normalArrayOffset, 4u);
+		perVertex(CLOD_PAGE_ATTRIBUTE_TANGENT_FRAME, header.tangentFrameArrayOffset, 4u);
+		perVertex(CLOD_PAGE_ATTRIBUTE_COLOR, header.colorArrayOffset, 4u);
+		perVertex(CLOD_PAGE_ATTRIBUTE_JOINTS, header.jointArrayOffset, 32u);
+		perVertex(CLOD_PAGE_ATTRIBUTE_WEIGHTS, header.weightArrayOffset, 32u);
+		hash.Word(page.AttributeSetCount());
+		for (uint32_t set = 0; set < page.AttributeSetCount(); ++set) {
+			hash.Word(page.AttributeComponents(index, set));
+			for (uint32_t v = 0; v < cluster.vertexCount; ++v) {
+				const DirectX::XMFLOAT2 value = page.Attribute(index, cluster, set, v);
+				hash.Floats({ value.x, value.y });
+			}
+		}
+		for (uint32_t t = 0; t < cluster.triangleCount; ++t) {
+			const std::array<uint8_t, 3> triangle = page.Triangle(cluster, t);
+			hash.Word(triangle[0] | (triangle[1] << 8u) | (triangle[2] << 16u));
+		}
+		hash.Word(page.HostWord(index));
+		hash.Bytes(page.UvRemapBlock(index));
+		hash.Bytes(page.NormalSpreadBlock(index));
+		return hash.Value();
+	}
+
+	uint64_t HashCluster(const CLodCache::VoxelPage& page, std::span<const std::byte> bytes, uint32_t index)
+	{
+		const CLodVoxelClusterRecord cluster = page.Cluster(index);
+		Hasher hash;
+		hash.Sphere(cluster.bounds);
+		hash.Sphere(cluster.aabbMinAndVoxelWidth);
+		hash.Word(cluster.resolution);
+		hash.Floats({ cluster.uvDensity.x, cluster.uvDensity.y });
+		hash.Word(static_cast<uint32_t>(cluster.refinedGroup));
+		hash.Word(CLodVoxelClusterFlags(cluster));
+		const uint32_t bones = CLodVoxelClusterBoneCount(cluster);
+		hash.Word(bones);
+		for (uint32_t b = 0; b < bones; ++b) hash.Word(ReadWord(bytes, page.Header().boneIndexStreamOffset + 4ull * (cluster.boneListOffset + b)));
+		hash.Word(cluster.cubeCount);
+		for (uint32_t c = 0; c < cluster.cubeCount; ++c) {
+			const CLodVoxelCubeRecord cube = page.Cube(cluster.firstCube + c);
+			hash.Word(cube.cubeCoord);
+			hash.Word(cube.dominantBoneIndex);
+			hash.Word(cube.occupancyMask);
+			hash.Float(cube.opacitySum);
+			hash.Word(static_cast<uint32_t>(cube.refinedGroup));
+			hash.Word(cube.activeBounds);
+			for (int cell = 0; cell < std::popcount(cube.occupancyMask); ++cell) {
+				const CLodVoxelAttributeSample sample = page.Attribute(cube.firstAttribute + static_cast<uint32_t>(cell));
+				hash.Sphere(sample.sggxAxisAndSigmas);
+				hash.Floats({ sample.opacity, sample.uv.x, sample.uv.y });
+			}
+		}
+		return hash.Value();
+	}
+}
+
+uint64_t PartDigest::Groups() const
+{
+	Hasher hash;
+	for (const GroupDigest& group : groups) hash.Word(group.record);
+	return hash.Value();
+}
+
+uint64_t PartDigest::Clusters() const
+{
+	Hasher hash;
+	for (const GroupDigest& group : groups) hash.Word(group.clusters);
+	return hash.Value();
+}
+
+std::optional<PartDigest> DigestPart(const CachedMesh& mesh, std::string& outError)
+{
+	const ClusterLODPrebuiltData& data = mesh.Prebuilt();
+	const CLodPartView part = mesh.Part();
+	PartDigest out;
+	out.key = data.cacheSource.sourceIdentifier + "|" + data.cacheSource.primPath + "|" + data.cacheSource.subsetName;
+
+	struct ParsedPage {
+		bool triangle = false, voxel = false;
+		CLodCache::TrianglePage triangles;
+		CLodCache::VoxelPage voxels;
+	};
+	std::unordered_map<uint32_t, ParsedPage> pages;
+	const uint32_t groupCount = static_cast<uint32_t>(part.Groups().size());
+	out.groups.resize(groupCount);
+	for (uint32_t g = 0; g < groupCount; ++g) {
+		const ClusterLODGroup group = part.Groups()[g];
+		GroupDigest& digest = out.groups[g];
+		Hasher record;
+		record.Floats({ group.bounds.center[0], group.bounds.center[1], group.bounds.center[2], group.bounds.radius, group.bounds.error,
+			group.maxParentError, group.representationError });
+		record.Word(static_cast<uint32_t>(group.depth));
+		record.Word(group.flags);
+		record.Word(group.meshletCount);
+		record.Word(group.groupVertexCount);
+		record.Word(static_cast<uint32_t>(group.parentGroupId));
+		record.Word(static_cast<uint32_t>(group.branchGroupId));
+		digest.record = record.Value();
+		for (uint32_t s = 0; s < group.segmentCount; ++s) {
+			const ClusterLODGroupSegment segment = part.Segments()[group.firstSegment + s];
+			if (segment.meshletCount == 0u) continue;
+			uint32_t pageIndex = 0;
+			if (!CLodCache::ResolveSegmentMeshPage(part, g, segment, pageIndex)) {
+				outError = std::format("group {} segment {} has no page", g, s);
+				return std::nullopt;
+			}
+			const std::span<const std::byte> bytes = mesh.Page(pageIndex);
+			auto [found, added] = pages.try_emplace(pageIndex);
+			ParsedPage& page = found->second;
+			if (added) {
+				std::string error;
+				page.triangle = CLodCache::GetPageKind(bytes) == CLodCache::PageKind::Triangle && CLodCache::TrianglePage::Parse(bytes, page.triangles, &error);
+				page.voxel = CLodCache::GetPageKind(bytes) == CLodCache::PageKind::Voxel && CLodCache::VoxelPage::Parse(bytes, page.voxels, &error);
+				if (!page.triangle && !page.voxel) {
+					outError = std::format("page {} cannot be read: {}", pageIndex, error);
+					return std::nullopt;
+				}
+			}
+			const uint32_t available = page.triangle ? page.triangles.MeshletCount() : page.voxels.ClusterCount();
+			if (segment.firstMeshletInPage > available || segment.meshletCount > available - segment.firstMeshletInPage) {
+				outError = std::format("group {} segment {} leaves page {}", g, s, pageIndex);
+				return std::nullopt;
+			}
+			for (uint32_t c = segment.firstMeshletInPage; c < segment.firstMeshletInPage + segment.meshletCount; ++c) {
+				const uint64_t hash = page.triangle ? HashCluster(page.triangles, bytes, c) : HashCluster(page.voxels, bytes, c);
+				digest.clusters += Mix(hash ^ static_cast<uint32_t>(segment.refinedGroup));
+				digest.primitives += page.triangle ? page.triangles.Meshlet(c).triangleCount : page.voxels.Cluster(c).cubeCount;
+				++digest.clusterCount;
+			}
+		}
+	}
+
+	// A node by what is below it. Portals within the part are followed: what they open belongs to it.
+	const uint32_t nodeCount = static_cast<uint32_t>(part.Nodes().size());
+	out.nodes = nodeCount;
+	std::vector<uint64_t> nodeHashes(nodeCount, 0u);
+	std::vector<uint8_t> state(nodeCount, 0u);
+	bool broken = false;
+	std::vector<std::pair<uint32_t, uint64_t>> portals;
+	const std::function<uint64_t(uint32_t)> visit = [&](uint32_t index) -> uint64_t {
+		if (index >= nodeCount || state[index] == 1u) {
+			broken = true;
+			return 0u;
+		}
+		if (state[index] == 2u) return nodeHashes[index];
+		state[index] = 1u;
+		const ClusterLODNode node = part.Nodes()[index];
+		Hasher hash;
+		hash.Word(node.range.kind);
+		hash.Sphere(node.traversalMetric.cullingSphere);
+		hash.Sphere(node.traversalMetric.lodBoundingSphere);
+		hash.Floats({ node.traversalMetric.maxQuadricError, node.traversalMetric.maxMeasuredGeometricError, node.traversalMetric.maxAppearanceError });
+		hash.Word(node.traversalMetric.channelFlags);
+		if (index < part.NodeSkinningInfos().size()) {
+			const ClusterLODNodeSkinningInfo skinning = part.NodeSkinningInfos()[index];
+			hash.Word(skinning.boneCount | (static_cast<uint32_t>(skinning.flags) << 16u));
+			for (uint32_t b = 0; b < skinning.boneCount && skinning.boneListOffset + b < part.NodeBoneIndices().size(); ++b) {
+				hash.Word(part.NodeBoneIndices()[skinning.boneListOffset + b]);
+			}
+		}
+		if (node.range.kind == CLOD_NODE_INTERNAL) {
+			hash.Word(node.range.countMinusOne);
+			for (uint32_t child = 0; child <= node.range.countMinusOne; ++child) hash.Word(visit(node.range.indexOrOffset + child));
+		}
+		else if (node.range.kind == CLOD_NODE_PORTAL) {
+			hash.Word(node.range.ownerGroupId);
+			if (node.range.indexOrOffset < part.Portals().size()) {
+				const uint32_t portal = node.range.indexOrOffset;
+				const ClusterLODAssemblyInstance instance = part.Portals()[portal];
+				Hasher opened;
+				opened.Word(instance.flags);
+				if ((instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u) opened.Word(instance.stackDepth);
+				else opened.Word(visit(instance.targetNode));
+				if (portal < part.PortalEntryErrors().size()) opened.Float(part.PortalEntryErrors()[portal]);
+				if (instance.transformIndex < part.Transforms().size()) {
+					const ClusterLODAssemblyTransform transform = part.Transforms()[instance.transformIndex];
+					opened.Sphere(transform.row0);
+					opened.Sphere(transform.row1);
+					opened.Sphere(transform.row2);
+					if (instance.transformIndex < part.TransformMaterialBases().size()) opened.Word(part.TransformMaterialBases()[instance.transformIndex]);
+					if (instance.transformIndex < part.BoneRemaps().size()) {
+						const ClusterLODAssemblyBoneRemap remap = part.BoneRemaps()[instance.transformIndex];
+						opened.Word(remap.remapIndexCount);
+						opened.Word(remap.flags);
+						for (uint32_t b = 0; b < remap.remapIndexCount && remap.remapIndexBase + b < part.BoneRemapIndices().size(); ++b) {
+							opened.Word(part.BoneRemapIndices()[remap.remapIndexBase + b]);
+						}
+					}
+				}
+				hash.Word(opened.Value());
+				Hasher portalHash;
+				portalHash.Word(node.range.ownerGroupId);
+				portalHash.Word(opened.Value());
+				portalHash.Floats({ node.traversalMetric.lodBoundingSphere.x, node.traversalMetric.lodBoundingSphere.y, node.traversalMetric.lodBoundingSphere.z,
+					node.traversalMetric.lodBoundingSphere.w, node.traversalMetric.maxQuadricError });
+				out.portalHash += Mix(portalHash.Value());
+				++out.portals;
+			}
+		}
+		else {
+			hash.Word(node.range.ownerGroupId);
+			hash.Word(node.range.countMinusOne);
+			for (uint32_t s = 0; s < ClusterLODLeafSegmentCount(node.range); ++s) {
+				const uint32_t index = node.range.indexOrOffset + s;
+				if (index >= part.Segments().size()) {
+					broken = true;
+					break;
+				}
+				hash.Word(static_cast<uint32_t>(part.Segments()[index].refinedGroup));
+				hash.Word(part.Segments()[index].meshletCount);
+				if (index < part.SegmentBounds().size()) hash.Sphere(part.SegmentBounds()[index].sphere);
+			}
+		}
+		state[index] = 2u;
+		return nodeHashes[index] = hash.Value();
+	};
+	Hasher hierarchy;
+	if (nodeCount != 0u) hierarchy.Word(visit(part.TopNode()));
+	for (const uint32_t top : part.LevelTopNodes()) hierarchy.Word(visit(top));
+	for (const ClusterLODPartRecord& record : data.partRecords) hierarchy.Word(visit(record.topNode));
+	out.hierarchy = hierarchy.Value();
+	if (broken) {
+		outError = "the hierarchy leaves its tables or has a cycle";
+		return std::nullopt;
+	}
+
+	Hasher whole;
+	whole.Sphere(data.objectBoundingSphere.sphere);
+	whole.Word(data.materialSlotCount);
+	whole.Word(data.vertexFlags);
+	whole.Word(data.vertexByteSize);
+	whole.Word(data.skinningVertexByteSize);
+	whole.Word(data.maxDepth);
+	whole.Word(data.maxTraversalDepth);
+	whole.Word(data.nodeBoneLimit);
+	for (const uint32_t slot : data.paletteParts) whole.Word(slot);
+	for (const ClusterLODExternalPart& external : part.ExternalParts()) {
+		whole.Text(external.sourceIdentifier);
+		whole.Text(external.primPath);
+		whole.Text(external.subsetName);
+		whole.Text(external.assetKey);
+		whole.Word(external.variantHash);
+		whole.Bytes(external.variant);
+		whole.Word(external.partIndex);
+		whole.Word(external.meshIndex);
+		whole.Word(external.nodeCount);
+		whole.Word(external.flags);
+	}
+	out.part = whole.Value();
+	return out;
+}
+
+}
