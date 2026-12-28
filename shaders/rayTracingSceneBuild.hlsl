@@ -15,6 +15,9 @@
 #include "ORGModuleServices/Modules/orgRtasArgs.hlsli"
 #include "CLodShaders/include/clodRayTracingScene.hlsli"
 #include "CLodShaders/include/clodRayTracingCache.hlsli"
+#ifdef CLOD_ENABLE_SOURCE_GROUP_VALIDATION
+#include "CLodShaders/include/clodSourceGroupValidation.hlsli"
+#endif
 #include "CLodHost/clod_material_raster.hlsli"
 #include "CLodHost/clod_material_ray.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRayTracingSetupRootConstants.h"
@@ -67,15 +70,20 @@ void CLodRtClearCS(uint3 id : SV_DispatchThreadID)
 
 // ---- The CLAS cache (clodRayTracingCache.hlsli)
 //
-// Driven by the RT view's cluster list, after culling: the list is the scene, and every group it names gets a CLAS this
-// frame when the build budget and memory allow. Count (below, with the BLAS grouping) marks the groups with a current
-// CLAS used, and sets the others' bits in the demand bitset. Then:
-//   Collect        the demanded groups, in ascending group index: this frame's requests
-//   OmmRetire      under micromap pool pressure, idle groups' micromaps are retired, and their CLAS evicted
-//   Evict          while pages, chunks or entries run short, idle, stale and non-resident groups give theirs back
-//   Admit          requests within the build budget, groups usable last frame first; then cached groups to build again
-//                  with their micromaps, with what is left: a run of build arguments each, at computed offsets
-//   Assign         an entry and CLAS ID chunks for each, usable-last-frame groups first, while there are; the rest are
+// Driven by the RT view's cluster list, after culling: the list is the scene, and every run it names gets a CLAS this
+// frame when the build budget and memory allow. First:
+//   Begin          this frame's table of runs is emptied
+//   Index          every entry's run goes into it
+//   OmmMark        under micromap pool pressure, the micromaps that recently used entries were built with
+// Count (below, with the BLAS grouping) adds the runs the list names, marks those with a current CLAS used, and sets the
+// others' bits in the demand bitset. Then:
+//   Collect        the demanded runs, in ascending row order: this frame's requests
+//   OmmRetire      under micromap pool pressure, micromaps no entry recently used are retired
+//   Evict          entries built with retired micromaps, and while pages, chunks or entries run short, idle ones give
+//                  what they hold back
+//   Admit          requests within the build budget, runs usable last frame first; then cached runs to build again
+//                  with their micromaps, with what is left: consecutive build arguments each, at computed offsets
+//   Assign         an entry and CLAS ID chunks for each, usable-last-frame runs first, while there are; the rest are
 //                  transient, with the frame's own IDs
 //   Args           one argument record per cluster
 //   (implicit CLAS build into the build arena)
@@ -129,14 +137,6 @@ uint64_t CLodRtCachePoolAddress()
     return uint64_t(CLOD_RT_CACHE_POOL_LOW) | (uint64_t(CLOD_RT_CACHE_POOL_HIGH) << 32u);
 }
 
-uint CLodRtCacheStateCount()
-{
-    RWByteAddressBuffer state = ResourceDescriptorHeap[CLOD_RT_CACHE_STATE_UAV];
-    uint stateBytes = 0u;
-    state.GetDimensions(stateBytes);
-    return stateBytes / CLOD_RT_CACHE_STATE_BYTES;
-}
-
 // ---- The free queues: 0 pages, 1 chunks, 2 entries.
 
 uint CLodRtQueueCount(uint queue)
@@ -181,18 +181,17 @@ uint CLodRtQueueAvailable(uint queue, uint frame)
 
 // ---- Entries
 
-// Gives back everything a cached group holds, and forgets the group's CLAS. The caller has checked that the group's
-// state names the entry.
-void CLodRtCacheFreeEntry(uint entry, uint groupGlobal)
+// Gives back everything an entry holds. The caller has checked that it is live.
+void CLodRtCacheFreeEntry(uint entry)
 {
     RWByteAddressBuffer entries = ResourceDescriptorHeap[CLOD_RT_CACHE_ENTRIES_UAV];
-    RWByteAddressBuffer state = ResourceDescriptorHeap[CLOD_RT_CACHE_STATE_UAV];
     RWStructuredBuffer<uint> pageNext = ResourceDescriptorHeap[CLOD_RT_CACHE_PAGE_NEXT_UAV];
     const uint base = entry * CLOD_RT_CACHE_ENTRY_BYTES;
-    const uint4 head = entries.Load4(base); // group, pages, first page, micromap slot + 1
+    const uint4 head = entries.Load4(base); // its run's page, pages, first page, micromap slot + 1
     const uint chunks = entries.Load(base + 16u);
     const uint units = entries.Load(base + CLOD_RT_CACHE_ENTRY_UNITS_OFFSET);
-    state.Store(groupGlobal * CLOD_RT_CACHE_STATE_BYTES, 0u);
+    const uint clusters = entries.Load(base + CLOD_RT_CACHE_ENTRY_CLUSTERS_OFFSET) >> 16u;
+    entries.Store(base, 0u);
     const uint chunkPlace = CLodRtQueuePushPlaces(1u, chunks);
     [loop]
     for (uint c = 0u; c < chunks; ++c) {
@@ -213,39 +212,40 @@ void CLodRtCacheFreeEntry(uint entry, uint groupGlobal)
         page = next;
     }
     CLodRtQueueWrite(2u, CLodRtQueuePushPlaces(2u, 1u), entry);
-    const uint clusters = CLodRtGroupClusterCount(CLodLoadGroup(groupGlobal));
     CLodRtCacheCount(CLOD_RT_CTRL_CACHED_GROUPS, 0xFFFFFFFFu);
     CLodRtCacheCount(CLOD_RT_CTRL_CACHED_CLUSTERS, 0u - clusters);
     CLodRtCacheCount(CLOD_RT_CTRL_CACHED_UNITS, 0u - units);
     CLodRtCacheCount(CLOD_RT_CTRL_FREED_TOTAL, clusters);
 }
 
-// The group's entry, if its state names one that holds it.
-bool CLodRtCacheCurrentEntry(uint groupGlobal, uint entryPlusOne, out uint entry)
+// The entry of a row's run, if it has one.
+bool CLodRtCacheRowEntry(uint frame, uint row, uint2 key, out uint entry)
 {
+    RWByteAddressBuffer rows = ResourceDescriptorHeap[CLOD_RT_CACHE_RUN_ROWS_UAV];
     RWByteAddressBuffer entries = ResourceDescriptorHeap[CLOD_RT_CACHE_ENTRIES_UAV];
-    return CLodRtCacheStateEntry(entryPlusOne, CLOD_RT_CACHE_ENTRY_COUNT, entry)
-        && entries.Load(entry * CLOD_RT_CACHE_ENTRY_BYTES) == groupGlobal;
+    return CLodRtRowEntry(entries, rows.Load(CLodRtRunRowOffset(frame, row) + CLOD_RT_RUN_ROW_ENTRY_OFFSET), key, entry);
 }
 
-uint CLodRtOmmHash(uint groupGlobal)
+// As the CPU's OmmHash (CLodRayTracingSystem.cpp).
+uint CLodRtOmmHash(uint4 name)
 {
-    uint h = groupGlobal * 0x9E3779B1u;
-    h ^= h >> 15u;
-    return h & (CLOD_RT_OMM_TABLE_ENTRIES - 1u);
+    uint h = name.x * 0x9E3779B1u;
+    h = (h ^ (h >> 15u) ^ name.y) * 0x85EBCA6Bu;
+    h = (h ^ (h >> 13u) ^ name.z) * 0xC2B2AE35u;
+    h = (h ^ (h >> 16u) ^ name.w) * 0x9E3779B1u;
+    return (h ^ (h >> 15u)) & (CLOD_RT_OMM_TABLE_ENTRIES - 1u);
 }
 
-// The group's micromap table slot, or INVALID when the CPU has not loaded (or ruled out) any.
-uint CLodRtOmmLookup(uint groupGlobal, out uint4 entry)
+// The table slot of a run's micromaps for a material, or INVALID when the CPU has not loaded (or ruled out) any.
+uint CLodRtOmmLookup(uint4 name)
 {
-    entry = uint4(0u, 0u, 0u, 0u);
     RWStructuredBuffer<uint4> table = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_TABLE_UAV];
-    uint slot = CLodRtOmmHash(groupGlobal);
+    uint slot = CLodRtOmmHash(name);
     [loop]
     for (uint probe = 0u; probe < CLOD_RT_OMM_TABLE_PROBES; ++probe) {
-        entry = table[slot];
-        if (entry.x == groupGlobal + 1u) return slot;
-        if (entry.x == 0u) return CLOD_RT_CACHE_INVALID;
+        const uint4 found = table[slot * 2u];
+        if (all(found == name)) return slot;
+        if (found.x == 0u) return CLOD_RT_CACHE_INVALID;
         slot = (slot + 1u) & (CLOD_RT_OMM_TABLE_ENTRIES - 1u); // Past tombstones too.
     }
     return CLOD_RT_CACHE_INVALID;
@@ -298,45 +298,78 @@ void CLodRtCacheInitCS(uint3 id : SV_DispatchThreadID)
     }
 }
 
-// Under micromap pool pressure, a window of the table per frame: an entry whose group nothing has used for
-// PROTECTED_FRAMES is retired, and the group's CLAS evicted if they were built with it. The CPU frees what it held once
-// this frame's readback is back, by when nothing can be tracing those CLAS.
+// This frame's half of the table of runs, emptied. It goes first: everything after finds runs through it.
+[numthreads(256, 1, 1)]
+void CLodRtCacheBeginCS(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= CLOD_RT_RUN_ROWS) return;
+    RWByteAddressBuffer rows = ResourceDescriptorHeap[CLOD_RT_CACHE_RUN_ROWS_UAV];
+    const uint offset = CLodRtRunRowOffset(CLodRtCacheFrame(), id.x);
+    rows.Store4(offset, uint4(0u, 0u, 0u, 0u));
+    rows.Store4(offset + 16u, uint4(0u, 0u, 0u, 0u));
+}
+
+// Per entry: its run's row. An entry whose run finds no place (its probes all taken) idles until it is evicted.
+[numthreads(256, 1, 1)]
+void CLodRtCacheIndexCS(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= CLOD_RT_CACHE_ENTRY_COUNT) return;
+    RWByteAddressBuffer entries = ResourceDescriptorHeap[CLOD_RT_CACHE_ENTRIES_UAV];
+    const uint base = id.x * CLOD_RT_CACHE_ENTRY_BYTES;
+    const uint2 key = uint2(entries.Load(base), entries.Load(base + CLOD_RT_CACHE_ENTRY_GROUP_OFFSET));
+    if (key.x == 0u) return;
+    RWByteAddressBuffer rows = ResourceDescriptorHeap[CLOD_RT_CACHE_RUN_ROWS_UAV];
+    const uint frame = CLodRtCacheFrame();
+    const uint row = CLodRtClaimRunRow(rows, frame, key);
+    if (row == CLOD_RT_CACHE_INVALID) return;
+    const uint offset = CLodRtRunRowOffset(frame, row);
+    rows.Store(offset + CLOD_RT_RUN_ROW_ENTRY_OFFSET, id.x + 1u);
+    rows.Store(offset + CLOD_RT_RUN_ROW_CLUSTERS_OFFSET, entries.Load(base + CLOD_RT_CACHE_ENTRY_CLUSTERS_OFFSET));
+}
+
+// Per entry, before a frame that retires micromaps: those its CLAS were built with are in use as long as it is. Micromaps of
+// transient CLAS are marked when those are admitted.
+[numthreads(256, 1, 1)]
+void CLodRtCacheOmmMarkCS(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= CLOD_RT_CACHE_ENTRY_COUNT) return;
+    RWByteAddressBuffer entries = ResourceDescriptorHeap[CLOD_RT_CACHE_ENTRIES_UAV];
+    const uint base = id.x * CLOD_RT_CACHE_ENTRY_BYTES;
+    const uint ommSlotPlusOne = entries.Load(base + CLOD_RT_CACHE_ENTRY_OMM_OFFSET);
+    if (entries.Load(base) == 0u || ommSlotPlusOne == 0u) return;
+    RWStructuredBuffer<uint> used = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_USED_UAV];
+    InterlockedMax(used[ommSlotPlusOne - 1u], entries.Load(base + CLOD_RT_CACHE_ENTRY_USED_OFFSET));
+}
+
+// Under micromap pool pressure, a window of the table per frame: a slot no CLAS used for PROTECTED_FRAMES is retired, and
+// Evict takes the CLAS built with it. The CPU frees what it held once this frame's readback is back, by when nothing can be
+// tracing those CLAS. A slot not used yet has until the window comes round again.
 [numthreads(64, 1, 1)]
 void CLodRtCacheOmmRetireCS(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= CLOD_RT_CACHE_OMM_RETIRE_WINDOW) return;
     RWByteAddressBuffer ctrl = ResourceDescriptorHeap[CLOD_RT_CACHE_CTRL_UAV];
     RWStructuredBuffer<uint4> table = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_TABLE_UAV];
+    RWStructuredBuffer<uint> used = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_USED_UAV];
     const uint slot = (ctrl.Load(CLOD_RT_CTRL_OMM_RETIRE_CURSOR * 4u) + id.x) & (CLOD_RT_OMM_TABLE_ENTRIES - 1u);
-    const uint4 entry = table[slot];
+    const uint4 entry = table[slot * 2u];
     if (entry.x == 0u || entry.x == CLOD_RT_OMM_TOMBSTONE) return;
-    const uint groupGlobal = entry.x - 1u;
-    if (groupGlobal < CLodRtCacheStateCount()) {
-        RWByteAddressBuffer state = ResourceDescriptorHeap[CLOD_RT_CACHE_STATE_UAV];
-        const uint4 groupState = state.Load4(groupGlobal * CLOD_RT_CACHE_STATE_BYTES);
-        const uint mark = groupState.w & ~CLOD_RT_CACHE_MARK_FLAGS;
-        const uint frame = CLodRtCacheFrame();
-        if (mark <= frame && frame - mark <= CLOD_RT_CACHE_PROTECTED_FRAMES) return;
-        uint cached = 0u;
-        if (CLodRtCacheCurrentEntry(groupGlobal, groupState.x, cached)) {
-            RWByteAddressBuffer entries = ResourceDescriptorHeap[CLOD_RT_CACHE_ENTRIES_UAV];
-            if (entries.Load(cached * CLOD_RT_CACHE_ENTRY_BYTES + 12u) == slot + 1u) {
-                CLodRtCacheFreeEntry(cached, groupGlobal);
-                CLodRtCacheCount(CLOD_RT_CTRL_EVICTED, 1u);
-            }
-        }
-    }
-    table[slot] = uint4(CLOD_RT_OMM_TOMBSTONE, entry.y, entry.z, entry.w);
+    const uint frame = CLodRtCacheFrame();
+    const uint lastUsed = used[slot];
+    if (lastUsed == 0u) used[slot] = frame;
+    if (lastUsed == 0u || frame - lastUsed <= CLOD_RT_CACHE_PROTECTED_FRAMES) return;
+    table[slot * 2u] = uint4(CLOD_RT_OMM_TOMBSTONE, entry.yzw);
+    used[slot] = 0u;
     uint released = 0u;
     ctrl.InterlockedAdd(CLOD_RT_CTRL_OMM_RELEASED * 4u, 1u, released);
     RWStructuredBuffer<uint4> releases = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_RELEASE_UAV];
-    releases[released] = uint4(slot, entry.x, entry.z, entry.w);
+    releases[released] = uint4(slot, entry.xyz);
 }
 
-// Per entry, while pages, chunks or entries that can be given out run short: a cached group not used for the keep age
-// (four times that for a parentless one, which has no coarser stand-in), stale (its pages moved) or no longer resident
-// gives back what it holds. Never one this frame's culling used: the frames before it that may still trace its CLAS
-// are safe anyway, because the queues give what is freed out again only after them.
+// Per entry: one whose micromaps were retired gives back what it holds, and while pages, chunks or entries that can be given
+// out run short, so does one not used for the keep age (four times that for a part's base, which has no coarser stand-in).
+// Never one this frame's list used: the frames before it that may still trace its CLAS are safe anyway, because the queues
+// give what is freed out again only after them. An entry whose page holds something else now ages like any other.
 [numthreads(64, 1, 1)]
 void CLodRtCacheEvictCS(uint3 id : SV_DispatchThreadID)
 {
@@ -345,27 +378,24 @@ void CLodRtCacheEvictCS(uint3 id : SV_DispatchThreadID)
     const bool scarce = CLodRtQueueAvailable(0u, frame) < CLOD_RT_CACHE_WATERMARK_PAGES
         || CLodRtQueueAvailable(1u, frame) < CLOD_RT_CACHE_BUDGET / 8u
         || CLodRtQueueAvailable(2u, frame) < CLOD_RT_CACHE_BUDGET / 8u;
-    if (!scarce) return;
+    if (!scarce && CLOD_RT_CACHE_OMM_RETIRE_WINDOW == 0u) return;
     RWByteAddressBuffer entries = ResourceDescriptorHeap[CLOD_RT_CACHE_ENTRIES_UAV];
-    RWByteAddressBuffer state = ResourceDescriptorHeap[CLOD_RT_CACHE_STATE_UAV];
-    const uint groupGlobal = entries.Load(id.x * CLOD_RT_CACHE_ENTRY_BYTES);
-    if (groupGlobal >= CLodRtCacheStateCount()) return;
-    const uint4 groupState = state.Load4(groupGlobal * CLOD_RT_CACHE_STATE_BYTES);
-    if (groupState.x != id.x + 1u) return; // Free, or not yet placed.
-    const uint mark = groupState.w & ~CLOD_RT_CACHE_MARK_FLAGS;
-    if (mark == frame) return;
-    RWByteAddressBuffer ctrl = ResourceDescriptorHeap[CLOD_RT_CACHE_CTRL_UAV];
-    const uint keepAge = ctrl.Load(CLOD_RT_CTRL_KEEP_AGE * 4u) * (CLodLoadGroup(groupGlobal).parentGroupId < 0 ? 4u : 1u);
-    bool evict = mark > frame || frame - mark > keepAge;
-    if (!evict) {
-        uint firstPage = 0u;
-        uint signature = 0u;
-        const bool current = CLodRtGroupPages(CLodLoadGroup(groupGlobal), firstPage, signature) && firstPage == groupState.y && signature == groupState.z;
-        evict = !current || !CLodGroupIsResident(groupGlobal);
-        if (evict && !current) CLodRtCacheCount(CLOD_RT_CTRL_STALE, 1u);
+    const uint base = id.x * CLOD_RT_CACHE_ENTRY_BYTES;
+    if (entries.Load(base) == 0u) return;
+    const uint2 use = entries.Load2(base + CLOD_RT_CACHE_ENTRY_USED_OFFSET); // last frame, flags
+    if (use.x == frame) return;
+    bool evict = false;
+    if (scarce) {
+        RWByteAddressBuffer ctrl = ResourceDescriptorHeap[CLOD_RT_CACHE_CTRL_UAV];
+        evict = frame - use.x > ctrl.Load(CLOD_RT_CTRL_KEEP_AGE * 4u) * ((use.y & CLOD_RT_CACHE_ENTRY_FLAG_BASE) != 0u ? 4u : 1u);
+    }
+    const uint ommSlotPlusOne = entries.Load(base + CLOD_RT_CACHE_ENTRY_OMM_OFFSET);
+    if (!evict && CLOD_RT_CACHE_OMM_RETIRE_WINDOW != 0u && ommSlotPlusOne != 0u) {
+        RWStructuredBuffer<uint4> table = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_TABLE_UAV];
+        evict = table[(ommSlotPlusOne - 1u) * 2u].x == CLOD_RT_OMM_TOMBSTONE;
     }
     if (!evict) return;
-    CLodRtCacheFreeEntry(id.x, groupGlobal);
+    CLodRtCacheFreeEntry(id.x);
     CLodRtCacheCount(CLOD_RT_CTRL_EVICTED, 1u);
     CLodRtCacheCount(CLOD_RT_CTRL_EVICTED_TOTAL, 1u);
 }
@@ -374,8 +404,8 @@ void CLodRtCacheEvictCS(uint3 id : SV_DispatchThreadID)
 
 groupshared uint gsCollectCount;
 
-// One group: each thread takes a summary word, whose bits name the bitset words with demanded groups; a prefix sum over
-// the groups they hold places them in ascending group index. Bits and identities are cleared as they are read, so the
+// One group: each thread takes a summary word, whose bits name the bitset words with demanded runs; a prefix sum over
+// the runs they hold places them in ascending row order. Bits are cleared as they are read, so the
 // bitset is empty for the next frame's Count. The work follows the words that were touched, apart from the summary.
 [numthreads(CLOD_RT_CACHE_GROUP_THREADS, 1, 1)]
 void CLodRtCacheCollectCS(uint tid : SV_GroupIndex)
@@ -383,22 +413,24 @@ void CLodRtCacheCollectCS(uint tid : SV_GroupIndex)
     RWByteAddressBuffer demand = ResourceDescriptorHeap[CLOD_RT_CACHE_DEMAND_UAV];
     RWStructuredBuffer<uint2> requests = ResourceDescriptorHeap[CLOD_RT_CACHE_REQUESTS_UAV];
     RWByteAddressBuffer ctrl = ResourceDescriptorHeap[CLOD_RT_CACHE_CTRL_UAV];
+    RWByteAddressBuffer rows = ResourceDescriptorHeap[CLOD_RT_CACHE_RUN_ROWS_UAV];
+    const uint frame = CLodRtCacheFrame();
     if (tid == 0u) gsCollectCount = 0u;
     GroupMemoryBarrierWithGroupSync();
     [loop]
     for (uint base = 0u; base < CLOD_RT_DEMAND_SUMMARY_WORDS; base += CLOD_RT_CACHE_GROUP_THREADS) {
         const uint summaryIndex = base + tid;
         const uint summary = summaryIndex < CLOD_RT_DEMAND_SUMMARY_WORDS ? demand.Load(summaryIndex * 4u) : 0u;
-        uint groups = 0u;
+        uint runs = 0u;
         uint bits = summary;
         [loop]
         while (bits != 0u) {
             const uint b = firstbitlow(bits);
             bits &= bits - 1u;
-            groups += countbits(demand.Load(CLOD_RT_DEMAND_BITS_OFFSET + (summaryIndex * 32u + b) * 4u));
+            runs += countbits(demand.Load(CLOD_RT_DEMAND_BITS_OFFSET + (summaryIndex * 32u + b) * 4u));
         }
         uint total = 0u;
-        uint place = gsCollectCount + CLodRtCacheGroupScan(groups, tid, total);
+        uint place = gsCollectCount + CLodRtCacheGroupScan(runs, tid, total);
         bits = summary;
         [loop]
         while (bits != 0u) {
@@ -411,10 +443,10 @@ void CLodRtCacheCollectCS(uint tid : SV_GroupIndex)
             while (word != 0u) {
                 const uint bit = firstbitlow(word);
                 word &= word - 1u;
-                const uint groupGlobal = wordIndex * 32u + bit;
-                const uint identity = demand.Load(CLOD_RT_DEMAND_IDENTITY_OFFSET + groupGlobal * 4u);
-                demand.Store(CLOD_RT_DEMAND_IDENTITY_OFFSET + groupGlobal * 4u, 0u);
-                if (place < CLOD_RT_CACHE_REQUEST_CAPACITY) requests[place] = uint2(groupGlobal, identity);
+                const uint row = wordIndex * 32u + bit;
+                if (place < CLOD_RT_CACHE_REQUEST_CAPACITY) {
+                    requests[place] = uint2(row, rows.Load(CLodRtRunRowOffset(frame, row) + CLOD_RT_RUN_ROW_IDENTITY_OFFSET));
+                }
                 ++place;
             }
         }
@@ -438,38 +470,55 @@ groupshared uint gsAdmitFull;
 groupshared uint gsAdmitClustersTaken;
 groupshared uint gsAdmitRangesTaken;
 
-// The micromaps the asking draw's material was baked with, once the CPU has loaded them; until then none, and the
-// group is listed for the CPU.
-uint CLodRtCacheRequestMicromaps(uint groupGlobal, uint identity)
+// The table slot + 1 of the micromaps the asking material was baked with, once the CPU has loaded them; until then 0, and the
+// run is listed for the CPU.
+uint CLodRtCacheRequestMicromaps(uint2 key, uint stamp, uint clusters, uint identity, uint frame)
 {
     if (CLOD_RT_CACHE_OMM_ACTIVE == 0u || identity == 0u) return 0u;
-    uint4 omm;
-    const uint ommSlot = CLodRtOmmLookup(groupGlobal, omm);
-    if (ommSlot != CLOD_RT_CACHE_INVALID) return omm.z != CLOD_RT_OMM_NONE && omm.y == identity ? ommSlot + 1u : 0u;
+    const uint part = CLodLoadPartPageHeader(CLodPageDescriptorIndex(key.x), CLodPageByteOffset(key.x)).owner;
+    const uint4 name = uint4(part + 1u, key.y - 1u, stamp, identity);
+    const uint slot = CLodRtOmmLookup(name);
+    if (slot != CLOD_RT_CACHE_INVALID) {
+        RWStructuredBuffer<uint4> table = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_TABLE_UAV];
+        if (table[slot * 2u + 1u].x == CLOD_RT_OMM_NONE) return 0u;
+        RWStructuredBuffer<uint> used = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_USED_UAV];
+        InterlockedMax(used[slot], frame); // What is built with them may stay transient, which no entry says.
+        return slot + 1u;
+    }
     RWByteAddressBuffer ctrl = ResourceDescriptorHeap[CLOD_RT_CACHE_CTRL_UAV];
     uint wanted = 0u;
     ctrl.InterlockedAdd(CLOD_RT_CTRL_OMM_WANTED * 4u, 1u, wanted);
     if (wanted < CLOD_RT_CACHE_BUDGET) {
-        RWStructuredBuffer<uint2> wantedList = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_WANTED_UAV];
-        wantedList[wanted] = uint2(groupGlobal, identity);
+        RWStructuredBuffer<uint4> wantedList = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_WANTED_UAV];
+        wantedList[wanted * 2u] = name;
+        wantedList[wanted * 2u + 1u] = uint4(key.x, clusters, 0u, 0u);
     }
     return 0u;
 }
 
-// One group, three passes over a fixed order: requests for groups that were usable last frame (transient then, or cached
-// and now stale), so nothing on screen loses its CLAS for a newcomer; the other requests; then cached groups whose
+// Whether CLAS can be built from a run: at most as many clusters as an entry holds, float positions, in a triangle page.
+bool CLodRtRunBuildable(uint page, uint clusters)
+{
+    const uint count = clusters >> 16u;
+    if (page == CLOD_PAGE_NONE || count == 0u || count > CLOD_RT_CACHE_MAX_RUN_CLUSTERS) return false;
+    const CLodPageHeader header = LoadPageHeader(CLodPageDescriptorIndex(page), CLodPageByteOffset(page));
+    return header.formatAndKind == CLOD_TRIANGLE_PAGE_MAGIC && header.positionFormat == CLOD_POSITION_FORMAT_FLOAT3;
+}
+
+// One group, three passes over a fixed order: requests for runs that were usable last frame (transient then, or cached
+// and now stale), so nothing on screen loses its CLAS for a newcomer; the other requests; then cached runs whose
 // micromaps the CPU has just loaded, built again with them (Pack replaces the old CLAS only once all the new ones have
-// a place). Each takes a run of build arguments while the budget lasts; once one doesn't fit, the rest don't either.
+// a place). Each takes consecutive build arguments while the budget lasts; once one doesn't fit, the rest don't either.
 // A request that doesn't fit has no CLAS this frame, and asks again next frame.
 [numthreads(CLOD_RT_CACHE_GROUP_THREADS, 1, 1)]
 void CLodRtCacheAdmitCS(uint tid : SV_GroupIndex)
 {
     RWByteAddressBuffer ctrl = ResourceDescriptorHeap[CLOD_RT_CACHE_CTRL_UAV];
     RWByteAddressBuffer ranges = ResourceDescriptorHeap[CLOD_RT_CACHE_RANGES_UAV];
-    RWByteAddressBuffer state = ResourceDescriptorHeap[CLOD_RT_CACHE_STATE_UAV];
+    RWByteAddressBuffer rows = ResourceDescriptorHeap[CLOD_RT_CACHE_RUN_ROWS_UAV];
+    RWByteAddressBuffer entries = ResourceDescriptorHeap[CLOD_RT_CACHE_ENTRIES_UAV];
     RWStructuredBuffer<uint> pending = ResourceDescriptorHeap[CLOD_RT_CACHE_PENDING_UAV];
     RWStructuredBuffer<uint2> requests = ResourceDescriptorHeap[CLOD_RT_CACHE_REQUESTS_UAV];
-    RWStructuredBuffer<uint2> transient = ResourceDescriptorHeap[CLOD_RT_CACHE_TRANSIENT_UAV];
     ByteAddressBuffer rebuilds = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_REBUILD_SRV];
     const uint frame = CLodRtCacheFrame();
     const uint requestCount = ctrl.Load(CLOD_RT_CTRL_REQUESTS * 4u);
@@ -489,44 +538,57 @@ void CLodRtCacheAdmitCS(uint tid : SV_GroupIndex)
             const uint r = base + tid;
             bool valid = false;
             bool owned = false; // A request this pass takes, whether or not it can be built.
-            uint groupGlobal = 0u;
+            uint row = 0u;
             uint identity = 0u;
             uint replacedPlusOne = 0u;
-            uint4 groupState = uint4(0u, 0u, 0u, 0u);
+            uint ommSlotPlusOne = 0u;
+            uint2 key = uint2(0u, 0u);
+            uint stamp = 0u;
+            uint runClusters = 0u;
             if (r < count) {
                 if (pass < 2u) {
                     const uint2 request = requests[r];
-                    groupGlobal = request.x;
+                    row = request.x;
                     identity = request.y;
-                    if (groupGlobal < CLodRtCacheStateCount()) {
-                        groupState = state.Load4(groupGlobal * CLOD_RT_CACHE_STATE_BYTES);
-                        uint stale = 0u;
-                        const bool kept = transient[groupGlobal].x == frame - 1u || CLodRtCacheCurrentEntry(groupGlobal, groupState.x, stale);
-                        owned = kept == (pass == 0u);
-                        valid = owned;
+                    const uint offset = CLodRtRunRowOffset(frame, row);
+                    key = rows.Load2(offset);
+                    stamp = rows.Load(offset + CLOD_RT_RUN_ROW_STAMP_OFFSET);
+                    runClusters = rows.Load(offset + CLOD_RT_RUN_ROW_CLUSTERS_OFFSET);
+                    uint stale = 0u;
+                    bool kept = CLodRtCacheRowEntry(frame, row, key, stale);
+                    if (!kept) {
+                        const uint before = CLodRtFindRunRow(rows, frame - 1u, key);
+                        kept = before != CLOD_RT_CACHE_INVALID && rows.Load(CLodRtRunRowOffset(frame - 1u, before) + CLOD_RT_RUN_ROW_TRANSIENT_OFFSET) != 0u;
                     }
+                    owned = kept == (pass == 0u);
+                    valid = owned;
                 }
                 else {
-                    groupGlobal = rebuilds.Load(4u + r * 4u);
-                    if (groupGlobal < CLodRtCacheStateCount()) {
-                        groupState = state.Load4(groupGlobal * CLOD_RT_CACHE_STATE_BYTES);
+                    const uint4 rebuild = rebuilds.Load4(16u + r * 16u);
+                    key = rebuild.xy;
+                    ommSlotPlusOne = rebuild.w;
+                    row = key.x != 0u ? CLodRtFindRunRow(rows, frame, key) : CLOD_RT_CACHE_INVALID;
+                    if (row != CLOD_RT_CACHE_INVALID && ommSlotPlusOne != 0u) {
+                        const uint offset = CLodRtRunRowOffset(frame, row);
+                        stamp = rows.Load(offset + CLOD_RT_RUN_ROW_STAMP_OFFSET);
+                        runClusters = rows.Load(offset + CLOD_RT_RUN_ROW_CLUSTERS_OFFSET);
                         uint cached = 0u;
-                        // Cached, current, used this frame (so resident) and not rebuilt this frame anyway.
-                        valid = CLodRtCacheCurrentEntry(groupGlobal, groupState.x, cached) && groupState.w == frame;
+                        // Cached, current, used this frame (so resident), not rebuilt this frame anyway, and still what the
+                        // micromaps are of.
+                        valid = CLodRtCacheRowEntry(frame, row, key, cached) && rows.Load(offset + CLOD_RT_RUN_ROW_MARK_OFFSET) == frame
+                            && stamp == rebuild.z && entries.Load(cached * CLOD_RT_CACHE_ENTRY_BYTES + CLOD_RT_CACHE_ENTRY_OMM_OFFSET) != ommSlotPlusOne;
+                        if (valid) {
+                            RWStructuredBuffer<uint4> table = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_TABLE_UAV];
+                            const uint4 omm = table[(ommSlotPlusOne - 1u) * 2u];
+                            valid = omm.x != 0u && omm.x != CLOD_RT_OMM_TOMBSTONE && omm.z == stamp
+                                && table[(ommSlotPlusOne - 1u) * 2u + 1u].x != CLOD_RT_OMM_NONE;
+                        }
                         replacedPlusOne = cached + 1u;
                     }
                 }
             }
-            uint clusters = 0u;
-            uint firstPage = 0u;
-            uint signature = 0u;
-            if (valid) {
-                const CLodGpuGroup group = CLodLoadGroup(groupGlobal);
-                clusters = CLodRtGroupClusterCount(group);
-                valid = CLodRtGroupBuildable(group, clusters, firstPage, signature);
-                if (valid && pass == 2u) valid = firstPage == groupState.y && signature == groupState.z;
-                if (!valid) clusters = 0u;
-            }
+            valid = valid && CLodRtRunBuildable(key.x, runClusters);
+            const uint clusters = valid ? runClusters >> 16u : 0u;
             uint totalClusters = 0u;
             const uint clustersBefore = CLodRtCacheGroupScan(clusters, tid, totalClusters);
             uint totalRanges = 0u;
@@ -538,21 +600,19 @@ void CLodRtCacheAdmitCS(uint tid : SV_GroupIndex)
             GroupMemoryBarrierWithGroupSync();
             const bool fits = valid && !full && gsAdmitClusters + clustersBefore + clusters <= CLOD_RT_CACHE_BUDGET;
             if (fits) {
-                uint ommSlotPlusOne = 0u;
                 if (pass < 2u) {
-                    ommSlotPlusOne = CLodRtCacheRequestMicromaps(groupGlobal, identity);
+                    ommSlotPlusOne = CLodRtCacheRequestMicromaps(key, stamp, runClusters, identity, frame);
                 }
                 else {
-                    uint4 omm;
-                    const uint ommSlot = CLodRtOmmLookup(groupGlobal, omm);
-                    ommSlotPlusOne = ommSlot != CLOD_RT_CACHE_INVALID && omm.z != CLOD_RT_OMM_NONE ? ommSlot + 1u : 0u;
+                    RWStructuredBuffer<uint> used = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_USED_UAV];
+                    InterlockedMax(used[ommSlotPlusOne - 1u], frame);
                 }
                 const uint range = gsAdmitRanges + rangesBefore;
                 const uint first = gsAdmitClusters + clustersBefore;
                 const uint kind = pass < 2u ? CLOD_RT_RANGE_REQUEST : CLOD_RT_RANGE_REBUILD;
-                ranges.Store4(range * CLOD_RT_CACHE_RANGE_BYTES, uint4(groupGlobal, kind, first, clusters));
-                ranges.Store4(range * CLOD_RT_CACHE_RANGE_BYTES + 16u, uint4(CLOD_RT_CACHE_INVALID, firstPage, signature, ommSlotPlusOne));
-                ranges.Store4(range * CLOD_RT_CACHE_RANGE_BYTES + 32u, uint4(replacedPlusOne, pass == 0u ? 1u : 0u, 0u, 0u));
+                ranges.Store4(range * CLOD_RT_CACHE_RANGE_BYTES, uint4(row, kind, first, clusters));
+                ranges.Store4(range * CLOD_RT_CACHE_RANGE_BYTES + 16u, uint4(CLOD_RT_CACHE_INVALID, key.x, stamp, ommSlotPlusOne));
+                ranges.Store4(range * CLOD_RT_CACHE_RANGE_BYTES + 32u, uint4(replacedPlusOne, pass == 0u ? 1u : 0u, runClusters & 0xFFFFu, key.y));
                 [loop]
                 for (uint i = 0u; i < clusters; ++i) pending[first + i] = range;
                 InterlockedMax(gsAdmitClustersTaken, clustersBefore + clusters);
@@ -588,17 +648,16 @@ groupshared uint gsAssignEntriesTaken;
 groupshared uint gsAssignChunksTaken;
 groupshared uint gsAssignFull;
 
-// One group. Groups usable last frame first, then the rest, in range order: each range takes an entry and its CLAS ID
+// One group. Runs usable last frame first, then the rest, in range order: each range takes an entry and its CLAS ID
 // chunks while the queues can give them; once one can't, the rest can't either. A request that gets none is transient;
 // a rebuild that gets none is discarded. A request
-// for a group whose entry is stale gives that entry back: it is no use to anything this frame.
+// for a run whose entry is stale gives that entry back: it is no use to anything this frame.
 [numthreads(CLOD_RT_CACHE_GROUP_THREADS, 1, 1)]
 void CLodRtCacheAssignCS(uint tid : SV_GroupIndex)
 {
     RWByteAddressBuffer ctrl = ResourceDescriptorHeap[CLOD_RT_CACHE_CTRL_UAV];
     RWByteAddressBuffer ranges = ResourceDescriptorHeap[CLOD_RT_CACHE_RANGES_UAV];
     RWByteAddressBuffer entries = ResourceDescriptorHeap[CLOD_RT_CACHE_ENTRIES_UAV];
-    RWByteAddressBuffer state = ResourceDescriptorHeap[CLOD_RT_CACHE_STATE_UAV];
     const uint frame = CLodRtCacheFrame();
     const uint rangeCount = ctrl.Load(CLOD_RT_CTRL_RANGE_COUNT * 4u);
     if (tid == 0u) {
@@ -629,15 +688,20 @@ void CLodRtCacheAssignCS(uint tid : SV_GroupIndex)
         GroupMemoryBarrierWithGroupSync();
         const bool fits = valid && !full && entriesBefore + 1u <= gsAssignEntries && chunksBefore + chunks <= gsAssignChunks;
         if (valid) {
-            // A stale entry: the group was asked for because it isn't usable.
+            const uint2 key = uint2(ranges.Load(r * CLOD_RT_CACHE_RANGE_BYTES + 20u), ranges.Load(r * CLOD_RT_CACHE_RANGE_BYTES + 44u));
+            // A stale entry: the run was asked for because it isn't usable.
             if (range.y == CLOD_RT_RANGE_REQUEST) {
                 uint stale = 0u;
-                if (CLodRtCacheCurrentEntry(range.x, state.Load(range.x * CLOD_RT_CACHE_STATE_BYTES), stale)) CLodRtCacheFreeEntry(stale, range.x);
+                if (CLodRtCacheRowEntry(frame, range.x, key, stale)) {
+                    CLodRtCacheFreeEntry(stale);
+                    CLodRtCacheCount(CLOD_RT_CTRL_STALE, 1u);
+                }
             }
             if (fits) {
                 const uint entry = CLodRtQueueItem(2u, gsAssignEntryHead + entriesBefore);
                 const uint entryBase = entry * CLOD_RT_CACHE_ENTRY_BYTES;
-                entries.Store4(entryBase, uint4(range.x, 0u, 0u, ranges.Load(r * CLOD_RT_CACHE_RANGE_BYTES + 28u)));
+                entries.Store(entryBase + CLOD_RT_CACHE_ENTRY_GROUP_OFFSET, key.y);
+                entries.Store4(entryBase, uint4(key.x, 0u, 0u, ranges.Load(r * CLOD_RT_CACHE_RANGE_BYTES + 28u)));
                 entries.Store(entryBase + 16u, chunks);
                 [loop]
                 for (uint c = 0u; c < chunks; ++c) {
@@ -671,7 +735,7 @@ void CLodRtCacheAssignCS(uint tid : SV_GroupIndex)
     }
 }
 
-// The cluster a built cluster index is, within its group: its page and meshlet.
+// The cluster a built cluster index is: its place in its run, its page and meshlet.
 bool CLodRtCacheClusterSource(uint index, out uint4 range, out uint ordinal, out uint pageAddress, out uint localMeshlet)
 {
     RWStructuredBuffer<uint> pending = ResourceDescriptorHeap[CLOD_RT_CACHE_PENDING_UAV];
@@ -681,22 +745,12 @@ bool CLodRtCacheClusterSource(uint index, out uint4 range, out uint ordinal, out
     ordinal = 0u;
     range = uint4(0u, CLOD_RT_RANGE_DISCARD, index, 1u);
     if (pending[index] == CLOD_RT_CACHE_INVALID) return false; // Builds empty, with the arena's ID.
-    range = ranges.Load4(pending[index] * CLOD_RT_CACHE_RANGE_BYTES);
+    const uint offset = pending[index] * CLOD_RT_CACHE_RANGE_BYTES;
+    range = ranges.Load4(offset);
     ordinal = index - range.z;
-    const CLodGpuGroup group = CLodLoadGroup(range.x);
-    uint before = 0u;
-    [loop]
-    for (uint s = 0u; s < group.segmentCount; ++s) {
-        const ClusterLODGroupSegment segment = CLodLoadGroupSegment(group, s);
-        if (segment.meshletCount == 0u) continue;
-        if (ordinal < before + segment.meshletCount) {
-            pageAddress = CLodLoadPageMapEntry(segment.pageIndex).pageAddress;
-            localMeshlet = segment.firstMeshletInPage + (ordinal - before);
-            return pageAddress != CLOD_PAGE_NONE;
-        }
-        before += segment.meshletCount;
-    }
-    return false;
+    pageAddress = ranges.Load(offset + 20u);
+    localMeshlet = ranges.Load(offset + 40u) + ordinal;
+    return pageAddress != CLOD_PAGE_NONE;
 }
 
 // A built cluster's CLAS ID: its entry's, or for what stays in the arena only (transient, discarded), the arena's.
@@ -704,8 +758,7 @@ uint CLodRtCacheBuiltId(uint index, uint kind, uint entry, uint ordinal)
 {
     if (kind == CLOD_RT_RANGE_PERSISTENT || kind == CLOD_RT_RANGE_PERSISTENT_REBUILD || kind == CLOD_RT_RANGE_FALLBACK) {
         RWByteAddressBuffer entries = ResourceDescriptorHeap[CLOD_RT_CACHE_ENTRIES_UAV];
-        const uint chunk = entries.Load(entry * CLOD_RT_CACHE_ENTRY_BYTES + CLOD_RT_CACHE_ENTRY_CHUNKS_OFFSET + (ordinal / CLOD_RT_CACHE_CHUNK_IDS) * 4u);
-        return chunk * CLOD_RT_CACHE_CHUNK_IDS + (ordinal % CLOD_RT_CACHE_CHUNK_IDS);
+        return CLodRtCacheEntryId(entries, entry, ordinal);
     }
     return CLOD_RT_CACHE_TRANSIENT_ID_BASE + index;
 }
@@ -724,7 +777,7 @@ void CLodRtCacheArgsCS(uint3 id : SV_DispatchThreadID)
     RWStructuredBuffer<uint> pendingRanges = ResourceDescriptorHeap[CLOD_RT_CACHE_PENDING_UAV];
     const uint pendingRange = pendingRanges[id.x];
     const uint4 extra = pendingRange == CLOD_RT_CACHE_INVALID ? uint4(CLOD_RT_CACHE_INVALID, 0u, 0u, 0u)
-        : ranges.Load4(pendingRange * CLOD_RT_CACHE_RANGE_BYTES + 16u); // entry, first page, page signature, micromap slot + 1
+        : ranges.Load4(pendingRange * CLOD_RT_CACHE_RANGE_BYTES + 16u); // entry, page, content stamp, micromap slot + 1
     const uint slot = CLodRtCacheBuiltId(id.x, range.y, extra.x, ordinal);
 
     // An empty cluster is a valid CLAS, which is what anything unexpected builds.
@@ -764,21 +817,21 @@ void CLodRtCacheArgsCS(uint3 id : SV_DispatchThreadID)
     uint ommKey = 0u;
     if (extra.w != 0u && triangleCount != 0u) {
         RWStructuredBuffer<uint4> ommTable = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_TABLE_UAV];
-        const uint4 omm = ommTable[extra.w - 1u];
+        const uint2 omm = ommTable[(extra.w - 1u) * 2u + 1u].xy; // first index unit, array offset
         const uint64_t indexPool = uint64_t(CLOD_RT_CACHE_OMM_INDEX_POOL_LOW) | (uint64_t(CLOD_RT_CACHE_OMM_INDEX_POOL_HIGH) << 32u);
         const uint64_t arrayPool = uint64_t(CLOD_RT_CACHE_OMM_ARRAY_POOL_LOW) | (uint64_t(CLOD_RT_CACHE_OMM_ARRAY_POOL_HIGH) << 32u);
-        const uint64_t ommIndices = indexPool + uint64_t(omm.z + ordinal) * CLOD_RT_OMM_INDEX_UNIT_BYTES;
-        const uint64_t ommArray = omm.w == CLOD_RT_OMM_NONE ? 0ull : arrayPool + uint64_t(omm.w) * CLOD_RT_OMM_ARRAY_ALIGNMENT;
+        const uint64_t ommIndices = indexPool + uint64_t(omm.x + ordinal) * CLOD_RT_OMM_INDEX_UNIT_BYTES;
+        const uint64_t ommArray = omm.y == CLOD_RT_OMM_NONE ? 0ull : arrayPool + uint64_t(omm.y) * CLOD_RT_OMM_ARRAY_ALIGNMENT;
         RtasClusterBuildTriangleInfoSetOpacityMicromaps(build, ommArray, ommIndices, 4u, 0u, true);
-        ommKey = omm.y;
+        ommKey = ommTable[(extra.w - 1u) * 2u].z;
     }
 
     RWStructuredBuffer<CLodRtClasInfo> clasInfo = ResourceDescriptorHeap[CLOD_RT_CACHE_CLAS_INFO_UAV];
     CLodRtClasInfo info;
     info.pageAddress = page;
     info.localMeshlet = localMeshlet;
-    info.groupLocalIndex = range.x | (ommKey != 0u ? CLOD_RT_CLAS_INFO_HAS_MICROMAPS : 0u); // Hit clusters name groups globally.
-    info.pad = 0u;
+    info.flags = ommKey != 0u ? CLOD_RT_CLAS_INFO_HAS_MICROMAPS : 0u;
+    info.contentStamp = extra.z;
     clasInfo[slot] = info;
     RWStructuredBuffer<uint> slotOmmKeys = ResourceDescriptorHeap[CLOD_RT_CACHE_SLOT_OMM_KEYS_UAV];
     slotOmmKeys[slot] = ommKey;
@@ -794,7 +847,7 @@ uint CLodRtCacheBuiltUnits(uint index)
     return max(1u, (sizes.Load(index * 8u) + CLOD_RT_CACHE_UNIT_BYTES - 1u) / CLOD_RT_CACHE_UNIT_BYTES);
 }
 
-// The block size class of a group's last page: blocks of 1, 2, 4 ... PAGE_UNITS units.
+// The block size class of a run's last page: blocks of 1, 2, 4 ... PAGE_UNITS units.
 uint CLodRtCacheTailClass(uint units)
 {
     return units <= 1u ? 0u : firstbithigh(units - 1u) + 1u;
@@ -813,13 +866,13 @@ groupshared uint gsPackBlocks[CLOD_RT_CACHE_TAIL_CLASSES];
 groupshared uint gsPackClassPage[CLOD_RT_CACHE_TAIL_CLASSES];
 groupshared uint gsPackBlocksTaken[CLOD_RT_CACHE_TAIL_CLASSES];
 
-// One group. Groups usable last frame first, then the rest, in range order: each entry's clusters are packed while the
-// page queue can give the pages; once a group can't be, the rest can't either. A group's clusters fill whole pages of its
+// One group. Runs usable last frame first, then the rest, in range order: each entry's clusters are packed while the
+// page queue can give the pages; once a run can't be, the rest can't either. A run's clusters fill whole pages of its
 // own, first fit over its last PACK_WINDOW pages; what goes on its last page, its tail, takes a block of the smallest
 // power-of-two size that holds it in a page shared with other tails of that size. A shared page counts the blocks in
-// it and is given back when the last goes. A packed group is moved into its pages and replaces whatever entry it had. A
+// it and is given back when the last goes. A packed run is moved into its pages and replaces whatever entry it had. A
 // request that isn't packed is transient with its entry's CLAS IDs, and gives the entry back; a rebuild that isn't is
-// discarded, and the group keeps its CLAS. Then everything transient is placed, in the same order, by real size in this
+// discarded, and the run keeps its CLAS. Then everything transient is placed, in the same order, by real size in this
 // frame's transient arena, and moved there; once one doesn't fit, the rest have no CLAS this frame.
 [numthreads(CLOD_RT_CACHE_GROUP_THREADS, 1, 1)]
 void CLodRtCachePackCS(uint tid : SV_GroupIndex)
@@ -827,7 +880,7 @@ void CLodRtCachePackCS(uint tid : SV_GroupIndex)
     RWByteAddressBuffer ctrl = ResourceDescriptorHeap[CLOD_RT_CACHE_CTRL_UAV];
     RWByteAddressBuffer ranges = ResourceDescriptorHeap[CLOD_RT_CACHE_RANGES_UAV];
     RWByteAddressBuffer entries = ResourceDescriptorHeap[CLOD_RT_CACHE_ENTRIES_UAV];
-    RWByteAddressBuffer state = ResourceDescriptorHeap[CLOD_RT_CACHE_STATE_UAV];
+    RWByteAddressBuffer rows = ResourceDescriptorHeap[CLOD_RT_CACHE_RUN_ROWS_UAV];
     RWStructuredBuffer<uint> pageNext = ResourceDescriptorHeap[CLOD_RT_CACHE_PAGE_NEXT_UAV];
     RWStructuredBuffer<uint> pageRefs = ResourceDescriptorHeap[CLOD_RT_CACHE_PAGE_REFS_UAV];
     RWStructuredBuffer<uint> scratch = ResourceDescriptorHeap[CLOD_RT_CACHE_PACK_SCRATCH_UAV];
@@ -863,9 +916,9 @@ void CLodRtCachePackCS(uint tid : SV_GroupIndex)
             extra = ranges.Load4(r * CLOD_RT_CACHE_RANGE_BYTES + 16u);
             member = range.y == CLOD_RT_RANGE_PERSISTENT || range.y == CLOD_RT_RANGE_PERSISTENT_REBUILD;
         }
-        // Where each cluster goes: the first of the group's last PACK_WINDOW pages with room, else a new page. The fill of
-        // the group's k-th page and each cluster's (page, offset) are kept in the scratch, at the group's clusters: a
-        // group has no more pages than clusters. A CLAS larger than a page can't be packed.
+        // Where each cluster goes: the first of the run's last PACK_WINDOW pages with room, else a new page. The fill of
+        // the run's k-th page and each cluster's (page, offset) are kept in the scratch, at the run's clusters: a
+        // run has no more pages than clusters. A CLAS larger than a page can't be packed.
         uint pages = 0u;
         bool packable = member;
         if (member) {
@@ -906,7 +959,7 @@ void CLodRtCachePackCS(uint tid : SV_GroupIndex)
             uint total = 0u;
             blocksBefore[c] = CLodRtCacheGroupScan(packable && tailClass == c ? 1u : 0u, tid, total);
         }
-        // The pages needed up to and including this group: its own pages, and new shared pages for the blocks so far.
+        // The pages needed up to and including this run: its own pages, and new shared pages for the blocks so far.
         uint needed = ownBefore + own;
         uint myBlock = 0u;
         [unroll]
@@ -974,15 +1027,17 @@ void CLodRtCachePackCS(uint tid : SV_GroupIndex)
             entries.Store2(entryBase + 4u, uint2(own + 1u, firstPage));
             entries.Store(entryBase + CLOD_RT_CACHE_ENTRY_UNITS_OFFSET, packedUnits);
             entries.Store(entryBase + CLOD_RT_CACHE_ENTRY_BUILT_OFFSET, frame); // What kept BLASes check their CLAS against.
+            const uint4 last = ranges.Load4(r * CLOD_RT_CACHE_RANGE_BYTES + 32u); // replaced entry + 1, kept, first cluster, group + 1
+            const uint page = extra.y;
+            const bool partBase = (CLodLoadPartPageHeader(CLodPageDescriptorIndex(page), CLodPageByteOffset(page)).flags & CLOD_PAGE_FLAG_BASE_TRIANGLE) != 0u;
+            entries.Store4(entryBase + CLOD_RT_CACHE_ENTRY_STAMP_OFFSET,
+                uint4(extra.z, last.z | (range.w << 16u), frame, partBase ? CLOD_RT_CACHE_ENTRY_FLAG_BASE : 0u));
             // The entry a rebuild replaces goes only now, once all the new CLAS have a place.
-            const uint replacedPlusOne = ranges.Load(r * CLOD_RT_CACHE_RANGE_BYTES + 32u);
-            const uint4 groupState = state.Load4(range.x * CLOD_RT_CACHE_STATE_BYTES);
             uint replaced = 0u;
-            if (replacedPlusOne != 0u && CLodRtCacheCurrentEntry(range.x, groupState.x, replaced) && replaced == replacedPlusOne - 1u) {
-                CLodRtCacheFreeEntry(replaced, range.x);
-            }
-            // Usable from the next frame's culling. A group asked for keeps the mark culling gave it this frame.
-            state.Store4(range.x * CLOD_RT_CACHE_STATE_BYTES, uint4(entry + 1u, extra.y, extra.z, range.y == CLOD_RT_RANGE_PERSISTENT ? frame : groupState.w));
+            if (last.x != 0u && CLodRtCacheRowEntry(frame, range.x, uint2(page, last.w), replaced) && replaced == last.x - 1u) CLodRtCacheFreeEntry(replaced);
+            const uint rowOffset = CLodRtRunRowOffset(frame, range.x);
+            rows.Store(rowOffset + CLOD_RT_RUN_ROW_ENTRY_OFFSET, entry + 1u);
+            rows.Store(rowOffset + CLOD_RT_RUN_ROW_MARK_OFFSET, frame);
             CLodRtCacheCount(CLOD_RT_CTRL_PERSISTENT, 1u);
             CLodRtCacheCount(CLOD_RT_CTRL_CACHED_GROUPS, 1u);
             CLodRtCacheCount(CLOD_RT_CTRL_CACHED_PAGES, own);
@@ -995,7 +1050,7 @@ void CLodRtCachePackCS(uint tid : SV_GroupIndex)
             const uint entry = extra.x;
             const uint entryBase = entry * CLOD_RT_CACHE_ENTRY_BYTES;
             const uint chunks = entries.Load(entryBase + 16u);
-            entries.Store2(entryBase + 4u, uint2(0u, 0u));
+            entries.Store(entryBase, 0u);
             const uint chunkPlace = CLodRtQueuePushPlaces(1u, chunks);
             [loop]
             for (uint c4 = 0u; c4 < chunks; ++c4) CLodRtQueueWrite(1u, chunkPlace + c4, entries.Load(entryBase + CLOD_RT_CACHE_ENTRY_CHUNKS_OFFSET + c4 * 4u));
@@ -1029,7 +1084,6 @@ void CLodRtCachePackCS(uint tid : SV_GroupIndex)
 
     // Transient placement: the requests Assign gave no entry (TRANSIENT, the frame's own IDs) and those Pack had no
     // pages for (FALLBACK, their entry's IDs), in the same order as above.
-    RWStructuredBuffer<uint2> transient = ResourceDescriptorHeap[CLOD_RT_CACHE_TRANSIENT_UAV];
     [loop]
     for (uint tpass = 0u; tpass < 2u; ++tpass)
     [loop]
@@ -1068,8 +1122,8 @@ void CLodRtCachePackCS(uint tid : SV_GroupIndex)
                 moveDestinations[move + i] = destination;
                 clasAddresses[CLodRtCacheBuiltId(index, range.y, entry, i)] = destination;
             }
-            transient[range.x] = uint2(frame, range.y == CLOD_RT_RANGE_TRANSIENT
-                ? (CLOD_RT_TRANSIENT_DIRECT | (CLOD_RT_CACHE_TRANSIENT_ID_BASE + range.z)) : entry);
+            rows.Store(CLodRtRunRowOffset(frame, range.x) + CLOD_RT_RUN_ROW_TRANSIENT_OFFSET, range.y == CLOD_RT_RANGE_TRANSIENT
+                ? (CLOD_RT_TRANSIENT_DIRECT | (CLOD_RT_CACHE_TRANSIENT_ID_BASE + range.z)) : entry + 1u);
             InterlockedMax(gsPackOwnTaken, unitsBefore + units);
             CLodRtCacheCount(CLOD_RT_CTRL_TRANSIENT, 1u);
             CLodRtCacheCount(CLOD_RT_CTRL_TRANSIENT_CLUSTERS, range.w);
@@ -1098,7 +1152,7 @@ void CLodRtCacheEndCS()
     for (uint q = 0u; q < 3u; ++q) {
         ctrl.Store((CLOD_RT_CTRL_TAIL_HISTORY + (frame % CLOD_RT_CACHE_HISTORY) * 3u + q) * 4u, ctrl.Load((CLOD_RT_CTRL_PAGE_TAIL + q * 2u) * 4u));
     }
-    // Groups went transient for lack of room: what is idle goes sooner. Otherwise the keep age grows back.
+    // Runs went transient for lack of room: what is idle goes sooner. Otherwise the keep age grows back.
     const uint keepAge = ctrl.Load(CLOD_RT_CTRL_KEEP_AGE * 4u);
     ctrl.Store(CLOD_RT_CTRL_KEEP_AGE * 4u, ctrl.Load(CLOD_RT_CTRL_REFUSED * 4u) != 0u
         ? max(keepAge / 2u, 1u) : min(keepAge + 2u, CLOD_RT_CACHE_MAX_KEEP_AGE));
@@ -1201,78 +1255,89 @@ uint CLodRtSceneFrame()
     return ctrl.Load(CLOD_RT_CTRL_FRAME * 4u);
 }
 
-// Whether the group's CLAS are current, marking it used if so; otherwise marks it requested and sets its demand bits.
-bool CLodRtRecordDemandCurrent(uint groupGlobal, uint frame, uint4 groupState, uint stateOffset)
+#ifdef CLOD_ENABLE_SOURCE_GROUP_VALIDATION
+void CLodRtCountValidation(uint word, uint value)
 {
-    RWByteAddressBuffer state = ResourceDescriptorHeap[CLOD_RT_SCENE_GROUP_STATE_UAV];
-    ByteAddressBuffer entries = ResourceDescriptorHeap[CLOD_RT_SCENE_CACHE_ENTRIES_SRV];
-    uint entryBytes = 0u;
-    entries.GetDimensions(entryBytes);
-    uint entry = 0u;
-    if (CLodRtCacheStateEntry(groupState.x, entryBytes / CLOD_RT_CACHE_ENTRY_BYTES, entry) && entries.Load(entry * CLOD_RT_CACHE_ENTRY_BYTES) == groupGlobal) {
-        uint firstPage = 0u;
-        uint signature = 0u;
-        if (CLodRtGroupPages(CLodLoadGroup(groupGlobal), firstPage, signature) && firstPage == groupState.y && signature == groupState.z) {
-            state.Store(stateOffset + 12u, frame);
-            return true;
-        }
-    }
-    state.Store(stateOffset + 12u, frame | CLOD_RT_CACHE_REQUESTED);
-    RWByteAddressBuffer demand = ResourceDescriptorHeap[CLOD_RT_SCENE_DEMAND_UAV];
-    const uint wordIndex = groupGlobal >> 5u;
-    demand.InterlockedOr(CLOD_RT_DEMAND_BITS_OFFSET + wordIndex * 4u, 1u << (groupGlobal & 31u));
-    demand.InterlockedOr((wordIndex >> 5u) * 4u, 1u << (wordIndex & 31u));
-    return false;
+    RWByteAddressBuffer counters = ResourceDescriptorHeap[CLOD_RT_SCENE_COUNTERS_UAV];
+    counters.InterlockedAdd(word * 4u, value);
 }
+#endif
 
-void CLodRtRecordDemandIdentity(uint4 packed, uint groupGlobal, uint draw, uint transformIndex)
+// The micromaps an alpha-tested material of this cluster can use: their identity (CLodOpacityMicromapCache.h), else 0.
+// The cluster's own material, through its palette index, as its hits and alpha tests take it. A hierarchy root's draw
+// has one PerMeshBuffer material of the many in its palette: asked for with that one, a part's run named micromaps
+// of a material it doesn't draw with, which were baked for another model's container if at all.
+uint CLodRtClusterOmmIdentity(uint draw, uint transformIndex, uint materialSlot)
 {
-    RWByteAddressBuffer demand = ResourceDescriptorHeap[CLOD_RT_SCENE_DEMAND_UAV];
-
-    // The micromaps an alpha-tested material of this cluster can use: their identity (CLodOpacityMicromapCache.h), else 0.
-    // The cluster's own material, through its palette index, as its hits and alpha tests take it. A hierarchy root's draw
-    // has one PerMeshBuffer material of the many in its palette: asked for with that one, a part's group named micromaps
-    // of a material it doesn't draw with, which were baked for another model's container if at all.
     const ClodMeshTemplate meshTemplate = ClodLoadMeshTemplate(ClodHostLoadDrawRecord(draw));
-    uint paletteIndex = 0u;
-    if (CLodTemplateHasPalette(meshTemplate)) {
-        // The meshlet's material slot from its page, as CLodLoadRasterCluster finds it for hits.
-        const uint page = CLodVisibleClusterPage(packed);
-        const uint slab = CLodPageDescriptorIndex(page);
-        const uint pageOffset = CLodPageByteOffset(page);
-        const uint localMeshlet = CLodVisibleClusterLocalMeshletIndex(packed);
-        const CLodPageHeader header = LoadPageHeader(slab, pageOffset);
-        if (page == CLOD_PAGE_NONE || header.formatAndKind != CLOD_TRIANGLE_PAGE_MAGIC || header.descriptorOffset == 0u || localMeshlet >= header.meshletCount) return;
-        const CLodMeshletDescriptor descriptor = LoadMeshletDescriptor(slab, pageOffset, header.descriptorOffset, localMeshlet);
-        paletteIndex = CLodPaletteIndexFromDescriptor(meshTemplate, transformIndex, descriptor.materialSlot);
-    }
+    const uint paletteIndex = CLodTemplateHasPalette(meshTemplate) ? CLodPaletteIndexFromDescriptor(meshTemplate, transformIndex, materialSlot) : 0u;
     const uint rasterMaterial = ClodHostRasterMaterial(CLodResolveMaterialSlot(meshTemplate, paletteIndex));
-    const uint ommIdentity = ClodHostOmmIdentity(rasterMaterial);
-    if ((ClodHostRasterFlags(rasterMaterial) & CLOD_RASTER_FLAG_ALPHA_TEST) != 0u && ommIdentity != 0u) {
-        demand.InterlockedMax(CLOD_RT_DEMAND_IDENTITY_OFFSET + groupGlobal * 4u, ommIdentity);
-    }
+    return (ClodHostRasterFlags(rasterMaterial) & CLOD_RASTER_FLAG_ALPHA_TEST) != 0u ? ClodHostOmmIdentity(rasterMaterial) : 0u;
 }
 
-// What the list needs from the CLAS cache, per listed cluster: a group whose CLAS are current (its entry holds it and
-// was built from where all its pages are now) is marked used this frame, which keeps it from eviction; any other sets
-// its bit in the demand bitset, which Collect turns into this frame's requests, with the largest micromap identity its
-// clusters' materials ask for. Every step is idempotent, so the outcome doesn't depend on which cluster comes first.
-void CLodRtRecordDemand(uint4 packed, uint groupGlobal, uint draw, uint transformIndex)
+// What the list needs from the CLAS cache, per listed cluster: a run whose CLAS are current (its entry was built from the
+// content its page has now) is marked used this frame, which keeps it from eviction; any other sets its bit in the demand
+// bitset, which Collect turns into this frame's requests, with the largest micromap identity its clusters' materials ask
+// for. Every step is idempotent, so the outcome doesn't depend on which cluster comes first. Returns the run's row, which
+// Place takes the cluster's CLAS from, or INVALID when it can have none.
+uint CLodRtRecordDemand(uint4 packed, uint draw, uint transformIndex)
 {
-    RWByteAddressBuffer state = ResourceDescriptorHeap[CLOD_RT_SCENE_GROUP_STATE_UAV];
-    uint stateBytes = 0u;
-    state.GetDimensions(stateBytes);
-    if (groupGlobal >= stateBytes / CLOD_RT_CACHE_STATE_BYTES || groupGlobal >= CLOD_RT_DEMAND_GROUPS) return;
+    const uint page = CLodVisibleClusterPage(packed);
+    const uint slab = CLodPageDescriptorIndex(page);
+    const uint pageOffset = CLodPageByteOffset(page);
+    const uint localMeshlet = CLodVisibleClusterLocalMeshletIndex(packed);
+    if (page == CLOD_PAGE_NONE) return CLOD_RT_CACHE_INVALID;
+    const CLodPageHeader header = LoadPageHeader(slab, pageOffset);
+    if (header.formatAndKind != CLOD_TRIANGLE_PAGE_MAGIC || header.descriptorOffset == 0u || localMeshlet >= header.meshletCount) return CLOD_RT_CACHE_INVALID;
+    const CLodMeshletDescriptor descriptor = LoadMeshletDescriptor(slab, pageOffset, header.descriptorOffset, localMeshlet);
+    const uint2 key = uint2(page, descriptor.sourceGroupLocalIndex + 1u);
+    RWByteAddressBuffer rows = ResourceDescriptorHeap[CLOD_RT_SCENE_RUN_ROWS_UAV];
     const uint frame = CLodRtSceneFrame();
-    const uint stateOffset = groupGlobal * CLOD_RT_CACHE_STATE_BYTES;
-    const uint4 groupState = state.Load4(stateOffset);
-    if (groupState.w == frame) return; // Current, as another cluster found.
+    const uint row = CLodRtClaimRunRow(rows, frame, key);
+    if (row == CLOD_RT_CACHE_INVALID) return CLOD_RT_CACHE_INVALID;
+    const uint rowOffset = CLodRtRunRowOffset(frame, row);
+    const uint3 state = rows.Load3(rowOffset + CLOD_RT_RUN_ROW_ENTRY_OFFSET); // entry + 1, stamp, mark
+    if (state.z == frame) return row; // Current, as another cluster found.
     // Requested: every cluster still adds its material below, so the identity is the largest of all of them whichever
-    // cluster came first. Clusters of one group can take different materials.
-    if (groupState.w != (frame | CLOD_RT_CACHE_REQUESTED)) {
-        if (CLodRtRecordDemandCurrent(groupGlobal, frame, groupState, stateOffset)) return;
+    // cluster came first. Clusters of one run can take different materials.
+    if (state.z != (frame | CLOD_RT_CACHE_REQUESTED)) {
+        const CLodPartPageHeader part = CLodLoadPartPageHeader(slab, pageOffset);
+        if (descriptor.run >= part.runCount) return CLOD_RT_CACHE_INVALID;
+        RWByteAddressBuffer entries = ResourceDescriptorHeap[CLOD_RT_SCENE_CACHE_ENTRIES_UAV];
+        uint entry = 0u;
+        bool current = false;
+        if (CLodRtRowEntry(entries, state.x, key, entry)) {
+            const uint entryBase = entry * CLOD_RT_CACHE_ENTRY_BYTES;
+            entries.Store(entryBase + CLOD_RT_CACHE_ENTRY_USED_OFFSET, frame);
+            current = entries.Load(entryBase + CLOD_RT_CACHE_ENTRY_STAMP_OFFSET) == part.contentStamp;
+        }
+        rows.Store(rowOffset + CLOD_RT_RUN_ROW_STAMP_OFFSET, part.contentStamp);
+        if (current) {
+            rows.Store(rowOffset + CLOD_RT_RUN_ROW_MARK_OFFSET, frame);
+            return row;
+        }
+        // The page's runs of the group, which are next to each other: from the first's first cluster to the last's last.
+        uint firstRun = descriptor.run;
+        [loop]
+        while (firstRun != 0u && CLodLoadPageRun(slab, pageOffset, part.runsOffset, firstRun - 1u).group == descriptor.sourceGroupLocalIndex) --firstRun;
+        const uint firstCluster = CLodRunFirstCluster(CLodLoadPageRun(slab, pageOffset, part.runsOffset, firstRun));
+        uint endCluster = firstCluster;
+        [loop]
+        for (uint next = firstRun; next < part.runCount; ++next) {
+            const CLodPageRun run = CLodLoadPageRun(slab, pageOffset, part.runsOffset, next);
+            if (run.group != descriptor.sourceGroupLocalIndex) break;
+            endCluster += CLodRunClusterCount(run);
+        }
+        rows.Store(rowOffset + CLOD_RT_RUN_ROW_CLUSTERS_OFFSET, firstCluster | ((endCluster - firstCluster) << 16u));
+        rows.Store(rowOffset + CLOD_RT_RUN_ROW_MARK_OFFSET, frame | CLOD_RT_CACHE_REQUESTED);
+        RWByteAddressBuffer demand = ResourceDescriptorHeap[CLOD_RT_SCENE_DEMAND_UAV];
+        const uint wordIndex = row >> 5u;
+        demand.InterlockedOr(CLOD_RT_DEMAND_BITS_OFFSET + wordIndex * 4u, 1u << (row & 31u));
+        demand.InterlockedOr((wordIndex >> 5u) * 4u, 1u << (wordIndex & 31u));
     }
-    CLodRtRecordDemandIdentity(packed, groupGlobal, draw, transformIndex);
+    const uint ommIdentity = CLodRtClusterOmmIdentity(draw, transformIndex, descriptor.materialSlot);
+    if (ommIdentity != 0u) rows.InterlockedMax(rowOffset + CLOD_RT_RUN_ROW_IDENTITY_OFFSET, ommIdentity);
+    return row;
 }
 
 // Puts last frame's touched entries back to zero, which is far cheaper than clearing a table this size.
@@ -1308,7 +1373,12 @@ void CLodRtCountCS(uint3 id : SV_DispatchThreadID)
         return;
     }
     RWByteAddressBuffer drawTable = ResourceDescriptorHeap[CLOD_RT_SCENE_DRAW_TABLE_UAV];
-    CLodRtRecordDemand(packed, CLodVisibleClusterGroupID(packed), draw, transformIndex);
+    RWStructuredBuffer<uint> clusterRows = ResourceDescriptorHeap[CLOD_RT_SCENE_CLUSTER_ROWS_UAV];
+    clusterRows[id.x] = CLodRtRecordDemand(packed, draw, transformIndex);
+#ifdef CLOD_ENABLE_SOURCE_GROUP_VALIDATION
+    CLodRtCountValidation(CLOD_RT_COUNTER_VALIDATION_CHECKED, 1u);
+    if (CLodSourceGroupMismatchReasons(packed).reasons != 0u) CLodRtCountValidation(CLOD_RT_COUNTER_VALIDATION_LIST, 1u);
+#endif
 
     // A signature of which clusters this draw selected, independent of the order they were appended in. It is built
     // from the page location, so two draws agree exactly when they reference the same CLAS.
@@ -1324,8 +1394,10 @@ void CLodRtCountCS(uint3 id : SV_DispatchThreadID)
             RWStructuredBuffer<uint> instanceList = ResourceDescriptorHeap[CLOD_RT_SCENE_INSTANCE_LIST_UAV];
             RWStructuredBuffer<uint4> instanceRows = ResourceDescriptorHeap[CLOD_RT_SCENE_INSTANCE_ROWS_UAV];
             instanceList[instance] = key;
-            // Any of the placement's clusters names its part, which says what palette range its materials take.
-            instanceRows[instance] = uint4(draw, transformIndex, CLodVisibleClusterGroupID(packed), 0u);
+            // The page of any of the placement's clusters says how many of the palette's materials its part takes.
+            const uint page = CLodVisibleClusterPage(packed);
+            const uint slots = page == CLOD_PAGE_NONE ? 0u : CLodLoadPartPageHeader(CLodPageDescriptorIndex(page), CLodPageByteOffset(page)).materialSlotCount;
+            instanceRows[instance] = uint4(draw, transformIndex, max(slots, 1u), 0u);
         }
         else {
             counters.InterlockedAdd(CLOD_RT_COUNTER_DROPPED_INSTANCES * 4u, 1u);
@@ -1432,7 +1504,7 @@ void CLodRtAddCoarseConsumersCS(uint3 id : SV_DispatchThreadID)
     RWStructuredBuffer<uint> instanceBlas = ResourceDescriptorHeap[CLOD_RT_SCENE_INSTANCE_BLAS_UAV];
     instanceList[row] = pair.x;
     RWStructuredBuffer<uint4> instanceRows = ResourceDescriptorHeap[CLOD_RT_SCENE_INSTANCE_ROWS_UAV];
-    instanceRows[row] = uint4(pair.x, CLOD_ASSEMBLY_TRANSFORM_SENTINEL, 0xFFFFFFFFu, 0u);
+    instanceRows[row] = uint4(pair.x, CLOD_ASSEMBLY_TRANSFORM_SENTINEL, 0u, 0u);
     instanceBlas[row] = CLOD_RT_INSTANCE_BLAS_VIA_ROW | (providerRow - 1u);
     counters.InterlockedAdd(CLOD_RT_COUNTER_COARSE_CONSUMERS * 4u, 1u);
 }
@@ -1471,14 +1543,25 @@ void CLodRtPlaceCS(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    const uint groupGlobal = CLodVisibleClusterGroupID(packed);
-    ByteAddressBuffer groupState = ResourceDescriptorHeap[CLOD_RT_SCENE_GROUP_STATE_SRV];
-    ByteAddressBuffer cacheEntries = ResourceDescriptorHeap[CLOD_RT_SCENE_CACHE_ENTRIES_SRV];
-    StructuredBuffer<uint2> transient = ResourceDescriptorHeap[CLOD_RT_SCENE_CACHE_TRANSIENT_SRV];
-    const uint slot = CLodRtCacheFindSlot(groupState, cacheEntries, transient, CLodRtSceneFrame(), groupGlobal,
-        CLodVisibleClusterPage(packed), CLodVisibleClusterLocalMeshletIndex(packed));
+    RWStructuredBuffer<uint> clusterRows = ResourceDescriptorHeap[CLOD_RT_SCENE_CLUSTER_ROWS_UAV];
+    RWByteAddressBuffer rows = ResourceDescriptorHeap[CLOD_RT_SCENE_RUN_ROWS_UAV];
+    RWByteAddressBuffer cacheEntries = ResourceDescriptorHeap[CLOD_RT_SCENE_CACHE_ENTRIES_UAV];
+    uint stamp = 0u;
+    const uint slot = CLodRtCacheFindSlot(rows, cacheEntries, CLodRtSceneFrame(), clusterRows[id.x], CLodVisibleClusterLocalMeshletIndex(packed), stamp);
+#ifdef CLOD_ENABLE_SOURCE_GROUP_VALIDATION
+    if (slot != CLOD_RT_CACHE_INVALID) {
+        // What hits decode is this cluster, and the page still holds what the CLAS was built from.
+        RWStructuredBuffer<CLodRtClasInfo> clasInfo = ResourceDescriptorHeap[CLOD_RT_SCENE_CLAS_INFO_UAV];
+        const CLodRtClasInfo info = clasInfo[slot];
+        const uint page = CLodVisibleClusterPage(packed);
+        if (info.pageAddress != page || info.localMeshlet != CLodVisibleClusterLocalMeshletIndex(packed)
+            || info.contentStamp != CLodLoadPartPageHeader(CLodPageDescriptorIndex(page), CLodPageByteOffset(page)).contentStamp) {
+            CLodRtCountValidation(CLOD_RT_COUNTER_VALIDATION_CLAS, 1u);
+        }
+    }
+#endif
 
-    // A group the cache built no CLAS for this frame (over the budget, or no room to keep it) leaves a null reference,
+    // A run the cache built no CLAS for this frame (over the budget, or no room to keep it) leaves a null reference,
     // which the build ignores: that part of the scene is missing this frame, and it is asked for again next frame.
     uint64_t address = 0ull;
     RWStructuredBuffer<uint> placeInstanceBlas = ResourceDescriptorHeap[CLOD_RT_SCENE_INSTANCE_BLAS_UAV];
@@ -1510,18 +1593,10 @@ void CLodRtPlaceCS(uint3 id : SV_DispatchThreadID)
     // reference null (every BLAS empty, every ray missed).
     if (ownBlas < CLOD_RT_SCENE_BLAS_CAPACITY) {
         // The BLAS cache's validity hash: each CLAS's address and the frame its cache entry was built, summed, so the order
-        // clusters are placed in doesn't matter. A cluster without a CLAS, or whose group is transient this frame (rebuilt
+        // clusters are placed in doesn't matter. A cluster without a CLAS, or whose run is transient this frame (rebuilt
         // every frame), keeps the BLAS from being kept.
         RWByteAddressBuffer cacheKeys = ResourceDescriptorHeap[CLOD_RT_SCENE_BC_KEYS_UAV];
-        uint stamp = 0u;
-        bool keepable = slot != CLOD_RT_CACHE_INVALID && transient[groupGlobal].x != CLodRtSceneFrame();
-        if (keepable) {
-            uint entryBytes = 0u;
-            cacheEntries.GetDimensions(entryBytes);
-            uint entry = 0u;
-            keepable = CLodRtCacheStateEntry(groupState.Load(groupGlobal * CLOD_RT_CACHE_STATE_BYTES), entryBytes / CLOD_RT_CACHE_ENTRY_BYTES, entry);
-            stamp = keepable ? cacheEntries.Load(entry * CLOD_RT_CACHE_ENTRY_BYTES + CLOD_RT_CACHE_ENTRY_BUILT_OFFSET) : 0u;
-        }
+        const bool keepable = stamp != 0u;
         if (!keepable) {
             cacheKeys.InterlockedOr(ownBlas * CLOD_RT_BC_KEY_BYTES + 16u, 1u);
         }
@@ -2215,8 +2290,8 @@ void CLodRtWriteInstancesCS(uint3 id : SV_DispatchThreadID)
         uint paletteFirst = 0u;
         if (CLodTemplateHasPalette(meshTemplate)) {
             uint slotCount = meshTemplate.materialSlotCount;
-            if (rowInfo.z != 0xFFFFFFFFu) {
-                slotCount = max(CLodLoadClusterPart(rowInfo.z).materialSlotCount, 1u);
+            if (rowInfo.z != 0u) {
+                slotCount = rowInfo.z;
             }
             const uint offset = min(CLodAssemblyMaterialBase(transformIndex), meshTemplate.materialSlotCount - 1u);
             paletteFirst = meshTemplate.materialSlotBase + offset;

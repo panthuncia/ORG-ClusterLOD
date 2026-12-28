@@ -17,9 +17,6 @@
 namespace org::clod {
 
 namespace {
-	// AddBuffer halves a buffer that does not fit the memory budget down to this.
-	constexpr uint64_t kMinAdaptiveBufferBytes = 128ull << 20u;
-
 	rhi::SrvDesc RawView(uint64_t byteSize)
 	{
 		return rhi::SrvDesc{
@@ -105,13 +102,8 @@ bool PagePool::AddBuffer(uint64_t minimumBytes) {
 	const uint64_t head = index == 0u ? kReservedHeadBytes : 0u;
 	uint64_t bytes = std::min(std::max(m_config.bufferBytes[index], minimumBytes) + head, kMaxBufferBytes);
 	const rhi::Device device = CLodHostServicesInstalled() ? CLodDevice() : rhi::Device{};
-	// Windows makes a buffer past the budget too, and then moves something of the process out of video memory. A smaller buffer
-	// costs one of the few there can be, so only as small as it has to be.
-	rhi::VideoMemoryInfo memory{};
-	if (device && rhi::IsOk(device.QueryVideoMemoryInfo(0u, rhi::MemorySegmentGroup::Local, memory)) && memory.budgetBytes != 0u) {
-		const uint64_t room = memory.budgetBytes > memory.currentUsageBytes ? memory.budgetBytes - memory.currentUsageBytes : 0u;
-		while (bytes / 2u >= minimumBytes + head && bytes > std::max(room, kMinAdaptiveBufferBytes)) bytes /= 2u;
-	}
+	// Past the memory budget too, as Windows allows: it is often short for a moment while a scene loads, and a smaller buffer would
+	// take one of the few there can be for good.
 	std::shared_ptr<org::Buffer> buffer;
 	for (;;) {
 		try {
@@ -179,7 +171,7 @@ bool PagePool::AllocateNewSlab(
 		role == SlabRole::Pinned ? m_config.pinnedSlabSize : m_config.slabSize;
 	const uint32_t slabPageCount = static_cast<uint32_t>(slabByteSize / pageSizeBytes);
 	if (!PlaceSlab(slabByteSize, slab.bufferIndex, slab.byteOffset)) {
-		spdlog::error("PagePool: no room for another {} slab: {} buffers of {} MiB in all are full",
+		if (!m_generalOutOfRoom) spdlog::error("PagePool: no room for another {} slab: {} buffers of {} MiB in all are full",
 			role == SlabRole::Pinned ? "pinned" : "streaming", m_buffers.size(), GetBufferBytes() >> 20u);
 		if (role == SlabRole::General) m_generalOutOfRoom = true;
 		return false;

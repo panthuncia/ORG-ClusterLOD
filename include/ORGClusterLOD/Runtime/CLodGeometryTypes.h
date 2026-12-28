@@ -42,20 +42,10 @@ struct CLodStreamingDebugStats {
 	uint64_t totalStreamedBytes = 0;
 };
 
-struct CLodRayTracingResidentGroup {
-	uint32_t groupGlobalIndex = 0;
-	uint32_t groupLocalIndex = 0;
-	ClusterLODGroup group{};
-	ClusterLODGroupChunk chunk{};
-	std::vector<ClusterLODGroupSegment> segments;
-	std::vector<PagePool::PageAllocation> pageAllocations;
-};
-
-struct CLodRayTracingGroupLookup {
-	CLodRayTracingResidentGroup group;
-	std::shared_ptr<PagePool> pagePool;
-	// The group's streaming state.
-	std::shared_ptr<const void> owner;
+// A run (CLodPageRun) as the part's baked opacity micromaps have it: by group, over all of the group's clusters.
+struct CLodRayTracingRun {
+	uint32_t groupClusters = 0;
+	std::vector<uint32_t> groupOrdinals; // Per cluster of the run: which of its group's it is.
 	// The mesh's .clodbin, beside which its baked opacity micromaps are (CLodOpacityMicromapCache.h). Empty when unknown.
 	std::wstring containerPath;
 };

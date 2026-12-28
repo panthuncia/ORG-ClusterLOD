@@ -1162,10 +1162,12 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 			if (registered != nullptr && registered != sharedState) {
 				// Unreachable while CheckMesh refuses assets uploaded before; kept so a state is never left in the index.
 				m_clodGroupRangeIndex.Remove(registered->groupsBase, registered->groupsBase + registered->groupCount, registered.get());
+				m_clodPartIndex.Remove(registered->clodMeshMetadataIndex, registered->clodMeshMetadataIndex + 1u, registered.get());
 			}
 			registered = sharedState;
 			if (sharedState->groupCount != 0u) {
 				m_clodGroupRangeIndex.Insert({ sharedState->groupsBase, sharedState->groupsBase + sharedState->groupCount, sharedState });
+				m_clodPartIndex.Insert({ sharedState->clodMeshMetadataIndex, sharedState->clodMeshMetadataIndex + 1u, sharedState });
 			}
 			PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::SharedMeshAdded, sharedState);
 		}
@@ -2103,34 +2105,44 @@ org::clod::CLodStreamingDebugStats CLodGeometryStore::GetCLodStreamingDebugStats
 	return stats;
 }
 
-bool CLodGeometryStore::GetCLodRayTracingGroup(uint32_t groupGlobalIndex, org::clod::CLodRayTracingGroupLookup& out) const {
-	uint32_t localGroupIndex = 0u;
-	const auto state = FindCLodSharedStreamingStateByGlobalGroup(groupGlobalIndex, localGroupIndex);
+bool CLodGeometryStore::GetCLodRayTracingRun(uint32_t part, uint32_t partGroup, uint32_t pageAddress, uint32_t clusters,
+	org::clod::CLodRayTracingRun& out) const {
+	uint32_t unused = 0u;
+	const auto state = m_clodPartIndex.Find(part, unused);
 	if (state == nullptr) {
 		return false;
 	}
+	const uint32_t firstCluster = clusters & 0xFFFFu;
+	out.groupClusters = 0u;
+	out.groupOrdinals.assign(clusters >> 16u, UINT32_MAX);
+	out.containerPath = state->resolvedContainerPath;
 
 	std::lock_guard<std::mutex> residencyLock(m_clodResidencyMutex);
-	if (localGroupIndex >= state->groups.size()
-		|| localGroupIndex >= state->residentGroupAllocations.size()
-		|| localGroupIndex >= state->baselineGroupChunks.size()
-		|| !IsCLodGroupResident(*state, localGroupIndex)) {
+	if (partGroup >= state->groups.size() || !IsCLodGroupResident(*state, partGroup)) {
 		return false;
 	}
-	const ClusterLODGroup& group = state->groups[localGroupIndex];
-	out.pagePool = m_clodPagePool;
-	out.owner = state;
-	out.containerPath = state->resolvedContainerPath;
-	out.group.groupGlobalIndex = groupGlobalIndex;
-	out.group.groupLocalIndex = localGroupIndex;
-	out.group.group = group;
-	out.group.chunk = state->baselineGroupChunks[localGroupIndex];
-	out.group.pageAllocations = state->residentGroupAllocations[localGroupIndex].pageAllocations;
-	out.group.segments.clear();
-	if (group.firstSegment < state->segments.size()) {
-		const uint32_t segmentCount = std::min<uint32_t>(group.segmentCount, static_cast<uint32_t>(state->segments.size() - group.firstSegment));
-		out.group.segments.assign(state->segments.begin() + group.firstSegment, state->segments.begin() + group.firstSegment + segmentCount);
+	const ClusterLODGroup& group = state->groups[partGroup];
+	const size_t segmentEnd = std::min<size_t>(size_t{ group.firstSegment } + group.segmentCount, state->segments.size());
+	for (size_t index = group.firstSegment; index < segmentEnd; ++index) {
+		const ClusterLODGroupSegment& segment = state->segments[index];
+		if (segment.pageIndex < state->pageMapEntriesCPU.size() && state->pageMapEntriesCPU[segment.pageIndex].pageAddress == pageAddress) {
+			for (uint32_t cluster = 0u; cluster < segment.meshletCount; ++cluster) {
+				const uint32_t inRun = segment.firstMeshletInPage + cluster - firstCluster;
+				if (inRun < out.groupOrdinals.size()) out.groupOrdinals[inRun] = out.groupClusters + cluster;
+			}
+		}
+		out.groupClusters += segment.meshletCount;
 	}
+	return !out.groupOrdinals.empty() && std::ranges::find(out.groupOrdinals, UINT32_MAX) == out.groupOrdinals.end();
+}
+
+bool CLodGeometryStore::GetCLodPartGroupsBase(uint32_t part, uint32_t& outGroupsBase) const {
+	uint32_t unused = 0u;
+	const auto state = m_clodPartIndex.Find(part, unused);
+	if (state == nullptr) {
+		return false;
+	}
+	outGroupsBase = state->groupsBase;
 	return true;
 }
 

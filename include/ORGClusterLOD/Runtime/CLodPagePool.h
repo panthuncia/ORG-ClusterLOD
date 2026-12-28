@@ -60,7 +60,7 @@ public:
 			1u, 1u, 1u, 1u, 1u, 1u, 1u
 		};
 		// The buffers' sizes, in the order they are made: small first, as what a buffer has left over is video memory nobody else
-		// can use. One that does not fit the memory budget is made smaller (AddBuffer).
+		// can use.
 		std::array<uint64_t, kMaxBuffers> bufferBytes{ 256ull << 20u, 512ull << 20u, 1024ull << 20u, 1024ull << 20u };
 		std::string debugName = "CLodPagePool";
 	};

@@ -36,7 +36,7 @@ uint4 CLodRtPackHitCluster(uint viewID, uint drawRecord, CLodRtClasInfo info)
         viewID,
         drawRecord,
         info.localMeshlet,
-        CLodRtClasGroup(info),
+        CLOD_PACKED_VISIBLE_CLUSTER_NO_GROUP,
         info.pageAddress,
         CLOD_PACKED_VISIBLE_CLUSTER_INVALID_SHADOW_CLIPMAP_INDEX);
 }

@@ -115,7 +115,8 @@ uint CLodVisibleClusterPage(uint4 packedCluster)
     return packedCluster.y & CLOD_PAGE_ADDRESS_MASK;
 }
 
-// Global group index (21 bits).
+// Global group index (21 bits), for clodSourceGroupValidation.hlsli and diagnostics. A ray hit's record has none.
+static const uint CLOD_PACKED_VISIBLE_CLUSTER_NO_GROUP = 0x1FFFFFu;
 uint CLodVisibleClusterGroupID(uint4 packedCluster)
 {
     return (packedCluster.y >> CLOD_PAGE_ADDRESS_BITS) |

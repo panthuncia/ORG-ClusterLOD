@@ -43,10 +43,12 @@ constexpr uint32_t kCtrlBytes = CLOD_RT_CTRL_WORDS * 4u;
 static_assert(kCtrlBytes % 8u == 0u, "the readback slice resolves 8-byte query data after the cache's control words");
 constexpr uint32_t kUavClearDispatchWidth = 256u;
 constexpr uint32_t kSceneTimers = 8u;
-constexpr uint32_t kRequestBytes = 8u; // [group, the asking alpha-tested draw's material identity or zero]
+constexpr uint32_t kRequestBytes = 8u; // [run's row, the asking alpha-tested draw's material identity or zero]
 constexpr uint32_t kOmmScratchAlignment = 256u;
 constexpr uint32_t kOmmUploadAlignment = 256u;
-constexpr uint32_t kReleaseBytes = CLOD_RT_OMM_RETIRE_WINDOW_MAX * 16u; // [slot, group + 1, index unit, array unit] each.
+constexpr uint32_t kReleaseBytes = CLOD_RT_OMM_RETIRE_WINDOW_MAX * 16u; // [slot, part + 1, group, content stamp] each.
+constexpr uint32_t kOmmWantedBytes = 32u;
+constexpr uint32_t kOmmRebuildBytes = 16u; // Each, and the list's header.
 constexpr uint64_t kPageBytes = uint64_t(CLOD_RT_CACHE_PAGE_UNITS) * CLOD_RT_CACHE_UNIT_BYTES;
 // The scene build's readback slice: counters, control words, timers, then micromap requests (the build budget's) and releases.
 constexpr uint64_t kReadbackCtrl = kCountersBytes;
@@ -58,11 +60,13 @@ constexpr uint32_t kWatchSliceBytes = (CLOD_RT_WATCH_WORDS * 4u + 255u) & ~255u;
 static_assert(CLOD_RT_OMM_INDEX_UNIT_BYTES == CLodCache::kOpacityMicromapIndexUnitBytes, "a baked group's index units are the pool's");
 static_assert(sizeof(CLodCache::OpacityMicromapDesc) % 4u == 0u);
 
-uint32_t OmmHash(uint32_t group) noexcept {
-    // clodRayTracingSceneBuild.hlsl's CLodRtOmmHash.
-    uint32_t h = group * 0x9E3779B1u;
-    h ^= h >> 15u;
-    return h & (CLOD_RT_OMM_TABLE_ENTRIES - 1u);
+uint32_t OmmHash(uint32_t partPlusOne, uint32_t group, uint32_t stamp, uint32_t identity) noexcept {
+    // rayTracingSceneBuild.hlsl's CLodRtOmmHash.
+    uint32_t h = partPlusOne * 0x9E3779B1u;
+    h = (h ^ (h >> 15u) ^ group) * 0x85EBCA6Bu;
+    h = (h ^ (h >> 13u) ^ stamp) * 0xC2B2AE35u;
+    h = (h ^ (h >> 16u) ^ identity) * 0x9E3779B1u;
+    return (h ^ (h >> 15u)) & (CLOD_RT_OMM_TABLE_ENTRIES - 1u);
 }
 
 constexpr uint64_t AlignUp(uint64_t value, uint64_t alignment) noexcept {
@@ -149,9 +153,9 @@ CLodRayTracingSystem::CLodRayTracingSystem() {
         m_limits.ommIndexUnits = static_cast<uint32_t>(std::max<uint64_t>(1024u, uint64_t(m_limits.ommIndexUnits) * m_limits.ommArrayPoolBytes / defaultBytes));
     }
     if (const auto budget = read("ORGCLOD_RT_BUILD_BUDGET"))
-        m_limits.clusterBuildBudget = static_cast<uint32_t>(std::clamp<unsigned long long>(budget, CLOD_RT_CACHE_MAX_GROUP_CLUSTERS, 1ull << 15));
+        m_limits.clusterBuildBudget = static_cast<uint32_t>(std::clamp<unsigned long long>(budget, CLOD_RT_CACHE_MAX_RUN_CLUSTERS, 1ull << 15));
     if (const auto budget = read("ORGCLOD_RT_TRANSIENT_BUDGET"))
-        m_limits.transientBuildBudget = static_cast<uint32_t>(std::clamp<unsigned long long>(budget, CLOD_RT_CACHE_MAX_GROUP_CLUSTERS, 1ull << 15));
+        m_limits.transientBuildBudget = static_cast<uint32_t>(std::clamp<unsigned long long>(budget, CLOD_RT_CACHE_MAX_RUN_CLUSTERS, 1ull << 15));
     char* csvPath = nullptr;
     size_t csvLength = 0;
     if (_dupenv_s(&csvPath, &csvLength, "ORGCLOD_RT_FRAME_CSV") == 0 && csvPath && csvPath[0] != '\0') {
@@ -432,15 +436,13 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
     ok = ok && CreateBuffer(m_clasInfo, clasIds * 16u, local, uavFlag, "CLod RT CLAS info", View::Structured, 16u, true);
     ok = ok && CreateBuffer(m_clasAddresses, clasIds * 8u, local, uavFlag, "CLod RT CLAS addresses", View::Structured, 8u, true);
     ok = ok && CreateBuffer(m_slotOmmKeys, clasIds * 4u, local, uavFlag, "CLod RT CLAS micromap keys", View::Structured, 4u, true);
-    // The demand bitset covers CLOD_RT_DEMAND_GROUPS groups; Count ignores any past it.
-    m_limits.maxGroups = std::min<uint32_t>(m_limits.maxGroups, CLOD_RT_DEMAND_GROUPS);
-    ok = ok && CreateBuffer(m_groupState, uint64_t(m_limits.maxGroups) * CLOD_RT_CACHE_STATE_BYTES, local, uavFlag, "CLod RT group state", View::Raw, 0u, true);
+    ok = ok && CreateBuffer(m_runRows, 2ull * CLOD_RT_RUN_ROWS * CLOD_RT_RUN_ROW_BYTES, local, uavFlag, "CLod RT runs", View::Raw, 0u, true);
+    ok = ok && CreateBuffer(m_clusterRows, uint64_t(m_limits.maxClustersInBvh) * 4u, local, uavFlag, "CLod RT listed clusters' runs", View::Structured, 4u, true);
     ok = ok && CreateBuffer(m_cacheCtrl, kCtrlBytes, local, uavFlag, "CLod RT cache control", View::Raw);
     ok = ok && CreateBuffer(m_cacheEntries, uint64_t(m_limits.maxEntries) * CLOD_RT_CACHE_ENTRY_BYTES, local, uavFlag, "CLod RT cache entries", View::Raw);
     ok = ok && CreateBuffer(m_pageNext, uint64_t(m_pageCount) * 4u, local, uavFlag, "CLod RT cache page chains", View::Structured, 4u);
     ok = ok && CreateBuffer(m_pageRefs, uint64_t(m_pageCount) * 4u, local, uavFlag, "CLod RT cache page users", View::Structured, 4u);
     ok = ok && CreateBuffer(m_cacheQueues, (uint64_t(m_pageCount) + m_chunkCount + m_limits.maxEntries) * 4u, local, uavFlag, "CLod RT cache free queues", View::Raw);
-    ok = ok && CreateBuffer(m_transient, uint64_t(m_limits.maxGroups) * 8u, local, uavFlag, "CLod RT cache transient groups", View::Structured, 8u);
     ok = ok && CreateBuffer(m_cacheRanges, uint64_t(budget) * CLOD_RT_CACHE_RANGE_BYTES, local, uavFlag, "CLod RT cache ranges", View::Raw);
     ok = ok && CreateBuffer(m_cachePending, uint64_t(budget) * 4u, local, uavFlag, "CLod RT cache pending clusters", View::Structured, 4u);
     ok = ok && CreateBuffer(m_buildArgs, uint64_t(budget) * m_clusterInfoStride, local, uavFlag, "CLod RT CLAS build args", View::Structured, m_clusterInfoStride);
@@ -587,17 +589,18 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
     }
 
     // Opacity micromaps: what the GPU found missing, what the CPU loaded, the groups to build again.
-    ok = ok && CreateBuffer(m_ommTable, uint64_t(CLOD_RT_OMM_TABLE_ENTRIES) * 16u, local, uavFlag, "CLod RT micromap table", View::Structured, 16u);
-    ok = ok && CreateBuffer(m_ommWanted, uint64_t(budget) * 8u, local, uavFlag, "CLod RT micromap requests", View::Structured, 8u);
-    ok = ok && CreateBuffer(m_ommRebuild, 4u + uint64_t(m_limits.ommRebuildsPerFrame) * 4u, local, uavFlag, "CLod RT micromap rebuilds", View::Raw);
+    ok = ok && CreateBuffer(m_ommTable, uint64_t(CLOD_RT_OMM_TABLE_ENTRIES) * CLOD_RT_OMM_SLOT_BYTES, local, uavFlag, "CLod RT micromap table", View::Structured, 16u);
+    ok = ok && CreateBuffer(m_ommUsed, uint64_t(CLOD_RT_OMM_TABLE_ENTRIES) * 4u, local, uavFlag, "CLod RT micromap use", View::Structured, 4u);
+    ok = ok && CreateBuffer(m_ommWanted, uint64_t(budget) * kOmmWantedBytes, local, uavFlag, "CLod RT micromap requests", View::Structured, 16u);
+    ok = ok && CreateBuffer(m_ommRebuild, (1u + uint64_t(m_limits.ommRebuildsPerFrame)) * kOmmRebuildBytes, local, uavFlag, "CLod RT micromap rebuilds", View::Raw);
     ok = ok && CreateBuffer(m_ommRelease, kReleaseBytes, local, uavFlag, "CLod RT micromap releases", View::Structured, 16u);
     m_ommTableCpu.assign(CLOD_RT_OMM_TABLE_ENTRIES, {});
     m_ommSlotAllocations.assign(CLOD_RT_OMM_TABLE_ENTRIES, {});
     if (m_ommEnabled) {
         // Per frame in flight: baked micromaps, which array builds read straight from here, then table writes, then
         // the rebuild list.
-        m_ommUploadSliceBytes = AlignUp(m_limits.ommUploadBytesPerFrame + uint64_t(m_limits.ommTableWritesPerFrame) * 16u
-            + 4u + uint64_t(m_limits.ommRebuildsPerFrame) * 4u, kOmmUploadAlignment);
+        m_ommUploadSliceBytes = AlignUp(m_limits.ommUploadBytesPerFrame + uint64_t(m_limits.ommTableWritesPerFrame) * CLOD_RT_OMM_SLOT_BYTES
+            + (1u + uint64_t(m_limits.ommRebuildsPerFrame)) * kOmmRebuildBytes, kOmmUploadAlignment);
         ok = ok && CreateBuffer(m_ommUpload, m_ommUploadSliceBytes * m_framesInFlight, rhi::HeapType::Upload, {}, "CLod RT baked micromaps");
         m_ommScratch = makeScratch(AlignUp(m_limits.ommScratchBytes, kOmmScratchAlignment), "CLod RT micromap scratch");
         m_ommScope = org::clod::CLodTaskRunner().CreateScope("CLodRayTracingMicromaps");
@@ -605,7 +608,7 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
 
     // The scene build's slice: counters, the cache's control words, timers, micromap requests and releases.
     // ..., then the partitioned TLAS's control words.
-    m_readbackPtlasOffset = kReadbackOmmWanted + uint64_t(budget) * 8u + kReleaseBytes;
+    m_readbackPtlasOffset = kReadbackOmmWanted + uint64_t(budget) * kOmmWantedBytes + kReleaseBytes;
     m_readbackBcOffset = m_readbackPtlasOffset + CLOD_RT_PTLAS_CTRL_BYTES;
     m_readbackSliceBytes = AlignUp(m_readbackBcOffset + CLOD_RT_BC_CTRL_BYTES, 256u);
     ok = ok && CreateBuffer(m_readback, m_readbackSliceBytes * m_framesInFlight, rhi::HeapType::Readback, {}, "CLod RT readback");
@@ -747,9 +750,9 @@ void DeclareCLodRayTracing(org::RenderPassBuilder& builder) {
 
 void CLodRayTracingSystem::DeclareSceneClas(org::RenderPassBuilder& builder, SceneTransients& transients) const {
     // The first frame's clears, last frame's cleanup, count, and the cache's passes.
-    for (const GraphBuffer* buffer : { &m_groupState, &m_cacheCtrl, &m_cacheEntries, &m_pageNext, &m_pageRefs, &m_cacheQueues, &m_transient, &m_cacheRanges,
+    for (const GraphBuffer* buffer : { &m_runRows, &m_clusterRows, &m_cacheCtrl, &m_cacheEntries, &m_pageNext, &m_pageRefs, &m_cacheQueues, &m_cacheRanges,
              &m_cachePending, &m_buildArgs, &m_moveArgs, &m_moveDestinations, &m_packScratch, &m_requests, &m_demand, &m_clasInfo, &m_clasAddresses,
-             &m_slotOmmKeys, &m_blasOmmKeys, &m_drawTable, &m_instanceList, &m_instanceRows, &m_shareTable, &m_counters, &m_ommTable, &m_ommWanted,
+             &m_slotOmmKeys, &m_blasOmmKeys, &m_drawTable, &m_instanceList, &m_instanceRows, &m_shareTable, &m_counters, &m_ommTable, &m_ommUsed, &m_ommWanted,
              &m_ommRebuild, &m_ommRelease }) {
         builder.UnorderedAccess(buffer->buffer);
     }
@@ -776,7 +779,7 @@ void CLodRayTracingSystem::DeclareSceneClas(org::RenderPassBuilder& builder, Sce
 void CLodRayTracingSystem::DeclareSceneBlas(org::RenderPassBuilder& builder, SceneTransients& transients) const {
     // Allocate, coarse consumers, place.
     for (const GraphBuffer* buffer : { &m_counters, &m_drawTable, &m_instanceList, &m_instanceBlas, &m_shareTable, &m_instanceRows, &m_coarseCut,
-             &m_cacheCtrl, &m_cacheEntries, &m_transient, &m_groupState, &m_clasAddresses, &m_slotOmmKeys, &m_blasOmmKeys, &m_blasArgs,
+             &m_cacheCtrl, &m_cacheEntries, &m_runRows, &m_clusterRows, &m_clasInfo, &m_clasAddresses, &m_slotOmmKeys, &m_blasOmmKeys, &m_blasArgs,
              &m_blasAddressArray, &m_bcKeys }) {
         builder.UnorderedAccess(buffer->buffer);
     }
@@ -989,6 +992,13 @@ void CLodRayTracingSystem::BeginFrame(org::clod::CLodGeometryStore& store) {
             counters[CLOD_RT_COUNTER_REJECTED_CLAS_ARGS] - m_stats.rejectedClasArgs, counters[CLOD_RT_COUNTER_REJECTED_CLAS_ARGS]);
         m_stats.rejectedClasArgs = counters[CLOD_RT_COUNTER_REJECTED_CLAS_ARGS];
     }
+    m_stats.validationChecked = counters[CLOD_RT_COUNTER_VALIDATION_CHECKED];
+    if (counters[CLOD_RT_COUNTER_VALIDATION_LIST] != m_stats.validationListMismatches || counters[CLOD_RT_COUNTER_VALIDATION_CLAS] != m_stats.validationClasMismatches) {
+        spdlog::error("CLod RT: {} listed cluster(s) whose page and group tables disagree, {} whose CLAS is not of what the page holds",
+            counters[CLOD_RT_COUNTER_VALIDATION_LIST] - m_stats.validationListMismatches, counters[CLOD_RT_COUNTER_VALIDATION_CLAS] - m_stats.validationClasMismatches);
+        m_stats.validationListMismatches = counters[CLOD_RT_COUNTER_VALIDATION_LIST];
+        m_stats.validationClasMismatches = counters[CLOD_RT_COUNTER_VALIDATION_CLAS];
+    }
 
     if (m_sliceHasStats[sliceIndex] != 0u) {
         std::memcpy(m_stats.comparison.data(), m_statsReadback.mapped + SliceOffset(kStatsSliceBytes, sliceIndex), kStatsBytes);
@@ -999,7 +1009,7 @@ void CLodRayTracingSystem::BeginFrame(org::clod::CLodGeometryStore& store) {
         m_sliceHasWatch[sliceIndex] = 0u;
         const auto* words = reinterpret_cast<const uint32_t*>(m_watchReadback.mapped + SliceOffset(kWatchSliceBytes, sliceIndex));
         std::memcpy(watchCounts.data(), words, sizeof(watchCounts));
-        ReadPixelWatch(words);
+        ReadPixelWatch(words, store);
     }
 
     uint32_t ctrl[CLOD_RT_CTRL_WORDS]{};
@@ -1041,8 +1051,8 @@ void CLodRayTracingSystem::BeginFrame(org::clod::CLodGeometryStore& store) {
     }
     m_stats.rebuiltLastFrame = ctrl[CLOD_RT_CTRL_REBUILT];
     if (m_ommEnabled) {
-        // Releases first: a group retired and asked for again in one frame loads again.
-        const auto* released = reinterpret_cast<const uint32_t*>(base + kReadbackOmmWanted + uint64_t(m_limits.clusterBuildBudget) * 8u);
+        // Releases first: a run's retired and asked for again in one frame loads again.
+        const auto* released = reinterpret_cast<const uint32_t*>(base + kReadbackOmmWanted + uint64_t(m_limits.clusterBuildBudget) * kOmmWantedBytes);
         ReleaseOmmEntries(released, std::min<uint32_t>(ctrl[CLOD_RT_CTRL_OMM_RELEASED], CLOD_RT_OMM_RETIRE_WINDOW_MAX));
     }
     if (OpacityMicromapsActive()) {
@@ -1110,39 +1120,38 @@ bool CLodRayTracingSystem::OmmArraySize(const std::array<uint32_t, 13>& levelCou
 
 void CLodRayTracingSystem::RequestOmmLoads(org::clod::CLodGeometryStore& store, const uint32_t* wanted, uint32_t count) {
     for (uint32_t i = 0u; i < count; ++i) {
-        const uint32_t group = wanted[i * 2u];
-        const uint32_t identity = wanted[i * 2u + 1u];
-        if (!m_ommKnown.insert(group).second) continue;
-        CLodRayTracingGroupLookup lookup{};
-        uint32_t clusters = 0u;
-        if (store.GetCLodRayTracingGroup(group, lookup)) {
-            for (const ClusterLODGroupSegment& segment : lookup.group.segments) clusters += segment.meshletCount;
+        const uint32_t* const w = wanted + size_t(i) * (kOmmWantedBytes / 4u); // [a slot's name], [page, clusters, 0, 0]
+        const OmmKey key{ w[0], w[1], w[2], w[3] };
+        if (const auto [known, added] = m_ommKnown.insert_or_assign(key, w[4]); !added) continue;
+        OmmSource source{ key, {} };
+        if (!store.GetCLodRayTracingRun(key.partPlusOne - 1u, key.group, w[4], w[5], source.run)) {
+            m_ommKnown.erase(key); // Its page has gone since. Asked for again when it is next built.
+            continue;
         }
-        if (clusters == 0u || lookup.containerPath.empty()) {
+        if (source.run.containerPath.empty()) {
             OmmLoad none{};
-            none.group = group;
-            none.identity = identity;
+            none.source = std::move(source);
             m_ommWaiting.push_back(std::move(none));
             continue;
         }
-        SubmitOmmOpen(group, identity, clusters, lookup.group.groupLocalIndex, lookup.containerPath);
+        SubmitOmmOpen(std::move(source));
     }
 }
 
-void CLodRayTracingSystem::SubmitOmmOpen(uint32_t group, uint32_t identity, uint32_t clusters, uint32_t localIndex, const std::wstring& containerPath) {
+void CLodRayTracingSystem::SubmitOmmOpen(OmmSource source) {
     {
         std::scoped_lock lock(m_ommMutex);
         ++m_ommOpening;
     }
+    const OmmKey key = source.key;
     // Opening goes through the virtual file system and can take milliseconds: never on the frame.
     const bool submitted = org::clod::CLodTaskRunner().SubmitBlockingIo(
         m_ommScope, org::clod::CLodTaskKind::GeometryStreaming, "CLodRT::OmmOpen",
-        [this, group, identity, clusters, localIndex, containerPath](const org::clod::CLodTaskContext& context) {
+        [this, source = std::move(source)](const org::clod::CLodTaskContext& context) {
             OmmLoad load{};
-            load.group = group;
-            load.identity = identity;
-            load.localIndex = localIndex;
-            load.containerPath = containerPath;
+            load.source = source;
+            const uint32_t identity = source.key.identity;
+            const std::wstring& containerPath = source.run.containerPath;
             if (!context.StopRequested()) {
                 BT_ZONE_SCOPE("CLodRT::OmmOpen");
                 const std::wstring path = CLodCache::OpacityMicromapPath(containerPath, identity);
@@ -1168,14 +1177,17 @@ void CLodRayTracingSystem::SubmitOmmOpen(uint32_t group, uint32_t identity, uint
                     m_ommFiles.try_emplace(path, OmmFile{ file, 0u, 0u });
                 }
                 CLodCache::OpacityMicromapGroupView view{};
-                const bool inFile = file && file->Group(localIndex, view);
+                const bool inFile = file && file->Group(source.key.group, view);
                 load.noneReason = !file ? OmmLoad::NoFile : !inFile ? OmmLoad::NoGroup : OmmLoad::ClusterMismatch;
-                if (inFile && view.clusterCount == clusters) {
+                if (inFile && view.clusterCount == source.run.groupClusters) {
                     load.none = false;
-                    load.clusters = clusters;
                     load.descCount = static_cast<uint32_t>(view.descs.size());
                     load.levelCounts = view.levelCounts;
-                    load.indices.assign(view.indices.begin(), view.indices.end());
+                    load.indices.reserve(source.run.groupOrdinals.size() * CLOD_RT_OMM_INDEX_UNIT_BYTES);
+                    for (const uint32_t ordinal : source.run.groupOrdinals) {
+                        const auto unit = view.indices.subspan(size_t{ ordinal } * CLOD_RT_OMM_INDEX_UNIT_BYTES, CLOD_RT_OMM_INDEX_UNIT_BYTES);
+                        load.indices.insert(load.indices.end(), unit.begin(), unit.end());
+                    }
                     const auto descBytes = std::as_bytes(view.descs);
                     load.descs.assign(descBytes.begin(), descBytes.end());
                     load.data.assign(view.data.begin(), view.data.end());
@@ -1190,7 +1202,7 @@ void CLodRayTracingSystem::SubmitOmmOpen(uint32_t group, uint32_t identity, uint
     if (!submitted) {
         std::scoped_lock lock(m_ommMutex);
         --m_ommOpening;
-        m_ommKnown.erase(group);
+        m_ommKnown.erase(key);
     }
 }
 
@@ -1205,28 +1217,29 @@ void CLodRayTracingSystem::ReleaseOmmFile(const std::wstring& path) {
 void CLodRayTracingSystem::ReleaseOmmEntries(const uint32_t* released, uint32_t count) {
     for (uint32_t i = 0u; i < count; ++i) {
         const uint32_t slot = released[i * 4u] & (CLOD_RT_OMM_TABLE_ENTRIES - 1u);
-        const uint32_t groupPlusOne = released[i * 4u + 1u];
         auto& entry = m_ommTableCpu[slot];
-        if (entry[0] != groupPlusOne || groupPlusOne == 0u || groupPlusOne == CLOD_RT_OMM_TOMBSTONE) continue; // Not what this side put there.
+        const OmmKey key{ entry[0], entry[1], entry[2], entry[3] };
+        if (key.partPlusOne == 0u || key.partPlusOne == CLOD_RT_OMM_TOMBSTONE || released[i * 4u + 1u] != key.partPlusOne
+            || released[i * 4u + 2u] != key.group || released[i * 4u + 3u] != key.stamp) continue; // Not what this side put there.
         OmmSlotAllocation& allocation = m_ommSlotAllocations[slot];
         if (allocation.units != 0u) m_ommIndexAllocator.Free(allocation.firstUnit, allocation.units);
         if (allocation.arrayUnits != 0u) m_ommArrayAllocator.Free(allocation.arrayFirst, allocation.arrayUnits);
         ReleaseOmmFile(allocation.path);
         allocation = {};
-        entry = { CLOD_RT_OMM_TOMBSTONE, 0u, CLOD_RT_OMM_NONE, CLOD_RT_OMM_NONE };
-        m_ommKnown.erase(groupPlusOne - 1u);
+        entry = { CLOD_RT_OMM_TOMBSTONE };
+        m_ommKnown.erase(key);
         ++m_stats.ommReleasedTotal;
         m_ommFreedSinceRetry = true;
     }
 }
 
-bool CLodRayTracingSystem::InsertOmmEntry(uint32_t group, const std::array<uint32_t, 4>& entry) {
-    // The group's own slot if it has one, else the first free or acknowledged tombstone on its probe sequence.
+bool CLodRayTracingSystem::InsertOmmEntry(const OmmKey& key, uint32_t indexUnit, uint32_t arrayUnit) {
+    // Its own slot if it has one, else the first free or acknowledged tombstone on its probe sequence.
     uint32_t free = CLOD_RT_CACHE_INVALID;
-    uint32_t slot = OmmHash(group);
+    uint32_t slot = OmmHash(key.partPlusOne, key.group, key.stamp, key.identity);
     for (uint32_t probe = 0u; probe < CLOD_RT_OMM_TABLE_PROBES; ++probe) {
         const auto& existing = m_ommTableCpu[slot];
-        if (existing[0] == group + 1u) {
+        if (OmmKey{ existing[0], existing[1], existing[2], existing[3] } == key) {
             free = slot;
             break;
         }
@@ -1235,14 +1248,14 @@ bool CLodRayTracingSystem::InsertOmmEntry(uint32_t group, const std::array<uint3
         slot = (slot + 1u) & (CLOD_RT_OMM_TABLE_ENTRIES - 1u);
     }
     if (free != CLOD_RT_CACHE_INVALID) {
-        m_ommTableCpu[free] = entry;
+        m_ommTableCpu[free] = { key.partPlusOne, key.group, key.stamp, key.identity, indexUnit, arrayUnit, 0u, 0u };
         m_ommTableWrites.push_back(free);
         m_ommInsertedSlot = free;
         return true;
     }
     static bool logged = false;
     if (!logged) {
-        spdlog::warn("CLod RT: the micromap table has no room near group {}; more groups trace alpha in any-hit", group);
+        spdlog::warn("CLod RT: the micromap table has no room near part {} group {}; more runs trace alpha in any-hit", key.partPlusOne - 1u, key.group);
         logged = true;
     }
     return false;
@@ -1278,8 +1291,7 @@ void CLodRayTracingSystem::StageOmmLoads() {
     if (m_ommFreedSinceRetry && !m_ommRetries.empty()) {
         const size_t batch = std::min<size_t>(m_ommRetries.size(), 256u);
         for (size_t i = m_ommRetries.size() - batch; i < m_ommRetries.size(); ++i) {
-            const OmmRetry& retry = m_ommRetries[i];
-            SubmitOmmOpen(retry.group, retry.identity, retry.clusters, retry.localIndex, retry.containerPath);
+            SubmitOmmOpen(std::move(m_ommRetries[i]));
         }
         m_ommRetries.resize(m_ommRetries.size() - batch);
         m_ommFreedSinceRetry = false;
@@ -1289,10 +1301,11 @@ void CLodRayTracingSystem::StageOmmLoads() {
     for (; done < m_ommWaiting.size(); ++done) {
         if (m_ommTableWrites.size() >= m_limits.ommTableWritesPerFrame || m_ommRebuilds.size() >= m_limits.ommRebuildsPerFrame) break;
         OmmLoad& load = m_ommWaiting[done];
-        const std::array<uint32_t, 4> none = { load.group + 1u, load.identity, CLOD_RT_OMM_NONE, CLOD_RT_OMM_NONE };
+        const OmmKey key = load.source.key;
+        const uint32_t clusters = static_cast<uint32_t>(load.source.run.groupOrdinals.size());
         if (!load.none && !EnsureOmmPools()) load.none = true;
         if (load.none) {
-            if (!InsertOmmEntry(load.group, none)) m_ommKnown.erase(load.group);
+            if (!InsertOmmEntry(key, CLOD_RT_OMM_NONE, CLOD_RT_OMM_NONE)) m_ommKnown.erase(key);
             ++m_stats.ommGroupsWithout;
             ++m_stats.ommWithoutReasons[load.noneReason];
             continue;
@@ -1304,7 +1317,7 @@ void CLodRayTracingSystem::StageOmmLoads() {
         uint64_t arrayBytes = 0u;
         uint64_t scratchBytes = 0u;
         if (uploadBytes > m_limits.ommUploadBytesPerFrame || (hasArray && (!OmmArraySize(load.levelCounts, arrayBytes, scratchBytes) || scratchBytes > m_ommScratch->GetSize()))) {
-            if (!InsertOmmEntry(load.group, none)) m_ommKnown.erase(load.group); // Never fits: any-hit instead of waiting forever.
+            if (!InsertOmmEntry(key, CLOD_RT_OMM_NONE, CLOD_RT_OMM_NONE)) m_ommKnown.erase(key); // Never fits: any-hit instead of waiting forever.
             ++m_stats.ommGroupsWithout;
             ++m_stats.ommWithoutReasons[OmmLoad::TooLarge];
             continue;
@@ -1313,16 +1326,16 @@ void CLodRayTracingSystem::StageOmmLoads() {
         uint32_t firstUnit = 0u;
         uint32_t arrayFirst = 0u;
         const uint32_t arrayUnits = static_cast<uint32_t>(arrayBytes / CLOD_RT_OMM_ARRAY_ALIGNMENT);
-        const bool indexRoom = m_ommIndexAllocator.Allocate(load.clusters, firstUnit);
+        const bool indexRoom = m_ommIndexAllocator.Allocate(clusters, firstUnit);
         const bool arrayRoom = indexRoom && (!hasArray || m_ommArrayAllocator.Allocate(arrayUnits, arrayFirst));
         if (!arrayRoom) {
-            if (indexRoom) m_ommIndexAllocator.Free(firstUnit, load.clusters);
+            if (indexRoom) m_ommIndexAllocator.Free(firstUnit, clusters);
             // Full: the GPU retires idle groups' micromaps while this waits, and it is loaded again once some are freed.
             if (m_ommRetries.size() < m_limits.ommRetryCapacity) {
-                m_ommRetries.push_back({ load.group, load.identity, load.clusters, load.localIndex, load.containerPath });
+                m_ommRetries.push_back(std::move(load.source));
             }
             else {
-                m_ommKnown.erase(load.group); // Asked for again when it is next built.
+                m_ommKnown.erase(key); // Asked for again when it is next built.
             }
             continue;
         }
@@ -1330,13 +1343,13 @@ void CLodRayTracingSystem::StageOmmLoads() {
         const uint64_t indicesOffset = m_ommUploadBytes;
         const uint64_t descsOffset = indicesOffset + AlignUp(indexBytes, kOmmUploadAlignment);
         const uint64_t dataOffset = descsOffset + AlignUp(descsBytes, kOmmUploadAlignment);
-        if (!InsertOmmEntry(load.group, { load.group + 1u, load.identity, firstUnit, hasArray ? arrayFirst : CLOD_RT_OMM_NONE })) {
-            m_ommIndexAllocator.Free(firstUnit, load.clusters);
+        if (!InsertOmmEntry(key, firstUnit, hasArray ? arrayFirst : CLOD_RT_OMM_NONE)) {
+            m_ommIndexAllocator.Free(firstUnit, clusters);
             if (hasArray) m_ommArrayAllocator.Free(arrayFirst, arrayUnits);
-            m_ommKnown.erase(load.group);
+            m_ommKnown.erase(key);
             continue;
         }
-        m_ommSlotAllocations[m_ommInsertedSlot] = { firstUnit, load.clusters, arrayFirst, hasArray ? arrayUnits : 0u, load.path };
+        m_ommSlotAllocations[m_ommInsertedSlot] = { firstUnit, clusters, arrayFirst, hasArray ? arrayUnits : 0u, load.path };
         {
             std::scoped_lock lock(m_ommMutex);
             if (const auto it = m_ommFiles.find(load.path); it != m_ommFiles.end()) ++it->second.entries;
@@ -1356,9 +1369,12 @@ void CLodRayTracingSystem::StageOmmLoads() {
             m_ommBuilds.push_back(build);
             m_ommScratchUsed += scratchBytes;
         }
-        m_ommCopies.push_back({ sliceBase + indicesOffset, firstUnit, load.clusters });
+        m_ommCopies.push_back({ sliceBase + indicesOffset, firstUnit, clusters });
         m_ommUploadBytes += uploadBytes;
-        m_ommRebuilds.push_back(load.group);
+        const uint32_t page = m_ommKnown.at(key), group = key.group + 1u;
+        if (std::ranges::none_of(m_ommRebuilds, [&](const auto& listed) { return listed[0] == page && listed[1] == group; })) {
+            m_ommRebuilds.push_back({ page, group, key.stamp, m_ommInsertedSlot + 1u });
+        }
         ++m_stats.ommGroupsLoaded;
         m_stats.ommMicromapsTotal += load.descCount;
         m_stats.ommUploadBytesTotal += uploadBytes;
@@ -1380,23 +1396,26 @@ void CLodRayTracingSystem::RecordOmmUploads(rhi::CommandList& commands, rhi::Res
     const uint64_t sliceBase = SliceOffset(m_ommUploadSliceBytes, m_frame % m_framesInFlight);
     uint8_t* upload = m_ommUpload.mapped + sliceBase;
     const uint64_t writesOffset = m_limits.ommUploadBytesPerFrame;
-    const uint64_t rebuildOffset = writesOffset + uint64_t(m_limits.ommTableWritesPerFrame) * 16u;
+    const uint64_t rebuildOffset = writesOffset + uint64_t(m_limits.ommTableWritesPerFrame) * CLOD_RT_OMM_SLOT_BYTES;
 
     // The table and the rebuild list: copies, so the GPU sees an entry only once this frame has built what it names.
     for (size_t i = 0; i < m_ommTableWrites.size(); ++i) {
-        std::memcpy(upload + writesOffset + i * 16u, m_ommTableCpu[m_ommTableWrites[i]].data(), 16u);
+        std::memcpy(upload + writesOffset + i * CLOD_RT_OMM_SLOT_BYTES, m_ommTableCpu[m_ommTableWrites[i]].data(), CLOD_RT_OMM_SLOT_BYTES);
     }
     const uint32_t rebuildCount = static_cast<uint32_t>(m_ommRebuilds.size());
-    std::memcpy(upload + rebuildOffset, &rebuildCount, 4u);
-    if (rebuildCount != 0u) std::memcpy(upload + rebuildOffset + 4u, m_ommRebuilds.data(), size_t(rebuildCount) * 4u);
+    const std::array<uint32_t, 4> rebuildHeader = { rebuildCount, 0u, 0u, 0u };
+    static_assert(sizeof(rebuildHeader) == kOmmRebuildBytes);
+    std::memcpy(upload + rebuildOffset, rebuildHeader.data(), kOmmRebuildBytes);
+    if (rebuildCount != 0u) std::memcpy(upload + rebuildOffset + kOmmRebuildBytes, m_ommRebuilds.data(), size_t(rebuildCount) * kOmmRebuildBytes);
 
     // Declared by the CLAS pass as unordered access (the table, the rebuild list) and a build input (the index pool).
     Transition(commands, { m_ommTable.Handle(), m_ommRebuild.Handle() }, kUav, kCopyDest);
     if (m_ommPoolsReady) Transition(commands, { m_ommIndexPool.Handle() }, kBuildInput, kCopyDest);
     for (size_t i = 0; i < m_ommTableWrites.size(); ++i) {
-        commands.CopyBufferRegion(m_ommTable.Handle(), uint64_t(m_ommTableWrites[i]) * 16u, m_ommUpload.Handle(), sliceBase + writesOffset + i * 16u, 16u);
+        commands.CopyBufferRegion(m_ommTable.Handle(), uint64_t(m_ommTableWrites[i]) * CLOD_RT_OMM_SLOT_BYTES, m_ommUpload.Handle(),
+            sliceBase + writesOffset + i * CLOD_RT_OMM_SLOT_BYTES, CLOD_RT_OMM_SLOT_BYTES);
     }
-    commands.CopyBufferRegion(m_ommRebuild.Handle(), 0u, m_ommUpload.Handle(), sliceBase + rebuildOffset, 4u + uint64_t(rebuildCount) * 4u);
+    commands.CopyBufferRegion(m_ommRebuild.Handle(), 0u, m_ommUpload.Handle(), sliceBase + rebuildOffset, (1u + uint64_t(rebuildCount)) * kOmmRebuildBytes);
     for (const OmmIndexCopy& copy : m_ommCopies) {
         commands.CopyBufferRegion(m_ommIndexPool.Handle(), uint64_t(copy.firstUnit) * CLOD_RT_OMM_INDEX_UNIT_BYTES, m_ommUpload.Handle(),
             copy.uploadOffset, uint64_t(copy.units) * CLOD_RT_OMM_INDEX_UNIT_BYTES);
@@ -1464,8 +1483,12 @@ void CLodRayTracingSystem::LogStats() {
             s.ptlasWrites, s.ptlasUpdates, s.ptlasRetired, s.ptlasDropped, s.ptlasPartitions, m_ptlasPartitions, m_ptlasPartitionCapacity, m_ptlasCellSize,
             s.ptlasGlobal, s.ptlasFreeSlots);
     }
+    if (s.validationChecked != 0u) {
+        spdlog::info("CLod RT validation: {} listed clusters compared, {} disagree with their group, {} with their CLAS", s.validationChecked,
+            s.validationListMismatches, s.validationClasMismatches);
+    }
     if (m_ommEnabled) {
-        spdlog::info("CLod RT micromaps: groups loaded={} without={} (no container {}, no file {}, not in file {}, cluster mismatch {}, too large {}) pending={} waiting for room={} released={} pressure={} rebuilt last frame={} micromaps={} uploaded {} MiB, arrays {} of {} MiB, index clusters {} of {}, files {} | instances alpha={} with={} disabled={}",
+        spdlog::info("CLod RT micromaps: runs loaded={} without={} (no container {}, no file {}, not in file {}, cluster mismatch {}, too large {}) pending={} waiting for room={} released={} pressure={} rebuilt last frame={} micromaps={} uploaded {} MiB, arrays {} of {} MiB, index clusters {} of {}, files {} | instances alpha={} with={} disabled={}",
             s.ommGroupsLoaded, s.ommGroupsWithout, s.ommWithoutReasons[0], s.ommWithoutReasons[1], s.ommWithoutReasons[2], s.ommWithoutReasons[3],
             s.ommWithoutReasons[4], s.ommPending, s.ommRetries, s.ommReleasedTotal, s.ommPressure, s.rebuiltLastFrame, s.ommMicromapsTotal, s.ommUploadBytesTotal >> 20u,
             s.ommArrayBytesUsed >> 20u, m_limits.ommArrayPoolBytes >> 20u, s.ommIndexUnitsUsed, m_limits.ommIndexUnits, s.ommFilesOpen,
@@ -1499,6 +1522,8 @@ void CLodRayTracingSystem::RecordCache(org::RecordingContext& recording, const S
     dispatch(pipelines.cacheCollect, CLOD_RT_CACHE_GROUP_THREADS, CLOD_RT_CACHE_GROUP_THREADS);
     GlobalUavBarrier(commands);
     if (m_ommEnabled && cache[CLOD_RT_CACHE_OMM_RETIRE_WINDOW] != 0u) {
+        dispatch(pipelines.cacheOmmMark, m_limits.maxEntries, 256u);
+        GlobalUavBarrier(commands);
         dispatch(pipelines.cacheOmmRetire, CLOD_RT_OMM_RETIRE_WINDOW_MAX, 64u);
         GlobalUavBarrier(commands);
     }
@@ -1567,7 +1592,7 @@ void CLodRayTracingSystem::RecordCache(org::RecordingContext& recording, const S
 
 org::modules::record::MiscConstants CLodRayTracingSystem::CacheConstants() const {
     org::modules::record::MiscConstants cache{};
-    cache[CLOD_RT_CACHE_STATE_UAV] = m_groupState.uav;
+    cache[CLOD_RT_CACHE_RUN_ROWS_UAV] = m_runRows.uav;
     cache[CLOD_RT_CACHE_CTRL_UAV] = m_cacheCtrl.uav;
     cache[CLOD_RT_CACHE_ENTRIES_UAV] = m_cacheEntries.uav;
     cache[CLOD_RT_CACHE_PAGE_NEXT_UAV] = m_pageNext.uav;
@@ -1583,7 +1608,7 @@ org::modules::record::MiscConstants CLodRayTracingSystem::CacheConstants() const
     cache[CLOD_RT_CACHE_SLOT_OMM_KEYS_UAV] = m_slotOmmKeys.uav;
     cache[CLOD_RT_CACHE_ARENA_ADDRESSES_SRV] = m_arenaAddresses.srv;
     cache[CLOD_RT_CACHE_ARENA_SIZES_SRV] = m_arenaSizes.srv;
-    cache[CLOD_RT_CACHE_TRANSIENT_UAV] = m_transient.uav;
+    cache[CLOD_RT_CACHE_OMM_USED_UAV] = m_ommUsed.uav;
     cache[CLOD_RT_CACHE_PACK_SCRATCH_UAV] = m_packScratch.uav;
     cache[CLOD_RT_CACHE_PAGE_REFS_UAV] = m_pageRefs.uav;
     cache[CLOD_RT_CACHE_MOVE_ARGS_UAV] = m_moveArgs.uav;
@@ -1640,10 +1665,10 @@ org::modules::record::MiscConstants CLodRayTracingSystem::SceneConstants(const S
     scene[CLOD_RT_SCENE_ADDRESS_ARRAY_LOW] = Low(m_blasAddressArray.address);
     scene[CLOD_RT_SCENE_ADDRESS_ARRAY_HIGH] = High(m_blasAddressArray.address);
     scene[CLOD_RT_SCENE_MAX_CLUSTERS_PER_INSTANCE] = m_limits.maxClustersPerInstance;
-    scene[CLOD_RT_SCENE_GROUP_STATE_SRV] = m_groupState.srv;
-    scene[CLOD_RT_SCENE_CACHE_ENTRIES_SRV] = m_cacheEntries.srv;
-    scene[CLOD_RT_SCENE_CACHE_TRANSIENT_SRV] = m_transient.srv;
-    scene[CLOD_RT_SCENE_GROUP_STATE_UAV] = m_groupState.uav;
+    scene[CLOD_RT_SCENE_RUN_ROWS_UAV] = m_runRows.uav;
+    scene[CLOD_RT_SCENE_CLUSTER_ROWS_UAV] = m_clusterRows.uav;
+    scene[CLOD_RT_SCENE_CACHE_ENTRIES_UAV] = m_cacheEntries.uav;
+    scene[CLOD_RT_SCENE_CLAS_INFO_UAV] = m_clasInfo.uav;
     scene[CLOD_RT_SCENE_DEMAND_UAV] = m_demand.uav;
     scene[CLOD_RT_SCENE_CACHE_CTRL_UAV] = m_cacheCtrl.uav;
     scene[CLOD_RT_SCENE_CLAS_ADDRESSES_UAV] = m_clasAddresses.uav;
@@ -1703,10 +1728,9 @@ void CLodRayTracingSystem::RecordSceneClas(org::RecordingContext& recording, con
 
     if (!m_tablesCleared) {
         // The first frame: everything starts empty, and the cache's queues full.
-        clear(m_groupState, m_groupState.bytes);
+        clear(m_runRows, m_runRows.bytes);
         clear(m_cacheEntries, m_cacheEntries.bytes);
         clear(m_pageRefs, m_pageRefs.bytes);
-        clear(m_transient, m_transient.bytes);
         clear(m_clasAddresses, m_clasAddresses.bytes);
         clear(m_drawTable, m_drawTable.bytes);
         clear(m_slotOmmKeys, m_slotOmmKeys.bytes);
@@ -1714,6 +1738,7 @@ void CLodRayTracingSystem::RecordSceneClas(org::RecordingContext& recording, con
         clear(m_cacheCtrl, kCtrlBytes);
         clear(m_demand, m_demand.bytes);
         clear(m_ommTable, m_ommTable.bytes);
+        clear(m_ommUsed, m_ommUsed.bytes);
         clear(m_ommRebuild, m_ommRebuild.bytes);
         GlobalUavBarrier(commands);
         const org::modules::record::MiscConstants init = CacheConstants();
@@ -1742,6 +1767,15 @@ void CLodRayTracingSystem::RecordSceneClas(org::RecordingContext& recording, con
     clear(m_shareTable, m_shareTable.bytes);
     clear(m_blasOmmKeys, m_blasOmmKeys.bytes);
     GlobalUavBarrier(commands);
+
+    // The runs with CLAS already, which count then adds the list's to.
+    const org::modules::record::MiscConstants cache = CacheConstants();
+    for (const auto& [pipeline, threads] : { std::pair{ &pipelines.cacheBegin, uint32_t{ CLOD_RT_RUN_ROWS } }, std::pair{ &pipelines.cacheIndex, m_limits.maxEntries } }) {
+        recording.BindComputePipeline(*pipeline);
+        org::modules::record::PushMiscConstants(recording, cache);
+        commands.Dispatch((threads + 255u) / 256u, 1u, 1u);
+        GlobalUavBarrier(commands);
+    }
 
     // Over the whole list's capacity: sizing these from a list read back frames ago dropped every cluster past it for
     // the frames a sudden load took to show up, and threads past this frame's count only load it and leave. Count also
@@ -2078,7 +2112,7 @@ void CLodRayTracingSystem::RecordPixelWatchEnd(org::RecordingContext& recording)
     m_sliceHasWatch[sliceIndex] = 1u;
 }
 
-void CLodRayTracingSystem::ReadPixelWatch(const uint32_t* words) {
+void CLodRayTracingSystem::ReadPixelWatch(const uint32_t* words, const org::clod::CLodGeometryStore& store) {
     static constexpr const char* kKindNames[CLOD_RT_WATCH_KINDS + 1u] = { "", "bright pixel", "bad material", "resolve failed",
         "primary path ended", "picked hit" };
     bool any = false;
@@ -2117,8 +2151,10 @@ void CLodRayTracingSystem::ReadPixelWatch(const uint32_t* words) {
             hit.hostWord = r[6];
             hit.drawRecord = r[7];
             hit.assemblyTransform = r[8];
-            hit.globalGroup = r[9];
-            hit.localMeshlet = r[10];
+            // The hit knows its page's part and the group in it; the global index is what the raster pick reports.
+            uint32_t groupsBase = 0u;
+            hit.globalGroup = store.GetCLodPartGroupsBase(r[9], groupsBase) ? groupsBase + (r[10] >> CLOD_RT_WATCH_PICKED_GROUP_SHIFT) : UINT32_MAX;
+            hit.localMeshlet = r[10] & ((1u << CLOD_RT_WATCH_PICKED_GROUP_SHIFT) - 1u);
             hit.assemblyMaterialBase = r[11];
             hit.descriptorMaterialSlot = r[12] & 0x7FFFFFFFu;
             hit.partHasMaterialSlots = (r[12] >> 31u) != 0u;
@@ -2166,11 +2202,11 @@ void CLodRayTracingSystem::ReadPixelWatch(const uint32_t* words) {
                 spdlog::warn("CLod RT pixel watch picked hit: pixel {},{} palette material data [{}]", r[1] & 0xFFFFu, r[1] >> 16u, rows);
                 continue;
             }
-            spdlog::warn("CLod RT pixel watch picked hit: pixel {},{} instance id {:#x} index {} clas {} primitive {} draw {} transform {:#x} group {} "
-                         "meshlet {} assembly material base {} descriptor slot {} (part has slots {}) material slot {} palette base {} count {} "
+            spdlog::warn("CLod RT pixel watch picked hit: pixel {},{} instance id {:#x} index {} clas {} primitive {} draw {} transform {:#x} part {} "
+                         "group {} meshlet {} assembly material base {} descriptor slot {} (part has slots {}) material slot {} palette base {} count {} "
                          "material data {}",
                 r[1] & 0xFFFFu, r[1] >> 16u, r[2], r[3], r[4], r[5], r[7], r[8], r[9],
-                r[10], r[11], r[12] & 0x7FFFFFFFu, r[12] >> 31u, r[13], r[14], r[15], r[6]);
+                r[10] >> CLOD_RT_WATCH_PICKED_GROUP_SHIFT, r[10] & ((1u << CLOD_RT_WATCH_PICKED_GROUP_SHIFT) - 1u), r[11], r[12] & 0x7FFFFFFFu, r[12] >> 31u, r[13], r[14], r[15], r[6]);
         }
     }
     // One example of each kind, a few times each.

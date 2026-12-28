@@ -12,6 +12,7 @@
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
 #include "Resources/Buffers/Buffer.h"
@@ -60,7 +61,7 @@ inline CLodRayTracingSceneRecording CLodRayTracingSceneRecordingMode() {
 // Every pipeline of the scene build's set, for a kept stage's revision.
 inline void AppendScenePipelinesRevision(std::vector<uint64_t>& out, const org::clod::CLodRayTracingSystem::ScenePipelines& p) {
     for (const org::modules::ModulePipeline* pipeline : { &p.clear, &p.resetDraws, &p.count, &p.allocate, &p.addCoarseConsumers, &p.allocateFinish,
-             &p.place, &p.writeInstances, &p.cacheInit, &p.cacheCollect, &p.cacheOmmRetire, &p.cacheEvict, &p.cacheAdmit, &p.cacheAssign,
+             &p.place, &p.writeInstances, &p.cacheInit, &p.cacheBegin, &p.cacheIndex, &p.cacheOmmMark, &p.cacheCollect, &p.cacheOmmRetire, &p.cacheEvict, &p.cacheAdmit, &p.cacheAssign,
              &p.cacheArgs, &p.cachePack, &p.cacheEnd, &p.ptlasInit, &p.ptlasClaimCells, &p.ptlasAssignCells, &p.ptlasRetire, &p.ptlasFinish,
              &p.bcInit, &p.bcBegin, &p.bcIndex, &p.bcLookup, &p.bcFinish, &p.bcScatter }) {
         org::modules::AppendPipelineRevision(out, *pipeline);
@@ -103,10 +104,24 @@ public:
         const auto make = [&](const wchar_t* entry, const char* name) {
             return org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/rayTracingSceneBuild.hlsl", entry, name));
         };
+        // ORGCLOD_SOURCE_GROUP_VALIDATION=1: the list and its CLAS compared with the group tables (clodSourceGroupValidation.hlsli).
+        const bool compared = CLodSourceGroupValidationRequested();
+        const auto makeCompared = [&](const wchar_t* entry, const char* name) {
+            std::vector<org::modules::PipelineShaderDefine> defines;
+            if (compared) defines.push_back({ L"CLOD_ENABLE_SOURCE_GROUP_VALIDATION", L"1" });
+            return org::clod::CLodPipelineService().DeclarePipeline(
+                org::modules::ComputePipeline(L"CLodShaders/rayTracingSceneBuild.hlsl", entry, name, std::move(defines)));
+        };
+        if (compared && m_stage != Stage::Tlas) {
+            builder.ShaderResource(org::clod::res::MeshMetadata, org::clod::res::Groups, org::clod::res::Segments, org::clod::res::GroupPageMap);
+        }
         auto& pipelines = bindings.pipelines;
         if (m_stage != Stage::Blas) pipelines.clear = make(L"CLodRtClearCS", "CLod.RayTracing.Clear.PSO");
         if (m_stage == Stage::Clas) {
             pipelines.cacheInit = make(L"CLodRtCacheInitCS", "CLod.RayTracing.CacheInit.PSO");
+            pipelines.cacheBegin = make(L"CLodRtCacheBeginCS", "CLod.RayTracing.CacheBegin.PSO");
+            pipelines.cacheIndex = make(L"CLodRtCacheIndexCS", "CLod.RayTracing.CacheIndex.PSO");
+            pipelines.cacheOmmMark = make(L"CLodRtCacheOmmMarkCS", "CLod.RayTracing.CacheOmmMark.PSO");
             pipelines.cacheCollect = make(L"CLodRtCacheCollectCS", "CLod.RayTracing.CacheCollect.PSO");
             pipelines.cacheOmmRetire = make(L"CLodRtCacheOmmRetireCS", "CLod.RayTracing.CacheOmmRetire.PSO");
             pipelines.cacheEvict = make(L"CLodRtCacheEvictCS", "CLod.RayTracing.CacheEvict.PSO");
@@ -115,13 +130,13 @@ public:
             pipelines.cacheArgs = make(L"CLodRtCacheArgsCS", "CLod.RayTracing.CacheArgs.PSO");
             pipelines.cachePack = make(L"CLodRtCachePackCS", "CLod.RayTracing.CachePack.PSO");
             pipelines.resetDraws = make(L"CLodRtResetDrawsCS", "CLod.RayTracing.ResetDraws.PSO");
-            pipelines.count = make(L"CLodRtCountCS", "CLod.RayTracing.Count.PSO");
+            pipelines.count = makeCompared(L"CLodRtCountCS", "CLod.RayTracing.Count.PSO");
         }
         else if (m_stage == Stage::Blas) {
             pipelines.allocate = make(L"CLodRtAllocateCS", "CLod.RayTracing.Allocate.PSO");
             pipelines.addCoarseConsumers = make(L"CLodRtAddCoarseConsumersCS", "CLod.RayTracing.AddCoarseConsumers.PSO");
             pipelines.allocateFinish = make(L"CLodRtAllocateFinishCS", "CLod.RayTracing.AllocateFinish.PSO");
-            pipelines.place = make(L"CLodRtPlaceCS", "CLod.RayTracing.Place.PSO");
+            pipelines.place = makeCompared(L"CLodRtPlaceCS", "CLod.RayTracing.Place.PSO");
             pipelines.bcInit = make(L"CLodRtBcInitCS", "CLod.RayTracing.BlasCacheInit.PSO");
             pipelines.bcBegin = make(L"CLodRtBcBeginCS", "CLod.RayTracing.BlasCacheBegin.PSO");
             pipelines.bcIndex = make(L"CLodRtBcIndexCS", "CLod.RayTracing.BlasCacheIndex.PSO");
@@ -155,23 +170,19 @@ public:
             m_system->DeclareSceneClas(builder, bindings.transients);
             // Read by the cache's shaders, and by the CLAS build, which builds from the pages' vertices and indices.
             if (m_slabs) builder.AccelerationStructureBuildInput(org::modules::ResourceGroupResolver(m_slabs));
-            builder.ShaderResource(org::clod::res::MeshTemplates, org::clod::res::AssemblyPlacements, org::clod::res::MeshMetadata, org::clod::res::Groups,
-                org::clod::res::Segments, org::clod::res::GroupPageMap, // The cache finds a group's pages, to build it.
-                org::clod::res::StreamingRuntimeState, org::clod::res::StreamingNonResidentBits); // And builds again only resident groups.
+            builder.ShaderResource(org::clod::res::MeshTemplates, org::clod::res::AssemblyPlacements); // The materials whose micromaps a run asks for.
             org::clod::DeclareCLodSceneImports(builder);
             org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterial }); // The slots' host material rows.
             break;
         case Stage::Blas:
             m_system->DeclareSceneBlas(builder, bindings.transients);
-            builder.ShaderResource(org::clod::res::Groups, org::clod::res::Segments, org::clod::res::GroupPageMap); // Place finds each cluster's CLAS.
+            if (compared && m_slabs) builder.ShaderResource(org::modules::ResourceGroupResolver(m_slabs));
             break;
         case Stage::Tlas:
             bindings.tlasInstances = m_system->DeclareSceneTlas(builder, Kept, bindings.transients);
             builder.ShaderResource(
                 org::clod::res::MeshTemplates,
                 org::clod::res::AssemblyPlacements,
-                org::clod::res::MeshMetadata,
-                org::clod::res::Groups,
                 org::clod::res::AssemblyTransforms);
             org::clod::DeclareCLodSceneImports(builder);
             // The instance check reads alpha textures' residency, and keeps them resident at their test mip.
@@ -355,7 +366,6 @@ public:
             org::clod::res::AssemblyPlacements,
             org::clod::res::MeshTemplates,
             org::clod::res::MeshMetadata,
-            org::clod::res::Groups,
             org::clod::res::AssemblyTransforms,
             org::clod::res::AssemblyBoneRemapIndices);
         org::clod::DeclareCLodSceneImports(builder);

@@ -202,7 +202,11 @@ namespace org::clod {
 		void SetCLodActiveBranches(uint32_t branches) noexcept { m_clodActiveBranches.store(branches, std::memory_order_release); }
 		uint32_t GetCLodActiveBranches() const noexcept { return m_clodActiveBranches.load(std::memory_order_acquire); }
 		org::clod::CLodStreamingDebugStats GetCLodStreamingDebugStats() const;
-		bool GetCLodRayTracingGroup(uint32_t groupGlobalIndex, org::clod::CLodRayTracingGroupLookup& out) const;
+		// The run of `partGroup` in the page at pageAddress; clusters: the page's CLodPageRun::clusters. False when the part's group
+		// has no such run there now. Takes no lock that publication holds.
+		bool GetCLodRayTracingRun(uint32_t part, uint32_t partGroup, uint32_t pageAddress, uint32_t clusters, org::clod::CLodRayTracingRun& out) const;
+		// The global index of a part's first group. False when there is no such part now.
+		bool GetCLodPartGroupsBase(uint32_t part, uint32_t& outGroupsBase) const;
 		void ProcessCLodDiskStreamingIO();
 		void DrainCompletedCLodDiskStreamingGroups(std::vector<org::clod::CLodDiskStreamingCompletion>& outCompletions);
 		bool FreeCLodGroupEviction(uint32_t groupGlobalIndex);
@@ -492,6 +496,7 @@ namespace org::clod {
 		// this lock; they consume immutable geometry-buffer versions from a frame snapshot.
 		mutable std::recursive_mutex m_authoringMutex;
 		CLodGroupRangeIndex m_clodGroupRangeIndex;
+		CLodGroupRangeIndex m_clodPartIndex; // The same by part number (CLodPartPageHeader::owner), one each.
 		mutable std::mutex m_clodStreamingDomainEventsMutex;
 		std::vector<org::clod::CLodStreamingDomainEvent> m_clodStreamingDomainEvents;
 		std::atomic<uint64_t> m_clodStreamingDomainEventGeneration{0};

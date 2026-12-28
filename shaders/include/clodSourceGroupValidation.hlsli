@@ -4,7 +4,8 @@
 // Compares what a visible cluster's page says of it with what the group, segment, page map and part tables say, for every
 // cluster of every variant and phase (the raster bucket histogram sees them all). Compiled in with
 // CLOD_ENABLE_SOURCE_GROUP_VALIDATION, set by ORGCLOD_SOURCE_GROUP_VALIDATION=1. After culling only this names those tables;
-// it goes when they do. The caller defines CLOD_SOURCE_GROUP_MISMATCH_COUNTER_INDEX and CLOD_SOURCE_GROUP_MISMATCH_DETAILS_INDEX.
+// it goes when they do. CLodValidateSourceGroup's caller defines CLOD_SOURCE_GROUP_MISMATCH_COUNTER_INDEX and
+// CLOD_SOURCE_GROUP_MISMATCH_DETAILS_INDEX; the ray tracing scene build counts the reasons itself.
 //
 // Validation builds (CLOD_MESH_IDENTITY_VALIDATION, the CMake option of the same name) also check the mesh identity the host
 // gives for the draw (ClodHostDrawMeshIdentity) against the mesh the draw's template reached.
@@ -13,6 +14,7 @@
 #include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/clodPartAccess.hlsli"
 #include "CLodShaders/include/clodScene.hlsli"
+#include "CLodShaders/include/vertexFlags.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 
 #ifndef CLOD_MESH_IDENTITY_VALIDATION
@@ -51,7 +53,8 @@ struct CLodSourceGroupMismatchDetail
     uint payload;
 };
 
-void CLodValidateSourceGroup(uint4 packedCluster, uint visibleClusterIndex)
+// The visible cluster index is the caller's to fill in.
+CLodSourceGroupMismatchDetail CLodSourceGroupMismatchReasons(uint4 packedCluster)
 {
     const uint groupIndex = CLodVisibleClusterGroupID(packedCluster);
     const uint localMeshlet = CLodVisibleClusterLocalMeshletIndex(packedCluster);
@@ -69,6 +72,10 @@ void CLodValidateSourceGroup(uint4 packedCluster, uint visibleClusterIndex)
     if (pageAddress == CLOD_PAGE_NONE || partHeader.owner != group.partIndex)
     {
         reasons |= CLOD_PAGE_DISAGREES_OWNER;
+    }
+    if (partHeader.materialSlotCount != part.materialSlotCount)
+    {
+        reasons |= CLOD_PAGE_DISAGREES_MATERIAL_SLOT;
     }
     if (((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) != isVoxel || (header.formatAndKind == CLOD_VOXEL_PAGE_MAGIC) != isVoxel)
     {
@@ -150,19 +157,6 @@ void CLodValidateSourceGroup(uint4 packedCluster, uint visibleClusterIndex)
     }
 #endif
 
-    RWStructuredBuffer<uint> counter = ResourceDescriptorHeap[CLOD_SOURCE_GROUP_MISMATCH_COUNTER_INDEX]; // [mismatches, checked]
-    InterlockedAdd(counter[1], 1u);
-    if (reasons == 0u)
-    {
-        return;
-    }
-    uint detailIndex = 0u;
-    InterlockedAdd(counter[0], 1u, detailIndex);
-    if (detailIndex >= CLOD_SOURCE_GROUP_MISMATCH_DETAIL_CAPACITY)
-    {
-        return;
-    }
-
     CLodSourceGroupMismatchDetail detail;
     detail.reasons = reasons;
     detail.pageAddress = pageAddress;
@@ -176,12 +170,33 @@ void CLodValidateSourceGroup(uint4 packedCluster, uint visibleClusterIndex)
     detail.groupsBase = part.groupsBase;
     detail.groupFlags = group.flags;
     detail.pageKind = header.formatAndKind;
-    detail.visibleClusterIndex = visibleClusterIndex;
+    detail.visibleClusterIndex = 0u;
     detail.drawRecordIndex = drawRecordIndex;
     detail.viewId = CLodVisibleClusterViewID(packedCluster);
     detail.payload = packedCluster.w;
+    return detail;
+}
+
+#ifdef CLOD_SOURCE_GROUP_MISMATCH_COUNTER_INDEX
+void CLodValidateSourceGroup(uint4 packedCluster, uint visibleClusterIndex)
+{
+    CLodSourceGroupMismatchDetail detail = CLodSourceGroupMismatchReasons(packedCluster);
+    RWStructuredBuffer<uint> counter = ResourceDescriptorHeap[CLOD_SOURCE_GROUP_MISMATCH_COUNTER_INDEX]; // [mismatches, checked]
+    InterlockedAdd(counter[1], 1u);
+    if (detail.reasons == 0u)
+    {
+        return;
+    }
+    uint detailIndex = 0u;
+    InterlockedAdd(counter[0], 1u, detailIndex);
+    if (detailIndex >= CLOD_SOURCE_GROUP_MISMATCH_DETAIL_CAPACITY)
+    {
+        return;
+    }
+    detail.visibleClusterIndex = visibleClusterIndex;
     RWStructuredBuffer<CLodSourceGroupMismatchDetail> details = ResourceDescriptorHeap[CLOD_SOURCE_GROUP_MISMATCH_DETAILS_INDEX];
     details[detailIndex] = detail;
 }
+#endif
 
 #endif // CLOD_SOURCE_GROUP_VALIDATION_HLSLI

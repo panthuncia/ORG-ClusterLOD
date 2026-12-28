@@ -17,10 +17,9 @@ set(_groupLookups
 list(JOIN _groupLookups "|" _groupLookups)
 set(_groupLookupFiles
     clodPartAccess clodScene clodDrawMesh visibleClusterPacking # the lookups themselves
-    clodTraversal clodClusterCull computeCulling workGraphCulling clodVoxelRasterWork # traversal and culling, until stage 7
+    clodTraversal clodRayTracingGroups clodClusterCull computeCulling workGraphCulling clodVoxelRasterWork # traversal and culling, until stage 7
     clodSourceGroupValidation # compares both ways, until stage 7
-    rayTracedVisibility # one read of the draw's part record, which stage 7 keeps
-    clodRayTracingCache clodRayTracingGroups rayTracingSceneBuild pathTrace.lib) # ray tracing
+    rayTracedVisibility) # one read of the draw's part record, which stage 7 keeps
 list(JOIN _groupLookupFiles "|" _groupLookupFiles)
 
 set(_violations "")

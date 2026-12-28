@@ -62,11 +62,7 @@ RasterBucketHistogramPass::~RasterBucketHistogramPass() = default;
 
 void RasterBucketHistogramPass::SetSourceGroupValidation(std::shared_ptr<org::ResourceGroup> pagePool,
     std::shared_ptr<org::Buffer> counter, std::shared_ptr<org::Buffer> details) {
-    static const bool enabled = [] {
-        const char* text = std::getenv("ORGCLOD_SOURCE_GROUP_VALIDATION");
-        return text != nullptr && text[0] == '1';
-    }();
-    if (!enabled || !pagePool || !counter || !details) return;
+    if (!CLodSourceGroupValidationRequested() || !pagePool || !counter || !details) return;
     m_validatedPagePool = std::move(pagePool);
     m_mismatchCounter = std::move(counter);
     m_mismatchDetails = std::move(details);

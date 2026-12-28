@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <string_view>
 
@@ -90,6 +91,16 @@ inline constexpr float CLodReyesObjectNormalMapBlendDefault = 0.0f;
 inline constexpr float CLodReyesDiceRatePixelsDefault = 1.0f;
 inline constexpr float CLodReyesDiceRatePixelsMin = 0.125f;
 inline constexpr float CLodReyesDiceRatePixelsMax = 8.0f;
+
+// ORGCLOD_SOURCE_GROUP_VALIDATION=1: every listed cluster's page is compared with the group tables (clodSourceGroupValidation.hlsli).
+inline bool CLodSourceGroupValidationRequested()
+{
+    static const bool requested = [] {
+        const char* text = std::getenv("ORGCLOD_SOURCE_GROUP_VALIDATION");
+        return text != nullptr && text[0] == '1';
+    }();
+    return requested;
+}
 
 inline bool CLodReyesUseNormalMaps()
 {

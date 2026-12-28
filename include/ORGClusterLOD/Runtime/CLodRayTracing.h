@@ -23,7 +23,7 @@ struct CLodRayTracingLimits {
     // overrides it.
     uint64_t clasPoolBytes = 0;
     uint32_t maxClasSlots = 1u << 21; // Cached CLAS IDs, in chunks of 32.
-    uint32_t maxEntries = 1u << 17; // Cached groups; r100 caches about 46k.
+    uint32_t maxEntries = 1u << 17; // Cached runs; r100 caches about 46k.
     // Sized from SaveLab peaks (docs/merge_hierarchies.md, "VRAM"); overflow drops work and the stats log counts it.
     // What the RT view may select. Far more than the BLASes reference, because instances with the same cut share one.
     // It also sizes the RT view's traversal frontiers and visible cluster buffers (36 B per cluster in all). Merged
@@ -46,7 +46,6 @@ struct CLodRayTracingLimits {
     // Placement instance keys: one per (draw, assembly transform) a frame selects clusters through, open-addressed
     // (rayTracingSceneBuild.hlsl CLodRtInstanceKey; docs/merge_hierarchies.md).
     uint32_t maxPlacements = 1u << 20;
-    uint32_t maxGroups = 1u << 21; // Global group indices the cache can hold; r100 reaches 0.3M.
     uint32_t requestCapacity = 1u << 16;
     uint32_t visibilityHashEntries = 1u << 19;
     uint32_t blasShareEntries = 1u << 17; // A power of two, at least twice the BLASes expected.
@@ -150,6 +149,11 @@ struct CLodRayTracingStats {
     uint32_t alphaInstances = 0;
     uint32_t ommInstances = 0;
     uint32_t ommDisabledInstances = 0;
+    // With ORGCLOD_SOURCE_GROUP_VALIDATION=1, over every frame: listed clusters compared, those whose page and tables disagree,
+    // and those whose CLAS was not of what their page holds.
+    uint32_t validationChecked = 0;
+    uint32_t validationListMismatches = 0;
+    uint32_t validationClasMismatches = 0;
     std::array<uint32_t, 16> comparison{};
     bool comparisonValid = false;
 };
@@ -179,7 +183,7 @@ public:
     virtual bool HasTlas() const noexcept = 0;
     virtual uint32_t GetTlasSrv() const noexcept = 0;
     virtual uint32_t GetClasInfoSrv() const noexcept = 0;
-    // Per TLAS row (InstanceIndex()): uint4(draw, assembly transform, a cluster's group, 0). See CLOD_RT_INSTANCE_ID_PORTAL.
+    // Per TLAS row (InstanceIndex()): uint4(draw, assembly transform, its part's material slots or 0, 0). See CLOD_RT_INSTANCE_ID_PORTAL.
     virtual uint32_t GetInstanceRowsSrv() const noexcept = 0;
 
     // Pixel watch (ORGCLOD_RT_PIXEL_WATCH=<luminance>): the path trace pass clears it before tracing and reads it back after.

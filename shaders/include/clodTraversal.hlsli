@@ -354,9 +354,7 @@ bool CLodRtGroupUsable(CLodGpuGroup group)
     {
         return (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u;
     }
-    uint slab = 0u;
-    uint signature = 0u;
-    return CLodRtGroupBuildable(group, clusters, slab, signature);
+    return CLodRtGroupBuildable(group, clusters);
 }
 #endif
 

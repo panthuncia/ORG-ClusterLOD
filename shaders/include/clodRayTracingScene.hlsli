@@ -33,20 +33,15 @@ struct CLodRtClasInfo
 {
     uint pageAddress; // clodPageAddress.hlsli
     uint localMeshlet;
-    uint groupLocalIndex; // The global group; bit 31 set when the CLAS has micromaps. Read through the helpers below.
-    uint pad;
+    uint flags; // CLOD_RT_CLAS_INFO_HAS_MICROMAPS
+    uint contentStamp; // The page's when the CLAS was built. The page has it for as long as anything traces the CLAS.
 };
 
-#define CLOD_RT_CLAS_INFO_HAS_MICROMAPS 0x80000000u
-
-uint CLodRtClasGroup(CLodRtClasInfo info)
-{
-    return info.groupLocalIndex & ~CLOD_RT_CLAS_INFO_HAS_MICROMAPS;
-}
+#define CLOD_RT_CLAS_INFO_HAS_MICROMAPS 1u
 
 bool CLodRtClasHasMicromaps(CLodRtClasInfo info)
 {
-    return (info.groupLocalIndex & CLOD_RT_CLAS_INFO_HAS_MICROMAPS) != 0u;
+    return (info.flags & CLOD_RT_CLAS_INFO_HAS_MICROMAPS) != 0u;
 }
 
 #endif // CLOD_RAY_TRACING_SCENE_HLSLI

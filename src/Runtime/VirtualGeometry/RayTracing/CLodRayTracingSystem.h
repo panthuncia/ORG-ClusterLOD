@@ -13,6 +13,8 @@
 #include <tuple>
 #include <vector>
 
+#include <ORGClusterLOD/Runtime/CLodGeometryTypes.h>
+#include <ORGClusterLOD/RootConstants/clodRayTracingSetupRootConstants.h>
 #include <ORGClusterLOD/Runtime/CLodRayTracing.h>
 #include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
@@ -36,22 +38,20 @@ namespace org::clod {
 // The ray tracing scene for CLod geometry.
 //
 // The CLAS cache is kept by the GPU, within the frame (clodRayTracingCache.hlsli):
-// - The RT view's culling uses a resident group with a CLAS built from where its pages are now, and marks it. Any other
-//   it admits within the frame's build budget, and uses at once, if it also gets either the cache room it can need at
-//   most (reserved from what the free queues can give this frame) or a share of the transient budget. Otherwise the
-//   coarser parent stands in, as for anything not resident.
-// - The scene pass builds what was admitted into the one build arena. Groups that get an entry, CLAS ID chunks and pages
+// - What the RT view's cluster list names, by page and run, is the scene. A run with CLAS built from what its page holds now is
+//   used and marked. Any other is built this frame, while the build budget lasts; one that isn't has no CLAS this frame.
+// - The CLAS pass builds what was admitted into the one build arena. Runs that get an entry, CLAS ID chunks and pages
 //   are moved into their pages and cached; the rest are transient: moved into this frame's transient arena, used from
 //   there this frame, and built again while they are needed and don't fit. So running out of cache space costs builds,
-//   never a hole or a stall, and a burst can build the whole build budget while the transient arenas stay small.
+//   never a stall, and a burst can build the whole build budget while the transient arenas stay small.
 // - Pages, chunks and entries come from FIFO queues of free items, which give out an item only once the frames that
-//   might trace it are done. Space is freed only while it runs short, from groups idle for the keep age, and never from
+//   might trace it are done. Space is freed only while it runs short, from runs idle for the keep age, and never from
 //   one used in the protected frames.
 // The CPU reads statistics back, tells the GPU where page slabs are when the page pool adds one, and loads opacity
-// micromaps: the GPU lists alpha-tested groups it built without the ones baked for the asking draw's material, the CPU
-// opens their .clodomm through blocking IO and uploads them, and the GPU builds those groups again with them. A group
+// micromaps: the GPU lists alpha-tested runs it built without the ones baked for the asking draw's material, the CPU
+// opens their .clodomm through blocking IO and uploads them, and the GPU builds those runs again with them. A run
 // keeps its CLAS until the new ones are packed. When a micromap pool runs short, the GPU retires the micromaps of idle
-// groups, with the CLAS built from them, and the CPU frees them once that frame is back.
+// runs, with the CLAS built from them, and the CPU frees them once that frame is back.
 //
 // A cluster's CLAS ID (slot) indexes the tables of CLAS addresses and hit information. BLASes and the TLAS are rebuilt
 // from the RT view's cluster list each frame.
@@ -69,7 +69,7 @@ public:
 
     struct ScenePipelines {
         org::modules::ModulePipeline clear, resetDraws, count, allocate, addCoarseConsumers, allocateFinish, place, writeInstances;
-        org::modules::ModulePipeline cacheInit, cacheCollect, cacheOmmRetire, cacheEvict, cacheAdmit, cacheAssign, cacheArgs, cachePack, cacheEnd;
+        org::modules::ModulePipeline cacheInit, cacheBegin, cacheIndex, cacheOmmMark, cacheCollect, cacheOmmRetire, cacheEvict, cacheAdmit, cacheAssign, cacheArgs, cachePack, cacheEnd;
         org::modules::ModulePipeline ptlasInit, ptlasClaimCells, ptlasAssignCells, ptlasRetire, ptlasFinish; // Partitioned TLAS only.
         org::modules::ModulePipeline bcInit, bcBegin, bcIndex, bcLookup, bcFinish, bcScatter; // The BLAS cache.
     };
@@ -190,7 +190,7 @@ public:
     bool HasTlas() const noexcept override { return m_tlasBuilt; }
     uint32_t GetTlasSrv() const noexcept override { return m_tlasSrv; }
     uint32_t GetClasInfoSrv() const noexcept override { return m_clasInfo.srv; }
-    // Per TLAS row (InstanceIndex()): uint4(draw, assembly transform, a cluster's group, 0). See CLOD_RT_INSTANCE_ID_PORTAL.
+    // Per TLAS row (InstanceIndex()): uint4(draw, assembly transform, its part's material slots or 0, 0). See CLOD_RT_INSTANCE_ID_PORTAL.
     // What hits read at InstanceIndex(): the rows by slot with a partitioned TLAS, by row with a classic one.
     uint32_t GetInstanceRowsSrv() const noexcept override { return m_partitionedTlas ? m_ptlasSlotRows.srv : m_instanceRows.srv; }
     bool UsesPartitionedTlas() const noexcept { return m_partitionedTlas; }
@@ -234,31 +234,33 @@ private:
         std::map<uint32_t, uint32_t> m_free; // first -> count, coalesced.
         uint32_t m_used = 0;
     };
-    // A group's baked micromaps, read off the IO thread.
+    // Whose micromaps (a table slot's name): a part's group's in a page with this content, baked for this material. Wherever its page is, and not
+    // those of a part that took the number after.
+    struct OmmKey {
+        uint32_t partPlusOne = 0, group = 0, stamp = 0, identity = 0;
+        auto operator<=>(const OmmKey&) const = default;
+    };
+    // Where they are baked: the group's in its container's .clodomm, and which of the group's clusters the run has.
+    struct OmmSource {
+        OmmKey key;
+        CLodRayTracingRun run;
+    };
+    // A run's baked micromaps, read off the IO thread. The arrays are the whole group's, which its indices name.
     struct OmmLoad {
-        uint32_t group = 0;
-        uint32_t identity = 0;
+        OmmSource source;
         bool none = true; // Nothing baked for this material, or it doesn't match the group.
         enum NoneReason : uint8_t { NoContainer, NoFile, NoGroup, ClusterMismatch, TooLarge };
         NoneReason noneReason = NoContainer;
-        uint32_t clusters = 0;
         uint32_t descCount = 0;
-        uint32_t localIndex = 0;
         std::array<uint32_t, 13> levelCounts{};
-        std::vector<std::byte> indices, descs, data;
+        std::vector<std::byte> indices, descs, data; // Indices: a unit per cluster of the run.
         std::wstring path; // The .clodomm, for its reference count.
-        std::wstring containerPath;
     };
     // What a table slot holds, for freeing it.
     struct OmmSlotAllocation {
         uint32_t firstUnit = 0, units = 0;
         uint32_t arrayFirst = 0, arrayUnits = 0; // arrayUnits 0: no array.
         std::wstring path; // Empty: a "none" entry.
-    };
-    // A group to load again once the pools have room.
-    struct OmmRetry {
-        uint32_t group = 0, identity = 0, clusters = 0, localIndex = 0;
-        std::wstring containerPath;
     };
     struct OmmArrayBuild {
         uint64_t destination = 0;
@@ -271,13 +273,13 @@ private:
     struct OmmIndexCopy { uint64_t uploadOffset = 0; uint32_t firstUnit = 0; uint32_t units = 0; };
     // Requests the GPU made, opened through blocking IO.
     void RequestOmmLoads(org::clod::CLodGeometryStore& store, const uint32_t* wanted, uint32_t count);
-    void SubmitOmmOpen(uint32_t group, uint32_t identity, uint32_t clusters, uint32_t localIndex, const std::wstring& containerPath);
+    void SubmitOmmOpen(OmmSource source);
     // What the GPU retired, from a readback slice.
     void ReleaseOmmEntries(const uint32_t* released, uint32_t count);
     void ReleaseOmmFile(const std::wstring& path);
     // Loaded micromaps into this frame's upload, table and rebuild list.
     void StageOmmLoads();
-    bool InsertOmmEntry(uint32_t group, const std::array<uint32_t, 4>& entry);
+    bool InsertOmmEntry(const OmmKey& key, uint32_t indexUnit, uint32_t arrayUnit);
     // The micromap array and index pools (192 MiB at the defaults), made when the first group with micromaps loads: a
     // scene baked without them never pays for them. Their scratch is placed by the graph.
     bool EnsureOmmPools();
@@ -298,7 +300,7 @@ private:
 
     GraphBuffer m_clasPool, m_clasInfo, m_clasAddresses, m_slotOmmKeys, m_blasOmmKeys;
     // The cache (clodRayTracingCache.hlsli).
-    GraphBuffer m_groupState, m_cacheCtrl, m_cacheEntries, m_pageNext, m_pageRefs, m_cacheQueues, m_transient, m_cacheRanges, m_cachePending;
+    GraphBuffer m_runRows, m_clusterRows, m_cacheCtrl, m_cacheEntries, m_pageNext, m_pageRefs, m_cacheQueues, m_cacheRanges, m_cachePending;
     GraphBuffer m_buildArgs, m_arenaAddresses, m_arenaSizes, m_moveArgs, m_moveDestinations, m_packScratch;
     // The build arena: every frame's builds land here, and are moved into pages or into that frame's transient arena,
     // a slice of m_clasPool past its pages, one per frame that may still be tracing it. All within the CLAS pass, so the
@@ -377,17 +379,17 @@ private:
 
     bool m_ommRequested = false;
     bool m_ommEnabled = false;
-    GraphBuffer m_ommArrayPool, m_ommIndexPool, m_ommUpload, m_ommTable, m_ommWanted, m_ommRebuild, m_ommRelease;
+    GraphBuffer m_ommArrayPool, m_ommIndexPool, m_ommUpload, m_ommTable, m_ommUsed, m_ommWanted, m_ommRebuild, m_ommRelease;
     // The pools are made on first use, so passes declare them through these, empty until then.
     std::shared_ptr<org::ResourceGroup> m_ommArrays, m_ommIndices;
     RangeAllocator m_ommArrayAllocator, m_ommIndexAllocator;
     std::map<std::array<uint32_t, 13>, std::pair<uint64_t, uint64_t>> m_ommArraySizes; // Histogram -> result and scratch bytes.
     // The GPU table's contents. This side inserts; the GPU only turns entries into tombstones, which this side mirrors
     // when it reads the release back, and only then reuses.
-    std::vector<std::array<uint32_t, 4>> m_ommTableCpu;
+    std::vector<std::array<uint32_t, CLOD_RT_OMM_SLOT_BYTES / 4u>> m_ommTableCpu;
     std::vector<OmmSlotAllocation> m_ommSlotAllocations;
-    std::unordered_set<uint32_t> m_ommKnown; // Groups with a table entry, or loading, or waiting to retry.
-    std::vector<OmmRetry> m_ommRetries;
+    std::map<OmmKey, uint32_t> m_ommKnown; // Those in the table, loading or waiting to retry: the page the run was in last.
+    std::vector<OmmSource> m_ommRetries; // To load again once the pools have room.
     bool m_ommFreedSinceRetry = false;
     uint32_t m_ommInsertedSlot = 0; // InsertOmmEntry's last slot.
     bool m_ommPressure = false;
@@ -396,7 +398,7 @@ private:
     std::vector<OmmArrayBuild> m_ommBuilds;
     std::vector<OmmIndexCopy> m_ommCopies;
     std::vector<uint32_t> m_ommTableWrites; // Table slots.
-    std::vector<uint32_t> m_ommRebuilds;
+    std::vector<std::array<uint32_t, 4>> m_ommRebuilds; // CLOD_RT_CACHE_OMM_REBUILD_SRV's. One per run: two would leave it two entries.
     uint64_t m_ommUploadBytes = 0;
     uint64_t m_ommScratchUsed = 0;
     bool m_ommPoolsReady = false;
@@ -429,7 +431,7 @@ private:
     std::vector<CLodRtPickedHit> m_pickedHits; // GetPickedHits; replaced by each frame that has some.
     std::chrono::steady_clock::time_point m_watchLastLog{};
     std::unique_ptr<std::FILE, int (*)(std::FILE*)> m_watchCsv{ nullptr, &std::fclose };
-    void ReadPixelWatch(const uint32_t* words);
+    void ReadPixelWatch(const uint32_t* words, const org::clod::CLodGeometryStore& store);
     // ORGCLOD_RT_FRAME_CSV: one row of cache statistics per frame read back, for analysis. Off unless set.
     std::unique_ptr<std::FILE, int (*)(std::FILE*)> m_frameCsv{ nullptr, &std::fclose };
     uint64_t m_frameCsvStartTicks = 0;
