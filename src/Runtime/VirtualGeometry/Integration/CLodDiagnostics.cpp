@@ -106,9 +106,10 @@ namespace org::clod {
 			description.error = "visible cluster outside the read buffer";
 			return description;
 		}
-		description.drawRecord = cluster[0] >> PackedVisibleClusterViewBits;
-		description.localMeshlet = cluster[1] & 0x3FFFu;
-		description.globalGroup = ((cluster[1] >> 14u) & 0x3FFFFu) | ((cluster[2] & 0x3u) << 18u) | (((cluster[3] >> 30u) & 0x1u) << 20u);
+		const VisibleCluster decoded = DecodePackedVisibleCluster(reinterpret_cast<const std::byte*>(cluster.data()));
+		description.drawRecord = decoded.instanceID;
+		description.localMeshlet = decoded.localMeshletIndex;
+		description.globalGroup = decoded.groupID;
 		description.voxel = (cluster[3] & kVoxelFlag) != 0u;
 
 		std::array<std::uint32_t, 2> sideBand{};
