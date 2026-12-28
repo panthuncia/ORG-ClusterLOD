@@ -3,11 +3,28 @@
 
 #include "CLodShaders/include/clodStructs.hlsli"
 
+// The part header follows the triangle or voxel page header, which are the same size.
+static const uint CLOD_PART_PAGE_HEADER_OFFSET = 64u;
+
 // Load a CLodPageHeader from a slab ByteAddressBuffer at a given byte offset.
 CLodPageHeader LoadPageHeader(uint slabDescriptorIndex, uint pageByteOffset)
 {
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(slabDescriptorIndex)];
     return CLodPageHeader_Load(slab, pageByteOffset);
+}
+
+// The part's half of a page's header: owner, content stamp, runs. Triangle and voxel pages both have it.
+CLodPartPageHeader CLodLoadPartPageHeader(uint slabDescriptorIndex, uint pageByteOffset)
+{
+    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(slabDescriptorIndex)];
+    return CLodPartPageHeader_Load(slab, pageByteOffset + CLOD_PART_PAGE_HEADER_OFFSET);
+}
+
+// A run of the page, below the part header's runCount; runsOffset is the part header's.
+CLodPageRun CLodLoadPageRun(uint slabDescriptorIndex, uint pageByteOffset, uint runsOffset, uint run)
+{
+    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(slabDescriptorIndex)];
+    return CLodPageRun_Load(slab, pageByteOffset + runsOffset * CLOD_PAGE_SECTION_UNIT + run * CLOD_PAGE_RUN_STRIDE);
 }
 
 // Load a CLodMeshletDescriptor from a slab ByteAddressBuffer.

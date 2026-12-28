@@ -56,9 +56,13 @@ namespace org::clod {
 
 namespace {
     template <typename... Args>
-    std::shared_ptr<RasterBucketHistogramPass> MakeHistogramPassWithSideBand(std::shared_ptr<org::Buffer> sideBand, Args&&... args) {
+    std::shared_ptr<RasterBucketHistogramPass> MakeHistogramPassWithSideBand(std::shared_ptr<org::ResourceGroup> pagePool,
+        const CLodStreamingGraphBinding* streaming, std::shared_ptr<org::Buffer> sideBand, Args&&... args) {
         auto pass = std::make_shared<RasterBucketHistogramPass>(std::forward<Args>(args)...);
         pass->SetVisibleClusterSideBand(std::move(sideBand));
+        if (streaming) {
+            pass->SetSourceGroupValidation(std::move(pagePool), streaming->sourceGroupMismatchCounter, streaming->sourceGroupMismatchDetails);
+        }
         return pass;
     }
 
@@ -1218,12 +1222,8 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
     if (streamingBinding) {
         m_streamingSystem->GatherStructuralPasses(rg, *streamingBinding, outPasses);
     }
-    // Every variant's raster passes report source group mismatches into the build's streaming binding.
+    // Every variant's histogram passes report source group mismatches into the build's streaming binding.
     CLodStreamingGraphBinding* mismatchBinding = m_streamingSystem ? BuildCLodStreamingBinding(m_options.buildContext.get()) : nullptr;
-    const std::shared_ptr<org::Buffer> streamingMismatchCounter =
-        mismatchBinding ? mismatchBinding->sourceGroupMismatchCounter : nullptr;
-    const std::shared_ptr<org::Buffer> streamingMismatchDetails =
-        mismatchBinding ? mismatchBinding->sourceGroupMismatchDetails : nullptr;
 
     // Streaming's frame tail (feedback sort, DirectStorage launch, readback) is CLodStreamingTailExtension's, at the end of the
     // graph that writes the feedback.
@@ -1401,7 +1401,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
         outPasses.push_back(
             org::ExternalPassDesc::Compute(
                 MakeVariantPassName(traits, "RasterBucketsHistogramPass" + phaseSuffix),
-                MakeHistogramPassWithSideBand(m_visibleClusterTransformIndicesBuffer,
+                MakeHistogramPassWithSideBand(slabGroup, mismatchBinding, m_visibleClusterTransformIndicesBuffer,
                     m_visibleClustersBuffer,
                     visibleClustersCounterBuffer,
                     histogramIndirectCommand,
@@ -1495,8 +1495,6 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                 shadowPageTable,
                 shadowStaticPhysicalPages,
                 m_workGraphTelemetryBuffer,
-                streamingMismatchCounter,
-                streamingMismatchDetails,
                 shadowDynamicPhysicalPages));
         if (phaseFeedsPrimaryVisibility(phaseIndex)) {
             rasterizePassDesc.At(org::ExternalInsertPoint::Before(std::string(org::clod::kAnchorVisibilityRead)));
@@ -1554,7 +1552,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
         outPasses.push_back(
             org::ExternalPassDesc::Compute(
                 MakeVariantPassName(traits, "RasterBucketsHistogramPassSW" + phaseSuffix),
-                MakeHistogramPassWithSideBand(m_visibleClusterTransformIndicesBuffer,
+                MakeHistogramPassWithSideBand(slabGroup, mismatchBinding, m_visibleClusterTransformIndicesBuffer,
                     m_visibleClustersBuffer,
                     swVisibleClustersCounterBuffer,
                     swHistogramIndirectCommand,

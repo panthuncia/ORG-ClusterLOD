@@ -53,8 +53,6 @@ ClusterRasterizationPass::ClusterRasterizationPass(
     std::shared_ptr<org::PixelBuffer> virtualShadowPageTableTexture,
     std::shared_ptr<org::PixelBuffer> virtualShadowPhysicalPagesTexture,
     std::shared_ptr<org::Buffer> telemetryBuffer,
-    std::shared_ptr<org::Buffer> sourceGroupMismatchCounterBuffer,
-    std::shared_ptr<org::Buffer> sourceGroupMismatchDetailsBuffer,
     std::shared_ptr<org::PixelBuffer> virtualShadowDynamicPagesTexture)
     : m_compactedVisibleClustersBuffer(std::move(compactedVisibleClustersBuffer))
     , m_compactedVisibleClusterTransformIndicesBuffer(std::move(compactedVisibleClusterTransformIndicesBuffer))
@@ -69,8 +67,6 @@ ClusterRasterizationPass::ClusterRasterizationPass(
     , m_virtualShadowPhysicalPagesTexture(std::move(virtualShadowPhysicalPagesTexture))
     , m_virtualShadowDynamicPagesTexture(std::move(virtualShadowDynamicPagesTexture))
     , m_telemetryBuffer(std::move(telemetryBuffer))
-    , m_sourceGroupMismatchCounterBuffer(std::move(sourceGroupMismatchCounterBuffer))
-    , m_sourceGroupMismatchDetailsBuffer(std::move(sourceGroupMismatchDetailsBuffer))
     , m_slabResourceGroup(std::move(slabResourceGroup)) {
     m_wireframe = inputs.wireframe;
     m_clearGbuffer = inputs.clearGbuffer;
@@ -137,9 +133,6 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
         bindings.telemetry = builder.UnorderedAccess(m_telemetryBuffer);
         bindings.hasTelemetry = true;
     }
-    if (m_sourceGroupMismatchCounterBuffer) bindings.mismatchCounter = builder.UnorderedAccess(m_sourceGroupMismatchCounterBuffer);
-    if (m_sourceGroupMismatchDetailsBuffer) bindings.mismatchDetails = builder.UnorderedAccess(m_sourceGroupMismatchDetailsBuffer);
-    bindings.hasMismatch = m_sourceGroupMismatchCounterBuffer && m_sourceGroupMismatchDetailsBuffer;
     if (m_outputKind == CLodRasterOutputKind::DeepVisibility) {
         bindings.deepVisibility = true;
         bindings.deepNodes = builder.UnorderedAccess(m_deepVisibilityNodesBuffer);
@@ -588,16 +581,10 @@ void ClusterRasterizationPass::Record(const ClusterRasterBindings& bindings, con
     misc[CLOD_RASTER_SORTED_TO_UNSORTED_MAPPING_DESCRIPTOR_INDEX] = context.Index(bindings.mapping);
     misc[CLOD_RASTER_TELEMETRY_DESCRIPTOR_INDEX] = 0xFFFFFFFFu;
     misc[CLOD_RASTER_SINGLE_VIEW_VISIBILITY_UAV_DESCRIPTOR_INDEX] = 0xFFFFFFFFu;
-    misc[CLOD_RASTER_SOURCE_GROUP_MISMATCH_COUNTER_DESCRIPTOR_INDEX] = 0xFFFFFFFFu;
-    misc[CLOD_RASTER_SOURCE_GROUP_MISMATCH_DETAILS_DESCRIPTOR_INDEX] = 0xFFFFFFFFu;
     if (bindings.singleViewVisibility)
         misc[CLOD_RASTER_SINGLE_VIEW_VISIBILITY_UAV_DESCRIPTOR_INDEX] = context.Index(bindings.visibilityBuffers.front());
     if (bindings.hasTelemetry && frame.telemetryEnabled)
         misc[CLOD_RASTER_TELEMETRY_DESCRIPTOR_INDEX] = context.Index(bindings.telemetry);
-    if (bindings.hasMismatch) {
-        misc[CLOD_RASTER_SOURCE_GROUP_MISMATCH_COUNTER_DESCRIPTOR_INDEX] = context.Index(bindings.mismatchCounter);
-        misc[CLOD_RASTER_SOURCE_GROUP_MISMATCH_DETAILS_DESCRIPTOR_INDEX] = context.Index(bindings.mismatchDetails);
-    }
     if (bindings.virtualShadow) {
         misc[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_DESCRIPTOR_INDEX] = context.Index(bindings.pageTable);
         misc[CLOD_RASTER_VIRTUAL_SHADOW_PHYSICAL_PAGES_DESCRIPTOR_INDEX] = context.Index(bindings.physicalPages);

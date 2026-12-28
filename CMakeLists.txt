@@ -542,7 +542,7 @@ if(CLOD_BUILD_RUNTIME)
         clod_add_runtime(CLodRuntimeCoreCheck OFF OFF)
         set_target_properties(CLodRuntimeCoreCheck PROPERTIES EXCLUDE_FROM_ALL ON)
     endif()
-    # Validation builds: the hardware raster's source group validation (ORGCLOD_SOURCE_GROUP_VALIDATION) also checks
+    # Validation builds: the raster bucket histogram's source group validation (ORGCLOD_SOURCE_GROUP_VALIDATION) also checks
     # each draw's mesh identity (the host's ClodHostDrawMeshIdentity) against the CLod mesh it reads. Off: the check is not
     # compiled into the shaders, and hosts need not implement ClodHostDrawMeshIdentity.
     option(CLOD_MESH_IDENTITY_VALIDATION "Compile the per-draw mesh identity check into CLod's source group validation shaders" OFF)

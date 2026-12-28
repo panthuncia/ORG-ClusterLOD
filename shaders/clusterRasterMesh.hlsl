@@ -30,13 +30,6 @@
 #include "CLodHost/clod_material_raster.hlsli"
 #endif
 
-#ifndef CLOD_ENABLE_SOURCE_GROUP_VALIDATION
-#define CLOD_ENABLE_SOURCE_GROUP_VALIDATION 0
-#endif
-#if CLOD_ENABLE_SOURCE_GROUP_VALIDATION
-#include "CLodShaders/include/clodSourceGroupValidation.hlsli"
-#endif
-
 #if CLOD_RASTER_OUTPUT_VIRTUAL_SHADOW
 #include "CLodShaders/include/clodRasterVirtualShadow.hlsli"
 #endif
@@ -49,7 +42,6 @@ static const uint WG_COUNTER_RASTER_MESH_SHADER_ZERO_TRIANGLE_OUTPUTS = 92u;
 static const uint WG_COUNTER_RASTER_MESH_SHADER_INIT_FAILED_ZERO_PAGE_SLAB = 93u;
 static const uint WG_COUNTER_RASTER_MESH_SHADER_INIT_FAILED_MESHLET_OOB = 94u;
 static const uint WG_COUNTER_RASTER_MESH_SHADER_INIT_FAILED_INVALID_OUTPUT_COUNTS = 95u;
-static const uint WG_COUNTER_RASTER_MESH_SHADER_SOURCE_GROUP_MISMATCH = 103u;
 static const uint WG_COUNTER_RASTER_MESH_SHADER_SKINNED_GROUPS = 235u;
 static const uint WG_COUNTER_RASTER_MESH_SHADER_SKINNED_OUTPUT_TRIANGLES = 237u;
 
@@ -410,12 +402,6 @@ void ClusterLODBucketMSMain(
     if (laneIndex == 0u && inRange)
     {
         MSRecordClusterTelemetry(loadResult);
-#if CLOD_ENABLE_SOURCE_GROUP_VALIDATION
-        if (draw && CLodValidateSourceGroup(packedCluster, sortedClusterIndex, unsortedClusterIndex, bucketMeshletIndex, bucketCount))
-        {
-            MSTelemetryAdd(WG_COUNTER_RASTER_MESH_SHADER_SOURCE_GROUP_MISMATCH, 1u);
-        }
-#endif
     }
 
     ClodViewRasterInfo viewRasterInfo = (ClodViewRasterInfo)0;

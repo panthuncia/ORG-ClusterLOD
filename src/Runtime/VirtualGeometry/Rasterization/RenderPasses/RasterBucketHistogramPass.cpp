@@ -1,6 +1,7 @@
 #include "VirtualGeometry/Rasterization/RenderPasses/RasterBucketHistogramPass.h"
 #include "Render/PassBuilders.h"
 
+#include <cstdlib>
 #include <stdexcept>
 #include <vector>
 
@@ -13,6 +14,7 @@
 #include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
+#include <ORGModuleServices/Modules/ResourceGroupResolver.h>
 #include <ORGClusterLOD/RootConstants/clodClearUintBufferRootConstants.h>
 #include <ORGClusterLOD/RootConstants/clodHistogramRootConstants.h>
 
@@ -58,6 +60,18 @@ RasterBucketHistogramPass::RasterBucketHistogramPass(
 
 RasterBucketHistogramPass::~RasterBucketHistogramPass() = default;
 
+void RasterBucketHistogramPass::SetSourceGroupValidation(std::shared_ptr<org::ResourceGroup> pagePool,
+    std::shared_ptr<org::Buffer> counter, std::shared_ptr<org::Buffer> details) {
+    static const bool enabled = [] {
+        const char* text = std::getenv("ORGCLOD_SOURCE_GROUP_VALIDATION");
+        return text != nullptr && text[0] == '1';
+    }();
+    if (!enabled || !pagePool || !counter || !details) return;
+    m_validatedPagePool = std::move(pagePool);
+    m_mismatchCounter = std::move(counter);
+    m_mismatchDetails = std::move(details);
+}
+
 RasterBucketHistogramBindings RasterBucketHistogramPass::Declare(org::PassBuilder& builder) {
     // Sized for the build's bucket count (org::clod::ReadCLodBuildSeed) as the first Update would size them: the graph then
     // places them at that size, so a recording of the new graph made ahead (staged, M6 step 9) still binds them at its first
@@ -65,11 +79,18 @@ RasterBucketHistogramBindings RasterBucketHistogramPass::Declare(org::PassBuilde
     if (const auto seed = org::clod::ReadCLodBuildSeed(); seed && (!m_runWhenComputeSWRasterEnabledOnly ||
         CLodSoftwareRasterUsesCompute(org::clod::CLodEnumSetting<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName))))
         SizeBuffers(seed->rasterBucketCount);
+    std::vector<org::modules::PipelineShaderDefine> histogramDefines;
+    if (m_validatedPagePool) {
+        histogramDefines.push_back({ L"CLOD_ENABLE_SOURCE_GROUP_VALIDATION", L"1" });
+#if defined(CLOD_MESH_IDENTITY_VALIDATION) && CLOD_MESH_IDENTITY_VALIDATION
+        histogramDefines.push_back({ L"CLOD_MESH_IDENTITY_VALIDATION", L"1" });
+#endif
+    }
     RasterBucketHistogramBindings bindings{
         org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
             L"ClearUintStructuredBufferCSMain", "ClearUintStructuredBufferCSMain")),
         org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
-            L"ClusterRasterBucketsHistogramCSMain", "ClusterRasterBucketsHistogramCSMain")),
+            L"ClusterRasterBucketsHistogramCSMain", "ClusterRasterBucketsHistogramCSMain", histogramDefines)),
         org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::ConstantsDispatchCommandSignature(2,
             sizeof(RasterBucketsHistogramIndirectCommand), "CLod_RasterBucketsHistogram.Signature")),
         builder.ShaderResource(m_visibleClustersBuffer), builder.ShaderResource(m_visibleClustersCounterBuffer),
@@ -91,6 +112,15 @@ RasterBucketHistogramBindings RasterBucketHistogramPass::Declare(org::PassBuilde
     if (m_sideBandBuffer) {
         bindings.sideBand = builder.ShaderResource(m_sideBandBuffer);
         bindings.hasSideBand = true;
+    }
+
+    if (m_validatedPagePool) {
+        builder.ShaderResource(org::clod::res::Groups, org::clod::res::Segments, org::clod::res::GroupPageMap,
+            org::clod::res::MeshMetadata);
+        builder.ShaderResource(static_cast<const org::IResourceResolver&>(org::modules::ResourceGroupResolver(m_validatedPagePool)));
+        bindings.mismatchCounter = builder.UnorderedAccess(m_mismatchCounter);
+        bindings.mismatchDetails = builder.UnorderedAccess(m_mismatchDetails);
+        bindings.validates = true;
     }
 
     builder.ConstantBuffer(org::clod::res::Frame);
@@ -148,6 +178,10 @@ void RasterBucketHistogramPass::Record(const RasterBucketHistogramBindings& bind
     c[CLOD_HISTOGRAM_READ_MODE_FLAGS] = (bindings.readReverse ? CLOD_HISTOGRAM_READ_FLAG_REVERSED : 0u)
         | (bindings.hasReyesOwnership ? CLOD_HISTOGRAM_READ_FLAG_SKIP_REYES_OWNED : 0u);
     c[CLOD_HISTOGRAM_READ_CAPACITY] = bindings.visibleCapacity;
+    if (bindings.validates) {
+        c[CLOD_SOURCE_GROUP_MISMATCH_COUNTER_INDEX] = context.Index(bindings.mismatchCounter);
+        c[CLOD_SOURCE_GROUP_MISMATCH_DETAILS_INDEX] = context.Index(bindings.mismatchDetails);
+    }
     org::modules::record::DispatchComputeIndirect(context, bindings.histogramPipeline, c, bindings.commandSignature,
         bindings.indirectArguments);
 }

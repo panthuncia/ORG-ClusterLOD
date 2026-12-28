@@ -501,6 +501,9 @@ private:
     std::vector<uint32_t> m_ancestorVisitByGroup;
     uint32_t m_ancestorVisit = 0u;
     uint64_t m_residencyViolationCount = 0u;
+    // ORGCLOD_SOURCE_GROUP_VALIDATION=1, over the readbacks so far.
+    uint64_t m_sourceGroupsChecked = 0u;
+    uint64_t m_sourceGroupsMismatched = 0u;
     std::unordered_map<uint32_t, CachedChildGroupLayout> m_prefetchedChildLayoutsByGroup;
     std::unordered_map<uint32_t, std::vector<uint32_t>> m_prefetchedChildLayoutKeysByOwner;
     std::unordered_set<uint32_t> m_errorOverriddenGroups; // groups whose GPU error is currently 0

@@ -390,37 +390,27 @@ inline bool ReadCLodTelemetrySnapshot(const CLodTelemetryPublishedSnapshot<Snaps
 
 inline constexpr uint32_t CLodSourceGroupMismatchDetailCapacity = 1024u;
 
+// As clodSourceGroupValidation.hlsli has it; reasons are its CLOD_PAGE_DISAGREES_* bits.
 struct CLodSourceGroupMismatchDetail {
-    uint32_t expectedGroupLocalIndex = 0xFFFFFFFFu;
-    uint32_t foundGroupLocalIndex = 0xFFFFFFFFu;
-    uint32_t expectedGroupGlobalIndex = 0xFFFFFFFFu;
-    uint32_t foundGroupGlobalIndex = 0xFFFFFFFFu;
-    uint32_t clodMeshMetadataIndex = 0xFFFFFFFFu;
+    uint32_t reasons = 0u;
+    uint32_t pageAddress = 0u;
+    uint32_t pageOwner = 0u;
+    uint32_t pageStamp = 0u;
+    uint32_t localMeshlet = 0u;
+    uint32_t run = 0u;
+    uint32_t runGroup = 0u;
+    uint32_t group = 0u;
+    uint32_t groupPart = 0u;
     uint32_t groupsBase = 0u;
-    uint32_t expectedSegmentGlobalIndex = 0xFFFFFFFFu;
-    uint32_t expectedSegmentPageIndex = 0xFFFFFFFFu;
-    uint32_t expectedSegmentFirstMeshlet = 0u;
-    uint32_t expectedSegmentMeshletCount = 0u;
-    uint32_t expectedSegmentPageSlabDescriptorIndex = 0u;
-    uint32_t expectedSegmentPageSlabByteOffset = 0u;
-    uint32_t pageLocalMeshletIndex = 0xFFFFFFFFu;
-    uint32_t pageSlabDescriptorIndex = 0u;
-    uint32_t pageSlabByteOffset = 0u;
-    uint32_t visibleClusterIndex = 0xFFFFFFFFu;
-    uint32_t unsortedClusterIndex = 0xFFFFFFFFu;
-    uint32_t instanceId = 0xFFFFFFFFu;
-    uint32_t viewId = 0xFFFFFFFFu;
-    uint32_t bucketMeshletIndex = 0u;
-    uint32_t bucketCount = 0u;
-    uint32_t actualOwnerMeshMetadataIndex = 0xFFFFFFFFu;
-    uint32_t expectedTemplateMeshMetadataIndex = 0xFFFFFFFFu;
-    uint32_t expectedMeshIdentityLo = 0u;
-    uint32_t expectedMeshIdentityHi = 0u;
-    uint32_t actualMeshIdentityLo = 0u;
-    uint32_t actualMeshIdentityHi = 0u;
+    uint32_t groupFlags = 0u;
+    uint32_t pageKind = 0u;
+    uint32_t visibleClusterIndex = 0u;
+    uint32_t drawRecordIndex = 0u;
+    uint32_t viewId = 0u;
+    uint32_t payload = 0u;
 };
 
-static_assert(sizeof(CLodSourceGroupMismatchDetail) == 108u, "CLodSourceGroupMismatchDetail size must match HLSL");
+static_assert(sizeof(CLodSourceGroupMismatchDetail) == 64u, "CLodSourceGroupMismatchDetail size must match HLSL");
 
 inline constexpr uint32_t CLodDirectionalShadowDebugMaxClipmaps = 16u;
 

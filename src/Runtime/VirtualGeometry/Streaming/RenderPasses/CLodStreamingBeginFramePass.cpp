@@ -185,7 +185,7 @@ void CLodStreamingBeginFramePass::Record(const CLodStreamingBeginFrameBindings& 
     clear(bindings.loadCounter, 0u, 1u);
     clear(bindings.usedGroupsCounter, 0u, 1u);
     clear(bindings.usedGroupsBits, 0u, CLodTouchedGroupBitsWordCount);
-    if (bindings.hasSourceMismatchCounter) clear(bindings.sourceMismatchCounter, 0u, 1u);
+    if (bindings.hasSourceMismatchCounter) clear(bindings.sourceMismatchCounter, 0u, 2u);
     clear(bindings.loadRequestKeys, 0xffffffffu, CLodStreamingRequestCapacity);
 }
 

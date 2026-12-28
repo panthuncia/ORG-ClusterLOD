@@ -42,7 +42,7 @@ struct ClusterRasterBindings {
     org::modules::ModuleCommandSignature commandSignature;
     org::DeclaredViewToken histogram, visible, transforms, mapping;
     org::ResourceBindingToken indirectArgs;
-    org::DeclaredViewToken telemetry, mismatchCounter, mismatchDetails;
+    org::DeclaredViewToken telemetry;
     org::DeclaredViewToken pageTable, physicalPages, dynamicPages;
     org::DeclaredViewToken deepNodes, deepCounter, deepOverflow;
     org::DeclaredViewToken visibleResolve;
@@ -50,7 +50,7 @@ struct ClusterRasterBindings {
     org::DeclaredViewToken depth;
     std::vector<org::DeclaredViewToken> visibilityBuffers;
     CLodViewRasterDeclaration viewTable;
-    bool hasTelemetry = false, hasMismatch = false, virtualShadow = false;
+    bool hasTelemetry = false, virtualShadow = false;
     bool deepVisibility = false, avboit = false, hasVisibleResolve = false, hasDepth = false;
     bool hasColors = false, avboitShading = false, singleViewVisibility = false;
 };
@@ -97,8 +97,6 @@ public:
           std::shared_ptr<org::PixelBuffer> virtualShadowPageTableTexture = nullptr,
           std::shared_ptr<org::PixelBuffer> virtualShadowPhysicalPagesTexture = nullptr,
           std::shared_ptr<org::Buffer> telemetryBuffer = nullptr,
-          std::shared_ptr<org::Buffer> sourceGroupMismatchCounterBuffer = nullptr,
-          std::shared_ptr<org::Buffer> sourceGroupMismatchDetailsBuffer = nullptr,
           std::shared_ptr<org::PixelBuffer> virtualShadowDynamicPagesTexture = nullptr);
     ~ClusterRasterizationPass();
 
@@ -148,8 +146,6 @@ private:
     std::shared_ptr<org::PixelBuffer> m_virtualShadowPhysicalPagesTexture;
     std::shared_ptr<org::PixelBuffer> m_virtualShadowDynamicPagesTexture;
     std::shared_ptr<org::Buffer> m_telemetryBuffer;
-    std::shared_ptr<org::Buffer> m_sourceGroupMismatchCounterBuffer;
-    std::shared_ptr<org::Buffer> m_sourceGroupMismatchDetailsBuffer;
 
     std::shared_ptr<org::ResourceGroup> m_slabResourceGroup;
 

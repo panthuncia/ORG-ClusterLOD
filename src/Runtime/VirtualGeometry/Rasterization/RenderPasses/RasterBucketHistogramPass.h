@@ -8,7 +8,7 @@
 #include <ORGModuleServices/Modules/PassRevision.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 
-namespace org { class Buffer; }
+namespace org { class Buffer; class ResourceGroup; }
 
 namespace org::clod {
 
@@ -17,13 +17,14 @@ struct RasterBucketHistogramBindings {
     org::modules::ModuleCommandSignature commandSignature;
     org::DeclaredViewToken visibleClusters, visibleCount;
     org::ResourceBindingToken indirectArguments;
-    org::DeclaredViewToken histogram, reyesOwnership, telemetry, readBaseCounter, sideBand;
+    org::DeclaredViewToken histogram, reyesOwnership, telemetry, readBaseCounter, sideBand, mismatchCounter, mismatchDetails;
     uint32_t visibleCapacity = 0;
     bool readReverse = false;
     bool hasReyesOwnership = false;
     bool hasTelemetry = false;
     bool hasReadBaseCounter = false;
     bool hasSideBand = false;
+    bool validates = false;
 };
 struct RasterBucketHistogramFrame {
     uint32_t numBuckets = 0;
@@ -60,11 +61,16 @@ public:
     void Revision(std::vector<uint64_t>& out) const;
     // Per-visible-cluster (transform, palette index): roots bin clusters by their own material's raster bucket.
     void SetVisibleClusterSideBand(std::shared_ptr<org::Buffer> sideBand) { m_sideBandBuffer = std::move(sideBand); }
+    // What ORGCLOD_SOURCE_GROUP_VALIDATION=1 needs (clodSourceGroupValidation.hlsli): the page pool and where it reports.
+    void SetSourceGroupValidation(std::shared_ptr<org::ResourceGroup> pagePool, std::shared_ptr<org::Buffer> counter,
+        std::shared_ptr<org::Buffer> details);
 
 private:
     RasterBucketHistogramFrame m_taken{};
     org::modules::PipelineRevisionSet m_pipelines;
     std::shared_ptr<org::Buffer> m_sideBandBuffer;
+    std::shared_ptr<org::ResourceGroup> m_validatedPagePool; // null when not validating
+    std::shared_ptr<org::Buffer> m_mismatchCounter, m_mismatchDetails;
     std::shared_ptr<org::Buffer> m_visibleClustersBuffer;
     std::shared_ptr<org::Buffer> m_visibleClustersCounterBuffer;
     std::shared_ptr<org::Buffer> m_histogramIndirectCommand;

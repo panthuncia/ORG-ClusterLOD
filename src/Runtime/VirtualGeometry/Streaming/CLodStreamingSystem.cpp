@@ -754,7 +754,7 @@ std::shared_ptr<CLodStreamingGraphBinding> CLodStreamingGraphBinding::Create() {
     binding->usedGroupsBits->SetName("CLod Used Groups Bits");
     tagBufferUsage(binding->usedGroupsBits, "Cluster LOD streaming");
 
-    binding->sourceGroupMismatchCounter = CreateAliasedUnmaterializedStructuredBuffer(1, sizeof(uint32_t), true, false, false, false);
+    binding->sourceGroupMismatchCounter = CreateAliasedUnmaterializedStructuredBuffer(2, sizeof(uint32_t), true, false, false, false);
     binding->sourceGroupMismatchCounter->SetName("CLod Source Group Mismatch Counter");
     tagBufferUsage(binding->sourceGroupMismatchCounter, "Cluster LOD diagnostics");
 
@@ -968,7 +968,7 @@ CLodStreamingSystem::CLodStreamingSystem() {
         slot.usedGroupsBufferStaging = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, usedGroupsBufferStagingBytes);
         slot.usedGroupsBufferStaging->SetName(("CLodReadbackUsedGroupsBuffer_" + std::to_string(i)).c_str());
         tagBufferUsage(slot.usedGroupsBufferStaging, "Cluster LOD streaming readback");
-        const uint64_t sourceGroupMismatchCounterStagingBytes = sizeof(uint32_t);
+        const uint64_t sourceGroupMismatchCounterStagingBytes = 2u * sizeof(uint32_t);
         const uint64_t sourceGroupMismatchDetailsStagingBytes =
             static_cast<uint64_t>(CLodSourceGroupMismatchDetailCapacity) * sizeof(CLodSourceGroupMismatchDetail);
         slot.sourceGroupMismatchCounterStaging = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, sourceGroupMismatchCounterStagingBytes);
@@ -3188,62 +3188,43 @@ void CLodStreamingSystem::StreamingDrainTask(const org::clod::CLodTaskContext& c
                         }
                     }
 
-                    uint32_t sourceGroupMismatchCount = 0u;
+                    uint32_t sourceGroupCounts[2] = {}; // mismatches, clusters checked
                     if (slot.sourceGroupMismatchCounterStaging) {
                         auto apiResource = slot.sourceGroupMismatchCounterStaging->GetAPIResource();
                         void* mapped = nullptr;
                         apiResource.Map(&mapped);
                         if (mapped) {
-                            std::memcpy(&sourceGroupMismatchCount, mapped, sizeof(uint32_t));
+                            std::memcpy(sourceGroupCounts, mapped, sizeof(sourceGroupCounts));
                             apiResource.Unmap(0, 0);
                         }
                     }
+                    if (sourceGroupCounts[1] != 0u) {
+                        // Only the readbacks' frames are counted. Said each time the total doubles, so that a clean run shows it ran.
+                        const uint64_t before = m_sourceGroupsChecked;
+                        m_sourceGroupsChecked += sourceGroupCounts[1];
+                        m_sourceGroupsMismatched += sourceGroupCounts[0];
+                        if (std::bit_width(before) != std::bit_width(m_sourceGroupsChecked)) {
+                            spdlog::info("CLod source group validation: {} clusters checked, {} disagree", m_sourceGroupsChecked,
+                                m_sourceGroupsMismatched);
+                        }
+                    }
 
-                    if (sourceGroupMismatchCount > 0u && slot.sourceGroupMismatchDetailsStaging) {
-                        const uint32_t detailCount =
-                            std::min<uint32_t>(sourceGroupMismatchCount, CLodSourceGroupMismatchDetailCapacity);
-                        spdlog::error(
-                            "CLod source group mismatch telemetry: count={} details_captured={}",
-                            sourceGroupMismatchCount,
-                            detailCount);
-
+                    if (sourceGroupCounts[0] != 0u && slot.sourceGroupMismatchDetailsStaging) {
+                        const uint32_t shown = std::min(sourceGroupCounts[0], 8u);
+                        spdlog::error("CLod source group validation: {} of {} visible clusters disagree with their page, {} shown",
+                            sourceGroupCounts[0], sourceGroupCounts[1], shown);
                         auto apiResource = slot.sourceGroupMismatchDetailsStaging->GetAPIResource();
                         void* mapped = nullptr;
                         apiResource.Map(&mapped);
                         if (mapped) {
                             const auto* details = static_cast<const CLodSourceGroupMismatchDetail*>(mapped);
-                            for (uint32_t i = 0; i < detailCount; ++i) {
-                                const CLodSourceGroupMismatchDetail& detail = details[i];
-                                spdlog::error(
-									"CLod source group mismatch detail[{}]: expectedLocal={} foundLocal={} expectedGlobal={} foundGlobal={} metadata={} expectedTemplateMetadata={} actualOwnerMetadata={} expectedMeshIdentity={:08x}{:08x} actualMeshIdentity={:08x}{:08x} groupsBase={} expectedSegment={} expectedPage={} expectedMeshlets=[{}, {}) expectedMap={}:{} actualPageLocalMeshlet={} actualMap={}:{} visibleCluster={} unsortedCluster={} instance={} view={} bucketMeshlet={} bucketCount={}",
-                                    i,
-                                    detail.expectedGroupLocalIndex,
-                                    detail.foundGroupLocalIndex,
-                                    detail.expectedGroupGlobalIndex,
-                                    detail.foundGroupGlobalIndex,
-									detail.clodMeshMetadataIndex,
-									detail.expectedTemplateMeshMetadataIndex,
-									detail.actualOwnerMeshMetadataIndex,
-									detail.expectedMeshIdentityHi,
-									detail.expectedMeshIdentityLo,
-									detail.actualMeshIdentityHi,
-									detail.actualMeshIdentityLo,
-                                    detail.groupsBase,
-                                    detail.expectedSegmentGlobalIndex,
-                                    detail.expectedSegmentPageIndex,
-                                    detail.expectedSegmentFirstMeshlet,
-                                    detail.expectedSegmentFirstMeshlet + detail.expectedSegmentMeshletCount,
-                                    detail.expectedSegmentPageSlabDescriptorIndex,
-                                    detail.expectedSegmentPageSlabByteOffset,
-                                    detail.pageLocalMeshletIndex,
-                                    detail.pageSlabDescriptorIndex,
-                                    detail.pageSlabByteOffset,
-                                    detail.visibleClusterIndex,
-                                    detail.unsortedClusterIndex,
-                                    detail.instanceId,
-                                    detail.viewId,
-                                    detail.bucketMeshletIndex,
-                                    detail.bucketCount);
+                            for (uint32_t i = 0; i < shown; ++i) {
+                                const CLodSourceGroupMismatchDetail& d = details[i];
+                                spdlog::error("  reasons={:#x} page={:#x} owner={} stamp={:08x} meshlet={} run={} runGroup={} kind={:08x}; "
+                                    "group={} part={} groupsBase={} flags={:#x}; cluster={} draw={} view={} payload={:08x}",
+                                    d.reasons, d.pageAddress, d.pageOwner, d.pageStamp, d.localMeshlet, d.run, d.runGroup, d.pageKind,
+                                    d.group, d.groupPart, d.groupsBase, d.groupFlags, d.visibleClusterIndex, d.drawRecordIndex, d.viewId,
+                                    d.payload);
                             }
                             apiResource.Unmap(0, 0);
                         }

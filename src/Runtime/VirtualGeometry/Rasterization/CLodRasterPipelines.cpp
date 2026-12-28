@@ -102,16 +102,6 @@ namespace org::clod {
 
 	std::vector<PipelineShaderDefine> CLodRasterShaderDefines(uint32_t rasterFlags) {
 		std::vector<PipelineShaderDefine> defines;
-		// Diagnostic for page addressing bugs: identifies the exact page, segment and group whose addressing diverged. It costs
-		// about 20% of hardware raster, so it is opt-in.
-		static const bool sourceGroupValidation = ReadTruthyEnvironmentFlag("ORGCLOD_SOURCE_GROUP_VALIDATION");
-		if (sourceGroupValidation) {
-			defines.push_back({ L"CLOD_ENABLE_SOURCE_GROUP_VALIDATION", L"1" });
-#if defined(CLOD_MESH_IDENTITY_VALIDATION) && CLOD_MESH_IDENTITY_VALIDATION
-			// Validation builds only (CMake CLOD_MESH_IDENTITY_VALIDATION): also check each draw's host mesh identity.
-			defines.push_back({ L"CLOD_MESH_IDENTITY_VALIDATION", L"1" });
-#endif
-		}
 		for (auto& define : CLodHostRasterBucketDefines(rasterFlags)) defines.push_back(std::move(define));
 		// Each in front of the last, so the order is the reverse of this list's.
 		const uint32_t traits = CLodHostRasterBucketTraits(rasterFlags);

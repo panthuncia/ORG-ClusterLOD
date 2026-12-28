@@ -1,14 +1,13 @@
 #ifndef CLOD_SOURCE_GROUP_VALIDATION_HLSLI
 #define CLOD_SOURCE_GROUP_VALIDATION_HLSLI
 
-// Diagnostic for page addressing bugs: checks that a visible cluster's encoded source group and
-// page owner agree with what its draw record says it should be, and records the exact page and
-// segment of any mismatch. Compiled in with CLOD_ENABLE_SOURCE_GROUP_VALIDATION. Requires
-// clodRasterizationRootConstants.h.
+// Compares what a visible cluster's page says of it with what the group, segment, page map and part tables say, for every
+// cluster of every variant and phase (the raster bucket histogram sees them all). Compiled in with
+// CLOD_ENABLE_SOURCE_GROUP_VALIDATION, set by ORGCLOD_SOURCE_GROUP_VALIDATION=1. After culling only this names those tables;
+// it goes when they do. The caller defines CLOD_SOURCE_GROUP_MISMATCH_COUNTER_INDEX and CLOD_SOURCE_GROUP_MISMATCH_DETAILS_INDEX.
 //
-// Validation builds (CLOD_MESH_IDENTITY_VALIDATION, the CMake option of the same name) also check the
-// mesh identity the host gives for the draw (ClodHostDrawMeshIdentity) against the mesh the draw's
-// template reached, which covers the whole draw, template, metadata chain.
+// Validation builds (CLOD_MESH_IDENTITY_VALIDATION, the CMake option of the same name) also check the mesh identity the host
+// gives for the draw (ClodHostDrawMeshIdentity) against the mesh the draw's template reached.
 
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
@@ -20,163 +19,169 @@
 #define CLOD_MESH_IDENTITY_VALIDATION 0
 #endif
 
-static const uint CLOD_SOURCE_GROUP_MISMATCH_DETAIL_CAPACITY = 1024u;
+static const uint CLOD_SOURCE_GROUP_MISMATCH_DETAIL_CAPACITY = 1024u; // CLodSourceGroupMismatchDetailCapacity
+
+// CLodSourceGroupMismatchDetail::reasons
+static const uint CLOD_PAGE_DISAGREES_OWNER = 1u << 0;
+static const uint CLOD_PAGE_DISAGREES_GROUP = 1u << 1; // the run's group, or the triangle descriptor's
+static const uint CLOD_PAGE_DISAGREES_ADDRESS = 1u << 2; // no segment of the group has the cluster at this address
+static const uint CLOD_PAGE_DISAGREES_KIND = 1u << 3; // triangle or voxel
+static const uint CLOD_PAGE_DISAGREES_SKINNING = 1u << 4;
+static const uint CLOD_PAGE_DISAGREES_MATERIAL_SLOT = 1u << 5;
+static const uint CLOD_PAGE_DISAGREES_RANGE = 1u << 6; // the cluster or its run is not one of the page's
+static const uint CLOD_PAGE_DISAGREES_IDENTITY = 1u << 7;
 
 struct CLodSourceGroupMismatchDetail
 {
-    uint expectedGroupLocalIndex;
-    uint foundGroupLocalIndex;
-    uint expectedGroupGlobalIndex;
-    uint foundGroupGlobalIndex;
-    uint clodMeshMetadataIndex;
+    uint reasons;
+    uint pageAddress;
+    uint pageOwner;
+    uint pageStamp;
+    uint localMeshlet;
+    uint run;
+    uint runGroup; // part-local
+    uint group; // global: what culling drew the cluster from
+    uint groupPart;
     uint groupsBase;
-    uint expectedSegmentGlobalIndex;
-    uint expectedSegmentPageIndex;
-    uint expectedSegmentFirstMeshlet;
-    uint expectedSegmentMeshletCount;
-    uint expectedSegmentPageSlabDescriptorIndex;
-    uint expectedSegmentPageSlabByteOffset;
-    uint pageLocalMeshletIndex;
-    uint pageSlabDescriptorIndex;
-    uint pageSlabByteOffset;
+    uint groupFlags;
+    uint pageKind;
     uint visibleClusterIndex;
-    uint unsortedClusterIndex;
-    uint instanceId;
+    uint drawRecordIndex;
     uint viewId;
-    uint bucketMeshletIndex;
-    uint bucketCount;
-    uint actualOwnerMeshMetadataIndex;
-    uint expectedTemplateMeshMetadataIndex;
-    uint expectedMeshIdentityLo;
-    uint expectedMeshIdentityHi;
-    uint actualMeshIdentityLo;
-    uint actualMeshIdentityHi;
+    uint payload;
 };
 
-// Returns true when the cluster disagrees with its draw record, after recording the details.
-bool CLodValidateSourceGroup(
-    uint4 packedCluster,
-    uint visibleClusterIndex,
-    uint unsortedClusterIndex,
-    uint bucketMeshletIndex,
-    uint bucketCount)
+void CLodValidateSourceGroup(uint4 packedCluster, uint visibleClusterIndex)
 {
-    const uint instanceId = CLodVisibleClusterInstanceID(packedCluster);
-    const uint expectedGroupGlobalIndex = CLodVisibleClusterGroupID(packedCluster);
-    const uint pageLocalMeshletIndex = CLodVisibleClusterLocalMeshletIndex(packedCluster);
-    const uint pageSlabDescriptorIndex = CLodVisibleClusterPageSlabDescriptorIndex(packedCluster);
-    const uint pageSlabByteOffset = CLodVisibleClusterPageSlabByteOffset(packedCluster);
+    const uint groupIndex = CLodVisibleClusterGroupID(packedCluster);
+    const uint localMeshlet = CLodVisibleClusterLocalMeshletIndex(packedCluster);
+    const uint pageAddress = CLodVisibleClusterPage(packedCluster);
+    const uint slabDescriptorIndex = CLodPageDescriptorIndex(pageAddress);
+    const uint pageByteOffset = CLodPageByteOffset(pageAddress);
+    const bool isVoxel = CLodVisibleClusterIsVoxel(packedCluster);
 
-    const CLodPageHeader pageHeader = LoadPageHeader(pageSlabDescriptorIndex, pageSlabByteOffset);
-    const CLodMeshletDescriptor descriptor = LoadMeshletDescriptor(
-        pageSlabDescriptorIndex, pageSlabByteOffset, pageHeader.descriptorOffset, pageLocalMeshletIndex);
-    const uint foundGroupLocalIndex = descriptor.sourceGroupLocalIndex;
+    const CLodGpuGroup group = CLodLoadGroup(groupIndex);
+    const CLodMeshMetadata part = CLodLoadMeshMetadata(group.partIndex);
+    const CLodPartPageHeader partHeader = CLodLoadPartPageHeader(slabDescriptorIndex, pageByteOffset);
+    const CLodPageHeader header = LoadPageHeader(slabDescriptorIndex, pageByteOffset);
 
-    const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(instanceId);
-    const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndexForDraw(instanceId);
-    const ClodMeshTemplate meshTemplate = ClodLoadMeshTemplate(drawRecord);
-    const uint expectedTemplateMeshMetadataIndex = meshTemplate.clodMeshMetadataIndex;
-    const CLodMeshMetadata metadata = CLodLoadMeshMetadata(clodMeshMetadataIndex);
-    const CLodGpuGroup expectedGroup = CLodLoadGroup(expectedGroupGlobalIndex);
-    // Page descriptors name their group mesh-locally.
-    const uint expectedGroupLocalIndex = expectedGroupGlobalIndex - metadata.groupsBase;
-
-    // The segment of the expected group that should hold this meshlet.
-    uint actualOwnerMeshMetadataIndex = 0xFFFFFFFFu;
-    uint expectedSegmentGlobalIndex = 0xFFFFFFFFu;
-    uint expectedSegmentPageIndex = 0xFFFFFFFFu;
-    uint expectedSegmentFirstMeshlet = 0u;
-    uint expectedSegmentMeshletCount = 0u;
-    uint expectedSegmentPageSlabDescriptorIndex = 0u;
-    uint expectedSegmentPageSlabByteOffset = 0u;
-    for (uint segmentIndex = expectedGroup.firstSegment;
-        segmentIndex < expectedGroup.firstSegment + expectedGroup.segmentCount;
-        ++segmentIndex)
+    uint reasons = 0u;
+    if (pageAddress == CLOD_PAGE_NONE || partHeader.owner != group.partIndex)
     {
-        const ClusterLODGroupSegment segment = CLodLoadSegment(segmentIndex);
-        if (pageLocalMeshletIndex < segment.firstMeshletInPage ||
-            pageLocalMeshletIndex >= segment.firstMeshletInPage + segment.meshletCount)
-        {
-            continue;
-        }
-
-        const GroupPageMapEntry entry = CLodLoadPageMapEntry(segment.pageIndex);
-        if (entry.pageAddress != CLodVisibleClusterPage(packedCluster))
-        {
-            continue;
-        }
-
-        actualOwnerMeshMetadataIndex = entry.ownerMeshMetadataIndex;
-        expectedSegmentGlobalIndex = segmentIndex;
-        expectedSegmentPageIndex = segment.pageIndex;
-        expectedSegmentFirstMeshlet = segment.firstMeshletInPage;
-        expectedSegmentMeshletCount = segment.meshletCount;
-        expectedSegmentPageSlabDescriptorIndex = pageSlabDescriptorIndex;
-        expectedSegmentPageSlabByteOffset = pageSlabByteOffset;
-        break;
+        reasons |= CLOD_PAGE_DISAGREES_OWNER;
+    }
+    if (((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) != isVoxel || (header.formatAndKind == CLOD_VOXEL_PAGE_MAGIC) != isVoxel)
+    {
+        reasons |= CLOD_PAGE_DISAGREES_KIND;
     }
 
-    bool mismatch = foundGroupLocalIndex != 0xFFFFFFFFu && foundGroupLocalIndex != expectedGroupLocalIndex;
-    mismatch = mismatch || actualOwnerMeshMetadataIndex != clodMeshMetadataIndex;
-    uint2 drawMeshIdentity = uint2(0u, 0u);
+    uint runIndex = 0xFFFFFFFFu;
+    uint runGroup = 0xFFFFFFFFu;
+    // Both kinds of page have their cluster count and descriptor offset at the same place.
+    if (localMeshlet >= header.meshletCount)
+    {
+        reasons |= CLOD_PAGE_DISAGREES_RANGE;
+    }
+    else
+    {
+        uint descriptorGroup = groupIndex - part.groupsBase;
+        if (isVoxel)
+        {
+            runIndex = CLodLoadVoxelClusterFromPage(slabDescriptorIndex, pageByteOffset, header.descriptorOffset, localMeshlet).run;
+        }
+        else
+        {
+            const CLodMeshletDescriptor descriptor =
+                LoadMeshletDescriptor(slabDescriptorIndex, pageByteOffset, header.descriptorOffset, localMeshlet);
+            runIndex = descriptor.run;
+            descriptorGroup = descriptor.sourceGroupLocalIndex;
+            if (part.materialSlotCount <= 1u && descriptor.materialSlot != 0u)
+            {
+                reasons |= CLOD_PAGE_DISAGREES_MATERIAL_SLOT;
+            }
+            if (((header.attributeMask & CLOD_PAGE_ATTRIBUTE_JOINTS) != 0u) != ((part.vertexFlags & VERTEX_SKINNED) != 0u))
+            {
+                reasons |= CLOD_PAGE_DISAGREES_SKINNING;
+            }
+        }
+        if (runIndex >= partHeader.runCount)
+        {
+            reasons |= CLOD_PAGE_DISAGREES_RANGE;
+        }
+        else
+        {
+            const CLodPageRun run = CLodLoadPageRun(slabDescriptorIndex, pageByteOffset, partHeader.runsOffset, runIndex);
+            runGroup = run.group;
+            if (localMeshlet - CLodRunFirstCluster(run) >= CLodRunClusterCount(run))
+            {
+                reasons |= CLOD_PAGE_DISAGREES_RANGE;
+            }
+            if ((CLodRunKind(run) == CLOD_CLUSTER_KIND_VOXEL) != isVoxel)
+            {
+                reasons |= CLOD_PAGE_DISAGREES_KIND;
+            }
+        }
+        if (runGroup != groupIndex - part.groupsBase || descriptorGroup != runGroup)
+        {
+            reasons |= CLOD_PAGE_DISAGREES_GROUP;
+        }
+    }
+
+    bool placed = false;
+    for (uint segmentNumber = 0u; segmentNumber < group.segmentCount && !placed; ++segmentNumber)
+    {
+        const ClusterLODGroupSegment segment = CLodLoadGroupSegment(group, segmentNumber);
+        placed = localMeshlet - segment.firstMeshletInPage < segment.meshletCount &&
+            CLodLoadPageMapEntry(segment.pageIndex).pageAddress == pageAddress;
+    }
+    if (!placed)
+    {
+        reasons |= CLOD_PAGE_DISAGREES_ADDRESS;
+    }
+
+    const uint drawRecordIndex = CLodVisibleClusterInstanceID(packedCluster);
 #if CLOD_MESH_IDENTITY_VALIDATION
     // A zero identity is untagged.
-    const uint2 actualMeshIdentity = uint2(metadata.meshIdentityLo, metadata.meshIdentityHi);
-    drawMeshIdentity = ClodHostDrawMeshIdentity(instanceId);
-    mismatch = mismatch || (any(drawMeshIdentity != 0u) && any(drawMeshIdentity != actualMeshIdentity));
+    const CLodMeshMetadata drawPart = CLodLoadMeshMetadata(ClodLoadMeshMetadataIndexForDraw(drawRecordIndex));
+    const uint2 drawMeshIdentity = ClodHostDrawMeshIdentity(drawRecordIndex);
+    if (any(drawMeshIdentity != 0u) && any(drawMeshIdentity != uint2(drawPart.meshIdentityLo, drawPart.meshIdentityHi)))
+    {
+        reasons |= CLOD_PAGE_DISAGREES_IDENTITY;
+    }
 #endif
-    if (!mismatch)
-    {
-        return false;
-    }
 
-    if (CLOD_RASTER_SOURCE_GROUP_MISMATCH_COUNTER_DESCRIPTOR_INDEX == 0xFFFFFFFFu ||
-        CLOD_RASTER_SOURCE_GROUP_MISMATCH_DETAILS_DESCRIPTOR_INDEX == 0xFFFFFFFFu)
+    RWStructuredBuffer<uint> counter = ResourceDescriptorHeap[CLOD_SOURCE_GROUP_MISMATCH_COUNTER_INDEX]; // [mismatches, checked]
+    InterlockedAdd(counter[1], 1u);
+    if (reasons == 0u)
     {
-        return true;
+        return;
     }
-
-    RWStructuredBuffer<uint> counter = ResourceDescriptorHeap[CLOD_RASTER_SOURCE_GROUP_MISMATCH_COUNTER_DESCRIPTOR_INDEX];
     uint detailIndex = 0u;
     InterlockedAdd(counter[0], 1u, detailIndex);
     if (detailIndex >= CLOD_SOURCE_GROUP_MISMATCH_DETAIL_CAPACITY)
     {
-        return true;
+        return;
     }
 
     CLodSourceGroupMismatchDetail detail;
-    detail.expectedGroupLocalIndex = expectedGroupLocalIndex;
-    detail.foundGroupLocalIndex = foundGroupLocalIndex;
-    detail.expectedGroupGlobalIndex = metadata.groupsBase + expectedGroupLocalIndex;
-    detail.foundGroupGlobalIndex = foundGroupLocalIndex != 0xFFFFFFFFu ? metadata.groupsBase + foundGroupLocalIndex : 0xFFFFFFFFu;
-    detail.clodMeshMetadataIndex = clodMeshMetadataIndex;
-    detail.groupsBase = metadata.groupsBase;
-    detail.expectedSegmentGlobalIndex = expectedSegmentGlobalIndex;
-    detail.expectedSegmentPageIndex = expectedSegmentPageIndex;
-    detail.expectedSegmentFirstMeshlet = expectedSegmentFirstMeshlet;
-    detail.expectedSegmentMeshletCount = expectedSegmentMeshletCount;
-    detail.expectedSegmentPageSlabDescriptorIndex = expectedSegmentPageSlabDescriptorIndex;
-    detail.expectedSegmentPageSlabByteOffset = expectedSegmentPageSlabByteOffset;
-    detail.pageLocalMeshletIndex = pageLocalMeshletIndex;
-    detail.pageSlabDescriptorIndex = pageSlabDescriptorIndex;
-    detail.pageSlabByteOffset = pageSlabByteOffset;
+    detail.reasons = reasons;
+    detail.pageAddress = pageAddress;
+    detail.pageOwner = partHeader.owner;
+    detail.pageStamp = partHeader.contentStamp;
+    detail.localMeshlet = localMeshlet;
+    detail.run = runIndex;
+    detail.runGroup = runGroup;
+    detail.group = groupIndex;
+    detail.groupPart = group.partIndex;
+    detail.groupsBase = part.groupsBase;
+    detail.groupFlags = group.flags;
+    detail.pageKind = header.formatAndKind;
     detail.visibleClusterIndex = visibleClusterIndex;
-    detail.unsortedClusterIndex = unsortedClusterIndex;
-    detail.instanceId = instanceId;
+    detail.drawRecordIndex = drawRecordIndex;
     detail.viewId = CLodVisibleClusterViewID(packedCluster);
-    detail.bucketMeshletIndex = bucketMeshletIndex;
-    detail.bucketCount = bucketCount;
-    detail.actualOwnerMeshMetadataIndex = actualOwnerMeshMetadataIndex;
-    detail.expectedTemplateMeshMetadataIndex = expectedTemplateMeshMetadataIndex;
-    detail.expectedMeshIdentityLo = drawMeshIdentity.x;
-    detail.expectedMeshIdentityHi = drawMeshIdentity.y;
-    detail.actualMeshIdentityLo = metadata.meshIdentityLo;
-    detail.actualMeshIdentityHi = metadata.meshIdentityHi;
-
-    RWStructuredBuffer<CLodSourceGroupMismatchDetail> details =
-        ResourceDescriptorHeap[CLOD_RASTER_SOURCE_GROUP_MISMATCH_DETAILS_DESCRIPTOR_INDEX];
+    detail.payload = packedCluster.w;
+    RWStructuredBuffer<CLodSourceGroupMismatchDetail> details = ResourceDescriptorHeap[CLOD_SOURCE_GROUP_MISMATCH_DETAILS_INDEX];
     details[detailIndex] = detail;
-    return true;
 }
 
 #endif // CLOD_SOURCE_GROUP_VALIDATION_HLSLI
