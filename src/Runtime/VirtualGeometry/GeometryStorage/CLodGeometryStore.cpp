@@ -23,7 +23,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <numeric>
 #include <span>
 #include <unordered_map>
 #include <unordered_set>
@@ -213,20 +212,26 @@ CLodGeometryStore::CLodGeometryStore() {
 		// A cap, not a size: each class starts at one slab and grows only when the pages it would evict are in use; at the
 		// cap, a slab of a class with a slab of slack changes class (CLodStreamingSystem::RequestSlabRebalance). A split
 		// fixed at startup thrashed: the path-traced merged r100 scene streamed 550 MiB/s through one full class.
-		uint32_t poolMiB = 2304;
+		constexpr uint32_t kDefaultPoolMiB = 2304u;
+		uint32_t poolMiB = kDefaultPoolMiB;
 		// Forced-leaf evaluation renders of one large asset can need more than the cap, and over it they evict their
 		// own pages and fall back to coarser groups without saying so. See docs/clod-evaluation.md.
 		if (const char* mib = std::getenv("ORGCLOD_PAGE_POOL_MIB")) {
 			poolMiB = std::max(256u, static_cast<uint32_t>(std::strtoul(mib, nullptr, 10))); // less to test a full pool
 		}
+		// The pinned slabs share the buffers and the cap does not count them: with the default sizes, 2816 MiB in all, streaming
+		// stops short of the default cap once more than 512 MiB are pinned. A larger cap asks for the largest buffers.
+		constexpr uint32_t kPinnedRoomMiB = 1024u;
+		constexpr uint32_t kMostMiB = static_cast<uint32_t>((PagePool::kMaxBuffers * PagePool::kMaxBufferBytes) >> 20u) - kPinnedRoomMiB;
+		if (poolMiB > kMostMiB) {
+			spdlog::warn("CLod page pool: {} MiB asked for, {} is the most", poolMiB, kMostMiB);
+			poolMiB = kMostMiB;
+		}
+		if (poolMiB > kDefaultPoolMiB) ppConfig.bufferBytes.fill(PagePool::kMaxBufferBytes);
 		ppConfig.numStreamingSlabs = static_cast<uint32_t>((uint64_t{ poolMiB } << 20u) / ppConfig.slabSize);
 		ppConfig.debugName    = "CLodPagePool";
 		m_clodPagePool = std::make_shared<PagePool>(ppConfig);
 	}
-	org::memory::SetResourceUsageHint(*m_clodPagePool->GetPageTableBuffer(), "Cluster LOD streaming");
-	m_resources[org::clod::res::PageTable] = m_clodPagePool->GetPageTableBuffer();
-	// Slab buffers are registered dynamically as they're allocated.
-	// The PagePoolSlabBase descriptor is resolved per-pass from the first slab.
 }
 
 CLodGeometryStore::~CLodGeometryStore() {
@@ -1573,7 +1578,7 @@ void CLodGeometryStore::MarkCLodGroupUnloadable(uint32_t groupGlobalIndex) {
 	}
 	GroupPageMapEntry& entry = sharedState->pageMapEntriesCPU[pageMapOffsets.front()];
 	entry = GroupPageMapEntry{};
-	entry.slabByteOffset = CLOD_PAGE_MAP_UNLOADABLE_BYTE_OFFSET;
+	entry.state = CLOD_PAGE_MAP_UNLOADABLE;
 	UploadCLodGroupPageMapRange(*sharedState, pageMapOffsets.front(), std::span<const GroupPageMapEntry>(&entry, 1));
 }
 
@@ -1620,7 +1625,7 @@ bool CLodGeometryStore::CommitCLodGroupResidency(
 		if (meshPageIndices[i] != expectedMeshPageIndices[i] ||
 			expectedPageMapOffsets[i] >= sharedState->pageMapEntriesCPU.size() ||
 			!pageAllocations[i].IsValid() ||
-			pageMapEntries[i].slabDescriptorIndex == 0u) {
+			pageMapEntries[i].pageAddress == 0u) {
 			spdlog::warn(
 				"CLod streaming: refusing to commit group {} residency because page {} is not fully renderable",
 				groupGlobalIndex,
@@ -1628,20 +1633,15 @@ bool CLodGeometryStore::CommitCLodGroupResidency(
 			return false;
 		}
 		if (m_clodPagePool != nullptr) {
-			const uint32_t expectedSlabDescriptor = m_clodPagePool->GetSlabDescriptorIndex(pageAllocations[i]);
-			const uint32_t expectedSlabByteOffset =
-				static_cast<uint32_t>(m_clodPagePool->PageToSlabByteOffset(pageAllocations[i].firstPageID));
-			if (pageMapEntries[i].slabDescriptorIndex != expectedSlabDescriptor ||
-				pageMapEntries[i].slabByteOffset != expectedSlabByteOffset) {
+			const uint32_t expectedAddress = m_clodPagePool->GetPageAddress(pageAllocations[i].firstPageID);
+			if (pageMapEntries[i].pageAddress != expectedAddress) {
 				spdlog::warn(
-					"CLod streaming: refusing to commit group {} residency because page {} map entry points at descriptor/offset {}:{} but allocation page {} resolves to {}:{}",
+					"CLod streaming: refusing to commit group {} residency because page {} map entry points at address {} but allocation page {} is at {}",
 					groupGlobalIndex,
 					i,
-					pageMapEntries[i].slabDescriptorIndex,
-					pageMapEntries[i].slabByteOffset,
+					pageMapEntries[i].pageAddress,
 					pageAllocations[i].firstPageID,
-					expectedSlabDescriptor,
-					expectedSlabByteOffset);
+					expectedAddress);
 				return false;
 			}
 		}

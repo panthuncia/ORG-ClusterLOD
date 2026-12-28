@@ -70,7 +70,7 @@ void CLodUnifiedAppendRayTracingCluster(bool emit, CLodClusterRunRecord b, uint 
     globallycoherent RWByteAddressBuffer clusters = ResourceDescriptorHeap[CLOD_WG_RT_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX];
     RWStructuredBuffer<uint2> sideBand = ResourceDescriptorHeap[CLOD_WG_RT_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
     CLodStoreVisibleClusterForShadowLayer(clusters, index, b.viewId, b.drawRecordIndex, localMeshletIndex, groupId,
-        b.pageSlabDescriptorIndex, b.pageSlabByteOffset, CLOD_PACKED_VISIBLE_CLUSTER_INVALID_SHADOW_CLIPMAP_INDEX, false);
+        b.pageAddress, CLOD_PACKED_VISIBLE_CLUSTER_INVALID_SHADOW_CLIPMAP_INDEX, false);
     sideBand[index] = uint2(b.assemblyTransformIndex, paletteIndex);
 }
 #endif
@@ -87,12 +87,12 @@ void ClusterCullBody(
 {
     bool commonPageValid = false;
     CLodClusterPagePrefix commonPagePrefix = (CLodClusterPagePrefix)0;
-    if (hasBucket && b.pageSlabDescriptorIndex != 0u)
+    if (hasBucket && b.pageAddress != CLOD_PAGE_NONE)
     {
         commonPagePrefix =
             CLodLoadClusterPagePrefix(
-                b.pageSlabDescriptorIndex,
-                b.pageSlabByteOffset);
+                CLodPageDescriptorIndex(b.pageAddress),
+                CLodPageByteOffset(b.pageAddress));
         const uint firstCluster = UnpackClusterFirstIndex(b.clusterIndexAndCount);
         const uint runClusterCount = UnpackClusterCount(b.clusterIndexAndCount);
         commonPageValid =
@@ -182,11 +182,11 @@ void ClusterCullBody(
 	}
 #endif
 
-    if (hasBucket && b.pageSlabDescriptorIndex != 0) {
+    if (hasBucket && b.pageAddress != CLOD_PAGE_NONE) {
         pageValid = true;
         replaySource = (UnpackGroupSourceTag(b.groupIdPacked) == CLOD_RECORD_SOURCE_REPLAY);
-        pageSlabDesc = b.pageSlabDescriptorIndex;
-        pageSlabOff = b.pageSlabByteOffset;
+        pageSlabDesc = CLodPageDescriptorIndex(b.pageAddress);
+        pageSlabOff = CLodPageByteOffset(b.pageAddress);
 
         const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(b.drawRecordIndex);
         const ClodMeshTemplate instanceData = ClodLoadMeshTemplate(drawRecord);
@@ -690,8 +690,7 @@ void ClusterCullBody(
                                 b.viewId,
                                 UnpackGroupId(b.groupIdPacked),
                                 localMeshlet,
-                                pageSlabDesc,
-                                pageSlabOff,
+                                b.pageAddress,
                                 b.assemblyTransformIndex);
                         }
                         survives = false;
@@ -804,8 +803,7 @@ void ClusterCullBody(
                         b.drawRecordIndex,
                         localMeshletIndex,
                         visibleGroupId,
-                        b.pageSlabDescriptorIndex,
-                        b.pageSlabByteOffset,
+                        b.pageAddress,
                         shadowClipmapIndex,
                         hwMinPageCoord,
                         hwMaxPageCoord,
@@ -823,8 +821,7 @@ void ClusterCullBody(
                         b.drawRecordIndex,
                         localMeshletIndex,
                         visibleGroupId,
-                        b.pageSlabDescriptorIndex,
-                        b.pageSlabByteOffset,
+                        b.pageAddress,
                         shadowClipmapIndex,
                         dynamicShadowLayer);
                     visibleClusterTransformIndices[hwGlobalBase + hwPrefix] = uint2(b.assemblyTransformIndex, clusterPaletteIndex);
@@ -919,8 +916,7 @@ void ClusterCullBody(
                             b.drawRecordIndex,
                             localMeshletIndex,
                             visibleGroupId,
-                            b.pageSlabDescriptorIndex,
-                            b.pageSlabByteOffset,
+                            b.pageAddress,
                             shadowClipmapIndex,
                             hwMinPageCoord,
                             hwMaxPageCoord,
@@ -938,8 +934,7 @@ void ClusterCullBody(
                             b.drawRecordIndex,
                             localMeshletIndex,
                             visibleGroupId,
-                            b.pageSlabDescriptorIndex,
-                            b.pageSlabByteOffset,
+                            b.pageAddress,
                             shadowClipmapIndex,
                             dynamicShadowLayer);
                         visibleClusterTransformIndices[hwGlobalBase + hwPrefix] = uint2(b.assemblyTransformIndex, clusterPaletteIndex);
@@ -1117,8 +1112,7 @@ void ClusterCullBody(
                             b.drawRecordIndex,
                             localMeshletIndex,
                             visibleGroupId,
-                            b.pageSlabDescriptorIndex,
-                            b.pageSlabByteOffset,
+                            b.pageAddress,
                             shadowClipmapIndex,
                             hwMinPageCoord,
                             hwMaxPageCoord,
@@ -1136,8 +1130,7 @@ void ClusterCullBody(
                             b.drawRecordIndex,
                             localMeshletIndex,
                             visibleGroupId,
-                            b.pageSlabDescriptorIndex,
-                            b.pageSlabByteOffset,
+                            b.pageAddress,
                             shadowClipmapIndex,
                             dynamicShadowLayer);
                         visibleClusterTransformIndices[hwGlobalBase + hwPrefix] = uint2(b.assemblyTransformIndex, clusterPaletteIndex);
@@ -1190,8 +1183,7 @@ void ClusterCullBody(
                         b.drawRecordIndex,
                         localMeshletIndex,
                         visibleGroupId,
-                        b.pageSlabDescriptorIndex,
-                        b.pageSlabByteOffset,
+                        b.pageAddress,
                         shadowClipmapIndex,
                         dynamicShadowLayer);
                     reyesClusterTransformIndices[reyesIndex] = uint2(b.assemblyTransformIndex, clusterPaletteIndex);
@@ -1246,8 +1238,7 @@ void ClusterCullBody(
                         b.drawRecordIndex,
                         localMeshletIndex,
                         visibleGroupId,
-                        b.pageSlabDescriptorIndex,
-                        b.pageSlabByteOffset,
+                        b.pageAddress,
                         shadowClipmapIndex,
                         dynamicShadowLayer);
                     visibleClusterTransformIndices[swIndex] = uint2(b.assemblyTransformIndex, clusterPaletteIndex);

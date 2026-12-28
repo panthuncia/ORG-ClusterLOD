@@ -31,10 +31,10 @@ uint CLodRtInstanceTransform(uint instanceID, uint instanceIndex)
 // One per CLAS, indexed by slot, which is also the CLAS's ClusterID: what a hit needs to find its geometry.
 struct CLodRtClasInfo
 {
-    uint slabDescriptor;
-    uint pageOffsetUnits; // Page byte offset >> CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_SHIFT, as in the packed visible cluster.
+    uint pageAddress; // clodPageAddress.hlsli
     uint localMeshlet;
     uint groupLocalIndex; // The global group; bit 31 set when the CLAS has micromaps. Read through the helpers below.
+    uint pad;
 };
 
 #define CLOD_RT_CLAS_INFO_HAS_MICROMAPS 0x80000000u

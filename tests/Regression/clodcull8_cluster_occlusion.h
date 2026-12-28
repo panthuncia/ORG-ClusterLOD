@@ -19,7 +19,7 @@ struct ClodCamera
 };
 struct ClodBoundingSphere { float4 sphere; };
 struct ClodMeshTemplate { uint materialSlotBase; float displacementBound; };
-struct TestCluster { uint viewId; uint drawRecordIndex; uint assemblyTransformIndex; uint groupIdPacked; };
+struct TestCluster { uint viewId; uint drawRecordIndex; uint assemblyTransformIndex; uint groupIdPacked; uint pageAddress; };
 struct TestHeader { float4 bounds; };
 struct TestDescriptor { float4 bounds; uint boneCount; };
 struct TestDrawRecord { uint instanceTransformIndex; };
@@ -39,7 +39,7 @@ float CLodDisplacementBound(ClodMeshTemplate mesh) { return mesh.displacementBou
 float4x4 ClodComposeAssemblyPrevModel(uint instance, uint assembly) { return float4x4(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1); }
 float MaxAxisScale_RowVector(float4x4 m) { return 1.0f; }
 float3 ToViewSpace(float3 position, float4x4 model, float4x4 view) { return position; }
-void ReplayTryAppendMeshlet(uint a, uint b, uint c, uint d, uint e, uint f, uint g) {}
+void ReplayTryAppendMeshlet(uint a, uint b, uint c, uint d, uint e, uint f) {}
 ClodBoundingSphere CLodComputePreviousMeshletBounds(TestDescriptor desc, uint pageHeader, uint slab, uint offset, uint flags, uint slot,
     uint metadata, uint assembly)
 {
@@ -54,7 +54,7 @@ uint Survives(uint kind, bool replaySource)
     const uint meshletBoundsClassification = kind == 1u ? CLOD_MESHLET_BOUNDS_SKINNED_LIVE
         : kind == 2u ? CLOD_MESHLET_BOUNDS_SKINNED_INVALID_SLOT_FALLBACK : CLOD_MESHLET_BOUNDS_STATIC;
     const bool meshletNeedsReyesDisplacement = kind == 3u;
-    TestCluster b = { 0u, kind, 0u, 0u };
+    TestCluster b = { 0u, kind, 0u, 0u, 1u };
     TestHeader clusterCullHeader = { kBoundsSphere };
     TestDescriptor desc = { kBoundsSphere, kind == 1u ? 4u : 0u };
     const float3 meshletCenterViewSpace = kBoundsSphere.xyz;

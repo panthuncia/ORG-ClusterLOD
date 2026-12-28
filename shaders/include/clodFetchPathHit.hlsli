@@ -61,8 +61,8 @@ bool ClodFetchPathHitCluster(
     g_clodRtHitTransformIndex = CLodRtInstanceTransform(instanceID, instanceIndex);
     StructuredBuffer<CLodRtClasInfo> clasInfo = ResourceDescriptorHeap[clasInfoDescriptorIndex];
     const CLodRtClasInfo info = clasInfo[clasSlot];
-    g_clodRtPackedCluster = CLodPackVisibleCluster(0u, drawRecord, info.localMeshlet, CLodRtClasGroup(info), info.slabDescriptor,
-        info.pageOffsetUnits << CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_SHIFT, CLOD_PACKED_VISIBLE_CLUSTER_INVALID_SHADOW_CLIPMAP_INDEX);
+    g_clodRtPackedCluster = CLodPackVisibleCluster(0u, drawRecord, info.localMeshlet, CLodRtClasGroup(info), info.pageAddress,
+        CLOD_PACKED_VISIBLE_CLUSTER_INVALID_SHADOW_CLIPMAP_INDEX);
 
     const MeshletResolveData md = LoadMeshletResolveData(0u);
     geo.md = md;

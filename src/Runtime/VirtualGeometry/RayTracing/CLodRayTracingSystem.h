@@ -331,7 +331,7 @@ private:
     uint32_t m_pageCount = 0;
     uint32_t m_chunkCount = 0;
     uint32_t m_protectedFrames = 2;
-    uint32_t m_knownSlabs = 0; // Slabs already in the slab address table.
+    uint32_t m_knownPoolBuffers = 0; // Slabs already in the slab address table.
 
     rhi::AccelerationStructurePtr m_tlas;
     uint32_t m_tlasSrv = 0;

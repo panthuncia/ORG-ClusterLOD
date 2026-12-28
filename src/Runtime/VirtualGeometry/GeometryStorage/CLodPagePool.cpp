@@ -6,20 +6,22 @@
 #include <tuple>
 #include <spdlog/spdlog.h>
 
+#include <ORGClusterLOD/Runtime/CLodHost.h>
+#include <ORGClusterLOD/Runtime/CLodRuntime.h>
 #include "Render/MemoryIntrospectionAPI.h"
+#include "Render/Runtime/IDescriptorService.h"
 #include "Resources/Buffers/Buffer.h"
+#include "Resources/OutOfMemory.h"
 
 namespace org::clod {
 
 namespace {
-	std::shared_ptr<org::Buffer> CreatePagePoolSlabBuffer(uint64_t byteSize, const std::string& name)
-	{
-		auto buffer = org::Buffer::CreateShared(rhi::ContentLifetime::Persistent, rhi::HeapType::DeviceLocal, byteSize, false);
-		buffer->SetName(name);
+	// AddBuffer halves a buffer that does not fit the memory budget down to this.
+	constexpr uint64_t kMinAdaptiveBufferBytes = 128ull << 20u;
 
-		org::BufferBase::DescriptorRequirements requirements{};
-		requirements.createSRV = true;
-		requirements.srvDesc = rhi::SrvDesc{
+	rhi::SrvDesc RawView(uint64_t byteSize)
+	{
+		return rhi::SrvDesc{
 			.dimension = rhi::SrvDim::Buffer,
 			.formatOverride = rhi::Format::R32_Typeless,
 			.buffer = {
@@ -29,22 +31,17 @@ namespace {
 				.structureByteStride = 0,
 			},
 		};
-		buffer->SetDescriptorRequirements(requirements);
-		return buffer;
 	}
 
-	std::shared_ptr<org::Buffer> CreatePageTableBuffer(uint32_t pageCount, const std::string& name)
+	std::shared_ptr<org::Buffer> CreatePoolBuffer(uint64_t byteSize, const std::string& name)
 	{
-		auto buffer = org::Buffer::CreateUnmaterializedStructuredBuffer(
-			rhi::ContentLifetime::Persistent,
-			pageCount,
-			static_cast<uint32_t>(sizeof(PageTableEntry)),
-			false,
-			false,
-			false,
-			rhi::HeapType::DeviceLocal);
+		auto buffer = org::Buffer::CreateShared(rhi::ContentLifetime::Persistent, rhi::HeapType::DeviceLocal, byteSize, false);
 		buffer->SetName(name);
-		buffer->Materialize();
+
+		org::BufferBase::DescriptorRequirements requirements{};
+		requirements.createSRV = true;
+		requirements.srvDesc = RawView(byteSize);
+		buffer->SetDescriptorRequirements(requirements);
 		return buffer;
 	}
 }
@@ -59,14 +56,17 @@ PagePool::PagePool(const Config& config)
 		assert(m_config.pinnedSlabSize >= pageSize);
 	}
 	assert(m_config.numStreamingSlabs > 0);
-	if (m_config.slabSize > kMaxSlabBytes || m_config.pinnedSlabSize > kMaxSlabBytes) {
-		throw std::invalid_argument("PagePool slabs are limited to 64 MiB: page offsets are packed in 4 KiB units");
+	for (const uint64_t bytes : m_config.bufferBytes) {
+		if (bytes > kMaxBufferBytes) throw std::invalid_argument("PagePool buffers are limited to 1 GiB: page addresses have 18 bits of 4 KiB steps");
+	}
+	if (CLodHostServicesInstalled()) {
+		if (const auto& descriptors = InstalledCLodHostServices().descriptors) {
+			m_descriptorSlots = descriptors->AllocateDescriptorSlotRange(rhi::DescriptorHeapType::CbvSrvUav, true, kMaxBuffers);
+			if (m_descriptorSlots.size() != kMaxBuffers) throw std::runtime_error("PagePool: the descriptor service gave no range for the pool's views");
+		}
 	}
 
-	m_pageTableBuffer = CreatePageTableBuffer(1u, m_config.debugName + "::PageTable");
-	org::memory::SetResourceUsageHint(*m_pageTableBuffer, "Cluster LOD page table");
-
-	// Resource group for slab buffers (render graph auto-invalidation).
+	// Resource group for the pool's buffers (render graph auto-invalidation).
 	m_slabResourceGroup = std::make_shared<org::ResourceGroup>(m_config.debugName + "::Slabs");
 
 	for (uint32_t classIndex = 0u;
@@ -87,7 +87,72 @@ PagePool::PagePool(const Config& config)
 		static_cast<uint32_t>(m_generalSlabCount), m_totalPageCapacity);
 }
 
-PagePool::~PagePool() = default;
+PagePool::~PagePool() {
+	// The views go when the frames that can still read them are done, and the buffers with them.
+	if (m_descriptorSlots.empty() || !CLodHostServicesInstalled()) return;
+	const auto& descriptors = InstalledCLodHostServices().descriptors;
+	if (!descriptors) return;
+	for (size_t index = 0; index < m_descriptorSlots.size(); ++index) {
+		descriptors->RetireDescriptorSlotWithOwner(m_descriptorSlots[index],
+			index < m_buffers.size() ? std::shared_ptr<const void>(m_buffers[index].buffer) : nullptr);
+	}
+}
+
+bool PagePool::AddBuffer(uint64_t minimumBytes) {
+	const uint32_t index = static_cast<uint32_t>(m_buffers.size());
+	if (index >= kMaxBuffers) return false;
+	const uint64_t head = index == 0u ? kReservedHeadBytes : 0u;
+	uint64_t bytes = std::min(std::max(m_config.bufferBytes[index], minimumBytes) + head, kMaxBufferBytes);
+	const rhi::Device device = CLodHostServicesInstalled() ? CLodDevice() : rhi::Device{};
+	// Windows makes a buffer past the budget too, and then moves something of the process out of video memory. A smaller buffer
+	// costs one of the few there can be, so only as small as it has to be.
+	rhi::VideoMemoryInfo memory{};
+	if (device && rhi::IsOk(device.QueryVideoMemoryInfo(0u, rhi::MemorySegmentGroup::Local, memory)) && memory.budgetBytes != 0u) {
+		const uint64_t room = memory.budgetBytes > memory.currentUsageBytes ? memory.budgetBytes - memory.currentUsageBytes : 0u;
+		while (bytes / 2u >= minimumBytes + head && bytes > std::max(room, kMinAdaptiveBufferBytes)) bytes /= 2u;
+	}
+	std::shared_ptr<org::Buffer> buffer;
+	for (;;) {
+		try {
+			buffer = CreatePoolBuffer(bytes, m_config.debugName + "::Buffer" + std::to_string(index));
+			break;
+		}
+		catch (const org::OutOfMemory&) {
+			if (bytes / 2u < minimumBytes + head) {
+				spdlog::error("PagePool: no memory for a buffer of {} MiB", bytes >> 20u);
+				return false;
+			}
+			bytes /= 2u;
+		}
+	}
+	org::memory::SetResourceUsageHint(*buffer, "Cluster LOD page pool");
+	if (!m_descriptorSlots.empty()) {
+		// No page is in this buffer yet, so no shader reads the slot while it is written.
+		if (!device || !rhi::IsOk(rhi::Device(device).CreateShaderResourceView(m_descriptorSlots[index], buffer->GetAPIResource().GetHandle(), RawView(bytes)))) {
+			throw std::runtime_error("PagePool: could not make the view of a pool buffer");
+		}
+	}
+	m_slabResourceGroup->AddResource(buffer);
+	m_bufferBytes.fetch_add(bytes, std::memory_order_relaxed);
+	spdlog::info("PagePool: buffer {} of {} MiB", index, bytes >> 20u);
+	std::unique_lock lock(m_slabMutex);
+	m_buffers.push_back({ std::move(buffer), bytes, head });
+	return true;
+}
+
+bool PagePool::PlaceSlab(uint64_t byteSize, uint32_t& bufferIndex, uint64_t& byteOffset) {
+	for (;;) {
+		for (uint32_t index = 0u; index < static_cast<uint32_t>(m_buffers.size()); ++index) {
+			PoolBuffer& buffer = m_buffers[index];
+			if (buffer.bytes - buffer.used < byteSize) continue;
+			bufferIndex = index;
+			byteOffset = buffer.used;
+			buffer.used += byteSize;
+			return true;
+		}
+		if (!AddBuffer(byteSize)) return false;
+	}
+}
 
 // Slab management
 bool PagePool::AllocateNewSlab(
@@ -112,19 +177,19 @@ bool PagePool::AllocateNewSlab(
 	const uint64_t slabByteSize =
 		role == SlabRole::Pinned ? m_config.pinnedSlabSize : m_config.slabSize;
 	const uint32_t slabPageCount = static_cast<uint32_t>(slabByteSize / pageSizeBytes);
+	if (!PlaceSlab(slabByteSize, slab.bufferIndex, slab.byteOffset)) {
+		spdlog::error("PagePool: no room for another {} slab: {} buffers of {} MiB in all are full",
+			role == SlabRole::Pinned ? "pinned" : "streaming", m_buffers.size(), GetBufferBytes() >> 20u);
+		if (role == SlabRole::General) m_generalOutOfRoom = true;
+		return false;
+	}
+	const uint64_t slabByteOffset = slab.byteOffset;
+	const uint32_t placedBuffer = slab.bufferIndex;
 	const auto [firstGlobal, pageIdCapacity] = AcquirePageIds(slabPageCount);
 	slab.firstPageID = firstGlobal;
 	slab.pageCount = slabPageCount;
 	slab.pageIdCapacity = pageIdCapacity;
-	slab.buffer = CreatePagePoolSlabBuffer(
-		slabByteSize,
-		m_config.debugName + "::" +
-			(role == SlabRole::Pinned ? "Pinned" : "Streaming") +
-			std::to_string(pageSizeBytes / 1024u) + "KSlab" +
-			std::to_string(slabIndex));
-	org::memory::SetResourceUsageHint(*slab.buffer, role == SlabRole::Pinned ? "Cluster LOD pinned page slabs" : "Cluster LOD page slabs");
 
-	auto slabBuffer = slab.buffer;
 	{
 		std::unique_lock lock(m_slabMutex);
 		m_slabs.push_back(std::move(slab));
@@ -135,16 +200,6 @@ bool PagePool::AllocateNewSlab(
 	}
 	(role == SlabRole::General ? m_generalSlabBytes : m_pinnedSlabBytes).fetch_add(slabByteSize, std::memory_order_relaxed);
 
-	// Register new slab in the resource group for render graph tracking.
-	m_slabResourceGroup->AddResource(slabBuffer);
-
-	// Describe every physical page.
-	for (uint32_t i = 0; i < slabPageCount; ++i) {
-		auto& entry = m_pageTableCpu[firstGlobal + i];
-		entry.slabIndex = slabIndex;
-		entry.slabByteOffset = i * pageSizeBytes;
-	}
-
 	// Return global physical page identifiers for the new slab.
 	for (uint32_t i = 0; i < slabPageCount; ++i) {
 		if (outPageIDs != nullptr) {
@@ -152,14 +207,14 @@ bool PagePool::AllocateNewSlab(
 		}
 	}
 
-	m_pageTableDirty = true;
-
-	spdlog::info("PagePool: allocated {} {} KiB slab {} ({:.1f} MB, {} pages)",
+	spdlog::info("PagePool: {} {} KiB slab {} ({:.1f} MB, {} pages) at {:.1f} MB of buffer {}",
 				 role == SlabRole::Pinned ? "pinned" : "general",
 				 pageSizeBytes / 1024u,
 				 slabIndex,
 				 static_cast<double>(slabByteSize) / (1024.0 * 1024.0),
-				 slabPageCount);
+				 slabPageCount,
+				 static_cast<double>(slabByteOffset) / (1024.0 * 1024.0),
+				 placedBuffer);
 	return true;
 }
 
@@ -174,7 +229,6 @@ std::pair<uint32_t, uint32_t> PagePool::AcquirePageIds(uint32_t count) {
 	const uint32_t first = m_totalPageCapacity;
 	m_totalPageCapacity += count;
 	m_pageSlabIndex.resize(m_totalPageCapacity, UINT32_MAX);
-	m_pageTableCpu.resize(m_totalPageCapacity, PageTableEntry{});
 	return { first, count };
 }
 
@@ -190,9 +244,8 @@ void PagePool::UploadToPage(uint32_t globalPageID, uint32_t intraPageByteOffset,
 			throw std::out_of_range("PagePool upload targets an unknown page");
 		}
 		assert(intraPageByteOffset + dataSize <= m_slabs[si].pageSize);
-		slabOffset = static_cast<uint64_t>(globalPageID - m_slabs[si].firstPageID) * m_slabs[si].pageSize +
-			intraPageByteOffset;
-		slabBuffer = m_slabs[si].buffer;
+		slabOffset = PageByteOffsetLocked(m_slabs[si], globalPageID) + intraPageByteOffset;
+		slabBuffer = m_buffers[m_slabs[si].bufferIndex].buffer;
 	}
 	auto target = org::runtime::UploadTarget::FromShared(slabBuffer);
 	if (m_uploadFn) {
@@ -202,53 +255,44 @@ void PagePool::UploadToPage(uint32_t globalPageID, uint32_t intraPageByteOffset,
 	}
 }
 
-// Page table
-void PagePool::UpdatePageTableEntries(uint32_t firstGlobalPageID, uint32_t count) {
-	// The page table entries are already correct in m_pageTableCpu (set at slab creation).
-	// This method exists for future use when pages might be remapped.
-	(void)firstGlobalPageID;
-	(void)count;
-	m_pageTableDirty = true;
-}
-
-void PagePool::FlushPageTableUpdates() {
-	if (!m_pageTableDirty || m_pageTableCpu.empty()) return;
-
-	const size_t tableBytes = m_pageTableCpu.size() * sizeof(PageTableEntry);
-	if (m_pageTableBuffer->GetSize() < tableBytes) {
-		m_pageTableBuffer = CreatePageTableBuffer(
-			static_cast<uint32_t>(m_pageTableCpu.size()),
-			m_config.debugName + "::PageTable");
-		org::memory::SetResourceUsageHint(*m_pageTableBuffer, "Cluster LOD page table");
-	}
-
-	auto target = org::runtime::UploadTarget::FromShared(m_pageTableBuffer);
-	if (m_uploadFn) {
-		m_uploadFn(m_pageTableCpu.data(), tableBytes, target, 0);
-	} else {
-		throw std::runtime_error("PagePool upload owner is not configured");
-	}
-
-	m_pageTableDirty = false;
-}
-
 // Accessors
 uint32_t PagePool::GetSlabCount() const {
 	std::shared_lock lock(m_slabMutex);
 	return static_cast<uint32_t>(m_slabs.size());
 }
 
-std::shared_ptr<org::Buffer> PagePool::GetSlab(uint32_t slabIndex) const {
+uint32_t PagePool::GetBufferCount() const {
 	std::shared_lock lock(m_slabMutex);
-	return slabIndex < m_slabs.size() ? m_slabs[slabIndex].buffer : nullptr;
+	return static_cast<uint32_t>(m_buffers.size());
 }
 
-uint32_t PagePool::GetSlabDescriptorIndex(const PageAllocation& alloc) const {
-	if (!alloc.IsValid()) return 0u;
+std::shared_ptr<org::Buffer> PagePool::GetBuffer(uint32_t bufferIndex) const {
 	std::shared_lock lock(m_slabMutex);
-	const uint32_t si = PageToSlabIndexLocked(alloc.firstPageID);
-	if (si >= m_slabs.size()) return 0u;
-	return m_slabs[si].buffer->GetSRVInfo(0).slot.index;
+	return bufferIndex < m_buffers.size() ? m_buffers[bufferIndex].buffer : nullptr;
+}
+
+uint32_t PagePool::GetPageAddress(uint32_t globalPageID) const {
+	std::shared_lock lock(m_slabMutex);
+	const uint32_t slabIndex = PageToSlabIndexLocked(globalPageID);
+	if (slabIndex >= m_slabs.size()) return 0u;
+	const Slab& slab = m_slabs[slabIndex];
+	return (slab.bufferIndex << kPageAddressOffsetBits) | static_cast<uint32_t>(PageByteOffsetLocked(slab, globalPageID) >> kPageAddressStepShift);
+}
+
+std::shared_ptr<org::Buffer> PagePool::GetPageBuffer(uint32_t globalPageID) const {
+	std::shared_lock lock(m_slabMutex);
+	const uint32_t slabIndex = PageToSlabIndexLocked(globalPageID);
+	return slabIndex < m_slabs.size() ? m_buffers[m_slabs[slabIndex].bufferIndex].buffer : nullptr;
+}
+
+uint64_t PagePool::GetPageByteOffset(uint32_t globalPageID) const {
+	std::shared_lock lock(m_slabMutex);
+	const uint32_t slabIndex = PageToSlabIndexLocked(globalPageID);
+	return slabIndex < m_slabs.size() ? PageByteOffsetLocked(m_slabs[slabIndex], globalPageID) : 0u;
+}
+
+uint64_t PagePool::PageByteOffsetLocked(const Slab& slab, uint32_t globalPageID) const {
+	return slab.byteOffset + static_cast<uint64_t>(globalPageID - slab.firstPageID) * slab.pageSize;
 }
 
 uint32_t PagePool::PageToSlabIndex(uint32_t globalPageID) const {
@@ -264,18 +308,6 @@ uint32_t PagePool::PageToSlabIndexLocked(uint32_t globalPageID) const {
 	const Slab& slab = m_slabs[slabIndex];
 	// A converted general slab may use fewer page IDs than it reserves.
 	return globalPageID - slab.firstPageID < slab.pageCount ? slabIndex : UINT32_MAX;
-}
-
-uint64_t PagePool::PageToSlabByteOffset(uint32_t globalPageID) const {
-	std::shared_lock lock(m_slabMutex);
-	const uint32_t slabIndex = PageToSlabIndexLocked(globalPageID);
-	if (slabIndex >= m_slabs.size()) return 0u;
-	return static_cast<uint64_t>(globalPageID - m_slabs[slabIndex].firstPageID) *
-		m_slabs[slabIndex].pageSize;
-}
-
-std::shared_ptr<org::Buffer> PagePool::GetPageTableBuffer() const {
-	return m_pageTableBuffer;
 }
 
 uint32_t PagePool::GetTotalPageCount() const {
@@ -377,13 +409,7 @@ std::vector<uint32_t> PagePool::ConvertGeneralSlab(uint32_t slabIndex, uint32_t 
 		firstPageID = slab.firstPageID;
 		slab.pageSize = pageSizeBytes;
 		slab.pageCount = pageCount;
-		for (uint32_t i = 0u; i < slab.pageIdCapacity; ++i) {
-			auto& entry = m_pageTableCpu[firstPageID + i];
-			entry.slabIndex = slabIndex;
-			entry.slabByteOffset = i < pageCount ? i * pageSizeBytes : 0u;
-		}
 	}
-	m_pageTableDirty = true;
 	pages.reserve(pageCount);
 	for (uint32_t i = 0u; i < pageCount; ++i) pages.push_back(firstPageID + i);
 	spdlog::info("PagePool: slab {} changed from {} KiB to {} KiB pages ({} pages)",

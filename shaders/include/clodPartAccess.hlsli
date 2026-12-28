@@ -287,17 +287,17 @@ bool CLodGroupIsUnloadable(CLodGpuGroup group)
 {
     if (group.pageCount == 0u) return false;
     const GroupPageMapEntry entry = CLodLoadPageMapEntry(group.pageMapBase);
-    return entry.slabDescriptorIndex == 0u && entry.slabByteOffset == CLOD_PAGE_MAP_UNLOADABLE_BYTE_OFFSET;
+    return entry.pageAddress == CLOD_PAGE_NONE && entry.state == CLOD_PAGE_MAP_UNLOADABLE;
 }
 
 // The page of a voxel group's run; false when the run or its page is not a voxel one.
 bool CLodTryLoadVoxelPageForSegment(
     CLodGpuGroup group,
     ClusterLODGroupSegment segment,
-    out GroupPageMapEntry pageEntry,
+    out uint pageAddress,
     out CLodVoxelPageHeader pageHeader)
 {
-    pageEntry = (GroupPageMapEntry)0;
+    pageAddress = CLOD_PAGE_NONE;
     pageHeader = (CLodVoxelPageHeader)0;
     if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u ||
         group.pageCount == 0u ||
@@ -308,8 +308,12 @@ bool CLodTryLoadVoxelPageForSegment(
         return false;
     }
 
-    pageEntry = CLodLoadPageMapEntry(segment.pageIndex);
-    pageHeader = CLodLoadVoxelPageHeader(pageEntry.slabDescriptorIndex, pageEntry.slabByteOffset);
+    pageAddress = CLodLoadPageMapEntry(segment.pageIndex).pageAddress;
+    if (pageAddress == CLOD_PAGE_NONE)
+    {
+        return false;
+    }
+    pageHeader = CLodLoadVoxelPageHeader(CLodPageDescriptorIndex(pageAddress), CLodPageByteOffset(pageAddress));
     if (pageHeader.formatAndKind != CLOD_VOXEL_PAGE_MAGIC)
     {
         return false;

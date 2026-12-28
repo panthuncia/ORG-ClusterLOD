@@ -24,8 +24,7 @@ struct VisibleCluster
     unsigned int instanceID;
     unsigned int localMeshletIndex;       // page-local meshlet index
     unsigned int groupID;
-    unsigned int pageSlabDescriptorIndex; // pre-resolved page slab descriptor
-    unsigned int pageSlabByteOffset;      // pre-resolved page slab byte offset
+    unsigned int pageAddress;             // clodPageAddress.hlsli
     unsigned int shadowClipmapIndex;
 };
 

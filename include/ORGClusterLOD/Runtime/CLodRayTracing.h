@@ -50,7 +50,6 @@ struct CLodRayTracingLimits {
     uint32_t requestCapacity = 1u << 16;
     uint32_t visibilityHashEntries = 1u << 19;
     uint32_t blasShareEntries = 1u << 17; // A power of two, at least twice the BLASes expected.
-    uint32_t slabAddressEntries = 1u << 20; // Slab descriptor indices the slab address table covers.
     uint32_t protectedFrames = 2u; // Frames that may still trace what a frame frees; at least the frames in flight.
     uint32_t maxKeepAge = 600u; // Frames a group the RT view stopped using is kept when space runs short, at most.
     // ORGCLOD_RT_OMM_POOL_MB overrides it; the index pool is scaled with it.

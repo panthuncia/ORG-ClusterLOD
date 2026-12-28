@@ -176,6 +176,7 @@ public:
 	explicit FakeStorage(std::vector<FakeMesh> meshes) : m_meshes(std::move(meshes)) {
 		clod::PagePool::Config config;
 		config.numStreamingSlabs = 1;
+		config.bufferBytes.fill(64ull << 20u);
 		config.initialStreamingSlabs = { 1u, 0u, 0u, 0u, 0u, 0u, 0u };
 		config.debugName = "ClodrtPool";
 		m_pool = std::make_unique<clod::PagePool>(config);

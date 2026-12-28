@@ -41,8 +41,7 @@ struct CLodClusterRunRecord
     uint viewId;
     uint groupIdPacked;         // [31]=sourceTag, [30:0]=groupId
     uint clusterIndexAndCount;  // [31:16]=count, [15:0]=firstLocalMeshletIndex
-    uint pageSlabDescriptorIndex;
-    uint pageSlabByteOffset;
+    uint pageAddress;           // clodPageAddress.hlsli
     uint assemblyTransformIndex;
 };
 
@@ -157,7 +156,7 @@ bool ReplayTryAppendNode(uint drawRecordIndex, uint viewId, uint nodeId, uint as
 
 // Write a CLodClusterRunRecord directly to the meshlet replay region.
 bool ReplayTryAppendMeshlet(uint drawRecordIndex, uint viewId, uint groupId, uint localMeshletIndex,
-                            uint pageSlabDescriptorIndex, uint pageSlabByteOffset, uint assemblyTransformIndex)
+                            uint pageAddress, uint assemblyTransformIndex)
 {
     WGTelemetryAdd(WG_COUNTER_PHASE1_OCCLUSION_CLUSTER_REPLAY_ENQUEUE_ATTEMPTS, 1);
 
@@ -173,13 +172,12 @@ bool ReplayTryAppendMeshlet(uint drawRecordIndex, uint viewId, uint groupId, uin
     }
 
     // CLodClusterRunRecord layout: drawRecordIndex, viewId, groupIdPacked,
-    // clusterIndexAndCount, pageSlabDescriptorIndex, pageSlabByteOffset,
-    // assemblyTransformIndex. This is also the work-graph node-record ABI.
+    // clusterIndexAndCount, pageAddress, assemblyTransformIndex. This is also the work-graph node-record ABI.
     const uint byteOffset = CLOD_REPLAY_MESHLET_REGION_OFFSET + slot * CLOD_MESHLET_REPLAY_STRIDE_BYTES;
     replayBuffer.Store4(byteOffset,       uint4(drawRecordIndex, viewId,
                                                 PackGroupId(groupId, CLOD_RECORD_SOURCE_REPLAY),
                                                 PackClusterIndexAndCount(localMeshletIndex, 1u)));
-    replayBuffer.Store3(byteOffset + 16u, uint3(pageSlabDescriptorIndex, pageSlabByteOffset, assemblyTransformIndex));
+    replayBuffer.Store2(byteOffset + 16u, uint2(pageAddress, assemblyTransformIndex));
     return true;
 }
 

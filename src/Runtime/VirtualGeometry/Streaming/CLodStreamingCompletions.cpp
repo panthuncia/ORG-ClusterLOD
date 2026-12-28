@@ -412,8 +412,7 @@ void CLodStreamingSystem::ApplyDiskStreamingCompletions(ICLodGeometryStorage* me
                         break;
                     }
                     if (!payloadGpuReady) {
-                        completion.pageMapEntries[seg].slabDescriptorIndex = pool != nullptr ? pool->GetSlabDescriptorIndex(allocation) : 0u;
-                        completion.pageMapEntries[seg].slabByteOffset = pool != nullptr ? static_cast<uint32_t>(pool->PageToSlabByteOffset(page)) : 0u;
+                        completion.pageMapEntries[seg].pageAddress = pool != nullptr ? pool->GetPageAddress(page) : 0u;
                     }
                 }
                 if (recordCpuTiming) {

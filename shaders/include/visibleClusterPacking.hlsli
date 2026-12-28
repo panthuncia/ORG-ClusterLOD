@@ -2,20 +2,18 @@
 #define CLOD_VISIBLE_CLUSTER_PACKING_HLSLI
 
 #include "VsmShaders/vsmClipmap.hlsli"
+#include "CLodShaders/include/clodPageAddress.hlsli"
 
 static const uint CLOD_PACKED_VISIBLE_CLUSTER_STRIDE = 16u;
 // Word 0: view ID (camera buffer index) in the low 10 bits, draw record index in the high 22.
 static const uint CLOD_PACKED_VISIBLE_CLUSTER_VIEW_BITS = 10u;
 static const uint CLOD_PACKED_VISIBLE_CLUSTER_VIEW_MASK = (1u << CLOD_PACKED_VISIBLE_CLUSTER_VIEW_BITS) - 1u;
 static const uint CLOD_PACKED_VISIBLE_CLUSTER_INSTANCE_MASK = (1u << (32u - CLOD_PACKED_VISIBLE_CLUSTER_VIEW_BITS)) - 1u;
-// Page offsets in 4 KiB units, 14 bits: slabs of up to 64 MiB (PagePool::kMaxSlabBytes).
-static const uint CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_SHIFT = 12u;
-static const uint CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_LOW_MASK = 0x3FFu;
-static const uint CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_HIGH_MASK = 0xFu;
-static const uint CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_HIGH_WORD_SHIFT = 25u;
-static const uint CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_HIGH_WORD_MASK =
-    CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_HIGH_MASK <<
-    CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_HIGH_WORD_SHIFT;
+// Word 1: the page's address (clodPageAddress.hlsli) in the low 20 bits, the low 12 of the global group index above it.
+// Word 2: the cluster's number in its page in the low 14 bits, the group's other 9 above it.
+static const uint CLOD_PACKED_VISIBLE_CLUSTER_MESHLET_BITS = 14u;
+static const uint CLOD_PACKED_VISIBLE_CLUSTER_MESHLET_MASK = (1u << CLOD_PACKED_VISIBLE_CLUSTER_MESHLET_BITS) - 1u;
+static const uint CLOD_PACKED_VISIBLE_CLUSTER_GROUP_LOW_BITS = 32u - CLOD_PAGE_ADDRESS_BITS;
 static const uint CLOD_PACKED_VISIBLE_CLUSTER_INVALID_SHADOW_CLIPMAP_INDEX = 0xFFFFFFFFu;
 static const uint CLOD_PACKED_VISIBLE_CLUSTER_VSM_CLIPMAP_BITS = 5u;
 static const uint CLOD_PACKED_VISIBLE_CLUSTER_VSM_BLOCK_COORD_BITS = 5u;
@@ -43,8 +41,7 @@ static const uint CLOD_PACKED_VISIBLE_CLUSTER_VSM_OVERFLOW_SHIFT =
     CLOD_PACKED_VISIBLE_CLUSTER_VSM_RECT_MAX_Y_SHIFT + CLOD_PACKED_VISIBLE_CLUSTER_VSM_LOCAL_PAGE_BITS;
 static const uint CLOD_PACKED_VISIBLE_CLUSTER_VSM_HAS_BLOCK_DATA_SHIFT =
     CLOD_PACKED_VISIBLE_CLUSTER_VSM_OVERFLOW_SHIFT + 1u;
-// Bits 29-30 are not used by either the VSM payload or the high page-slab
-// offset nibble. Keep cache-layer routing with the cluster instead of
+// Bits 25 to 28 and 30 are free. Keep cache-layer routing with the cluster instead of
 // inferring it later from deformation type.
 static const uint CLOD_PACKED_VISIBLE_CLUSTER_VSM_DYNAMIC_LAYER_FLAG = 0x20000000u;
 static const uint CLOD_PACKED_VISIBLE_CLUSTER_VOXEL_FLAG = 0x80000000u;
@@ -109,51 +106,35 @@ uint CLodVisibleClusterInstanceID(uint4 packedCluster)
 
 uint CLodVisibleClusterLocalMeshletIndex(uint4 packedCluster)
 {
-    return packedCluster.y & 0x3FFFu;
+    return packedCluster.z & CLOD_PACKED_VISIBLE_CLUSTER_MESHLET_MASK;
 }
 
-// Global group index (21 bits: 18 in y, 2 in z, 1 in w bit 30).
+// The page the cluster is in (clodPageAddress.hlsli).
+uint CLodVisibleClusterPage(uint4 packedCluster)
+{
+    return packedCluster.y & CLOD_PAGE_ADDRESS_MASK;
+}
+
+// Global group index (21 bits).
 uint CLodVisibleClusterGroupID(uint4 packedCluster)
 {
-    return ((packedCluster.y >> 14u) & 0x3FFFFu) | ((packedCluster.z & 0x3u) << 18u) | (((packedCluster.w >> 30u) & 0x1u) << 20u);
+    return (packedCluster.y >> CLOD_PAGE_ADDRESS_BITS) |
+        (((packedCluster.z >> CLOD_PACKED_VISIBLE_CLUSTER_MESHLET_BITS) & 0x1FFu) << CLOD_PACKED_VISIBLE_CLUSTER_GROUP_LOW_BITS);
 }
 
 uint CLodVisibleClusterPageSlabDescriptorIndex(uint4 packedCluster)
 {
-    return (packedCluster.z >> 2u) & 0xFFFFFu;
-}
-
-uint CLodVisibleClusterVoxelClusterIndex(uint4 packedCluster)
-{
-    return CLodVisibleClusterLocalMeshletIndex(packedCluster) |
-        (((packedCluster.z >> 2u) & 0xFFFFFu) << 14u);
-}
-
-uint CLodVisibleClusterVoxelCubeIndex(uint4 packedCluster)
-{
-    return CLodVisibleClusterVoxelClusterIndex(packedCluster);
+    return CLodPageDescriptorIndex(CLodVisibleClusterPage(packedCluster));
 }
 
 uint CLodVisibleClusterPageSlabByteOffset(uint4 packedCluster)
 {
-    const uint pageOffsetUnits =
-        ((packedCluster.z >> 22u) &
-            CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_LOW_MASK) |
-        (((packedCluster.w >>
-            CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_HIGH_WORD_SHIFT) &
-            CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_HIGH_MASK) << 10u);
-    return pageOffsetUnits << CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_SHIFT;
-}
-
-uint CLodVisibleClusterVoxelPageIndex(uint4 packedCluster)
-{
-    return (packedCluster.z >> 2u) & 0xFFFFFu;
+    return CLodPageByteOffset(CLodVisibleClusterPage(packedCluster));
 }
 
 uint CLodVisibleClusterVsmPayload(uint4 packedCluster)
 {
-    return packedCluster.w &
-        ~CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_HIGH_WORD_MASK;
+    return packedCluster.w;
 }
 
 bool CLodVisibleClusterIsVoxel(uint4 packedCluster)
@@ -315,25 +296,16 @@ uint4 CLodPackVisibleCluster(
     uint instanceID,
     uint localMeshletIndex,
     uint groupID,
-    uint pageSlabDescriptorIndex,
-    uint pageSlabByteOffset,
+    uint pageAddress,
     uint shadowClipmapIndex)
 {
-    const uint pageOffsetUnits =
-        pageSlabByteOffset >> CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_SHIFT;
     return uint4(
         (viewID & CLOD_PACKED_VISIBLE_CLUSTER_VIEW_MASK) |
             ((instanceID & CLOD_PACKED_VISIBLE_CLUSTER_INSTANCE_MASK) << CLOD_PACKED_VISIBLE_CLUSTER_VIEW_BITS),
-        (localMeshletIndex & 0x3FFFu) | ((groupID & 0x3FFFFu) << 14u),
-        ((groupID >> 18u) & 0x3u) |
-            ((pageSlabDescriptorIndex & 0xFFFFFu) << 2u) |
-            ((pageOffsetUnits &
-                CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_LOW_MASK) << 22u),
-        CLodBuildVisibleClusterVsmPayloadFromClipmapIndex(shadowClipmapIndex) |
-            (((pageOffsetUnits >> 10u) &
-                CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_HIGH_MASK) <<
-                CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_HIGH_WORD_SHIFT) |
-            (((groupID >> 20u) & 0x1u) << 30u));
+        (pageAddress & CLOD_PAGE_ADDRESS_MASK) | (groupID << CLOD_PAGE_ADDRESS_BITS),
+        (localMeshletIndex & CLOD_PACKED_VISIBLE_CLUSTER_MESHLET_MASK) |
+            ((groupID >> CLOD_PACKED_VISIBLE_CLUSTER_GROUP_LOW_BITS) << CLOD_PACKED_VISIBLE_CLUSTER_MESHLET_BITS),
+        CLodBuildVisibleClusterVsmPayloadFromClipmapIndex(shadowClipmapIndex));
 }
 
 uint4 CLodPackVisibleClusterWithVsmPayload(
@@ -341,25 +313,16 @@ uint4 CLodPackVisibleClusterWithVsmPayload(
     uint instanceID,
     uint localMeshletIndex,
     uint groupID,
-    uint pageSlabDescriptorIndex,
-    uint pageSlabByteOffset,
+    uint pageAddress,
     uint vsmPayload)
 {
-    const uint pageOffsetUnits =
-        pageSlabByteOffset >> CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_SHIFT;
     return uint4(
         (viewID & CLOD_PACKED_VISIBLE_CLUSTER_VIEW_MASK) |
             ((instanceID & CLOD_PACKED_VISIBLE_CLUSTER_INSTANCE_MASK) << CLOD_PACKED_VISIBLE_CLUSTER_VIEW_BITS),
-        (localMeshletIndex & 0x3FFFu) | ((groupID & 0x3FFFFu) << 14u),
-        ((groupID >> 18u) & 0x3u) |
-            ((pageSlabDescriptorIndex & 0xFFFFFu) << 2u) |
-            ((pageOffsetUnits &
-                CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_LOW_MASK) << 22u),
-        (vsmPayload & ~(1u << 30u)) |
-            (((pageOffsetUnits >> 10u) &
-                CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_HIGH_MASK) <<
-                CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_HIGH_WORD_SHIFT) |
-            (((groupID >> 20u) & 0x1u) << 30u));
+        (pageAddress & CLOD_PAGE_ADDRESS_MASK) | (groupID << CLOD_PAGE_ADDRESS_BITS),
+        (localMeshletIndex & CLOD_PACKED_VISIBLE_CLUSTER_MESHLET_MASK) |
+            ((groupID >> CLOD_PACKED_VISIBLE_CLUSTER_GROUP_LOW_BITS) << CLOD_PACKED_VISIBLE_CLUSTER_MESHLET_BITS),
+        vsmPayload);
 }
 
 void CLodStoreVisibleClusterRW(
@@ -369,8 +332,7 @@ void CLodStoreVisibleClusterRW(
     uint instanceID,
     uint localMeshletIndex,
     uint groupID,
-    uint pageSlabDescriptorIndex,
-    uint pageSlabByteOffset,
+    uint pageAddress,
     uint shadowClipmapIndex)
 {
     CLodStoreVisibleClusterPackedWordsRW(
@@ -381,8 +343,7 @@ void CLodStoreVisibleClusterRW(
             instanceID,
             localMeshletIndex,
             groupID,
-            pageSlabDescriptorIndex,
-            pageSlabByteOffset,
+            pageAddress,
             shadowClipmapIndex));
 }
 
@@ -393,8 +354,7 @@ void CLodStoreVisibleClusterWithVsmPayloadRW(
     uint instanceID,
     uint localMeshletIndex,
     uint groupID,
-    uint pageSlabDescriptorIndex,
-    uint pageSlabByteOffset,
+    uint pageAddress,
     uint vsmPayload)
 {
     CLodStoreVisibleClusterPackedWordsRW(
@@ -405,8 +365,7 @@ void CLodStoreVisibleClusterWithVsmPayloadRW(
             instanceID,
             localMeshletIndex,
             groupID,
-            pageSlabDescriptorIndex,
-            pageSlabByteOffset,
+            pageAddress,
             vsmPayload));
 }
 
@@ -417,8 +376,7 @@ void CLodStoreVisibleClusterGloballyCoherent(
     uint instanceID,
     uint localMeshletIndex,
     uint groupID,
-    uint pageSlabDescriptorIndex,
-    uint pageSlabByteOffset,
+    uint pageAddress,
     uint shadowClipmapIndex)
 {
     CLodStoreVisibleClusterPackedWordsGloballyCoherent(
@@ -429,8 +387,7 @@ void CLodStoreVisibleClusterGloballyCoherent(
             instanceID,
             localMeshletIndex,
             groupID,
-            pageSlabDescriptorIndex,
-            pageSlabByteOffset,
+            pageAddress,
             shadowClipmapIndex));
 }
 
@@ -441,8 +398,7 @@ void CLodStoreVisibleClusterWithVsmPayloadGloballyCoherent(
     uint instanceID,
     uint localMeshletIndex,
     uint groupID,
-    uint pageSlabDescriptorIndex,
-    uint pageSlabByteOffset,
+    uint pageAddress,
     uint vsmPayload)
 {
     CLodStoreVisibleClusterPackedWordsGloballyCoherent(
@@ -453,8 +409,7 @@ void CLodStoreVisibleClusterWithVsmPayloadGloballyCoherent(
             instanceID,
             localMeshletIndex,
             groupID,
-            pageSlabDescriptorIndex,
-            pageSlabByteOffset,
+            pageAddress,
             vsmPayload));
 }
 

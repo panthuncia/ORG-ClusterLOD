@@ -435,10 +435,10 @@ float2 DecodeCompressedUV(uint meshletLocalVertex, MeshletUvDecodeInfo uvInfo, M
     const uint uvBitsV = CLodAttributeDescBitsY(uvInfo.uvDesc);
 
     uint bitsPerVertex = uvBitsU + uvBitsV;
-    uint bitCursor = uvInfo.attributeBitstreamBase * 8u + uvInfo.uvDesc.bitOffset + meshletLocalVertex * bitsPerVertex;
+    uint bitCursor = uvInfo.uvDesc.bitOffset + meshletLocalVertex * bitsPerVertex;
 
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(d.pagePoolSlabDescriptorIndex)];
-    const uint2 encoded = ReadPackedBitPair32_BA(slab, bitCursor, uvBitsU, uvBitsV);
+    const uint2 encoded = ReadPackedBitPair32_BA(slab, uvInfo.attributeBitstreamBase, bitCursor, uvBitsU, uvBitsV);
     const uint encodedU = encoded.x;
     const uint encodedV = encoded.y;
 
@@ -600,7 +600,7 @@ bool ClodFetchVoxel(
 
     const uint drawRecordIndex = CLodVisibleClusterInstanceID(packedCluster);
     const uint localGroupId = CLodVisibleClusterGroupID(packedCluster);
-    const uint localPageIndex = CLodVisibleClusterVoxelPageIndex(packedCluster);
+    const uint pageAddress = CLodVisibleClusterPage(packedCluster);
     const uint pageLocalClusterIndex = CLodVisibleClusterLocalMeshletIndex(packedCluster);
 
     if (VISBUF_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX == 0xFFFFFFFFu)
@@ -621,15 +621,13 @@ bool ClodFetchVoxel(
     const CLodMeshMetadata metadata = CLodLoadMeshMetadata(clodMeshMetadataIndex);
 
     const CLodGpuGroup group = CLodLoadClusterGroup(localGroupId);
-    if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u ||
-        localPageIndex < group.pageMapBase ||
-        localPageIndex >= group.pageMapBase + group.pageCount)
+    if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u || pageAddress == CLOD_PAGE_NONE)
     {
         return false;
     }
 
-    GroupPageMapEntry pageEntry = CLodLoadPageMapEntry(localPageIndex);
-    CLodVoxelPageHeader pageHeader = CLodLoadVoxelPageHeader(pageEntry.slabDescriptorIndex, pageEntry.slabByteOffset);
+    const CLodPagePlace page = CLodPagePlaceOf(pageAddress);
+    CLodVoxelPageHeader pageHeader = CLodLoadVoxelPageHeader(page.slabDescriptorIndex, page.slabByteOffset);
     if (pageHeader.formatAndKind != CLOD_VOXEL_PAGE_MAGIC ||
         pageLocalClusterIndex >= pageHeader.clusterCount)
     {
@@ -637,8 +635,8 @@ bool ClodFetchVoxel(
     }
 
     const CLodVoxelClusterRecord voxelCluster = CLodLoadVoxelClusterFromPage(
-        pageEntry.slabDescriptorIndex,
-        pageEntry.slabByteOffset,
+        page.slabDescriptorIndex,
+        page.slabByteOffset,
         pageHeader.descriptorOffset,
         pageLocalClusterIndex);
     const uint cubeLocalIndex = primID;
@@ -647,8 +645,8 @@ bool ClodFetchVoxel(
         return false;
     }
     const CLodVoxelCubeRecord cube = CLodLoadVoxelCubeFromPage(
-        pageEntry.slabDescriptorIndex,
-        pageEntry.slabByteOffset,
+        page.slabDescriptorIndex,
+        page.slabByteOffset,
         pageHeader.cubeRecordsOffset,
         voxelCluster.firstCube + cubeLocalIndex);
     const uint3 cubeCoord = CLodDecodeVoxelCubeCoord(cube.cubeCoord);
@@ -709,13 +707,13 @@ bool ClodFetchVoxel(
     const int3 cell = clamp(int3(floor((objectPosition - cubeMinObject) / voxelWidth)), int3(0, 0, 0), int3(3, 3, 3));
     const uint cellIndex = (uint)cell.x | ((uint)cell.y << 2u) | ((uint)cell.z << 4u);
 
-    CLodVoxelAttributeSample attributeSample = CLodLoadVoxelAttributeSampleFromPage(pageEntry, pageHeader, cube, cellIndex);
+    CLodVoxelAttributeSample attributeSample = CLodLoadVoxelAttributeSampleFromPage(page, pageHeader, cube, cellIndex);
     const float4 sggxAxisAndSigmas = float4(
         attributeSample.sggxAxisAndSigmas.xy,
         max(attributeSample.sggxAxisAndSigmas.zw, float2(1.0e-4f, 1.0e-4f)));
     const uint sampleSeed = CLodVoxelHash(
         localGroupId * 0x9E3779B9u ^
-        localPageIndex * 0x85EBCA6Bu ^
+        pageAddress * 0x85EBCA6Bu ^
         pageLocalClusterIndex * 0xC2B2AE35u ^
         cube.cubeCoord * 0x27D4EB2Fu ^
         primID * 0x68BC21EBu ^

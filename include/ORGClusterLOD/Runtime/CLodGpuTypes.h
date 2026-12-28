@@ -21,13 +21,6 @@ struct CLodMaterialPaletteEntry {
 };
 static_assert(sizeof(CLodMaterialPaletteEntry) == 8u);
 
-// The page pool's GPU-visible page table entry - maps a virtual page ID to a slab + byte offset.
-struct PageTableEntry
-{
-    uint32_t slabIndex      = 0; // Which slab ByteAddressBuffer this page lives in.
-    uint32_t slabByteOffset = 0; // Byte offset of the page start within that slab.
-};
-
 struct CLodRuntimeAssemblyTransform
 {
     DirectX::XMFLOAT4 modelRow0 = {};
@@ -165,8 +158,7 @@ struct VisibleCluster {
     unsigned int instanceID;
     unsigned int localMeshletIndex;       // page-local meshlet index
     unsigned int groupID;
-    unsigned int pageSlabDescriptorIndex;
-    unsigned int pageSlabByteOffset;
+    unsigned int pageAddress;             // PagePool::GetPageAddress
     unsigned int shadowClipmapIndex;      // Virtual shadow clipmap index, or 0xFFFFFFFF when not applicable
     unsigned int virtualShadowPayload;
     bool hasVirtualShadowBlockData;
@@ -185,7 +177,7 @@ inline constexpr uint32_t PackedVisibleClusterViewMask = (1u << PackedVisibleClu
 // Draw record indices above this do not fit a packed visible cluster.
 inline constexpr uint32_t PackedVisibleClusterInstanceMask = (1u << PackedVisibleClusterInstanceBits) - 1u;
 inline constexpr uint32_t PackedVisibleClusterLocalMeshletBits = 14u;
-inline constexpr uint32_t PackedVisibleClusterGroupBits = 21u; // 20 in words 1-2, the 21st in word 3 bit 30
+inline constexpr uint32_t PackedVisibleClusterGroupBits = 21u; // 12 in word 1, 9 in word 2
 // Global CLod index spaces, bounded by what the packed records hold.
 inline constexpr uint64_t CLodMaxGlobalGroups = 1ull << PackedVisibleClusterGroupBits;
 
@@ -196,11 +188,7 @@ inline constexpr uint32_t CLodLinkTargetLastBit = 1u << 31;
 static_assert(CLodMaxGlobalGroups <= CLodLinkTargetGroupMask + 1ull);
 inline constexpr uint64_t CLodMaxGlobalNodes = 1ull << 29; // TraverseNodeRecord node id
 inline constexpr uint64_t CLodMaxGlobalPageMapEntries = 1ull << 20; // voxel clusters pack their page-map slot in 20 bits
-inline constexpr uint32_t PackedVisibleClusterPageDescriptorBits = 20u;
-inline constexpr uint32_t PackedVisibleClusterPageOffsetLowBits = 10u;
-inline constexpr uint32_t PackedVisibleClusterPageOffsetHighBits = 4u;
-// Page offsets in 4 KiB units, 14 bits: slabs of up to 64 MiB (PagePool::kMaxSlabBytes).
-inline constexpr uint32_t PackedVisibleClusterPageOffsetShift = 12u;
+inline constexpr uint32_t PackedVisibleClusterPageAddressBits = 20u; // PagePool::kPageAddressBits
 inline constexpr uint32_t PackedVisibleClusterInvalidShadowClipmapIndex = 0xFFFFFFFFu;
 inline constexpr uint32_t PackedVisibleClusterStrideBytes = 16u;
 // Per visible cluster beside the packed record: (assembly transform index, material palette index).
@@ -234,15 +222,11 @@ inline VisibleCluster DecodePackedVisibleCluster(const std::byte* data)
     VisibleCluster cluster{};
     cluster.viewID = word0 & PackedVisibleClusterViewMask;
     cluster.instanceID = (word0 >> PackedVisibleClusterViewBits) & PackedVisibleClusterInstanceMask;
-    cluster.localMeshletIndex = word1 & 0x3FFFu;
-    cluster.groupID = ((word1 >> PackedVisibleClusterLocalMeshletBits) & 0x3FFFFu) | ((word2 & 0x3u) << 18u) |
-        (((word3 >> 30u) & 0x1u) << 20u);
-    cluster.pageSlabDescriptorIndex = (word2 >> 2u) & 0xFFFFFu;
-    const uint32_t pageOffsetUnits =
-        ((word2 >> 22u) & 0x3FFu) |
-        (((word3 >> 25u) & 0xFu) << PackedVisibleClusterPageOffsetLowBits);
-    cluster.pageSlabByteOffset = pageOffsetUnits << PackedVisibleClusterPageOffsetShift;
-    cluster.virtualShadowPayload = word3 & ~((0xFu << 25u) | (1u << 30u));
+    cluster.pageAddress = word1 & ((1u << PackedVisibleClusterPageAddressBits) - 1u);
+    cluster.localMeshletIndex = word2 & ((1u << PackedVisibleClusterLocalMeshletBits) - 1u);
+    cluster.groupID = (word1 >> PackedVisibleClusterPageAddressBits) |
+        (((word2 >> PackedVisibleClusterLocalMeshletBits) & 0x1FFu) << (32u - PackedVisibleClusterPageAddressBits));
+    cluster.virtualShadowPayload = word3;
 
     const uint32_t encodedClipmapIndex =
         (word3 >> PackedVisibleClusterVsmClipmapShift) & PackedVisibleClusterVsmClipmapMask;

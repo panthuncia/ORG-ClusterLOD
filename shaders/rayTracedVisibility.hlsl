@@ -37,10 +37,10 @@ uint CLodRtHitPaletteIndex(uint drawRecord, uint transformIndex, CLodRtClasInfo 
     if (!CLodTemplateHasPalette(meshTemplate)) {
         return 0u;
     }
-    const uint pageOffset = info.pageOffsetUnits << CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_SHIFT;
-    const CLodPageHeader header = LoadPageHeader(info.slabDescriptor, pageOffset);
+    const CLodPagePlace page = CLodPagePlaceOf(info.pageAddress);
+    const CLodPageHeader header = LoadPageHeader(page.slabDescriptorIndex, page.slabByteOffset);
     const uint slot = CLodGroupPartHasMaterialSlots(CLodRtClasGroup(info))
-        ? CLodLoadMeshletMaterialSlot(info.slabDescriptor, pageOffset, header.descriptorOffset, info.localMeshlet)
+        ? CLodLoadMeshletMaterialSlot(page.slabDescriptorIndex, page.slabByteOffset, header.descriptorOffset, info.localMeshlet)
         : 0u;
     return CLodAssemblyMaterialBase(transformIndex) + slot;
 }
@@ -127,8 +127,7 @@ void CLodRtCompare(uint2 pixel, CLodRtHit hit, float hitDepth, CLodRtClasInfo in
         }
     }
     else if (CLodVisibleClusterLocalMeshletIndex(rasterRecord) != info.localMeshlet
-        || CLodVisibleClusterPageSlabDescriptorIndex(rasterRecord) != info.slabDescriptor
-        || (CLodVisibleClusterPageSlabByteOffset(rasterRecord) >> CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_SHIFT) != info.pageOffsetUnits) {
+        || CLodVisibleClusterPage(rasterRecord) != info.pageAddress) {
         CLodRtAddStat(CLOD_RT_STAT_DIFFERENT_CLUSTER);
     }
     else if (rasterTriangle != hit.primitive) {

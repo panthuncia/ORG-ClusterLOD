@@ -140,7 +140,7 @@ namespace {
                 static_cast<uint64_t>(segment.meshletCount);
             if (endMeshlet > header.meshletCount) {
                 spdlog::error(
-                    "CLod streaming: fetched page segment range is outside payload for group {} localGroup={} completionSeg={} meshPage={} physicalPage={} segment={} firstMeshlet={} meshletCount={} payloadMeshletCount={} slabMap={}:{}",
+                    "CLod streaming: fetched page segment range is outside payload for group {} localGroup={} completionSeg={} meshPage={} physicalPage={} segment={} firstMeshlet={} meshletCount={} payloadMeshletCount={} pageAddress={}",
                     groupIndex,
                     expectedLocalGroup,
                     completionSegmentIndex,
@@ -150,8 +150,7 @@ namespace {
                     segment.firstMeshletInPage,
                     segment.meshletCount,
                     header.meshletCount,
-                    pageMapEntry.slabDescriptorIndex,
-                    pageMapEntry.slabByteOffset);
+                    pageMapEntry.pageAddress);
                 allExpected = false;
                 continue;
             }
@@ -183,7 +182,7 @@ namespace {
                         ? nextDescriptor.sourceGroupLocalIndex
                         : UINT32_MAX;
                     spdlog::error(
-                        "CLod streaming: fetched page segment source mismatch for group {} localGroup={} completionSeg={} meshPage={} physicalPage={} segment={} expectedMeshlets=[{}, {}) pageLocalMeshlet={} foundLocalGroup={} neighborLocalGroups=[{}, {}] payloadMeshletCount={} slabMap={}:{}",
+                        "CLod streaming: fetched page segment source mismatch for group {} localGroup={} completionSeg={} meshPage={} physicalPage={} segment={} expectedMeshlets=[{}, {}) pageLocalMeshlet={} foundLocalGroup={} neighborLocalGroups=[{}, {}] payloadMeshletCount={} pageAddress={}",
                         groupIndex,
                         expectedLocalGroup,
                         completionSegmentIndex,
@@ -197,8 +196,7 @@ namespace {
                         previousSourceGroup,
                         nextSourceGroup,
                         header.meshletCount,
-                        pageMapEntry.slabDescriptorIndex,
-                        pageMapEntry.slabByteOffset);
+                        pageMapEntry.pageAddress);
                     ++loggedMismatches;
                 }
             }
@@ -206,7 +204,7 @@ namespace {
 
         if (!foundSegmentForPage) {
             spdlog::warn(
-                "CLod streaming: fetched page for group {} localGroup={} completionSeg={} meshPage={} physicalPage={} had no matching group segment; groupSegmentRange=[{}, {}) groupPageMapBase={} groupPageCount={} slabMap={}:{}",
+                "CLod streaming: fetched page for group {} localGroup={} completionSeg={} meshPage={} physicalPage={} had no matching group segment; groupSegmentRange=[{}, {}) groupPageMapBase={} groupPageCount={} pageAddress={}",
                 groupIndex,
                 expectedLocalGroup,
                 completionSegmentIndex,
@@ -216,8 +214,7 @@ namespace {
                 info.group.firstSegment + info.group.segmentCount,
                 info.group.pageMapBase,
                 info.group.pageCount,
-                pageMapEntry.slabDescriptorIndex,
-                pageMapEntry.slabByteOffset);
+                pageMapEntry.pageAddress);
         }
 
         return allExpected;
@@ -265,7 +262,7 @@ namespace {
                 static_cast<uint64_t>(segment.meshletCount);
             if (endMeshlet > header.meshletCount) {
                 spdlog::error(
-                    "CLod streaming: fetched page referenced-segment range is outside payload for requestingGroup={} referencedGroup={} referencedLocalGroup={} completionSeg={} meshPage={} physicalPage={} segment={} firstMeshlet={} meshletCount={} payloadMeshletCount={} slabMap={}:{}",
+                    "CLod streaming: fetched page referenced-segment range is outside payload for requestingGroup={} referencedGroup={} referencedLocalGroup={} completionSeg={} meshPage={} physicalPage={} segment={} firstMeshlet={} meshletCount={} payloadMeshletCount={} pageAddress={}",
                     requestingGroupIndex,
                     referencedSegment.sourceGroupGlobalIndex,
                     referencedSegment.sourceGroupLocalIndex,
@@ -276,8 +273,7 @@ namespace {
                     segment.firstMeshletInPage,
                     segment.meshletCount,
                     header.meshletCount,
-                    pageMapEntry.slabDescriptorIndex,
-                    pageMapEntry.slabByteOffset);
+                    pageMapEntry.pageAddress);
                 allExpected = false;
                 continue;
             }
@@ -309,7 +305,7 @@ namespace {
                         ? nextDescriptor.sourceGroupLocalIndex
                         : UINT32_MAX;
                     spdlog::error(
-                        "CLod streaming: fetched page referenced-segment source mismatch for requestingGroup={} referencedGroup={} referencedLocalGroup={} completionSeg={} meshPage={} physicalPage={} segment={} expectedMeshlets=[{}, {}) pageLocalMeshlet={} foundLocalGroup={} neighborLocalGroups=[{}, {}] payloadMeshletCount={} slabMap={}:{}",
+                        "CLod streaming: fetched page referenced-segment source mismatch for requestingGroup={} referencedGroup={} referencedLocalGroup={} completionSeg={} meshPage={} physicalPage={} segment={} expectedMeshlets=[{}, {}) pageLocalMeshlet={} foundLocalGroup={} neighborLocalGroups=[{}, {}] payloadMeshletCount={} pageAddress={}",
                         requestingGroupIndex,
                         referencedSegment.sourceGroupGlobalIndex,
                         referencedSegment.sourceGroupLocalIndex,
@@ -324,8 +320,7 @@ namespace {
                         previousSourceGroup,
                         nextSourceGroup,
                         header.meshletCount,
-                        pageMapEntry.slabDescriptorIndex,
-                        pageMapEntry.slabByteOffset);
+                        pageMapEntry.pageAddress);
                     ++loggedMismatches;
                 }
             }
@@ -333,14 +328,13 @@ namespace {
 
         if (!foundReferencedSegmentForPage) {
             spdlog::warn(
-                "CLod streaming: fetched page for requestingGroup={} completionSeg={} meshPage={} physicalPage={} had no referenced segments in streaming info; referencedSegmentCount={} slabMap={}:{}",
+                "CLod streaming: fetched page for requestingGroup={} completionSeg={} meshPage={} physicalPage={} had no referenced segments in streaming info; referencedSegmentCount={} pageAddress={}",
                 requestingGroupIndex,
                 completionSegmentIndex,
                 meshPageIndex,
                 physicalPage,
                 info.referencedPageSegments.size(),
-                pageMapEntry.slabDescriptorIndex,
-                pageMapEntry.slabByteOffset);
+                pageMapEntry.pageAddress);
         }
 
         return allExpected;
@@ -1850,9 +1844,9 @@ bool CLodStreamingSystem::ValidateRenderableCompletion(
             return false;
         }
 
-        if (completion.pageMapEntries[seg].slabDescriptorIndex == 0u) {
+        if (completion.pageMapEntries[seg].pageAddress == 0u) {
             spdlog::warn(
-                "CLod streaming: rejecting completion for group {} because segment {} has a zero slab descriptor (page={}, key={})",
+                "CLod streaming: rejecting completion for group {} because segment {} has no page address (page={}, key={})",
                 groupIndex,
                 seg,
                 page,
@@ -1886,15 +1880,14 @@ bool CLodStreamingSystem::ValidateRenderableCompletion(
                 : UINT32_MAX;
             if (!CLodTrianglePageHasSourceGroup(pageBlob, expectedLocalGroup)) {
                 spdlog::error(
-                    "CLod streaming: fetched page payload for group {} localGroup={} seg={} meshPage={} page={} key={} slabMap={}:{} contains no clusters tagged with that local group",
+                    "CLod streaming: fetched page payload for group {} localGroup={} seg={} meshPage={} page={} key={} pageAddress={} contains no clusters tagged with that local group",
                     groupIndex,
                     expectedLocalGroup,
                     seg,
                     meshPageIndex,
                     page,
                     pages.meshPageKeys[seg],
-                    completion.pageMapEntries[seg].slabDescriptorIndex,
-                    completion.pageMapEntries[seg].slabByteOffset);
+                    completion.pageMapEntries[seg].pageAddress);
             }
             ValidateCLodTrianglePageSegmentSourceGroups(
                 pageBlob,

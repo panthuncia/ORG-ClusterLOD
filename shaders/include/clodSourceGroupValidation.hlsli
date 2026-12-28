@@ -101,7 +101,7 @@ bool CLodValidateSourceGroup(
         }
 
         const GroupPageMapEntry entry = CLodLoadPageMapEntry(segment.pageIndex);
-        if (entry.slabDescriptorIndex != pageSlabDescriptorIndex || entry.slabByteOffset != pageSlabByteOffset)
+        if (entry.pageAddress != CLodVisibleClusterPage(packedCluster))
         {
             continue;
         }
@@ -111,8 +111,8 @@ bool CLodValidateSourceGroup(
         expectedSegmentPageIndex = segment.pageIndex;
         expectedSegmentFirstMeshlet = segment.firstMeshletInPage;
         expectedSegmentMeshletCount = segment.meshletCount;
-        expectedSegmentPageSlabDescriptorIndex = entry.slabDescriptorIndex;
-        expectedSegmentPageSlabByteOffset = entry.slabByteOffset;
+        expectedSegmentPageSlabDescriptorIndex = pageSlabDescriptorIndex;
+        expectedSegmentPageSlabByteOffset = pageSlabByteOffset;
         break;
     }
 

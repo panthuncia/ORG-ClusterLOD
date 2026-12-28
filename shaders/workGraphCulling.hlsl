@@ -114,7 +114,7 @@ void CLodHandleRenderableLeaf(
                 WGTelemetryAdd(WG_COUNTER_ASSEMBLY_PART_TRIANGLE_BUCKET_RECORDS, 1);
             }
             const GroupPageMapEntry pageEntry = CLodLoadPageMapEntry(seg.pageIndex);
-            if (pageEntry.slabDescriptorIndex == 0u)
+            if (pageEntry.pageAddress == CLOD_PAGE_NONE)
             {
                 WGTelemetryAdd(WG_COUNTER_RASTER_MESH_SHADER_INIT_FAILED_ZERO_PAGE_SLAB, 1);
                 CLodNoteVirtualShadowWorkDropped(1u);
@@ -126,8 +126,7 @@ void CLodHandleRenderableLeaf(
             bucketRecord.viewId = rec.viewId;
             bucketRecord.groupIdPacked = PackGroupId(node.range.ownerGroupId, UnpackSourceTag(rec.nodeIdPacked));
             bucketRecord.clusterIndexAndCount = PackClusterIndexAndCount(seg.firstMeshletInPage, 0); // count set per-record below
-            bucketRecord.pageSlabDescriptorIndex = pageEntry.slabDescriptorIndex;
-            bucketRecord.pageSlabByteOffset = pageEntry.slabByteOffset;
+            bucketRecord.pageAddress = pageEntry.pageAddress;
             bucketRecord.assemblyTransformIndex = rec.assemblyTransformIndex;
             // Decompose meshlet count into bucket-sized records (max 8 records)
             uint tail = seg.meshletCount;

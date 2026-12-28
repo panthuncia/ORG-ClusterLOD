@@ -332,6 +332,7 @@ set(CLOD_SHADER_INCLUDE_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodOpacityMicromap.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodPageAccess.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodPageVertexDecode.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodPageAddress.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodPartAccess.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRasterCluster.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRasterSample.hlsli"

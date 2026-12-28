@@ -4,7 +4,7 @@
 // The ray tracing CLAS cache, kept by the GPU within the frame (CLodRayTracingSystem.h, rayTracingSceneBuild.hlsl).
 //
 // It is driven by the RT view's cluster list, after culling: whatever groups the list references are the scene. Per
-// group, 16 bytes of state: [entry + 1 (0: none, UNCACHEABLE), the group's first page's slab descriptor and the signature
+// group, 16 bytes of state: [entry + 1 (0: none, UNCACHEABLE), the group's first page and the signature
 // of all its pages when its CLAS were built (CLodRtGroupPages), frame mark]. The frame mark is the last frame the list
 // used the group, with REQUESTED when it had no current CLAS then. A group any of whose pages has moved since it was built
 // is stale: its CLAS describe the right triangles, but their hit information names the old pages, so they are not used.
@@ -37,7 +37,7 @@ uint CLodRtCacheEntryId(ByteAddressBuffer entries, uint entry, uint ordinal)
 // The CLAS ID of a listed cluster: the transient one if its group was built for this frame only, else its entry's when
 // that is current. INVALID when the group has no CLAS this frame.
 uint CLodRtCacheFindSlot(ByteAddressBuffer state, ByteAddressBuffer entries, StructuredBuffer<uint2> transient, uint frame,
-    uint groupGlobal, uint slabDescriptor, uint pageOffsetUnits, uint localMeshlet)
+    uint groupGlobal, uint pageAddress, uint localMeshlet)
 {
     uint stateBytes = 0u;
     state.GetDimensions(stateBytes);
@@ -49,10 +49,8 @@ uint CLodRtCacheFindSlot(ByteAddressBuffer state, ByteAddressBuffer entries, Str
     for (uint s = 0u; s < group.segmentCount && !found; ++s) {
         const ClusterLODGroupSegment segment = CLodLoadGroupSegment(group, s);
         if (segment.meshletCount == 0u) continue;
-        const GroupPageMapEntry page = CLodLoadPageMapEntry(segment.pageIndex);
         if (localMeshlet >= segment.firstMeshletInPage && localMeshlet - segment.firstMeshletInPage < segment.meshletCount
-            && page.slabDescriptorIndex == slabDescriptor
-            && (page.slabByteOffset >> CLOD_PACKED_VISIBLE_CLUSTER_PAGE_OFFSET_SHIFT) == pageOffsetUnits) {
+            && CLodLoadPageMapEntry(segment.pageIndex).pageAddress == pageAddress) {
             ordinal += localMeshlet - segment.firstMeshletInPage;
             found = true;
             break;
@@ -72,10 +70,10 @@ uint CLodRtCacheFindSlot(ByteAddressBuffer state, ByteAddressBuffer entries, Str
     uint entry = 0u;
     if (!CLodRtCacheStateEntry(groupState.x, entryCapacity, entry)) return CLOD_RT_CACHE_INVALID;
     if (entries.Load(entry * CLOD_RT_CACHE_ENTRY_BYTES) != groupGlobal) return CLOD_RT_CACHE_INVALID;
-    uint slab = 0u;
+    uint firstPage = 0u;
     uint signature = 0u;
     // Stale: some page of the group isn't where its CLAS were built from (see CLodRtGroupPages).
-    if (!CLodRtGroupLocation(group, slab, signature) || groupState.y != slab || groupState.z != signature) return CLOD_RT_CACHE_INVALID;
+    if (!CLodRtGroupPages(group, firstPage, signature) || groupState.y != firstPage || groupState.z != signature) return CLOD_RT_CACHE_INVALID;
     return CLodRtCacheEntryId(entries, entry, ordinal);
 }
 

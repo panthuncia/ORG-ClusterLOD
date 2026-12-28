@@ -49,14 +49,15 @@ void CLodAppendVoxelRasterClusterWork(
     }
 #endif
 
-    GroupPageMapEntry voxelPageEntry;
+    uint voxelPageAddress;
     CLodVoxelPageHeader voxelPageHeader;
-    if (!CLodTryLoadVoxelPageForSegment(voxelGroup, voxelSegment, voxelPageEntry, voxelPageHeader))
+    if (!CLodTryLoadVoxelPageForSegment(voxelGroup, voxelSegment, voxelPageAddress, voxelPageHeader))
     {
         WGTelemetryAdd(WG_COUNTER_VOXEL_RASTER_SEGMENT_PAGE_MISSES, 1);
         CLodNoteVirtualShadowWorkDropped(1u);
         return;
     }
+    const CLodPagePlace voxelPage = CLodPagePlaceOf(voxelPageAddress);
 
     const ClodMeshTemplate voxelInstanceData = ClodLoadMeshTemplateForDraw(drawRecordIndex);
     bool voxelUsesDynamicSkinnedRaster = true;
@@ -112,8 +113,8 @@ void CLodAppendVoxelRasterClusterWork(
     {
         const uint pageLocalClusterIndex = voxelSegment.firstMeshletInPage + clusterIndex;
         const CLodVoxelClusterRecord voxelCluster = CLodLoadVoxelClusterFromPage(
-            voxelPageEntry.slabDescriptorIndex,
-            voxelPageEntry.slabByteOffset,
+            voxelPage.slabDescriptorIndex,
+            voxelPage.slabByteOffset,
             voxelPageHeader.descriptorOffset,
             pageLocalClusterIndex);
         const CLodClusterCullHeader clusterCullHeader = CLodVoxelCullHeader(voxelCluster);
@@ -146,8 +147,8 @@ void CLodAppendVoxelRasterClusterWork(
             const ClodBoundingSphere liveBounds = CLodComputeSkinnedMeshletBounds(
                 boundsDescriptor,
                 boundsPageHeader,
-                voxelPageEntry.slabDescriptorIndex,
-                voxelPageEntry.slabByteOffset,
+                voxelPage.slabDescriptorIndex,
+                voxelPage.slabByteOffset,
                 voxelSkinningInstanceSlot,
                 clodMeshMetadata,
                 assemblyTransformIndex);
@@ -240,8 +241,7 @@ void CLodAppendVoxelRasterClusterWork(
             drawRecordIndex,
             pageLocalClusterIndex & 0x3FFFu,
             localGroupId,
-            voxelSegment.pageIndex,
-            0u,
+            voxelPageAddress,
             voxelVsmPayload);
         // A voxel group is one material: its slot, through the portal's material base, in the root's palette.
         visibleClusterTransformIndices[visibleClusterIndex] = uint2(assemblyTransformIndex, voxelPaletteIndex);
@@ -252,8 +252,8 @@ void CLodAppendVoxelRasterClusterWork(
         record.viewId = viewId;
         record.assemblyTransformIndex = assemblyTransformIndex;
         record.skinningInstanceSlot = voxelSkinningInstanceSlot;
-        record.slabDescriptorIndex = voxelPageEntry.slabDescriptorIndex;
-        record.slabByteOffset = voxelPageEntry.slabByteOffset;
+        record.slabDescriptorIndex = voxelPage.slabDescriptorIndex;
+        record.slabByteOffset = voxelPage.slabByteOffset;
         record.cubeRecordsOffset = voxelPageHeader.cubeRecordsOffset;
         record.firstCube = voxelCluster.firstCube;
         record.cubeCount = voxelCluster.cubeCount;

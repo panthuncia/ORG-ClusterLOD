@@ -19,7 +19,7 @@ namespace org::clod {
 
 namespace {
     // CLod::Frame's contents: the frame's scalars, the primary view's camera row and CLod's frame-wide LOD settings.
-    org::clod::CLodFrameConstants BuildFrameConstants(const org::clod::CLodFrame& frame) {
+    org::clod::CLodFrameConstants BuildFrameConstants(const org::clod::CLodFrame& frame, uint32_t pagePoolDescriptorBase) {
         org::clod::CLodFrameConstants constants{};
         const org::clod::CLodViewInput* mainView = frame.views.size() ? frame.views.begin() : nullptr;
         if (frame.scalars.hasPrimaryView) {
@@ -30,6 +30,7 @@ namespace {
                 }
             }
         }
+        constants.pagePoolDescriptorBase = pagePoolDescriptorBase;
         constants.mainCameraIndex = mainView ? mainView->cameraBufferIndex : 0u;
         constants.frameIndex = static_cast<uint32_t>(frame.scalars.frameNumber);
         constants.screenResX = frame.scalars.renderSize.width;
@@ -61,6 +62,7 @@ CLodStreamingBeginFramePass::CLodStreamingBeginFramePass(
     std::shared_ptr<org::Buffer> sourceGroupMismatchCounter,
     std::shared_ptr<org::Buffer> runtimeState,
     std::shared_ptr<org::Buffer> frameConstants,
+    uint32_t pagePoolDescriptorBase,
     std::function<bool(std::vector<uint32_t>&, uint32_t&, org::UploadInstance*)> queueNonResidentBitsUpload,
     std::function<uint32_t(const org::clod::CLodFrame&)> getActiveGroupScanCount,
     std::function<void()> scheduleStreamingReadbacks,
@@ -72,6 +74,7 @@ CLodStreamingBeginFramePass::CLodStreamingBeginFramePass(
     , m_sourceGroupMismatchCounter(std::move(sourceGroupMismatchCounter))
     , m_runtimeState(std::move(runtimeState))
     , m_frameConstants(std::move(frameConstants))
+    , m_pagePoolDescriptorBase(pagePoolDescriptorBase)
     , m_queueNonResidentBitsUpload(std::move(queueNonResidentBitsUpload))
     , m_getActiveGroupScanCount(std::move(getActiveGroupScanCount))
     , m_scheduleStreamingReadbacks(std::move(scheduleStreamingReadbacks))
@@ -141,7 +144,7 @@ void CLodStreamingBeginFramePass::Update(const org::UpdateExecutionContext& exec
 
     {
         ZoneScopedN("CLodStreamingBeginFramePass::UploadFrameConstants");
-        const org::clod::CLodFrameConstants constants = BuildFrameConstants(*frame);
+        const org::clod::CLodFrameConstants constants = BuildFrameConstants(*frame, m_pagePoolDescriptorBase);
         UploadBufferData(&constants, sizeof(org::clod::CLodFrameConstants),
             org::runtime::UploadTarget::FromShared(m_frameConstants), 0);
     }

@@ -56,6 +56,8 @@ namespace org::clod {
 		// The distance from the main camera a sun shadow clip's surfaces are seen at, per unit of the clip's half extent
 		// (org::vsm::VsmClipReadReach).
 		float sunClipViewDistance = 0.0f;
+		uint32_t pagePoolDescriptorBase = 0u; // PagePool::GetDescriptorBase
+		uint32_t pad[3]{};
 	};
 
 	// A row of the host's camera buffer. HLSL: ClodCamera (OrgCamera).
@@ -67,7 +69,7 @@ namespace org::clod {
 	static_assert(offsetof(CLodMeshTemplate, boundingSphere) == 16u);
 	static_assert(offsetof(CLodMeshTemplate, deformedBoundsScale) == 32u);
 	static_assert(offsetof(CLodMeshTemplate, displacementBound) == 36u);
-	static_assert(sizeof(CLodFrameConstants) == 48u, "CLodFrameConstants must match HLSL ClodFrameConstants.");
+	static_assert(sizeof(CLodFrameConstants) == 64u, "CLodFrameConstants must match HLSL ClodFrameConstants.");
 	static_assert(sizeof(CLodCamera) == 736u, "CLodCamera must match HLSL Camera stride.");
 
 } // namespace org::clod

@@ -845,12 +845,10 @@ CLodDiskStreamingPipeline::DiskStreamingApplyResult CLodDiskStreamingPipeline::P
 
 			const PagePool::PageAllocation allocation{ page, 1u };
 			launch.pageAllocations[ci] = allocation;
-			launch.pageMapEntries[ci].slabDescriptorIndex = pagePool->GetSlabDescriptorIndex(allocation);
-			launch.pageMapEntries[ci].slabByteOffset =
-				static_cast<uint32_t>(pagePool->PageToSlabByteOffset(page));
-			if (launch.pageMapEntries[ci].slabDescriptorIndex == 0u) {
+			launch.pageMapEntries[ci].pageAddress = pagePool->GetPageAddress(page);
+			if (launch.pageMapEntries[ci].pageAddress == 0u) {
 				spdlog::error(
-					"CLod streaming: DirectStorage GPU upload for group {} page {} has no valid slab descriptor",
+					"CLod streaming: DirectStorage GPU upload for group {} page {} has no address in the pool",
 					result.groupGlobalIndex,
 					ci);
 				return DiskStreamingApplyResult::FailedPermanent;
@@ -873,22 +871,20 @@ CLodDiskStreamingPipeline::DiskStreamingApplyResult CLodDiskStreamingPipeline::P
 				return DiskStreamingApplyResult::FailedPermanent;
 			}
 
-			const uint32_t slabIndex = pagePool->PageToSlabIndex(page);
-			auto slab = pagePool->GetSlab(slabIndex);
-			if (!slab) {
+			const auto poolBuffer = pagePool->GetPageBuffer(page);
+			if (!poolBuffer) {
 				spdlog::error(
-					"CLod streaming: DirectStorage GPU upload for group {} page {} has no destination slab {}",
+					"CLod streaming: DirectStorage GPU upload for group {} page {} has no pool buffer",
 					result.groupGlobalIndex,
-					ci,
-					slabIndex);
+					ci);
 				return DiskStreamingApplyResult::FailedPermanent;
 			}
 
 			org::modules::FileReadRegion copy{};
 			copy.fileOffset = result.directStoragePageBlobOffsets[ci];
 			copy.sizeBytes = blobSize;
-			copy.destination = slab->GetAPIResource();
-			copy.destinationOffset = pagePool->PageToSlabByteOffset(page);
+			copy.destination = poolBuffer->GetAPIResource();
+			copy.destinationOffset = pagePool->GetPageByteOffset(page);
 			launch.copies.push_back(copy);
 			++launch.fetchedPageCount;
 			launch.totalBlobBytes += blobSize;

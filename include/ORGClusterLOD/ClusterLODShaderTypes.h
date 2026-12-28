@@ -24,18 +24,18 @@ inline constexpr uint32_t CLodPageHostWordOffset(uint32_t descriptorOffset, uint
 	return descriptorOffset + meshletCount * static_cast<uint32_t>(sizeof(CLodMeshletDescriptor)) + meshletIndex * 4u;
 }
 
-// Runtime-filled entry mapping a group-local page index to its physical slab location.
+// Runtime-filled entry mapping a group-local page index to where the page is in the pool.
 struct GroupPageMapEntry
 {
-	uint32_t slabDescriptorIndex = 0; // Descriptor-heap index of the slab BAB
-	uint32_t slabByteOffset = 0;      // Byte offset of page start in slab
+	uint32_t pageAddress = 0; // PagePool::GetPageAddress; 0: not mapped
+	uint32_t state = 0;       // CLOD_PAGE_MAP_UNLOADABLE, else 0
 	// Diagnostic ownership survives physical-page reuse and detects a draw
 	// resolving another mesh's otherwise-valid page-map entry.
 	uint32_t ownerMeshMetadataIndex = 0xFFFFFFFFu;
 	uint32_t ownerPageMapBase = 0xFFFFFFFFu;
 };
-// slabByteOffset of the first, unmapped entry of a group that streaming gave up loading (clodStructs.hlsli has the same value).
-static constexpr uint32_t CLOD_PAGE_MAP_UNLOADABLE_BYTE_OFFSET = 0xFFFFFFFFu;
+// GroupPageMapEntry::state of the first, unmapped entry of a group that streaming gave up loading (clodStructs.hlsli has the same value).
+static constexpr uint32_t CLOD_PAGE_MAP_UNLOADABLE = 0xFFFFFFFFu;
 
 // Retained for CPU-side streaming state tracking.
 struct ClusterLODGroupChunk

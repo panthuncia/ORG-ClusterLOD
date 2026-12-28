@@ -607,10 +607,10 @@ inline constexpr uint32_t CLodReplayReyesDiceRegionOffset =
 inline constexpr uint32_t CLodReplayBufferSizeBytes =
     CLodReplayReyesDiceRegionOffset + CLodReplayReyesDiceRegionSizeBytes;
 inline constexpr uint32_t CLodNodeReplayStrideBytes = 16u;   // sizeof(TraverseNodeRecord): 4 uints
-inline constexpr uint32_t CLodClusterRunRecordStrideBytes = 28u; // sizeof(CLodClusterRunRecord): 7 uints
+inline constexpr uint32_t CLodClusterRunRecordStrideBytes = 24u; // sizeof(CLodClusterRunRecord): 6 uints
 inline constexpr uint32_t CLodMeshletReplayStrideBytes = CLodClusterRunRecordStrideBytes;
 inline constexpr uint32_t CLodPureComputeNodeFrontierStrideBytes = 12u;
-inline constexpr uint32_t CLodPureComputeClusterFrontierStrideBytes = 24u;
+inline constexpr uint32_t CLodPureComputeClusterFrontierStrideBytes = 20u;
 inline constexpr uint32_t CLodReyesSplitReplayStrideBytes = sizeof(CLodReyesSplitQueueEntry);
 inline constexpr uint32_t CLodReyesDiceReplayStrideBytes = sizeof(CLodReyesDiceQueueEntry);
 inline constexpr uint32_t CLodVoxelRasterThreadsPerGroup = 64u;

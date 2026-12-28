@@ -41,7 +41,6 @@ namespace org::clod::res {
 	inline constexpr std::string_view LinkTargets = "CLod::LinkTargets";
 	inline constexpr std::string_view AssemblyBoneRemaps = "CLod::AssemblyBoneRemaps";
 	inline constexpr std::string_view AssemblyBoneRemapIndices = "CLod::AssemblyBoneRemapIndices";
-	inline constexpr std::string_view PageTable = "CLod::PageTable";
 	inline constexpr std::string_view LevelInfos = "CLod::LevelInfos";
 	inline constexpr std::string_view StreamingLoadCounter = "CLod::StreamingLoadCounter";
 	inline constexpr std::string_view StreamingLoadRequestKeys = "CLod::StreamingLoadRequestKeys";

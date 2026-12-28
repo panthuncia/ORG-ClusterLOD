@@ -25,7 +25,8 @@ using limits_test::Gpu;
 using limits_test::ReadText;
 
 constexpr char kResources[] = R"(
-struct GroupPageMapEntry { uint slabDescriptorIndex; uint slabByteOffset; };
+static const uint CLOD_PAGE_NONE = 0u;
+struct GroupPageMapEntry { uint pageAddress; uint state; };
 GroupPageMapEntry CLodLoadPageMapEntry(uint index)
 {
     StructuredBuffer<uint2> pages = ResourceDescriptorHeap[4];
@@ -53,11 +54,11 @@ void CSMain()
     groups.GetDimensions(count, stride);
     for (uint g = 0u; g < count; ++g)
     {
-        uint slab, offset, signature;
-        const bool found = CLodRtGroupPages(groups[g], slab, offset, signature);
+        uint page, signature;
+        const bool found = CLodRtGroupPages(groups[g], page, signature);
         results[g * 4u + 0u] = found ? 1u : 0u;
-        results[g * 4u + 1u] = slab;
-        results[g * 4u + 2u] = offset;
+        results[g * 4u + 1u] = page;
+        results[g * 4u + 2u] = 0u;
         results[g * 4u + 3u] = signature;
     }
 }
@@ -101,7 +102,7 @@ int Placement() {
 		7u, 0u, 32u, 0u, 8u, 32u, 32u, 1u,
 		7u, 0u, 32u, 0u, 8u, 32u, 32u, 2u,
 	};
-	const std::vector<uint32_t> pages = { 11u, 0u, 11u, 65536u, 12u, 65536u };
+	const std::vector<uint32_t> pages = { 11u, 0u, 27u, 0u, 28u, 0u };
 
 	Gpu gpu;
 	gpu.MakeWords(0, static_cast<uint32_t>(groups.size()), kGroupWords);
@@ -117,7 +118,7 @@ int Placement() {
 
 	for (uint32_t g = 0; g < groupCount; ++g) {
 		if (r[g * 4] != 1u || r[g * 4 + 1] != 11u || r[g * 4 + 2] != 0u) {
-			std::printf("CONTROL broken: group %u found %u at slab %u offset %u\n", g, r[g * 4], r[g * 4 + 1], r[g * 4 + 2]);
+			std::printf("CONTROL broken: group %u found %u at page %u (%u)\n", g, r[g * 4], r[g * 4 + 1], r[g * 4 + 2]);
 			return 2;
 		}
 	}

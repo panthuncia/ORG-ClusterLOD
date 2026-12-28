@@ -808,8 +808,7 @@ void CLodVirtualShadowEmitVisibleClusterBlocksForMeshlet(
     uint drawRecordIndex,
     uint localMeshletIndex,
     uint visibleGroupId,
-    uint pageSlabDescriptorIndex,
-    uint pageSlabByteOffset,
+    uint pageAddress,
     uint shadowClipmapIndex,
     uint2 meshletMinPageCoord,
     uint2 meshletMaxPageCoord,
@@ -860,8 +859,7 @@ void CLodVirtualShadowEmitVisibleClusterBlocksForMeshlet(
                             drawRecordIndex,
                             localMeshletIndex,
                             visibleGroupId,
-                            pageSlabDescriptorIndex,
-                            pageSlabByteOffset,
+                            pageAddress,
                             vsmPayload);
                         visibleClusterTransformIndices[writeBase + localEmittedCount] = clusterSideBand;
                     }
@@ -902,8 +900,7 @@ void CLodVirtualShadowEmitVisibleClusterBlocksForMeshlet(
                 drawRecordIndex,
                 localMeshletIndex,
                 visibleGroupId,
-                pageSlabDescriptorIndex,
-                pageSlabByteOffset,
+                pageAddress,
                 vsmPayload);
             visibleClusterTransformIndices[writeBase + emittedCount] = clusterSideBand;
         }
@@ -947,8 +944,7 @@ void CLodStoreVisibleClusterForShadowLayer(
     uint drawRecordIndex,
     uint localMeshletIndex,
     uint visibleGroupId,
-    uint pageSlabDescriptorIndex,
-    uint pageSlabByteOffset,
+    uint pageAddress,
     uint shadowClipmapIndex,
     bool dynamicLayer)
 {
@@ -964,8 +960,7 @@ void CLodStoreVisibleClusterForShadowLayer(
         drawRecordIndex,
         localMeshletIndex,
         visibleGroupId,
-        pageSlabDescriptorIndex,
-        pageSlabByteOffset,
+        pageAddress,
         payload);
 }
 

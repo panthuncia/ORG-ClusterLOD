@@ -160,8 +160,7 @@
 #define CLOD_RT_CACHE_TRANSIENT_ARENA_UNITS UintRootConstant47
 #define CLOD_RT_CACHE_MOVE_ARGS_UAV UintRootConstant17
 #define CLOD_RT_CACHE_MOVE_DESTINATIONS_UAV UintRootConstant18
-#define CLOD_RT_CACHE_SLAB_ADDRESSES_SRV UintRootConstant19 // uint2 per slab descriptor index: its device address.
-#define CLOD_RT_CACHE_SLAB_ADDRESS_COUNT UintRootConstant20
+#define CLOD_RT_CACHE_SLAB_ADDRESSES_SRV UintRootConstant19 // uint2 per page pool buffer: its device address.
 #define CLOD_RT_CACHE_POOL_LOW UintRootConstant21
 #define CLOD_RT_CACHE_POOL_HIGH UintRootConstant22
 #define CLOD_RT_CACHE_BUDGET UintRootConstant23 // Clusters built per frame at most.

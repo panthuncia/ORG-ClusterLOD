@@ -26,8 +26,7 @@ struct PureComputeClusterRunRecord
     uint instanceAndView;
     uint groupIdPacked;
     uint clusterIndexAndCount;
-    uint pageSlabDescriptorIndex;
-    uint pageSlabByteOffset;
+    uint pageAddress;
     uint assemblyTransformIndex;
 };
 
@@ -77,8 +76,7 @@ PureComputeClusterRunRecord PackPureComputeClusterRunRecord(CLodClusterRunRecord
     }
 #endif
     packed.clusterIndexAndCount = record.clusterIndexAndCount;
-    packed.pageSlabDescriptorIndex = record.pageSlabDescriptorIndex;
-    packed.pageSlabByteOffset = record.pageSlabByteOffset;
+    packed.pageAddress = record.pageAddress;
     packed.assemblyTransformIndex = record.assemblyTransformIndex;
     return packed;
 }
@@ -90,8 +88,7 @@ CLodClusterRunRecord UnpackPureComputeClusterRunRecord(PureComputeClusterRunReco
     record.viewId = packed.instanceAndView >> 22u;
     record.groupIdPacked = packed.groupIdPacked;
     record.clusterIndexAndCount = packed.clusterIndexAndCount;
-    record.pageSlabDescriptorIndex = packed.pageSlabDescriptorIndex;
-    record.pageSlabByteOffset = packed.pageSlabByteOffset;
+    record.pageAddress = packed.pageAddress;
     record.assemblyTransformIndex = packed.assemblyTransformIndex;
     return record;
 }
@@ -246,16 +243,15 @@ void SeedPureComputeReplayClustersCS(const uint3 dispatchThreadID : SV_DispatchT
 
     const uint byteOffset = CLOD_REPLAY_MESHLET_REGION_OFFSET + index * CLOD_MESHLET_REPLAY_STRIDE_BYTES;
     const uint4 head = replayBuffer.Load4(byteOffset);
-    const uint3 tail = replayBuffer.Load3(byteOffset + 16u);
+    const uint2 tail = replayBuffer.Load2(byteOffset + 16u);
 
     CLodClusterRunRecord record = (CLodClusterRunRecord)0;
     record.drawRecordIndex = head.x;
     record.viewId = head.y;
     record.groupIdPacked = head.z;
     record.clusterIndexAndCount = head.w;
-    record.pageSlabDescriptorIndex = tail.x;
-    record.pageSlabByteOffset = tail.y;
-    record.assemblyTransformIndex = tail.z;
+    record.pageAddress = tail.x;
+    record.assemblyTransformIndex = tail.y;
     outFrontier[index] = PackPureComputeClusterRunRecord(record);
 }
 
@@ -954,7 +950,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             WGTelemetryAdd(WG_COUNTER_ASSEMBLY_PART_TRIANGLE_BUCKET_RECORDS, 1);
         }
         const GroupPageMapEntry pageEntry = CLodLoadPageMapEntry(seg.pageIndex);
-        if (pageEntry.slabDescriptorIndex == 0u)
+        if (pageEntry.pageAddress == CLOD_PAGE_NONE)
         {
             WGTelemetryAdd(WG_COUNTER_RASTER_MESH_SHADER_INIT_FAILED_ZERO_PAGE_SLAB, 1);
             CLodNoteVirtualShadowWorkDropped(1u);
@@ -986,8 +982,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
                 outRecord.viewId = rec.viewId;
                 outRecord.groupIdPacked = PackGroupId(node.range.ownerGroupId, sourceTag);
                 outRecord.clusterIndexAndCount = PackClusterIndexAndCount(meshletBase, chunkCount);
-                outRecord.pageSlabDescriptorIndex = pageEntry.slabDescriptorIndex;
-                outRecord.pageSlabByteOffset = pageEntry.slabByteOffset;
+                outRecord.pageAddress = pageEntry.pageAddress;
                 outRecord.assemblyTransformIndex = rec.assemblyTransformIndex;
                 clusterFrontier[outputIndex] = PackPureComputeClusterRunRecord(outRecord);
             }

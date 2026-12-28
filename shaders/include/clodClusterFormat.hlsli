@@ -9,7 +9,8 @@
 #include "CLodShaders/include/clodPageAccess.hlsli"
 
 // Reads up to 32 bits from a bitstream, spanning at most two words.
-uint CLodReadPackedBits32(ByteAddressBuffer slab, uint startBit, uint bitCount)
+// bitCount bits at startBit after byteBase, a multiple of 4. A pool buffer has more bits than 32 bits count: never add the two up in bits.
+uint CLodReadPackedBits32(ByteAddressBuffer slab, uint byteBase, uint startBit, uint bitCount)
 {
     if (bitCount == 0u)
     {
@@ -18,10 +19,10 @@ uint CLodReadPackedBits32(ByteAddressBuffer slab, uint startBit, uint bitCount)
 
     const uint wordIndex = startBit >> 5u;
     const uint bitOffset = startBit & 31u;
-    uint packed = slab.Load(wordIndex * 4u) >> bitOffset;
+    uint packed = slab.Load(byteBase + wordIndex * 4u) >> bitOffset;
     if (bitOffset + bitCount > 32u)
     {
-        packed |= slab.Load((wordIndex + 1u) * 4u) << (32u - bitOffset);
+        packed |= slab.Load(byteBase + (wordIndex + 1u) * 4u) << (32u - bitOffset);
     }
 
     const uint mask = bitCount >= 32u ? 0xffffffffu : ((1u << bitCount) - 1u);
@@ -78,7 +79,8 @@ uint3 CLodDecodeTriangleWave32(
 // One meshlet's view of one UV set. Load it once, then decode as many vertices as needed.
 struct CLodAttributeStream
 {
-    uint firstBit;
+    uint byteBase;
+    uint firstBit; // after byteBase
     uint bitsU;
     uint bitsV;
     float2 uvMin;
@@ -115,7 +117,8 @@ CLodAttributeStream CLodLoadAttributeStream(
     const uint bitstreamBase = pageByteOffset + LoadPageAttributeBitstreamOffset(
         slabDescriptorIndex, pageByteOffset, attributeBitstreamDirectoryOffset, attributeSetIndex);
 
-    stream.firstBit = bitstreamBase * 8u + descriptor.bitOffset;
+    stream.byteBase = bitstreamBase;
+    stream.firstBit = descriptor.bitOffset;
     stream.bitsU = CLodAttributeDescBitsX(descriptor);
     stream.bitsV = CLodAttributeDescBitsY(descriptor);
     stream.uvMin = float2(descriptor.minX, descriptor.minY);
@@ -126,8 +129,8 @@ CLodAttributeStream CLodLoadAttributeStream(
 float2 CLodDecodeUv(ByteAddressBuffer slab, CLodAttributeStream stream, uint vertexIndex)
 {
     const uint bitCursor = stream.firstBit + vertexIndex * (stream.bitsU + stream.bitsV);
-    const uint encodedU = CLodReadPackedBits32(slab, bitCursor, stream.bitsU);
-    const uint encodedV = CLodReadPackedBits32(slab, bitCursor + stream.bitsU, stream.bitsV);
+    const uint encodedU = CLodReadPackedBits32(slab, stream.byteBase, bitCursor, stream.bitsU);
+    const uint encodedV = CLodReadPackedBits32(slab, stream.byteBase, bitCursor + stream.bitsU, stream.bitsV);
     return stream.uvMin + float2(encodedU, encodedV) * stream.uvScale;
 }
 

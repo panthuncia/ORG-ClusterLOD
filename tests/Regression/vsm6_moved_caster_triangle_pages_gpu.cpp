@@ -142,7 +142,7 @@ std::vector<uint32_t> Dispatch(const std::vector<uint8_t>& shader) {
 }
 
 int Run() {
-	std::string text = "#include \"CLodShaders/include/visibleClusterPacking.hlsli\"\n"; // includes VsmShaders/vsmClipmap.hlsli
+	std::string text = "#define ResourceDescriptorIndex(name) 0u\n#include \"CLodShaders/include/visibleClusterPacking.hlsli\"\n"; // includes VsmShaders/vsmClipmap.hlsli
 	text += vsm_review::Block(ReadText(CLOD_RASTER_TYPES), "struct ClodViewRasterInfo");
 	text += vsm_review::Block(ReadText(CLOD_RASTER_VIRTUAL_SHADOW), "bool CLodTriangleTouchesRenderableVirtualShadowPages(");
 	text += kKernel;

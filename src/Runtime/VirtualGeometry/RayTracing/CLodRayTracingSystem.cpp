@@ -461,7 +461,7 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
     ok = ok && CreateBuffer(m_moveArgs, uint64_t(budget) * 8u, local, uavFlag, "CLod RT move args", View::Structured, 8u);
     ok = ok && CreateBuffer(m_moveDestinations, uint64_t(budget) * 8u, local, uavFlag, "CLod RT move destinations", View::Structured, 8u);
     ok = ok && CreateBuffer(m_packScratch, uint64_t(budget) * 8u, local, uavFlag, "CLod RT cache pack scratch", View::Structured, 4u);
-    ok = ok && CreateBuffer(m_slabAddresses, uint64_t(m_limits.slabAddressEntries) * 8u, rhi::HeapType::Upload, {}, "CLod RT slab addresses", View::Structured, 8u);
+    ok = ok && CreateBuffer(m_slabAddresses, uint64_t(PagePool::kMaxBuffers) * 8u, rhi::HeapType::Upload, {}, "CLod RT slab addresses", View::Structured, 8u);
     ok = ok && CreateBuffer(m_requests, uint64_t(m_limits.requestCapacity) * kRequestBytes, local, uavFlag, "CLod RT CLAS requests", View::Structured, kRequestBytes);
     ok = ok && CreateBuffer(m_demand, CLOD_RT_DEMAND_BYTES, local, uavFlag, "CLod RT CLAS demand", View::Raw);
     ok = ok && CreateBuffer(m_blasOmmKeys, uint64_t(m_limits.maxBlases) * 4u, local, uavFlag, "CLod RT BLAS micromap keys", View::Structured, 4u, true);
@@ -896,19 +896,13 @@ void CLodRayTracingSystem::BeginFrame(org::clod::CLodGeometryStore& store) {
     if (!m_stats.initialized) return;
     BT_ZONE_SCOPE("CLodRT::BeginFrame");
 
-    // New page slabs: the GPU builds CLAS from their device addresses. Slabs are only ever added.
+    // New pool buffers: the GPU builds CLAS from their device addresses. Buffers are only ever added.
     if (PagePool* pool = store.GetCLodPagePool()) {
-        const uint32_t slabs = pool->GetSlabCount();
-        for (; m_knownSlabs < slabs; ++m_knownSlabs) {
-            const auto slab = pool->GetSlab(m_knownSlabs);
-            if (!slab) continue;
-            const uint32_t descriptor = slab->GetSRVInfo(0).slot.index;
-            if (descriptor >= m_limits.slabAddressEntries) {
-                spdlog::error("CLod RT: page slab descriptor {} is past the slab address table's {}; its pages get no CLAS", descriptor, m_limits.slabAddressEntries);
-                continue;
-            }
-            const uint64_t address = m_device.GetBufferDeviceAddress({ slab->GetAPIResource().GetHandle(), 0u });
-            std::memcpy(m_slabAddresses.mapped + uint64_t(descriptor) * 8u, &address, 8u);
+        const uint32_t buffers = pool->GetBufferCount();
+        for (; m_knownPoolBuffers < buffers; ++m_knownPoolBuffers) {
+            const auto buffer = pool->GetBuffer(m_knownPoolBuffers);
+            const uint64_t address = m_device.GetBufferDeviceAddress({ buffer->GetAPIResource().GetHandle(), 0u });
+            std::memcpy(m_slabAddresses.mapped + uint64_t(m_knownPoolBuffers) * 8u, &address, 8u);
         }
     }
 
@@ -1595,7 +1589,6 @@ org::modules::record::MiscConstants CLodRayTracingSystem::CacheConstants() const
     cache[CLOD_RT_CACHE_MOVE_ARGS_UAV] = m_moveArgs.uav;
     cache[CLOD_RT_CACHE_MOVE_DESTINATIONS_UAV] = m_moveDestinations.uav;
     cache[CLOD_RT_CACHE_SLAB_ADDRESSES_SRV] = m_slabAddresses.srv;
-    cache[CLOD_RT_CACHE_SLAB_ADDRESS_COUNT] = m_limits.slabAddressEntries;
     cache[CLOD_RT_CACHE_POOL_LOW] = Low(m_clasPool.address);
     cache[CLOD_RT_CACHE_POOL_HIGH] = High(m_clasPool.address);
     cache[CLOD_RT_CACHE_BUDGET] = m_limits.clusterBuildBudget;

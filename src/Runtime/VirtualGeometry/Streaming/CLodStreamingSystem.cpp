@@ -1072,10 +1072,6 @@ void CLodStreamingSystem::AttachGraph(std::shared_ptr<CLodStreamingGraphBinding>
     if (m_binding->activeBranches != 0u) SetActiveBranches(m_binding->activeBranches);
     if (meshManager != nullptr) {
         if (const auto storages = meshManager->GetCLodResidencyStorages()) storages->AttachProducer();
-        // The DirectStorage launch resolves the slab group, the page table with it. It used to be added by every build.
-        if (PagePool* pool = meshManager->GetCLodPagePool()) {
-            if (auto pageTable = pool->GetPageTableBuffer()) pool->GetSlabResourceGroup()->AddResource(pageTable);
-        }
     }
 
     // Residency storages are published state rather than graph-local backings
@@ -1588,6 +1584,8 @@ void CLodStreamingSystem::GatherStructuralPasses(
     org::RenderGraph& rg, CLodStreamingGraphBinding& binding, std::vector<org::ExternalPassDesc>& outPasses) {
     RegisterGraphResources(rg, binding);
 
+	const PagePool* framePool = m_geometryStorage != nullptr ? m_geometryStorage->GetCLodPagePool() : nullptr;
+	const uint32_t pagePoolDescriptorBase = framePool != nullptr ? framePool->GetDescriptorBase() : 0u;
 	auto streamingBeginPass = std::make_shared<CLodStreamingBeginFramePass>(
 		[]() -> org::UploadInstance* { return nullptr; },
 		binding.loadCounter,
@@ -1597,6 +1595,7 @@ void CLodStreamingSystem::GatherStructuralPasses(
         binding.sourceGroupMismatchCounter,
 		binding.runtimeState,
 		binding.frameConstants,
+		pagePoolDescriptorBase,
 		[](std::vector<uint32_t>& outBits, uint32_t& outFirstWord, org::UploadInstance*) {
             // Non-resident data is sealed by the single streaming writer into
             // the same ticketed batch as page payload and page-map changes.
@@ -1826,7 +1825,6 @@ CLodStreamingTailWork CLodStreamingSystem::GatherStructuralTailPasses(
     if (m_geometryStorage) {
         if (ICLodGeometryStorage* meshManager = m_geometryStorage) {
             if (PagePool* pool = meshManager->GetCLodPagePool()) {
-                // The pool's page table joins the slab group at the attach (AttachGraph), not in the build.
                 launchInputs.targetSlabResolver = std::make_unique<org::modules::ResourceGroupResolver>(pool->GetSlabResourceGroup());
             }
         }

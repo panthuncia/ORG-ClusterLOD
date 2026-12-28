@@ -4,6 +4,7 @@
 #include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include <ORGModuleServices/Modules/ResourceGroupResolver.h>
 #include <ORGClusterLOD/RootConstants/clodReyesSeedRootConstants.h>
 #include "Resources/Buffers/Buffer.h"
@@ -36,6 +37,7 @@ ReyesSeedPatchesPass::ReyesSeedPatchesPass(
 ReyesSeedPatchesBindings ReyesSeedPatchesPass::Declare(org::PassBuilder& builder)
 {
     builder.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
+    builder.ConstantBuffer(org::clod::res::Frame);
     if (m_slabResourceGroup) {
         builder.ShaderResource(org::modules::ResourceGroupResolver(m_slabResourceGroup));
     }

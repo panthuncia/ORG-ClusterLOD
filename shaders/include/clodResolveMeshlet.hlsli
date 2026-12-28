@@ -34,28 +34,9 @@ struct MeshletResolveData {
     uint pagePoolSlabDescriptorIndex;
 };
 
-uint ReadPackedBits32_BA(ByteAddressBuffer buf, uint startBit, uint bitCount)
-{
-    if (bitCount == 0u)
-    {
-        return 0u;
-    }
-
-    uint wordIndex = startBit >> 5;
-    uint bitOffset = startBit & 31u;
-    uint packed = buf.Load(wordIndex * 4u) >> bitOffset;
-    if (bitOffset + bitCount > 32u)
-    {
-        packed |= buf.Load((wordIndex + 1u) * 4u) << (32u - bitOffset);
-    }
-
-    uint mask = (bitCount >= 32u) ? 0xffffffffu : ((1u << bitCount) - 1u);
-    return packed & mask;
-}
-
-// countA bits at startBit, then countB bits right after them (each at most 32), from one load. The two fields span at most
-// 31 + 64 bits from the aligned word, so three words always hold them. Material evaluation read a vertex's U and V with
-// ReadPackedBits32_BA, two loads each behind branches: the most sampled lines of the pass (Nsight, 2026-11-14).
+// countA bits at startBit after byteBase (a multiple of 4), then countB bits right after them (each at most 32), from one load.
+// The two fields span at most 31 + 64 bits from the aligned word, so three words always hold them. With two loads each behind
+// branches, a vertex's U and V were the most sampled lines of material evaluation (Nsight, 2026-11-14).
 uint ExtractBits32FromPair(uint lowWord, uint highWord, uint bitOffset, uint bitCount)
 {
     // HLSL masks shift amounts to 5 bits, so a shift by 32 would not clear: bitOffset 0 takes lowWord alone.
@@ -64,10 +45,10 @@ uint ExtractBits32FromPair(uint lowWord, uint highWord, uint bitOffset, uint bit
     return packed & mask;
 }
 
-uint2 ReadPackedBitPair32_BA(ByteAddressBuffer buf, uint startBit, uint countA, uint countB)
+uint2 ReadPackedBitPair32_BA(ByteAddressBuffer buf, uint byteBase, uint startBit, uint countA, uint countB)
 {
     const uint bitOffset = startBit & 31u;
-    const uint3 words = buf.Load3((startBit >> 5) * 4u);
+    const uint3 words = buf.Load3(byteBase + (startBit >> 5) * 4u);
     const uint secondStart = bitOffset + countA; // < 64
     const bool secondInFirstWord = secondStart < 32u;
     return uint2(

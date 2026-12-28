@@ -514,13 +514,13 @@ public:
 		PageMap map;
 		for (size_t slot = 0; slot < own.size(); ++slot) {
 			const uint32_t page = pages[slot].firstPageID;
-			const auto slab = m_pool->GetSlab(m_pool->PageToSlabIndex(page));
-			if (!slab || pages[slot].pageCount != 1u || entries[slot].slabDescriptorIndex != m_pool->GetSlabDescriptorIndex(pages[slot]) ||
-				entries[slot].slabByteOffset != m_pool->PageToSlabByteOffset(page) || m_pool->GetPageSize(page) < mesh->pageSizes[own[slot]]) {
+			const auto slab = m_pool->GetPageBuffer(page);
+			if (!slab || pages[slot].pageCount != 1u || entries[slot].pageAddress == 0u ||
+				entries[slot].pageAddress != m_pool->GetPageAddress(page) || m_pool->GetPageSize(page) < mesh->pageSizes[own[slot]]) {
 				error = "a page map entry of group " + std::to_string(group) + " at its page's place, got another";
 				return false;
 			}
-			map.push_back({ slab.get(), entries[slot].slabByteOffset, mesh->pageSizes[own[slot]], PageKey(mesh->base, own[slot]) });
+			map.push_back({ slab.get(), static_cast<uint32_t>(m_pool->GetPageByteOffset(page)), mesh->pageSizes[own[slot]], PageKey(mesh->base, own[slot]) });
 		}
 		maps[group] = std::move(map);
 		// As CLodGeometryStore: each commit uploads its page map entries, even when all its pages are there already. The group waits for
@@ -816,6 +816,7 @@ Scene MakeScene(uint64_t seed) {
 	}
 	scene.pool.slabSize = 256u * 1024u;
 	scene.pool.pinnedSlabSize = 256u * 1024u;
+	scene.pool.bufferBytes.fill(16ull << 20u); // more than a scene pins
 	scene.pool.initialStreamingSlabs = { 1u, 1u, 1u, 1u, 0u, large ? 1u : 0u, 0u };
 	const uint32_t initial = large ? 5u : 4u;
 	scene.pool.numStreamingSlabs = initial + (random.Chance(50) ? 0u : random.Below(4u));
@@ -1424,10 +1425,11 @@ int ControlResidency() {
 	meshes[0].groupPages = { { 0u }, { 1u } };
 	clod::PagePool::Config config;
 	config.slabSize = config.pinnedSlabSize = 256u * 1024u;
+	config.bufferBytes.fill(1ull << 20u);
 	config.numStreamingSlabs = 1u;
 	config.initialStreamingSlabs = { 1u, 0u, 0u, 0u, 0u, 0u, 0u };
 	FakeStorage storage(meshes, config, 1u);
-	const auto slab = storage.GetCLodPagePool()->GetSlab(0u);
+	const auto slab = storage.GetCLodPagePool()->GetBuffer(0u);
 	const auto bits = org::Buffer::CreateShared(rhi::ContentLifetime::Persistent, rhi::HeapType::DeviceLocal, 64u, false);
 	uint64_t batchId = 0;
 	// One batch through the real upload stream: page contents, then the residency bits of groups 64 and 65.
@@ -1575,8 +1577,8 @@ std::string CaseBudget(uint64_t seed, std::string& text) {
 
 // ---- pagepool
 
-// Contract (CLodPagePool.h): a page is a place of its class's size in one slab; growth stops at numStreamingSlabs; a converted slab
-// keeps its buffer, and its first page ID while it has enough of them; nothing else moves.
+// Contract (CLodPagePool.h): a page is a place of its class's size in one slab; growth stops at numStreamingSlabs, or when the last
+// of the pool's buffers is full; a page's address is never 0 and names its buffer and offset; a converted slab keeps its place, and its first page ID while it has enough of them; nothing else moves.
 std::string CasePagePool(uint64_t seed, std::string& text) {
 	Random random(seed);
 	clod::PagePool::Config config;
@@ -1585,6 +1587,8 @@ std::string CasePagePool(uint64_t seed, std::string& text) {
 	config.numStreamingSlabs = random.Range(1u, 6u);
 	config.initialStreamingSlabs = {};
 	for (uint32_t i = random.Below(config.numStreamingSlabs + 1u); i > 0u; --i) ++config.initialStreamingSlabs[random.Range(0u, 6u)];
+	// From buffers that hold one slab to buffers that hold them all.
+	for (uint64_t& bytes : config.bufferBytes) bytes = 512ull * 1024u << random.Below(6u);
 	config.debugName = "PclodPagePool";
 	clod::PagePool pool(config);
 	struct Place {
@@ -1593,7 +1597,7 @@ std::string CasePagePool(uint64_t seed, std::string& text) {
 		uint32_t size = 0;
 		bool operator==(const Place&) const = default;
 	};
-	const auto placeOf = [&](uint32_t page) { return Place{ pool.GetSlab(pool.PageToSlabIndex(page)).get(), pool.PageToSlabByteOffset(page), pool.GetPageSize(page) }; };
+	const auto placeOf = [&](uint32_t page) { return Place{ pool.GetPageBuffer(page).get(), pool.GetPageByteOffset(page), pool.GetPageSize(page) }; };
 	std::map<uint32_t, Place> general, pinned; // page -> where it was when it came
 	const auto adopt = [&](const std::vector<uint32_t>& pages, uint32_t size) -> std::string {
 		if (pages.size() != config.slabSize / size) return std::to_string(config.slabSize / size) + " pages of " + std::to_string(size) + " bytes, got " + std::to_string(pages.size());
@@ -1617,6 +1621,8 @@ std::string CasePagePool(uint64_t seed, std::string& text) {
 			const std::vector<uint32_t> pages = pool.GrowGeneralPageClass(size);
 			if (!valid || before == config.numStreamingSlabs) {
 				if (!pages.empty() || pool.GetGeneralSlabCount() != before) return "a growth by " + std::to_string(size) + "-byte pages refused, got " + std::to_string(pages.size()) + " pages";
+			} else if (pages.empty()) {
+				if (pool.GetBufferCount() != clod::PagePool::kMaxBuffers || pool.CanGrow()) return "a slab while the pool can add a buffer, got none";
 			} else if (std::string error = adopt(pages, size); !error.empty()) {
 				return error;
 			}
@@ -1624,14 +1630,14 @@ std::string CasePagePool(uint64_t seed, std::string& text) {
 			const uint32_t slab = random.Below(pool.GetSlabCount() + 2u);
 			const auto slabs = pool.GetGeneralSlabs();
 			const auto info = std::find_if(slabs.begin(), slabs.end(), [&](const auto& each) { return each.slabIndex == slab; });
-			const auto buffer = pool.GetSlab(slab);
+			const Place before = info == slabs.end() ? Place{} : placeOf(info->firstPageID);
 			const std::vector<uint32_t> pages = pool.ConvertGeneralSlab(slab, size);
 			if (!valid || info == slabs.end()) {
 				if (!pages.empty()) return "a conversion of slab " + std::to_string(slab) + " to " + std::to_string(size) + "-byte pages refused, got " + std::to_string(pages.size()) + " pages";
 			} else {
 				for (uint32_t i = 0; i < info->pageCount; ++i) general.erase(info->firstPageID + i);
 				if (std::string error = adopt(pages, size); !error.empty()) return error;
-				if (general[pages.front()].slab != buffer.get()) return "a converted slab with its buffer, got another";
+				if (general[pages.front()].slab != before.slab || general[pages.front()].offset != before.offset) return "a converted slab in its place, got another";
 				if (pages.size() <= info->pageCount && pages.front() != info->firstPageID) return "a converted slab with its first page, got another";
 				// A page number the slab no longer uses is no page.
 				if (info->pageCount > pages.size() && pool.GetPageSize(info->firstPageID + info->pageCount - 1u) != 0u) return "no page past a converted slab's last, got one";
@@ -1640,6 +1646,7 @@ std::string CasePagePool(uint64_t seed, std::string& text) {
 			std::vector<uint32_t> bytes(random.Range(1u, 6u));
 			for (uint32_t& b : bytes) b = random.Range(0u, 262144u) >> random.Below(8u);
 			const std::vector<uint32_t> pages = pool.AllocatePinnedPages(bytes);
+			if (pages.empty() && pool.GetBufferCount() == clod::PagePool::kMaxBuffers) continue; // full
 			if (pages.size() != bytes.size()) return std::to_string(bytes.size()) + " pinned pages, got " + std::to_string(pages.size());
 			for (size_t i = 0; i < pages.size(); ++i) {
 				if (general.contains(pages[i]) || !pinned.try_emplace(pages[i], placeOf(pages[i])).second) return "pinned pages of nobody else, got page " + std::to_string(pages[i]) + " again";
@@ -1661,6 +1668,12 @@ std::string CasePagePool(uint64_t seed, std::string& text) {
 			for (const auto& [page, place] : *pages) {
 				if (!(placeOf(page) == place)) return "page " + std::to_string(page) + " where it was, got it elsewhere";
 				if (place.slab == nullptr || place.size == 0u) return "page " + std::to_string(page) + " in a slab, got none";
+				const uint32_t address = pool.GetPageAddress(page);
+				if (address == 0u || address >> clod::PagePool::kPageAddressBits != 0u ||
+					pool.GetBuffer(address >> clod::PagePool::kPageAddressOffsetBits).get() != place.slab ||
+					uint64_t{ address & ((1u << clod::PagePool::kPageAddressOffsetBits) - 1u) } << clod::PagePool::kPageAddressStepShift != place.offset) {
+					return "an address that names the place of page " + std::to_string(page) + ", got " + std::to_string(address);
+				}
 				if (!places.emplace(std::pair{ place.slab, place.offset }, place.size).second) return "pages at places of their own, got two at one";
 			}
 		}

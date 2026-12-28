@@ -921,7 +921,7 @@ VoxelRasterRayProjectionSetup VoxelRasterBuildRayProjectionSetup(row_major matri
 
 uint VoxelRasterPrepareCube(
     uint cubeOffset,
-    in const GroupPageMapEntry pageEntry,
+    in const CLodPagePlace page,
     in const CLodVoxelPageHeader pageHeader,
     in const CLodVoxelClusterRecord voxelCluster,
     in const VoxelRasterVoxelSetup voxelSetup,
@@ -944,8 +944,8 @@ uint VoxelRasterPrepareCube(
     uint2 occupancyMask = uint2(0u, 0u);
     uint activeBounds = 0u;
     VoxelRasterLoadCubeHeader(
-        pageEntry.slabDescriptorIndex,
-        pageEntry.slabByteOffset,
+        page.slabDescriptorIndex,
+        page.slabByteOffset,
         pageHeader.cubeRecordsOffset,
         voxelCluster.firstCube + cubeOffset,
         cubeCoordPacked,
@@ -1369,7 +1369,7 @@ void VoxelRasterRasterizeClusterDirect(
     uint visibleClusterIndex,
     uint workFirstCubeOffset,
     uint workCubeEnd,
-    GroupPageMapEntry pageEntry,
+    CLodPagePlace page,
     CLodVoxelPageHeader pageHeader,
     CLodVoxelClusterRecord voxelCluster,
     VoxelRasterVoxelSetup voxelSetup,
@@ -1405,7 +1405,7 @@ void VoxelRasterRasterizeClusterDirect(
         VoxelRasterPreparedCube preparedCube = (VoxelRasterPreparedCube)0;
         const uint projectResult = VoxelRasterPrepareCube(
             cubeOffset,
-            pageEntry,
+            page,
             pageHeader,
             voxelCluster,
             voxelSetup,
@@ -1522,7 +1522,7 @@ void VoxelRasterRasterizeClusterDirect(
 #else
 uint VoxelRasterPrepareQueuedCubeCandidate(
     uint cubeOffset,
-    GroupPageMapEntry pageEntry,
+    CLodPagePlace page,
     CLodVoxelPageHeader pageHeader,
     CLodVoxelClusterRecord voxelCluster,
     VoxelRasterVoxelSetup voxelSetup,
@@ -1544,7 +1544,7 @@ uint VoxelRasterPrepareQueuedCubeCandidate(
 
     const uint projectResult = VoxelRasterPrepareCube(
         cubeOffset,
-        pageEntry,
+        page,
         pageHeader,
         voxelCluster,
         voxelSetup,
@@ -1649,7 +1649,7 @@ void VoxelRasterPrepareQueuedCubeBatch(
     uint GI,
     uint batchFirstCubeOffset,
     uint batchCubeCount,
-    GroupPageMapEntry pageEntry,
+    CLodPagePlace page,
     CLodVoxelPageHeader pageHeader,
     CLodVoxelClusterRecord voxelCluster,
     VoxelRasterVoxelSetup voxelSetup,
@@ -1676,7 +1676,7 @@ void VoxelRasterPrepareQueuedCubeBatch(
     {
         projectResult = VoxelRasterPrepareQueuedCubeCandidate(
             cubeOffset,
-            pageEntry,
+            page,
             pageHeader,
             voxelCluster,
             voxelSetup,
@@ -2087,7 +2087,7 @@ void VoxelRasterRasterizeClusterQueued(
     uint visibleClusterIndex,
     uint workFirstCubeOffset,
     uint workCubeEnd,
-    GroupPageMapEntry pageEntry,
+    CLodPagePlace page,
     CLodVoxelPageHeader pageHeader,
     CLodVoxelClusterRecord voxelCluster,
     VoxelRasterVoxelSetup voxelSetup,
@@ -2129,7 +2129,7 @@ void VoxelRasterRasterizeClusterQueued(
             GI,
             batchFirstCubeOffset,
             batchCubeCount,
-            pageEntry,
+            page,
             pageHeader,
             voxelCluster,
             voxelSetup,
@@ -2330,9 +2330,9 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
     rasterInfo.scissorMinY = gs_voxelRasterInfo.scissorMinY;
     rasterInfo.scissorMaxX = gs_voxelRasterInfo.scissorMaxX;
     rasterInfo.scissorMaxY = gs_voxelRasterInfo.scissorMaxY;
-    GroupPageMapEntry pageEntry = (GroupPageMapEntry)0;
-    pageEntry.slabDescriptorIndex = work.slabDescriptorIndex;
-    pageEntry.slabByteOffset = work.slabByteOffset;
+    CLodPagePlace page;
+    page.slabDescriptorIndex = work.slabDescriptorIndex;
+    page.slabByteOffset = work.slabByteOffset;
     CLodVoxelPageHeader pageHeader = (CLodVoxelPageHeader)0;
     pageHeader.cubeRecordsOffset = work.cubeRecordsOffset;
     CLodVoxelClusterRecord voxelCluster = (CLodVoxelClusterRecord)0;
@@ -2421,7 +2421,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
         work.visibleClusterIndex,
         workFirstCubeOffset,
         workCubeEnd,
-        pageEntry,
+        page,
         pageHeader,
         voxelCluster,
         voxelSetup,
@@ -2453,7 +2453,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
         work.visibleClusterIndex,
         workFirstCubeOffset,
         workCubeEnd,
-        pageEntry,
+        page,
         pageHeader,
         voxelCluster,
         voxelSetup,

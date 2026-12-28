@@ -68,6 +68,7 @@ struct ClodFrameConstants
     float depthOffset;         // depth-offset buckets' view depth offset (world units, 0 none; ClodRasterDepthOffset)
     float depthOffsetNear;     // the view depth the offset holds to before it fades out
     float sunClipViewDistance; // the distance from the main camera a sun shadow clip's surfaces are seen at, per unit of the clip's half extent
+    uint pagePoolDescriptorBase; // the page pool's first buffer's raw view; the others follow it (clodPageAddress.hlsli)
 };
 
 // A view as culling and rasterization read it, built from the host's camera row and CLod's frame constants

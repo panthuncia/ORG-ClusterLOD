@@ -3,6 +3,7 @@
 
 // The page records, their constants, loaders and bit fields.
 #include "CLodShaders/include/generated/clodPageLayout.hlsli"
+#include "CLodShaders/include/clodPageAddress.hlsli"
 
 struct CLodMeshMetadata
 {
@@ -63,13 +64,6 @@ struct CLodHierarchyLevelInfo
     uint pad0;
 };
 
-// GPU-visible page table entry - maps a virtual page ID to a slab + byte offset.
-struct PageTableEntry
-{
-    uint slabIndex;
-    uint slabByteOffset;
-};
-
 CLodClusterPagePrefix CLodLoadClusterPagePrefix(uint slabDescriptorIndex, uint pageByteOffset)
 {
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(slabDescriptorIndex)];
@@ -103,16 +97,16 @@ float3 CLodLoadPagePosition(
     return asfloat(slab.Load3(addr));
 }
 
-// Runtime-filled entry: maps group-local page index to physical slab location.
+// Runtime-filled entry: maps group-local page index to where the page is in the pool.
 struct GroupPageMapEntry
 {
-    uint slabDescriptorIndex; // Descriptor-heap index of the slab BAB
-    uint slabByteOffset;      // Byte offset of page start in slab
+    uint pageAddress; // clodPageAddress.hlsli; CLOD_PAGE_NONE: not mapped
+    uint state;       // CLOD_PAGE_MAP_UNLOADABLE, else 0
     uint ownerMeshMetadataIndex;
     uint ownerPageMapBase;
 };
-// slabByteOffset of the first, unmapped entry of a group that streaming gave up loading (ClusterLODShaderTypes.h).
-static const uint CLOD_PAGE_MAP_UNLOADABLE_BYTE_OFFSET = 0xFFFFFFFFu;
+// GroupPageMapEntry::state of the first, unmapped entry of a group that streaming gave up loading (ClusterLODShaderTypes.h).
+static const uint CLOD_PAGE_MAP_UNLOADABLE = 0xFFFFFFFFu;
 
 struct CLodStreamingRequest
 {
@@ -330,7 +324,7 @@ CLodClusterCullHeader CLodVoxelCullHeader(CLodVoxelClusterRecord cluster)
     return header;
 }
 
-CLodVoxelAttributeSample CLodLoadVoxelAttributeSampleFromPage(GroupPageMapEntry pageEntry, CLodVoxelPageHeader pageHeader, CLodVoxelCubeRecord cube, uint localCellIndex)
+CLodVoxelAttributeSample CLodLoadVoxelAttributeSampleFromPage(CLodPagePlace page, CLodVoxelPageHeader pageHeader, CLodVoxelCubeRecord cube, uint localCellIndex)
 {
     CLodVoxelAttributeSample sample;
     sample.sggxAxisAndSigmas = float4(0.0f, 0.0f, 1.0e-4f, 0.5f);
@@ -366,10 +360,10 @@ CLodVoxelAttributeSample CLodLoadVoxelAttributeSampleFromPage(GroupPageMapEntry 
             countbits(cube.occupancyMask.y & upperMask);
     }
 
-    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pageEntry.slabDescriptorIndex)];
+    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(page.slabDescriptorIndex)];
     const uint attributeIndex = cube.firstAttribute + localAttributeIndex;
     const uint attributeStride = pageHeader.attributeSampleStride != 0u ? pageHeader.attributeSampleStride : CLOD_VOXEL_ATTRIBUTE_SAMPLE_STRIDE;
-    const uint addr = pageEntry.slabByteOffset + pageHeader.attributeSamplesOffset + attributeIndex * attributeStride;
+    const uint addr = page.slabByteOffset + pageHeader.attributeSamplesOffset + attributeIndex * attributeStride;
     return CLodVoxelAttributeSample_Load(slab, addr);
 }
 
