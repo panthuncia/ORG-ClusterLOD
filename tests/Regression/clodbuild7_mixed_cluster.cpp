@@ -135,7 +135,7 @@ Counts Count(uint32_t firstStatic)
 		bool mixedLeaf = false;
 		for (uint32_t m = 0; m < segment.meshletCount; ++m) {
 			const CLodCache::TriangleMeshlet meshlet = page.Meshlet(segment.firstMeshletInPage + m);
-			const bool marked = (((meshlet.descriptor.kindFlagsAndBoneCount >> 8u) & 0xFFu) & CLOD_CLUSTER_CULL_FLAG_RIGID_COMPONENT) != 0u;
+			const bool marked = (CLodClusterCullFlags({ .kindFlagsAndBoneCount = meshlet.descriptor.kindFlagsAndBoneCount }) & CLOD_CLUSTER_CULL_FLAG_RIGID_COMPONENT) != 0u;
 			bool unweighted = false;
 			for (uint32_t v = 0; v < meshlet.vertexCount; ++v) {
 				float weights[8]{};

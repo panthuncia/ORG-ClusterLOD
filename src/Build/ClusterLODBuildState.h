@@ -8,6 +8,13 @@
 
 namespace org::clod::clod_detail {
 	constexpr uint32_t CLOD_STREAMING_PAGE_SIZE_BYTES = CLOD_PAGE_SIZE;
+	// The most records one refined group's link takes: a triangle and a voxel one, each with its further targets (CLodLinkTargets).
+	constexpr uint32_t kMaxLinkRecords = 2u * (1u + (CLOD_LINK_MAX_TARGETS - 1u + 7u) / 8u);
+	// What a leaf can add to its page besides its clusters, so that a group's pages leave room for it.
+	constexpr CLodPartSectionsCounts LeafPartSections(uint32_t runs, uint32_t segments)
+	{
+		return { .runs = runs, .links = segments * kMaxLinkRecords };
+	}
 	constexpr uint32_t CLOD_NATIVE_POSITION_STRIDE_BYTES = CLOD_POSITION_FORMAT_FLOAT3_STRIDE_BYTES;
 
 	inline void AppendBits(std::vector<uint32_t>& words, uint64_t& bitCursor, uint32_t value, uint32_t bitCount)

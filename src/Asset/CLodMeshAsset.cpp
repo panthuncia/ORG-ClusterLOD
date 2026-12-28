@@ -98,82 +98,13 @@ namespace
 		}
 
 		const uint32_t localGroupCount = static_cast<uint32_t>(groups.size());
-		// A forked DAG has parents per branch (CLOD_GROUP_FLAG_BRANCH_*): an edge counts in the branches both ends are in.
-		const bool forked = std::any_of(groups.begin(), groups.end(), [](const ClusterLODGroup& group) {
-			return (group.flags & CLOD_GROUP_BRANCH_FLAGS) != 0u;
-		});
-		// By branch: the triangle one, or all without forks, and the voxel one.
-		std::array<std::vector<std::pair<uint32_t, uint32_t>>, 2> parents;
-		const auto refines = [&](uint32_t parent, uint32_t group, uint32_t branches) {
-			if (parent >= localGroupCount || group >= localGroupCount || parent == group) return;
-			branches &= ClusterLODGroupBranches(groups[parent].flags) & ClusterLODGroupBranches(groups[group].flags);
-			if (!forked || (branches & CLOD_BRANCH_TRIANGLE) != 0u) parents[0].emplace_back(group, parent);
-			if (forked && (branches & CLOD_BRANCH_VOXEL) != 0u) parents[1].emplace_back(group, parent);
-		};
-		for (uint32_t groupLocalIndex = 0u; groupLocalIndex < localGroupCount; ++groupLocalIndex) {
-			const auto& group = groups[groupLocalIndex];
-			const uint32_t segEnd = std::min<uint32_t>(group.firstSegment + group.segmentCount, static_cast<uint32_t>(segments.size()));
-			for (uint32_t segIndex = group.firstSegment; segIndex < segEnd; ++segIndex) {
-				if (segments[segIndex].refinedGroup >= 0) refines(groupLocalIndex, static_cast<uint32_t>(segments[segIndex].refinedGroup), CLOD_BRANCH_ALL);
-			}
-			// The groups of a set name the one before them (CLOD_GROUP_FLAG_USED_WITH_NEXT): clusters refine into the last only.
-			if (group.parentGroupId >= 0) refines(static_cast<uint32_t>(group.parentGroupId), groupLocalIndex, CLOD_BRANCH_ALL);
-		}
-		if (forked) {
-			// Each relation answers for every group: a group in one branch only has the same parents in both.
-			for (uint32_t branch = 0u; branch < 2u; ++branch) {
-				const uint32_t only = branch == 0u ? CLOD_BRANCH_TRIANGLE : CLOD_BRANCH_VOXEL;
-				const size_t count = parents[branch].size();
-				for (size_t edge = 0u; edge < count; ++edge) {
-					if (ClusterLODGroupBranches(groups[parents[branch][edge].first].flags) == only) parents[1u - branch].push_back(parents[branch][edge]);
-				}
-			}
-			summary.voxelParents = ClusterLODGroupRelation(localGroupCount, std::move(parents[1]));
-		}
-		summary.parents = ClusterLODGroupRelation(localGroupCount, std::move(parents[0]));
-
-		// The coarsest groups of each branch: the groups in it with no parent in it. Shadow records are in no branch.
-		const auto isTop = [&](const ClusterLODGroupRelation& parents, uint32_t group) {
-			return parents.Of(ClusterLODFirstUsedWith(groups, parents, group)).empty();
-		};
-		std::vector<uint32_t> rootBranches(localGroupCount, 0u);
-		for (uint32_t groupLocalIndex = 0u; groupLocalIndex < localGroupCount; ++groupLocalIndex) {
-			if (!forked) {
-				rootBranches[groupLocalIndex] = isTop(summary.parents, groupLocalIndex) ? CLOD_BRANCH_ALL : 0u;
-				continue;
-			}
-			const uint32_t branches = ClusterLODGroupBranches(groups[groupLocalIndex].flags);
-			if ((branches & CLOD_BRANCH_TRIANGLE) != 0u && isTop(summary.parents, groupLocalIndex)) {
-				rootBranches[groupLocalIndex] |= CLOD_BRANCH_TRIANGLE;
-			}
-			if ((branches & CLOD_BRANCH_VOXEL) != 0u && isTop(summary.voxelParents, groupLocalIndex)) {
-				rootBranches[groupLocalIndex] |= CLOD_BRANCH_VOXEL;
-			}
-		}
-		// Those the draw itself reaches: a part behind a portal (a library part of an assembly, an embedded merged mesh) is not the
-		// mesh's base, and is loaded for the groups whose portals enter it.
-		std::vector<uint8_t> reached(localGroupCount, nodes.empty() ? 1u : 0u);
-		if (!nodes.empty()) {
-			std::vector<uint8_t> visited(nodes.size(), 0u);
-			std::vector<uint32_t> stack{ topNode };
-			while (!stack.empty()) {
-				const uint32_t index = stack.back();
-				stack.pop_back();
-				if (index >= nodes.size() || visited[index]) continue;
-				visited[index] = 1u;
-				const ClusterLODNode& node = nodes[index];
-				if (node.range.kind == CLOD_NODE_INTERNAL) {
-					for (uint32_t child = 0u; child <= node.range.countMinusOne; ++child) stack.push_back(node.range.indexOrOffset + child);
-				} else if (node.range.ownerGroupId < localGroupCount) {
-					reached[node.range.ownerGroupId] = 1u;
-				}
-			}
-		}
+		ClusterLODGroupParents parents = CollectClusterLODGroupParents(groups, segments);
+		const std::vector<uint32_t> base = ClusterLODBaseBranches(groups, parents, nodes, topNode);
+		summary.parents = std::move(parents.triangle);
+		summary.voxelParents = std::move(parents.voxel);
 		auto& ranges = summary.baseRanges;
 		for (uint32_t group = 0u; group < localGroupCount; ++group) {
-			// A link group has nothing to load.
-			const bool link = (groups[group].flags & CLOD_GROUP_FLAG_HAS_PORTALS) != 0u;
-			const uint32_t branches = reached[group] != 0u && !link ? rootBranches[group] : 0u;
+			const uint32_t branches = base[group];
 			if (branches == 0u) continue;
 			if (!ranges.empty() && ranges.back().firstGroup + ranges.back().groupCount == group && ranges.back().branches == branches) ++ranges.back().groupCount;
 			else ranges.push_back({ group, 1u, branches });
@@ -293,6 +224,96 @@ void CLodMeshAsset::ReleaseGroupChunkMetadataCpuData()
 {
 	m_groupChunks.clear();
 	m_groupChunks.shrink_to_fit();
+}
+
+ClusterLODGroupParents CollectClusterLODGroupParents(std::span<const ClusterLODGroup> groups, std::span<const ClusterLODGroupSegment> segments)
+{
+	const uint32_t localGroupCount = static_cast<uint32_t>(groups.size());
+	// A forked DAG has parents per branch (CLOD_GROUP_FLAG_BRANCH_*): an edge counts in the branches both ends are in.
+	const bool forked = std::any_of(groups.begin(), groups.end(), [](const ClusterLODGroup& group) {
+		return (group.flags & CLOD_GROUP_BRANCH_FLAGS) != 0u;
+	});
+	ClusterLODGroupParents out;
+	out.forked = forked;
+	// By branch: the triangle one, or all without forks, and the voxel one.
+	std::array<std::vector<std::pair<uint32_t, uint32_t>>, 2> parents;
+	const auto refines = [&](uint32_t parent, uint32_t group, uint32_t branches) {
+		if (parent >= localGroupCount || group >= localGroupCount || parent == group) return;
+		branches &= ClusterLODGroupBranches(groups[parent].flags) & ClusterLODGroupBranches(groups[group].flags);
+		if (!forked || (branches & CLOD_BRANCH_TRIANGLE) != 0u) parents[0].emplace_back(group, parent);
+		if (forked && (branches & CLOD_BRANCH_VOXEL) != 0u) parents[1].emplace_back(group, parent);
+	};
+	for (uint32_t groupLocalIndex = 0u; groupLocalIndex < localGroupCount; ++groupLocalIndex) {
+		const auto& group = groups[groupLocalIndex];
+		const uint32_t segEnd = std::min<uint32_t>(group.firstSegment + group.segmentCount, static_cast<uint32_t>(segments.size()));
+		for (uint32_t segIndex = group.firstSegment; segIndex < segEnd; ++segIndex) {
+			if (segments[segIndex].refinedGroup >= 0) refines(groupLocalIndex, static_cast<uint32_t>(segments[segIndex].refinedGroup), CLOD_BRANCH_ALL);
+		}
+		// The groups of a set name the one before them (CLOD_GROUP_FLAG_USED_WITH_NEXT): clusters refine into the last only.
+		if (group.parentGroupId >= 0) refines(static_cast<uint32_t>(group.parentGroupId), groupLocalIndex, CLOD_BRANCH_ALL);
+	}
+	if (forked) {
+		// Each relation answers for every group: a group in one branch only has the same parents in both.
+		for (uint32_t branch = 0u; branch < 2u; ++branch) {
+			const uint32_t only = branch == 0u ? CLOD_BRANCH_TRIANGLE : CLOD_BRANCH_VOXEL;
+			const size_t count = parents[branch].size();
+			for (size_t edge = 0u; edge < count; ++edge) {
+				if (ClusterLODGroupBranches(groups[parents[branch][edge].first].flags) == only) parents[1u - branch].push_back(parents[branch][edge]);
+			}
+		}
+		out.voxel = ClusterLODGroupRelation(localGroupCount, std::move(parents[1]));
+	}
+	out.triangle = ClusterLODGroupRelation(localGroupCount, std::move(parents[0]));
+	return out;
+}
+
+std::vector<uint32_t> ClusterLODBaseBranches(std::span<const ClusterLODGroup> groups, const ClusterLODGroupParents& groupParents,
+	std::span<const ClusterLODNode> nodes, uint32_t topNode)
+{
+	const uint32_t localGroupCount = static_cast<uint32_t>(groups.size());
+	// The coarsest groups of each branch: the groups in it with no parent in it. Shadow records are in no branch.
+	const bool forked = groupParents.forked;
+	const auto isTop = [&](const ClusterLODGroupRelation& parents, uint32_t group) {
+		return parents.Of(ClusterLODFirstUsedWith(groups, group)).empty();
+	};
+	std::vector<uint32_t> rootBranches(localGroupCount, 0u);
+	for (uint32_t groupLocalIndex = 0u; groupLocalIndex < localGroupCount; ++groupLocalIndex) {
+		if (!forked) {
+			rootBranches[groupLocalIndex] = isTop(groupParents.triangle, groupLocalIndex) ? CLOD_BRANCH_ALL : 0u;
+			continue;
+		}
+		const uint32_t branches = ClusterLODGroupBranches(groups[groupLocalIndex].flags);
+		if ((branches & CLOD_BRANCH_TRIANGLE) != 0u && isTop(groupParents.triangle, groupLocalIndex)) {
+			rootBranches[groupLocalIndex] |= CLOD_BRANCH_TRIANGLE;
+		}
+		if ((branches & CLOD_BRANCH_VOXEL) != 0u && isTop(groupParents.voxel, groupLocalIndex)) {
+			rootBranches[groupLocalIndex] |= CLOD_BRANCH_VOXEL;
+		}
+	}
+	// Those the draw itself reaches: a part behind a portal (a library part of an assembly, an embedded merged mesh) is not the
+	// mesh's base, and is loaded for the groups whose portals enter it.
+	std::vector<uint8_t> reached(localGroupCount, nodes.empty() ? 1u : 0u);
+	if (!nodes.empty()) {
+		std::vector<uint8_t> visited(nodes.size(), 0u);
+		std::vector<uint32_t> stack{ topNode };
+		while (!stack.empty()) {
+			const uint32_t index = stack.back();
+			stack.pop_back();
+			if (index >= nodes.size() || visited[index]) continue;
+			visited[index] = 1u;
+			const ClusterLODNode& node = nodes[index];
+			if (node.range.kind == CLOD_NODE_INTERNAL) {
+				for (uint32_t child = 0u; child <= node.range.countMinusOne; ++child) stack.push_back(node.range.indexOrOffset + child);
+			} else if (node.range.ownerGroupId < localGroupCount) {
+				reached[node.range.ownerGroupId] = 1u;
+			}
+		}
+	}
+	for (uint32_t group = 0u; group < localGroupCount; ++group) {
+		// A link group has nothing to load.
+		if (reached[group] == 0u || (groups[group].flags & CLOD_GROUP_FLAG_HAS_PORTALS) != 0u) rootBranches[group] = 0u;
+	}
+	return rootBranches;
 }
 
 namespace {

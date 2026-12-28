@@ -165,7 +165,7 @@ ClodBoundingSphere CLodComputeSkinnedMeshletBoundsForPose(
     {
         return staticBounds;
     }
-    if ((((desc.kindFlagsAndBoneCount >> 8u) & 0xFFu) & CLOD_CLUSTER_CULL_FLAG_RIGID_COMPONENT) != 0u)
+    if ((CLodClusterCullFlags(CLodMeshletCullHeader(desc)) & CLOD_CLUSTER_CULL_FLAG_RIGID_COMPONENT) != 0u)
     {
         CLodMergeBoundingSphere(mergedCenter, mergedRadius, staticBounds.sphere.xyz, staticBounds.sphere.w);
     }

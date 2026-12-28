@@ -1379,7 +1379,10 @@ namespace
 					uint32_t candidateMask = currentPage.attributeMask | comp.attributeMask;
 					uint32_t candidateAttributeSetCount = std::max(currentPage.attributeSetCount, static_cast<uint32_t>(comp.attributeSets.size()));
 					TrianglePageTotals candidateTotals = AddMeshletToPageTotals(currentPage.totals, candidateMask, candidateAttributeSetCount, mi);
-					const size_t candidateSize = static_cast<size_t>(CLodPlanTrianglePage(candidateTotals.Counts()).totalBytes);
+					CLodTrianglePageCounts candidateCounts = candidateTotals.Counts();
+					// Room for its runs, one or, with material slots, up to one a cluster, and its links.
+					candidateCounts.part = clod_detail::LeafPartSections(capturedGroup.writeMaterialSlots ? candidateCounts.meshlets : 1u, CLOD_LEAF_MAX_SEGMENTS);
+					const size_t candidateSize = static_cast<size_t>(CLodPlanTrianglePage(candidateCounts).totalBytes);
 
 					// Stage 6 step 3: leave room for the simplified clusters' normal spread blocks, which the mesh-wide pages append
 					// (a page holding one segment alone is then still no larger than a page).
@@ -1576,7 +1579,7 @@ namespace
 					desc.kindFlagsAndBoneCount = CLodPackClusterCullMetadata(
 						CLOD_CLUSTER_KIND_TRIANGLE,
 						cullFlags,
-						boneOverflow ? 0u : static_cast<uint32_t>(comp.boneList.size()));
+						boneOverflow ? 0u : static_cast<uint32_t>(comp.boneList.size()), 0u); // the link: EncodePart
 					desc.sourceGroupLocalIndex = sourceGroupLocalIndex;
 
 					const BoundingSphere& bounds = output.meshletBounds[mi];

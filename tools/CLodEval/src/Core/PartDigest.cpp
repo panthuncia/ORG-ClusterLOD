@@ -5,6 +5,7 @@
 #include <cstring>
 #include <format>
 #include <functional>
+#include <map>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -215,7 +216,11 @@ std::optional<PartDigest> DigestPart(const CachedMesh& mesh, std::string& outErr
 	std::vector<uint64_t> nodeHashes(nodeCount, 0u);
 	std::vector<uint8_t> state(nodeCount, 0u);
 	bool broken = false;
-	std::vector<std::pair<uint32_t, uint64_t>> portals;
+	struct GroupLeaves {
+		uint64_t metric = 0;                 // of every leaf, which must not differ
+		std::map<int32_t, uint64_t> refined; // clusters by what they refine into
+	};
+	std::map<std::pair<uint32_t, uint32_t>, GroupLeaves> leaves; // by group and kind
 	const std::function<uint64_t(uint32_t)> visit = [&](uint32_t index) -> uint64_t {
 		if (index >= nodeCount || state[index] == 1u) {
 			broken = true;
@@ -279,14 +284,26 @@ std::optional<PartDigest> DigestPart(const CachedMesh& mesh, std::string& outErr
 		else {
 			hash.Word(node.range.ownerGroupId);
 			hash.Word(node.range.countMinusOne);
-			for (uint32_t s = 0; s < ClusterLODLeafSegmentCount(node.range); ++s) {
-				const uint32_t index = node.range.indexOrOffset + s;
+			Hasher metric;
+			metric.Sphere(node.traversalMetric.lodBoundingSphere);
+			metric.Floats({ node.traversalMetric.maxQuadricError, node.traversalMetric.maxMeasuredGeometricError, node.traversalMetric.maxAppearanceError });
+			metric.Word(node.traversalMetric.channelFlags);
+			GroupLeaves& ofGroup = leaves[{ node.range.ownerGroupId, node.range.kind }];
+			if (ofGroup.metric != 0u && ofGroup.metric != metric.Value()) broken = true;
+			ofGroup.metric = metric.Value();
+			// A voxel leaf is of its whole group, a triangle leaf of the segments it names.
+			const bool wholeGroup = node.range.kind == CLOD_NODE_VOXEL_LEAF;
+			const ClusterLODGroup owner = part.Groups()[std::min<uint32_t>(node.range.ownerGroupId, groupCount - 1u)];
+			const uint32_t segmentCount = wholeGroup ? owner.segmentCount : ClusterLODLeafSegmentCount(node.range);
+			for (uint32_t s = 0; s < segmentCount; ++s) {
+				const uint32_t index = (wholeGroup ? owner.firstSegment : node.range.indexOrOffset) + s;
 				if (index >= part.Segments().size()) {
 					broken = true;
 					break;
 				}
 				hash.Word(static_cast<uint32_t>(part.Segments()[index].refinedGroup));
 				hash.Word(part.Segments()[index].meshletCount);
+				ofGroup.refined[part.Segments()[index].refinedGroup] += part.Segments()[index].meshletCount;
 				if (index < part.SegmentBounds().size()) hash.Sphere(part.SegmentBounds()[index].sphere);
 			}
 		}
@@ -299,12 +316,23 @@ std::optional<PartDigest> DigestPart(const CachedMesh& mesh, std::string& outErr
 	for (const ClusterLODPartRecord& record : data.partRecords) hierarchy.Word(visit(record.topNode));
 	out.hierarchy = hierarchy.Value();
 	if (broken) {
-		outError = "the hierarchy leaves its tables or has a cycle";
+		outError = "the hierarchy leaves its tables, has a cycle or leaves of one group that differ";
 		return std::nullopt;
 	}
+	Hasher ofLeaves;
+	for (const auto& [group, held] : leaves) {
+		ofLeaves.Word(group.first);
+		ofLeaves.Word(group.second);
+		ofLeaves.Word(held.metric);
+		for (const auto& [refined, clusters] : held.refined) {
+			ofLeaves.Word(static_cast<uint32_t>(refined));
+			ofLeaves.Word(clusters);
+		}
+	}
+	out.leaves = ofLeaves.Value();
 
+	out.bounds = data.objectBoundingSphere.sphere;
 	Hasher whole;
-	whole.Sphere(data.objectBoundingSphere.sphere);
 	whole.Word(data.materialSlotCount);
 	whole.Word(data.vertexFlags);
 	whole.Word(data.vertexByteSize);
@@ -325,6 +353,10 @@ std::optional<PartDigest> DigestPart(const CachedMesh& mesh, std::string& outErr
 		whole.Word(external.nodeCount);
 		whole.Word(external.flags);
 	}
+	out.fields = whole.Value();
+	out.depths = std::format("{}/{}", data.maxDepth, data.maxTraversalDepth);
+	for (const ClusterLODExternalPart& external : part.ExternalParts()) out.references.push_back(external.sourceIdentifier + "|" + external.primPath + "|" + external.subsetName);
+	whole.Sphere(data.objectBoundingSphere.sphere);
 	out.part = whole.Value();
 	return out;
 }

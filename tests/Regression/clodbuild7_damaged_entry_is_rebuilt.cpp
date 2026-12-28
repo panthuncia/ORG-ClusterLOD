@@ -29,6 +29,8 @@
 #include <ORGModuleServices/Modules/DefaultModuleHost.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 
+#include "../Support/TinyPart.h"
+
 #include <ORGClusterLOD/CLodCache.h>
 #include <ORGClusterLOD/CachePack.h>
 #include <ORGClusterLOD/CachePaths.h>
@@ -162,26 +164,13 @@ std::vector<bool> Read(const std::shared_ptr<clod::CLodMeshDiskSource>& source, 
 
 const CLodCache::CacheKey kKey{ "r7_clodbuild_source", "/mesh", "" };
 
-std::vector<std::vector<std::byte>> Pages() {
-	std::vector<std::vector<std::byte>> pages(kPages);
-	for (uint32_t page = 0; page < kPages; ++page) {
-		pages[page].resize(5000u + 333u * page);
-		for (size_t i = 0; i < pages[page].size(); ++i) pages[page][i] = static_cast<std::byte>((i * 31u + page * 7u + (i >> 8u)) & 0xFFu);
-	}
-	return pages;
-}
-
 uint64_t BuildHash() {
 	return CLodCache::ComputeBuildConfigHash(kKey.sourceIdentifier); // the pack takes current entries only
 }
 
 bool SaveEntry() {
-	const std::vector<std::vector<std::byte>> pages = Pages();
-	ClusterLODPrebuiltData data;
-	data.groups.resize(kPages);
-	data.trianglePageCount = kPages;
-	data.voxelPageBase = kPages;
-	return CLodCache::Save(kKey, BuildHash(), data, ClusterLODCacheBuildPayload{ .meshPageBlobs = &pages });
+	const clod_test::TinyPart part = clod_test::MakeTinyPart(std::vector<uint32_t>(kPages, 60u));
+	return CLodCache::Save(kKey, BuildHash(), part.data, ClusterLODCacheBuildPayload{ .meshPageBlobs = &part.pages });
 }
 
 std::shared_ptr<clod::CLodMeshDiskSource> Source(const CLodCache::CacheData& entry) {

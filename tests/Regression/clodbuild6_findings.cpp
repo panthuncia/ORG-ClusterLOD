@@ -121,7 +121,7 @@ LeafCheck CheckLeaves(const ClusterLODPrebuildArtifacts& mesh)
 		bool overflow = false;
 		for (uint32_t m = 0; m < segment.meshletCount; ++m) {
 			const uint32_t word = page.Meshlet(segment.firstMeshletInPage + m).descriptor.kindFlagsAndBoneCount;
-			overflow = overflow || (((word >> 8u) & 0xFFu) & CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW) != 0u;
+			overflow = overflow || (CLodClusterCullFlags({ .kindFlagsAndBoneCount = word }) & CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW) != 0u;
 		}
 		const ClusterLODNodeSkinningInfo& info = data.nodeSkinningInfos[n];
 		++check.leaves;

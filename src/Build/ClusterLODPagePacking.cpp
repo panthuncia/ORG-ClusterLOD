@@ -1,6 +1,7 @@
 #include <ORGClusterLOD/ClusterLODUtilities.h>
 #include "Build/ClusterLODVoxelPacking.h"
 #include "Build/ClusterLODPagePackingTelemetry.h"
+#include "Build/ClusterLODPagePlanner.h"
 
 #include <limits>
 #include <vector>
@@ -421,7 +422,8 @@ namespace org::clod::clod_detail
 		const ClusterLODBuildState& state,
 		std::span<const TriangleMeshPageSegmentRef> segments,
 		uint32_t attributeMask,
-		uint32_t attributeSetCount)
+		uint32_t attributeSetCount,
+		uint32_t partBytes) // what its runs and links will take
 	{
 		const TriangleMeshPageBuildTotals totals = ComputeTriangleMeshPageTotals(state, segments, attributeMask, attributeSetCount);
 		if (totals.counts.meshlets == 0u)
@@ -451,7 +453,7 @@ namespace org::clod::clod_detail
 			CLodTrianglePageCounts withBlocks = counts;
 			withBlocks.*words = bytes / 4u;
 			const CLodTrianglePagePlan candidate = CLodPlanTrianglePage(withBlocks);
-			if (candidate.totalBytes > CLOD_PAGE_SIZE)
+			if (candidate.totalBytes + partBytes > CLOD_PAGE_SIZE)
 			{
 				spdlog::warn("ClusterLOD: a page of {} clusters drops {} bytes of {} blocks that do not fit", counts.meshlets, bytes, what);
 				return false;
@@ -832,160 +834,76 @@ namespace org::clod::clod_detail
 		return blob;
 	}
 
-	template <class PageTraits, class ReadTraitsFn, class MergeTraitsFn, class ComputeSizeFn, class BuildPageFn>
-	void FinalizeRepresentationPagePacking(
-		ClusterLODBuildState& state,
-		std::span<const uint32_t> groupOrder,
-		std::span<const uint8_t> rootGroups,
-		bool packVoxelGroups,
-		std::vector<std::vector<std::byte>>& outMeshPageBlobs,
-		std::vector<std::vector<uint32_t>>& groupReferencedPages,
-		ReadTraitsFn readTraits,
-		MergeTraitsFn mergeTraits,
-		ComputeSizeFn computeSize,
-		BuildPageFn buildPage)
+	// What the clusters of one leaf take of a page. None when they cannot be read.
+	std::optional<PageUnit> DescribePageUnit(const ClusterLODBuildState& state, std::span<const PagePackingSegmentRef> segments, bool voxel)
 	{
-		std::vector<PagePackingSegmentRef> currentPage;
-		PageTraits currentTraits{};
-		// The segments of one leaf (ClusterLODLeafSegmentCount) stay together: they come from one page and go to one.
-		std::vector<uint8_t> joinsNext(state.segments.size(), 0u);
-		for (const ClusterLODNode& node : state.nodes)
+		PageUnit unit{ .group = segments.front().groupIndex, .firstSegment = segments.front().segmentIndex, .segmentCount = static_cast<uint32_t>(segments.size()), .voxel = voxel };
+		// A link's records: the voxel branch may have one of its own, and what refines into parts or into several groups has further targets.
+		uint32_t links = 0u;
+		for (const PagePackingSegmentRef& segment : segments)
 		{
-			if (node.range.kind != CLOD_NODE_SEGMENT_LEAF)
+			const int32_t refined = state.segments[segment.segmentIndex].refinedGroup;
+			if (refined < 0 || static_cast<size_t>(refined) >= state.groups.size())
 			{
 				continue;
 			}
-			for (uint32_t s = 0u; s + 1u < ClusterLODLeafSegmentCount(node.range); ++s)
+			const ClusterLODGroup& into = state.groups[static_cast<size_t>(refined)];
+			const bool several = (into.flags & CLOD_GROUP_FLAG_HAS_PORTALS) != 0u ||
+				(into.parentGroupId >= 0 && (state.groups[static_cast<size_t>(into.parentGroupId)].flags & CLOD_GROUP_FLAG_USED_WITH_NEXT) != 0u);
+			links += several ? kMaxLinkRecords : into.branchGroupId >= 0 ? 2u : 1u;
+		}
+		uint32_t runs = 1u;
+		if (voxel)
+		{
+			unit.voxels = ComputeVoxelMeshPageTotals(state, segments);
+			if (unit.voxels.clusters == 0u)
 			{
-				joinsNext.at(node.range.indexOrOffset + s) = 1u;
+				return std::nullopt;
 			}
 		}
-		std::vector<PagePackingSegmentRef> unit;
-
-		auto flushPage = [&]()
+		else
 		{
-			if (currentPage.empty())
+			uint32_t slot = UINT32_MAX;
+			runs = 0u;
+			for (const PagePackingSegmentRef& segment : segments)
 			{
-				return;
-			}
-
-			std::vector<std::byte> pageBlob = buildPage(
-				state,
-				std::span<const PagePackingSegmentRef>(currentPage.data(), currentPage.size()),
-				currentTraits);
-			if (pageBlob.empty())
-			{
-				throw std::runtime_error(std::format("ClusterLOD: {} page segments do not fit the page they were packed into", currentPage.size()));
-			}
-
-			const uint32_t meshPageIndex = static_cast<uint32_t>(outMeshPageBlobs.size());
-			uint32_t pageLocalMeshlet = 0u;
-			for (const PagePackingSegmentRef& segment : currentPage)
-			{
-				if (segment.segmentIndex < state.segments.size())
+				const std::vector<std::byte>& blob = state.groupPageBlobs[segment.groupIndex][segment.sourcePageIndex];
+				CLodPageHeader header{};
+				if (!ReadTrianglePageHeader(blob, header))
 				{
-					ClusterLODGroupSegment& outSegment = state.segments[segment.segmentIndex];
-					outSegment.pageIndex = meshPageIndex;
-					outSegment.firstMeshletInPage = pageLocalMeshlet;
-					if (segment.groupIndex < groupReferencedPages.size())
+					return std::nullopt;
+				}
+				// A page has the block bits when blocks reach it, not when its sources had some.
+				unit.triangles.attributeMask |= header.attributeMask & ~(CLOD_PAGE_ATTRIBUTE_UV_REMAP | CLOD_PAGE_ATTRIBUTE_NORMAL_SPREAD);
+				unit.triangles.attributeSets = std::max(unit.triangles.attributeSets, header.attributeSetCount);
+				for (uint32_t meshlet = 0; meshlet < segment.meshletCount; ++meshlet)
+				{
+					CLodMeshletDescriptor descriptor{};
+					if (ReadTriangleMeshletDescriptor(blob, header, segment.firstMeshletInPage + meshlet, descriptor) && (runs == 0u || descriptor.materialSlot != slot))
 					{
-						groupReferencedPages[segment.groupIndex].push_back(meshPageIndex);
+						slot = descriptor.materialSlot;
+						++runs;
 					}
 				}
-				pageLocalMeshlet += segment.meshletCount;
 			}
-
-			outMeshPageBlobs.push_back(std::move(pageBlob));
-			currentPage.clear();
-			currentTraits = {};
-		};
-
-		for (uint32_t groupIndex : groupOrder)
+			const TriangleMeshPageBuildTotals totals = ComputeTriangleMeshPageTotals(state, segments, unit.triangles.attributeMask, unit.triangles.attributeSets);
+			unit.triangles = totals.counts;
+			unit.attributeBitsPerSet = totals.attributeBitsPerSet;
+			unit.extraBytes = totals.uvRemapBytes + totals.normalSpreadBytes;
+		}
+		unit.partBytes = runs * static_cast<uint32_t>(sizeof(CLodPageRun)) + links * static_cast<uint32_t>(sizeof(CLodLink)) + CLOD_PAGE_SECTION_UNIT;
+		// Its blocks are left out when a page has no room for them beside the clusters (BuildPackedTriangleMeshPageBlob).
+		if (!voxel)
 		{
-			if (groupIndex >= state.groups.size())
+			CLodTrianglePageCounts counts = unit.triangles;
+			counts.bitsPerSet = unit.attributeBitsPerSet;
+			const uint64_t bytes = CLodPlanTrianglePage(counts).totalBytes + unit.partBytes;
+			if (bytes + unit.extraBytes > CLOD_PAGE_SIZE && bytes <= CLOD_PAGE_SIZE)
 			{
-				continue;
-			}
-			const ClusterLODGroup& group = state.groups[groupIndex];
-			const bool isBaseGroup =
-				groupIndex < rootGroups.size() && rootGroups[groupIndex];
-			const size_t targetPageSize = isBaseGroup
-				? 16u * 1024u
-				: CLOD_STREAMING_PAGE_SIZE_BYTES;
-			const bool isVoxelGroup = (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u;
-			if (isVoxelGroup != packVoxelGroups)
-			{
-				continue;
-			}
-
-			const uint32_t segEnd = std::min<uint32_t>(
-				group.firstSegment + group.segmentCount,
-				static_cast<uint32_t>(state.segments.size()));
-			for (uint32_t segmentIndex = group.firstSegment; segmentIndex < segEnd; ++segmentIndex)
-			{
-				const ClusterLODGroupSegment& segment = state.segments[segmentIndex];
-				if (segment.meshletCount == 0u ||
-					groupIndex >= state.groupPageBlobs.size() ||
-					segment.pageIndex >= state.groupPageBlobs[groupIndex].size())
-				{
-					continue;
-				}
-
-				const std::vector<std::byte>& sourceBlob = state.groupPageBlobs[groupIndex][segment.pageIndex];
-				PageTraits sourceTraits{};
-				if (!readTraits(sourceBlob, sourceTraits))
-				{
-					continue;
-				}
-
-				PagePackingSegmentRef candidate{};
-				candidate.groupIndex = groupIndex;
-				candidate.segmentIndex = segmentIndex;
-				candidate.sourcePageIndex = segment.pageIndex;
-				candidate.firstMeshletInPage = segment.firstMeshletInPage;
-				candidate.meshletCount = segment.meshletCount;
-				unit.push_back(candidate);
-				if (joinsNext[segmentIndex] != 0u)
-				{
-					continue;
-				}
-
-				std::vector<PagePackingSegmentRef> candidatePage = currentPage;
-				candidatePage.insert(candidatePage.end(), unit.begin(), unit.end());
-				PageTraits candidateTraits = currentPage.empty() ? sourceTraits : currentTraits;
-				if (!currentPage.empty())
-				{
-					mergeTraits(candidateTraits, sourceTraits);
-				}
-
-				const size_t candidateSize = computeSize(
-					state,
-					std::span<const PagePackingSegmentRef>(candidatePage.data(), candidatePage.size()),
-					candidateTraits);
-				const bool currentPageIsBase =
-					!currentPage.empty() &&
-					currentPage.front().groupIndex < rootGroups.size() &&
-					rootGroups[currentPage.front().groupIndex];
-				if ((!currentPage.empty() && currentPageIsBase != isBaseGroup) ||
-					(candidateSize > targetPageSize && !currentPage.empty()))
-				{
-					flushPage();
-				}
-
-				if (currentPage.empty())
-				{
-					currentTraits = sourceTraits;
-				}
-				else
-				{
-					mergeTraits(currentTraits, sourceTraits);
-				}
-				currentPage.insert(currentPage.end(), unit.begin(), unit.end());
-				unit.clear();
+				unit.extraBytes = static_cast<uint32_t>(CLOD_PAGE_SIZE - bytes);
 			}
 		}
-
-		flushPage();
+		return unit;
 	}
 
 	void FinalizeMeshWidePagePacking(
@@ -1006,85 +924,83 @@ namespace org::clod::clod_detail
 
 		std::vector<std::vector<uint32_t>> groupReferencedPages(state.groups.size());
 
-		std::vector<uint32_t> groupOrder(state.groups.size());
-		std::iota(groupOrder.begin(), groupOrder.end(), 0u);
-		std::stable_sort(groupOrder.begin(), groupOrder.end(), [&](uint32_t a, uint32_t b)
+		// The segments of one leaf (ClusterLODLeafSegmentCount) stay together: they come from one page and go to one.
+		std::vector<uint8_t> joinsNext(state.segments.size(), 0u);
+		for (const ClusterLODNode& node : state.nodes)
 		{
-			const ClusterLODGroup& groupA = state.groups[a];
-			const ClusterLODGroup& groupB = state.groups[b];
-			if (groupA.depth != groupB.depth) return groupA.depth < groupB.depth;
-			if (groupA.parentGroupId != groupB.parentGroupId) return groupA.parentGroupId < groupB.parentGroupId;
-			return a < b;
-		});
-
-		std::vector<uint32_t> incomingParentCounts(state.groups.size(), 0u);
-		for (const ClusterLODGroupSegment& segment : state.segments)
-		{
-			if (segment.refinedGroup >= 0 &&
-				static_cast<uint32_t>(segment.refinedGroup) < incomingParentCounts.size())
+			if (node.range.kind != CLOD_NODE_SEGMENT_LEAF)
 			{
-				incomingParentCounts[static_cast<uint32_t>(segment.refinedGroup)]++;
+				continue;
+			}
+			for (uint32_t s = 0u; s + 1u < ClusterLODLeafSegmentCount(node.range); ++s)
+			{
+				joinsNext.at(node.range.indexOrOffset + s) = 1u;
 			}
 		}
-		std::vector<uint8_t> rootGroups(state.groups.size(), 0u);
+
+		std::vector<PageUnit> units;
+		std::vector<std::vector<PagePackingSegmentRef>> unitSegments;
 		for (uint32_t groupIndex = 0u; groupIndex < static_cast<uint32_t>(state.groups.size()); ++groupIndex)
 		{
-			const bool includedInTraversal =
-				state.traversalGroupMask.empty() ||
-				(groupIndex < state.traversalGroupMask.size() &&
-					state.traversalGroupMask[groupIndex] != 0u);
-			rootGroups[groupIndex] =
-				includedInTraversal && incomingParentCounts[groupIndex] == 0u ? 1u : 0u;
-		}
-		std::stable_partition(groupOrder.begin(), groupOrder.end(), [&](uint32_t groupIndex)
-		{
-			return groupIndex < rootGroups.size() && rootGroups[groupIndex];
-		});
-
-		struct TrianglePageTraits
-		{
-			uint32_t attributeMask = 0u;
-			uint32_t attributeSetCount = 0u;
-		};
-		FinalizeRepresentationPagePacking<TrianglePageTraits>(
-			state,
-			std::span<const uint32_t>(groupOrder.data(), groupOrder.size()),
-			std::span<const uint8_t>(rootGroups.data(), rootGroups.size()),
-			false,
-			outMeshPageBlobs,
-			groupReferencedPages,
-			[](const std::vector<std::byte>& sourceBlob, TrianglePageTraits& outTraits) -> bool
+			const ClusterLODGroup& group = state.groups[groupIndex];
+			const bool voxel = (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u;
+			const uint32_t segEnd = std::min<uint32_t>(group.firstSegment + group.segmentCount, static_cast<uint32_t>(state.segments.size()));
+			std::vector<PagePackingSegmentRef> open;
+			for (uint32_t segmentIndex = group.firstSegment; segmentIndex < segEnd; ++segmentIndex)
 			{
-				CLodPageHeader sourceHeader{};
-				if (!ReadTrianglePageHeader(sourceBlob, sourceHeader))
+				const ClusterLODGroupSegment& segment = state.segments[segmentIndex];
+				if (segment.meshletCount == 0u || groupIndex >= state.groupPageBlobs.size() || segment.pageIndex >= state.groupPageBlobs[groupIndex].size())
 				{
-					return false;
+					continue;
 				}
-				// A page has the block bits when blocks reach it, not when its sources had some.
-				outTraits.attributeMask = sourceHeader.attributeMask & ~(CLOD_PAGE_ATTRIBUTE_UV_REMAP | CLOD_PAGE_ATTRIBUTE_NORMAL_SPREAD);
-				outTraits.attributeSetCount = sourceHeader.attributeSetCount;
-				return true;
-			},
-			[](TrianglePageTraits& target, const TrianglePageTraits& source)
-			{
-				target.attributeMask |= source.attributeMask;
-				target.attributeSetCount = std::max(target.attributeSetCount, source.attributeSetCount);
-			},
-			[](const ClusterLODBuildState& packState, std::span<const PagePackingSegmentRef> segments, const TrianglePageTraits& traits) -> size_t
-			{
-				const TriangleMeshPageBuildTotals candidateTotals = ComputeTriangleMeshPageTotals(
-					packState,
-					segments,
-					traits.attributeMask,
-					traits.attributeSetCount);
-				return static_cast<size_t>(CLodPlanTrianglePage(candidateTotals.Counts()).totalBytes) + candidateTotals.uvRemapBytes + candidateTotals.normalSpreadBytes;
-			},
-			[](const ClusterLODBuildState& packState, std::span<const PagePackingSegmentRef> segments, const TrianglePageTraits& traits) -> std::vector<std::byte>
-			{
-				return BuildPackedTriangleMeshPageBlob(packState, segments, traits.attributeMask, traits.attributeSetCount);
-			});
+				open.push_back({ groupIndex, segmentIndex, segment.pageIndex, segment.firstMeshletInPage, segment.meshletCount });
+				if (joinsNext[segmentIndex] != 0u)
+				{
+					continue;
+				}
+				if (std::optional<PageUnit> unit = DescribePageUnit(state, open, voxel))
+				{
+					units.push_back(std::move(*unit));
+					unitSegments.push_back(std::move(open));
+				}
+				open.clear();
+			}
+		}
 
-		outTrianglePageCount = static_cast<uint32_t>(outMeshPageBlobs.size());
+		const std::vector<std::vector<uint32_t>> parents = CollectGroupParents(state.groups, state.segments);
+		const std::vector<uint32_t> baseBranches = ClusterLODBaseBranches(state.groups, CollectClusterLODGroupParents(state.groups, state.segments), state.nodes, state.topNode);
+		std::vector<uint8_t> base(state.groups.size(), 0u);
+		for (size_t g = 0; g < base.size(); ++g) base[g] = static_cast<uint8_t>(ClusterLODIsWhollyBase(state.groups[g], baseBranches[g]) ? CLOD_BRANCH_ALL : baseBranches[g]);
+		for (const PlannedPage& planned : PlanPages(units, parents, base))
+		{
+			std::vector<PagePackingSegmentRef> segments;
+			uint32_t attributeMask = 0u, attributeSets = 0u, partBytes = 0u;
+			for (const uint32_t unit : planned.units)
+			{
+				segments.insert(segments.end(), unitSegments[unit].begin(), unitSegments[unit].end());
+				attributeMask |= units[unit].triangles.attributeMask;
+				attributeSets = std::max(attributeSets, units[unit].triangles.attributeSets);
+				partBytes += units[unit].partBytes;
+			}
+			std::vector<std::byte> blob = planned.voxel ? BuildPackedVoxelMeshPageBlob(state, segments)
+				: BuildPackedTriangleMeshPageBlob(state, segments, attributeMask, attributeSets, partBytes);
+			if (blob.empty())
+			{
+				throw std::runtime_error(std::format("ClusterLOD: {} page segments do not fit the page they were packed into", segments.size()));
+			}
+			const uint32_t meshPageIndex = static_cast<uint32_t>(outMeshPageBlobs.size());
+			uint32_t firstCluster = 0u;
+			for (const PagePackingSegmentRef& segment : segments)
+			{
+				ClusterLODGroupSegment& packed = state.segments[segment.segmentIndex];
+				packed.pageIndex = meshPageIndex;
+				packed.firstMeshletInPage = firstCluster;
+				firstCluster += segment.meshletCount;
+				groupReferencedPages[segment.groupIndex].push_back(meshPageIndex);
+			}
+			outMeshPageBlobs.push_back(std::move(blob));
+			++(planned.voxel ? outVoxelPageCount : outTrianglePageCount); // the triangle pages come first
+		}
 		outVoxelPageBase = outTrianglePageCount;
 
 		// Stage 6 step 2: what of the remap blocks reached the pages.
@@ -1131,39 +1047,6 @@ namespace org::clod::clod_detail
 				}
 			}
 		}
-
-		struct VoxelPageTraits
-		{
-			uint32_t unused = 0u;
-		};
-		FinalizeRepresentationPagePacking<VoxelPageTraits>(
-			state,
-			std::span<const uint32_t>(groupOrder.data(), groupOrder.size()),
-			std::span<const uint8_t>(rootGroups.data(), rootGroups.size()),
-			true,
-			outMeshPageBlobs,
-			groupReferencedPages,
-			[](const std::vector<std::byte>& sourceBlob, VoxelPageTraits& outTraits) -> bool
-			{
-				(void)outTraits;
-				CLodVoxelPageHeader sourceHeader{};
-				return ReadVoxelPageHeader(sourceBlob, sourceHeader);
-			},
-			[](VoxelPageTraits& target, const VoxelPageTraits& source)
-			{
-				(void)target;
-				(void)source;
-			},
-			[](const ClusterLODBuildState& packState, std::span<const PagePackingSegmentRef> segments, const VoxelPageTraits&) -> size_t
-			{
-				return static_cast<size_t>(CLodPlanVoxelPage(ComputeVoxelMeshPageTotals(packState, segments)).totalBytes);
-			},
-			[](const ClusterLODBuildState& packState, std::span<const PagePackingSegmentRef> segments, const VoxelPageTraits&) -> std::vector<std::byte>
-			{
-				return BuildPackedVoxelMeshPageBlob(packState, segments);
-			});
-
-		outVoxelPageCount = static_cast<uint32_t>(outMeshPageBlobs.size()) - outVoxelPageBase;
 
 		outGroupPageReferenceOffsets.reserve(state.groups.size() + 1ull);
 		std::vector<std::unordered_map<uint32_t, uint32_t>> groupPageMapSlots(state.groups.size());

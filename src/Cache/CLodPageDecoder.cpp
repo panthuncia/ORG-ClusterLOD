@@ -76,8 +76,39 @@ PageKind GetPageKind(std::span<const std::byte> page)
 	switch (Load<uint32_t>(page, 0)) {
 	case CLOD_TRIANGLE_PAGE_MAGIC: return PageKind::Triangle;
 	case CLOD_VOXEL_PAGE_MAGIC: return PageKind::Voxel;
+	case CLOD_HIERARCHY_PAGE_MAGIC: return PageKind::Hierarchy;
 	default: return PageKind::Invalid;
 	}
+}
+
+bool PartSections::Parse(std::span<const std::byte> page, PartSections& out, std::string* outError)
+{
+	constexpr size_t kPartHeader = sizeof(CLodPageHeader);
+	if (GetPageKind(page) == PageKind::Invalid || page.size() < kPartHeader + sizeof(CLodPartPageHeader)) {
+		return Fail(outError, std::format("{} bytes that are no page", page.size()));
+	}
+	if (page.size() > CLOD_PAGE_SIZE) return Fail(outError, std::format("{} bytes, more than a page has", page.size()));
+	out.m_page = page;
+	out.m_header = CLodCache::Load<CLodPartPageHeader>(page, kPartHeader);
+	const CLodPartPageHeader& header = out.m_header;
+	out.m_counts = { .directoryEntries = header.directoryEntries, .nodes = header.nodeCount, .skinnedNodes = header.nodeSkinningOffset != 0u ? header.nodeCount : 0u,
+		.nodeBones = header.nodeBoneCount, .voxelBoundaries = header.voxelBoundaryCount, .instances = header.instanceCount, .portals = header.portalCount,
+		.boneRemaps = header.boneRemapCount, .runs = header.runCount, .links = header.linkCount };
+	out.m_plan = CLodPlanPartSections(out.m_counts);
+	if (out.m_plan.endBytes > page.size()) {
+		return Fail(outError, std::format("the part sections take {} bytes of a page of {}", out.m_plan.endBytes, page.size()));
+	}
+	CLodPartPageHeader expected = CLodMakePartSectionsHeader(out.m_counts, out.m_plan); // fits: the sections are in the page
+	expected.owner = header.owner;
+	expected.contentStamp = header.contentStamp;
+	expected.vertexFlags = header.vertexFlags;
+	expected.entry = header.entry;
+	expected.flags = header.flags;
+	expected.materialSlotCount = header.materialSlotCount;
+	if (std::memcmp(&expected, &header, sizeof(header)) != 0) {
+		return Fail(outError, "the part header does not give the layout of its counts");
+	}
+	return true;
 }
 
 bool TrianglePage::Parse(std::span<const std::byte> page, TrianglePage& out, std::string* outError)
@@ -88,6 +119,9 @@ bool TrianglePage::Parse(std::span<const std::byte> page, TrianglePage& out, std
 	if (GetPageKind(page) != PageKind::Triangle) {
 		return Fail(outError, "page does not have the triangle page magic");
 	}
+	if (!PartSections::Parse(page, out.m_part, outError)) {
+		return false;
+	}
 	out.m_page = page;
 	out.m_header = Load<CLodPageHeader>(page, 0);
 	const CLodPageHeader& header = out.m_header;
@@ -97,7 +131,7 @@ bool TrianglePage::Parse(std::span<const std::byte> page, TrianglePage& out, std
 
 	// The counts the page was laid out for, from its descriptors. The two descriptor tables' own places need only the cluster and set
 	// counts, so they are checked first.
-	CLodTrianglePageCounts counts{ .attributeMask = header.attributeMask, .meshlets = header.meshletCount, .attributeSets = header.attributeSetCount };
+	CLodTrianglePageCounts counts{ .part = out.m_part.Counts(), .attributeMask = header.attributeMask, .meshlets = header.meshletCount, .attributeSets = header.attributeSetCount };
 	const uint64_t attributeDescriptorBytes = uint64_t{ header.meshletCount } * header.attributeSetCount * sizeof(CLodMeshletAttributeDescriptor);
 	if (header.meshletCount > page.size() / sizeof(CLodMeshletDescriptor) || header.attributeSetCount > page.size() ||
 		attributeDescriptorBytes > page.size()) {
@@ -330,8 +364,10 @@ DirectX::XMFLOAT3 TrianglePage::Color(const TriangleMeshlet& meshlet, uint32_t v
 std::vector<PageStream> TrianglePage::Streams() const
 {
 	// In the format's order. An offset of 0 means the section is absent.
+	constexpr uint32_t kHeaders = sizeof(CLodPageHeader) + sizeof(CLodPartPageHeader);
 	const struct { const char* name; uint32_t offset; } layout[] = {
 		{ "header", 0u },
+		{ "part_sections", m_plan.descriptors > kHeaders ? kHeaders : 0u },
 		{ "meshlet_descriptors", m_plan.descriptors },
 		{ "host_words", m_plan.hostWords },
 		{ "uv_descriptors", m_plan.attributeDescriptors },
@@ -374,6 +410,9 @@ bool VoxelPage::Parse(std::span<const std::byte> page, VoxelPage& out, std::stri
 	if (GetPageKind(page) != PageKind::Voxel) {
 		return Fail(outError, "page does not have the voxel page magic");
 	}
+	if (!PartSections::Parse(page, out.m_part, outError)) {
+		return false;
+	}
 	out.m_page = page;
 	out.m_header = Load<CLodVoxelPageHeader>(page, 0);
 	const CLodVoxelPageHeader& header = out.m_header;
@@ -412,7 +451,7 @@ bool VoxelPage::Parse(std::span<const std::byte> page, VoxelPage& out, std::stri
 		}
 		boneCount += CLodVoxelClusterBoneCount(cluster);
 	}
-	const CLodVoxelPageCounts counts{ .clusters = header.clusterCount, .cubes = header.cubeCount, .attributes = out.m_attributeCount, .bones = boneCount };
+	const CLodVoxelPageCounts counts{ .part = out.m_part.Counts(), .clusters = header.clusterCount, .cubes = header.cubeCount, .attributes = out.m_attributeCount, .bones = boneCount };
 	const CLodVoxelPagePlan plan = CLodPlanVoxelPage(counts);
 	const CLodVoxelPageHeader expected = CLodMakeVoxelPageHeader(counts, plan);
 	if (plan.totalBytes != page.size() || std::memcmp(&expected, &header, sizeof(header)) != 0) {
@@ -449,7 +488,8 @@ CLodVoxelAttributeSample VoxelPage::Attribute(uint32_t attributeIndex) const
 std::vector<PageStream> VoxelPage::Streams() const
 {
 	return {
-		{ "header", m_header.descriptorOffset },
+		{ "header", sizeof(CLodVoxelPageHeader) + sizeof(CLodPartPageHeader) },
+		{ "part_sections", m_header.descriptorOffset - sizeof(CLodVoxelPageHeader) - sizeof(CLodPartPageHeader) },
 		{ "voxel_clusters", static_cast<uint64_t>(m_header.cubeRecordsOffset) - m_header.descriptorOffset },
 		{ "voxel_cubes", static_cast<uint64_t>(m_header.attributeSamplesOffset) - m_header.cubeRecordsOffset },
 		{ "voxel_attributes", static_cast<uint64_t>(m_header.boneIndexStreamOffset) - m_header.attributeSamplesOffset },

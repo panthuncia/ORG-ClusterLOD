@@ -356,7 +356,7 @@ bool ValidateClusterLODPageRepresentations(
 			{
 				CLodMeshletDescriptor descriptor{};
 				if (readSegmentDescriptor(node.range.ownerGroupId, segment, meshlet, descriptor) &&
-					(((descriptor.kindFlagsAndBoneCount >> 8u) & 0xFFu) & CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW) != 0u)
+					(CLodClusterCullFlags({ .kindFlagsAndBoneCount = descriptor.kindFlagsAndBoneCount }) & CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW) != 0u)
 				{
 					return fail(std::format("segment leaf node {} lists its bones but its cluster {} is over the bone limit", nodeIndex, meshlet));
 				}

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <thread>
 #include <cstdio>
@@ -15,8 +16,10 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -73,11 +76,14 @@ constexpr const char* kUsage = R"(CLodEval: measure CLod hierarchies.
       What a part and the parts it opens draw from a point at 1080 lines and 60 degrees, all around, nothing culled; and with
       --open-edges, whether the drawn surface is closed (cracks between levels or pieces).
   CLodEval parts-census <cache tree> --out rows.csv [--threads N]
+      Every mesh in a tree: parts per root and per group, coarsest groups and their clusters, and pages each page depends on.
+  CLodEval validate <cache root> [--out rows.csv] [--parts <text>] [--threads N]
+      Every rule of the page format on every entry (or those whose name has the text), packed or loose, and what the pages, their
+      dependencies and links cost. Exit 1 when an entry breaks a rule or cannot be read.
   CLodEval digest <cache root> --out prefix [--threads N] [--groups <text>]
       What every entry holds, whatever its page layout, read from the cache pack too: prefix.parts.tsv, a line per part, and the
       pages, bytes and page dependencies in prefix.pages.csv. --groups also writes prefix.groups.tsv, a line per group of the
       parts whose name has the text.
-      Every mesh in a tree: parts per root and per group, coarsest groups and their clusters, and pages each page depends on.
   CLodEval view-root <root.clodmeta|directory> [--size 1920x1080] [--script steps.json]
       Open the viewer on a merge-hierarchy root and the parts its portals open, from the cache tree alone.
   CLodEval voxel-fidelity <cache.clodmeta|directory> --out rows.csv
@@ -501,7 +507,7 @@ int CommandDigest(const Arguments& arguments)
 	struct Row {
 		std::optional<PartDigest> digest;
 		std::string error;
-		uint64_t pageBytes = 0, clusters = 0, primitives = 0;
+		uint64_t pageBytes = 0, poolBytes = 0, clusters = 0, primitives = 0; // poolBytes: in size classes of powers of two
 		uint32_t pages = 0, instances = 0, segments = 0;
 		PartsCounts counts;
 	};
@@ -516,7 +522,10 @@ int CommandDigest(const Arguments& arguments)
 			row.clusters += group.clusterCount;
 			row.primitives += group.primitives;
 		}
-		for (const ClusterLODGroupDiskLocator& locator : mesh->Prebuilt().pageDiskLocators) row.pageBytes += locator.blobSizeBytes;
+		for (const ClusterLODGroupDiskLocator& locator : mesh->Prebuilt().pageDiskLocators) {
+			row.pageBytes += locator.blobSizeBytes;
+			row.poolBytes += std::bit_ceil(std::max<uint64_t>(locator.blobSizeBytes, 4096u));
+		}
 		row.pages = mesh->PageCount();
 		row.instances = static_cast<uint32_t>(mesh->Part().Portals().size());
 		row.segments = static_cast<uint32_t>(mesh->Part().Segments().size());
@@ -524,9 +533,9 @@ int CommandDigest(const Arguments& arguments)
 		if (groupsOf.empty() || row.digest->key.find(groupsOf) == std::string::npos) row.digest->groups.shrink_to_fit();
 	});
 	const std::string prefix = arguments.Value("--out");
-	std::vector<std::string> lines, groupLines;
+	std::vector<std::string> lines, groupLines, referenceLines;
 	std::ofstream pageCsv(prefix + ".pages.csv");
-	pageCsv << "part,file,pages,page_bytes,nodes,instances,segments,groups,clusters,dependencies_mean,dependencies_max\n";
+	pageCsv << "part,file,pages,page_bytes,nodes,instances,segments,groups,clusters,dependencies_mean,dependencies_max,pool_bytes,pages_by_dependencies\n";
 	std::vector<uint32_t> dependencies;
 	uint64_t pages = 0, bytes = 0, nodes = 0, instances = 0, segments = 0, clusters = 0;
 	size_t failed = 0;
@@ -537,8 +546,12 @@ int CommandDigest(const Arguments& arguments)
 			continue;
 		}
 		const PartDigest& digest = *row.digest;
-		lines.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}\t{:016x}\t{:016x}\t{:016x}\t{:016x}\t{:016x}", digest.key, digest.groups.size(), row.clusters, row.primitives,
-			digest.nodes, digest.portals, digest.part, digest.Groups(), digest.Clusters(), digest.hierarchy, digest.portalHash));
+		lines.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}\t{:016x}\t{:016x}\t{:016x}\t{:016x}\t{:016x}\t{:016x}\t{:016x}\t{},{},{},{}\t{}", digest.key, digest.groups.size(), row.clusters, row.primitives,
+			digest.nodes, digest.portals, digest.part, digest.Groups(), digest.Clusters(), digest.hierarchy, digest.portalHash,
+			digest.leaves, digest.fields, digest.bounds.x, digest.bounds.y, digest.bounds.z, digest.bounds.w, digest.depths));
+		std::string references;
+		for (const std::string& reference : digest.references) references += "\t" + reference;
+		if (!references.empty()) referenceLines.push_back(digest.key + references);
 		if (!groupsOf.empty() && digest.key.find(groupsOf) != std::string::npos) {
 			for (size_t g = 0; g < digest.groups.size(); ++g) {
 				const GroupDigest& group = digest.groups[g];
@@ -547,14 +560,18 @@ int CommandDigest(const Arguments& arguments)
 		}
 		uint64_t total = 0;
 		uint32_t most = 0;
+		std::map<uint32_t, uint32_t> pagesBy;
 		for (const uint32_t count : row.counts.dependenciesPerPage) {
+			++pagesBy[count];
 			total += count;
 			most = std::max(most, count);
 		}
+		std::string histogram;
+		for (const auto& [count, pagesWith] : pagesBy) histogram += std::format("{}{}:{}", histogram.empty() ? "" : " ", count, pagesWith);
 		std::string name = digest.key;
 		std::ranges::replace(name, ',', ';');
-		pageCsv << std::format("{},{},{},{},{},{},{},{},{},{:.3f},{}\n", name, paths[index].filename().string(), row.pages, row.pageBytes, digest.nodes, row.instances,
-			row.segments, digest.groups.size(), row.clusters, static_cast<double>(total) / static_cast<double>(std::max<size_t>(1u, row.counts.dependenciesPerPage.size())), most);
+		pageCsv << std::format("{},{},{},{},{},{},{},{},{},{:.3f},{},{},{}\n", name, paths[index].filename().string(), row.pages, row.pageBytes, digest.nodes, row.instances,
+			row.segments, digest.groups.size(), row.clusters, static_cast<double>(total) / static_cast<double>(std::max<size_t>(1u, row.counts.dependenciesPerPage.size())), most, row.poolBytes, histogram);
 		dependencies.insert(dependencies.end(), row.counts.dependenciesPerPage.begin(), row.counts.dependenciesPerPage.end());
 		pages += row.pages;
 		bytes += row.pageBytes;
@@ -569,7 +586,8 @@ int CommandDigest(const Arguments& arguments)
 		file << header << '\n';
 		for (const std::string& line : text) file << line << '\n';
 	};
-	write(prefix + ".parts.tsv", lines, "part\tgroups\tclusters\tprimitives\tnodes\tportals\tpart_hash\tgroup_hash\tcluster_hash\thierarchy_hash\tportal_hash");
+	write(prefix + ".parts.tsv", lines, "part\tgroups\tclusters\tprimitives\tnodes\tportals\tpart_hash\tgroup_hash\tcluster_hash\thierarchy_hash\tportal_hash\tleaves_hash\tfields_hash\tbounds\tdepths");
+	write(prefix + ".references.tsv", referenceLines, "part\treferences");
 	if (!groupsOf.empty()) write(prefix + ".groups.tsv", groupLines, "part\tgroup\tclusters\tprimitives\trecord_hash\tcluster_hash");
 	std::ranges::sort(dependencies);
 	const auto at = [&](double share) { return dependencies.empty() ? 0u : dependencies[std::min(dependencies.size() - 1u, static_cast<size_t>(share * static_cast<double>(dependencies.size())))]; };
@@ -580,6 +598,133 @@ int CommandDigest(const Arguments& arguments)
 	std::cout << std::format("  pages a page depends on: mean {:.2f}, median {}, 90% {}, 99% {}, most {}\n",
 		static_cast<double>(total) / static_cast<double>(std::max<size_t>(1u, dependencies.size())), at(0.5), at(0.9), at(0.99), dependencies.empty() ? 0u : dependencies.back());
 	return kExitOk;
+}
+
+// What a set of parts costs as pages.
+struct PageCosts {
+	uint64_t parts = 0, pages = 0, hierarchyPages = 0, basePages = 0, multiPageGroups = 0;
+	uint64_t bytes = 0, poolBytes = 0, basePoolBytes = 0;
+	std::vector<uint32_t> dependencies; // by page, as listed: without the base, and the first page of a group for all of them
+	std::map<uint32_t, uint64_t> links; // by targets
+	uint64_t materialBytes = 0;
+
+	void Add(const PageCosts& other)
+	{
+		parts += other.parts, pages += other.pages, hierarchyPages += other.hierarchyPages, basePages += other.basePages, multiPageGroups += other.multiPageGroups;
+		bytes += other.bytes, poolBytes += other.poolBytes, basePoolBytes += other.basePoolBytes, materialBytes += other.materialBytes;
+		dependencies.insert(dependencies.end(), other.dependencies.begin(), other.dependencies.end());
+		for (const auto& [targets, count] : other.links) links[targets] += count;
+	}
+	std::string Text() const
+	{
+		std::vector<uint32_t> sorted = dependencies;
+		std::ranges::sort(sorted);
+		const auto at = [&](double share) { return sorted.empty() ? 0u : sorted[std::min(sorted.size() - 1u, static_cast<size_t>(share * static_cast<double>(sorted.size())))]; };
+		const double sum = std::accumulate(sorted.begin(), sorted.end(), 0.0);
+		constexpr double kMiB = 1048576.0;
+		std::string text = std::format("{} parts, {} pages ({} hierarchy only, {} of the base), {} groups on several pages; {:.1f} MiB, {:.1f} in the pool, {:.1f} of these the base\n"
+			"    dependencies listed a page: mean {:.2f}, median {}, 90% {}, 99% {}, most {}\n    links by targets:", parts, pages, hierarchyPages, basePages, multiPageGroups,
+			static_cast<double>(bytes) / kMiB, static_cast<double>(poolBytes) / kMiB, static_cast<double>(basePoolBytes) / kMiB, sum / static_cast<double>(std::max<size_t>(1u, sorted.size())),
+			at(0.5), at(0.9), at(0.99), sorted.empty() ? 0u : sorted.back());
+		for (const auto& [targets, count] : links) text += std::format(" {}: {}", targets, count);
+		if (materialBytes != 0u) text += std::format("\n    materials of other parts' slots: {:.1f} MiB", static_cast<double>(materialBytes) / kMiB);
+		return text + "\n";
+	}
+};
+
+// The links that a page's clusters and portals name, by their number of targets.
+void CountLinks(std::span<const std::byte> bytes, std::map<uint32_t, uint64_t>& links)
+{
+	std::set<uint32_t> names;
+	CLodCache::PartSections part;
+	if (CLodCache::TrianglePage page; CLodCache::GetPageKind(bytes) == CLodCache::PageKind::Triangle && CLodCache::TrianglePage::Parse(bytes, page)) {
+		for (uint32_t c = 0; c < page.MeshletCount(); ++c) names.insert(page.Meshlet(c).descriptor.kindFlagsAndBoneCount >> 16u);
+	}
+	if (CLodCache::VoxelPage page; CLodCache::GetPageKind(bytes) == CLodCache::PageKind::Voxel && CLodCache::VoxelPage::Parse(bytes, page)) {
+		for (uint32_t c = 0; c < page.ClusterCount(); ++c) names.insert(page.Cluster(c).kindFlagsAndBoneCount >> 16u);
+	}
+	if (CLodCache::PartSections::Parse(bytes, part)) {
+		for (uint32_t p = 0; p < part.Counts().portals; ++p) names.insert(part.Portal(p).link);
+		for (uint32_t n = 0; n < part.Counts().nodes; ++n) names.insert(part.Node(n).memberLink);
+	}
+	names.erase(0u);
+	for (const uint32_t name : names) ++links[CLodLinkNameMoreTargets({ name }) + 1u];
+}
+
+int CommandValidate(const Arguments& arguments)
+{
+	if (arguments.positional.empty()) {
+		throw std::runtime_error("validate needs a cache root");
+	}
+	const auto started = std::chrono::steady_clock::now();
+	const std::vector<fs::path> paths = FindRootMetadata(arguments.positional.front());
+	const std::string only = arguments.Value("--parts");
+	struct Row {
+		std::string name;
+		std::vector<std::string> findings;
+		PageCosts costs;
+		bool merged = false;
+	};
+	std::vector<Row> rows(paths.size());
+	const CLodCache::ReferencedPartSource references = CLodCache::CachedParts();
+	ForEachParallel(paths.size(), arguments, [&](size_t index) {
+		Row& row = rows[index];
+		row.name = paths[index].filename().string();
+		std::string error;
+		const std::unique_ptr<CachedMesh> mesh = CachedMesh::Open(paths[index], error);
+		if (!mesh) {
+			row.findings.push_back(error);
+			return;
+		}
+		const CLodCache::CacheData& data = mesh->Data();
+		const ClusterLODPrebuiltData& tables = data.prebuiltData;
+		row.name = tables.cacheSource.sourceIdentifier + "|" + tables.cacheSource.primPath + "|" + tables.cacheSource.subsetName;
+		if (!only.empty() && row.name.find(only) == std::string::npos) {
+			row.name.clear();
+			return;
+		}
+		row.findings = CLodCache::ValidateContainer(data, mesh->ContainerPath(), references, 8u, [&](std::span<const std::byte> page) { CountLinks(page, row.costs.links); });
+		if (!row.findings.empty()) return;
+		row.merged = !tables.externalParts.empty();
+		PageCosts& costs = row.costs;
+		costs.parts = 1u;
+		for (const CLodCache::PartIndexPage& page : data.partIndex.pages) {
+			const uint64_t pool = std::bit_ceil(std::max<uint64_t>(page.bytes, 4096u));
+			const bool base = CLodCache::PartPageBaseBranches(page) != 0u;
+			++costs.pages;
+			costs.hierarchyPages += page.kind == CLOD_HIERARCHY_PAGE_MAGIC ? 1u : 0u;
+			costs.basePages += base ? 1u : 0u;
+			costs.multiPageGroups += page.setCount > 1u && page.setPlace == 0u ? 1u : 0u;
+			costs.bytes += page.bytes;
+			costs.poolBytes += pool;
+			costs.basePoolBytes += base ? pool : 0u;
+			costs.dependencies.push_back(page.dependencyCount);
+		}
+		for (const ClusterLODExternalPart& part : tables.externalParts) costs.materialBytes += part.material.size();
+	});
+	size_t invalid = 0;
+	PageCosts all, merged;
+	std::ofstream csv;
+	if (arguments.Has("--out")) {
+		csv.open(arguments.Value("--out"));
+		csv << "part,pages,hierarchy_pages,base_pages,bytes,pool_bytes,dependencies\n";
+	}
+	for (Row& row : rows) {
+		if (row.name.empty()) continue;
+		if (!row.findings.empty()) {
+			if (++invalid <= 10u) for (const std::string& finding : row.findings) std::cerr << std::format("{}: {}\n", row.name, finding);
+			continue;
+		}
+		all.Add(row.costs);
+		if (row.merged) merged.Add(row.costs);
+		if (!csv.is_open()) continue;
+		std::ranges::replace(row.name, ',', ';');
+		csv << std::format("{},{},{},{},{},{},{}\n", row.name, row.costs.pages, row.costs.hierarchyPages, row.costs.basePages, row.costs.bytes, row.costs.poolBytes,
+			std::accumulate(row.costs.dependencies.begin(), row.costs.dependencies.end(), uint64_t{ 0 }));
+	}
+	std::cout << std::format("validate: {} valid, {} not ({:.1f} s)\n  all: {}", all.parts, invalid, std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(), all.Text());
+	if (merged.parts != 0u) std::cout << "  with other parts: " << merged.Text();
+	return invalid == 0u ? kExitOk : kExitDiffers;
 }
 
 // The counts of PartsCensus.h for every mesh in a tree, from the metadata alone: a row per mesh, and their distributions.
@@ -1252,6 +1397,9 @@ int Run(int argc, char** argv)
 	}
 	if (command == "parts-census") {
 		return CommandPartsCensus(arguments);
+	}
+	if (command == "validate") {
+		return CommandValidate(arguments);
 	}
 	if (command == "digest") {
 		return CommandDigest(arguments);

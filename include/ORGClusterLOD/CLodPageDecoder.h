@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string>
 #include <vector>
@@ -20,6 +21,7 @@ enum class PageKind {
 	Invalid,
 	Triangle,
 	Voxel,
+	Hierarchy, // no clusters
 };
 
 PageKind GetPageKind(std::span<const std::byte> page);
@@ -41,6 +43,45 @@ struct TriangleMeshlet {
 	uint32_t vertexCount = 0;
 	uint32_t triangleCount = 0;
 	int32_t refinedGroup = -1;  // -1: terminal, i.e. original geometry
+};
+
+// A view of the sections pages of every kind can have (schema "partSections"): the hierarchy, runs and links. The page's bytes must outlive it.
+class PartSections {
+public:
+	// Refuses a page whose part header is not the one its counts give, or that ends before its sections do. What the records name is
+	// ValidatePart's to check (CLodPartFile.h).
+	static bool Parse(std::span<const std::byte> page, PartSections& out, std::string* outError = nullptr);
+
+	const CLodPartPageHeader& Header() const { return m_header; }
+	const CLodPartSectionsCounts& Counts() const { return m_counts; }
+	const CLodPartSectionsPlan& Plan() const { return m_plan; }
+
+	// By index within the page's count of them.
+	CLodPageNode Node(uint32_t index) const { return Load<CLodPageNode>(m_plan.nodes, index); }
+	CLodPageNodeSkinning NodeSkinning(uint32_t index) const { return Load<CLodPageNodeSkinning>(m_plan.nodeSkinning, index); }
+	uint32_t NodeBone(uint32_t index) const { return Load<uint32_t>(m_plan.nodeBones, index); }
+	CLodVoxelBoundary VoxelBoundary(uint32_t index) const { return Load<CLodVoxelBoundary>(m_plan.voxelBoundaries, index); }
+	CLodPartInstanceRecord Instance(uint32_t index) const { return Load<CLodPartInstanceRecord>(m_plan.instances, index); }
+	CLodPortalRecord Portal(uint32_t index) const { return Load<CLodPortalRecord>(m_plan.portals, index); }
+	uint32_t BoneRemap(uint32_t index) const { return Load<uint32_t>(m_plan.boneRemaps, index); }
+	uint32_t DirectoryWord(uint32_t index) const { return Load<uint32_t>(m_plan.directory, index); }
+	CLodPageRun Run(uint32_t index) const { return Load<CLodPageRun>(m_plan.runs, index); }
+	CLodLink Link(uint32_t index) const { return Load<CLodLink>(m_plan.links, index); }
+	CLodLinkTargets LinkTargets(uint32_t index) const { return Load<CLodLinkTargets>(m_plan.links, index); }
+
+private:
+	template <typename T>
+	T Load(uint32_t section, uint32_t index) const
+	{
+		T value{};
+		std::memcpy(&value, m_page.data() + section + size_t{ index } * sizeof(T), sizeof(T));
+		return value;
+	}
+
+	std::span<const std::byte> m_page;
+	CLodPartPageHeader m_header{};
+	CLodPartSectionsCounts m_counts{};
+	CLodPartSectionsPlan m_plan{};
 };
 
 // A view of a triangle page. The page's bytes must outlive it.
@@ -85,12 +126,15 @@ public:
 	bool HasHostWords() const { return (m_header.attributeMask & CLOD_PAGE_ATTRIBUTE_HOST_WORDS) != 0u; }
 	uint32_t HostWord(uint32_t meshletIndex, uint32_t fallback = 0u) const;
 
+	const PartSections& Part() const { return m_part; }
+
 	std::vector<PageStream> Streams() const;
 
 private:
 	CLodMeshletAttributeDescriptor AttributeDescriptor(uint32_t meshletIndex, uint32_t attributeSet) const;
 
 	std::span<const std::byte> m_page;
+	PartSections m_part;
 	CLodPageHeader m_header{};
 	CLodTrianglePagePlan m_plan{};
 };
@@ -109,10 +153,13 @@ public:
 	CLodVoxelCubeRecord Cube(uint32_t cubeIndex) const;           // firstAttribute is page-local
 	CLodVoxelAttributeSample Attribute(uint32_t attributeIndex) const;
 
+	const PartSections& Part() const { return m_part; }
+
 	std::vector<PageStream> Streams() const;
 
 private:
 	std::span<const std::byte> m_page;
+	PartSections m_part;
 	CLodVoxelPageHeader m_header{};
 	uint32_t m_attributeCount = 0;
 };

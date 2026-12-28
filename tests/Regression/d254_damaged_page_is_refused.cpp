@@ -23,6 +23,8 @@
 #include <ORGModuleServices/Modules/DefaultModuleHost.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 
+#include "../Support/TinyPart.h"
+
 #include <ORGClusterLOD/CLodCache.h>
 #include <ORGClusterLOD/CachePaths.h>
 #include <ORGClusterLOD/Runtime/CLodCommon.h>
@@ -154,19 +156,11 @@ std::vector<bool> Read(const std::shared_ptr<clod::CLodMeshDiskSource>& source, 
 }
 
 int Run() {
-	std::vector<std::vector<std::byte>> pages(kPages);
-	for (uint32_t page = 0; page < kPages; ++page) {
-		pages[page].resize(5000u + 333u * page);
-		for (size_t i = 0; i < pages[page].size(); ++i) pages[page][i] = static_cast<std::byte>((i * 31u + page * 7u + (i >> 8u)) & 0xFFu);
-	}
-	ClusterLODPrebuiltData data;
-	data.groups.resize(kPages);
-	data.trianglePageCount = kPages;
-	data.voxelPageBase = kPages;
+	const clod_test::TinyPart part = clod_test::MakeTinyPart(std::vector<uint32_t>(kPages, 60u));
 	const CLodCache::CacheKey key{ "d254_source", "/mesh", "" };
 	constexpr uint64_t kHash = 0x1234u;
 	ClusterLODPrebuiltData saved;
-	if (!CLodCache::Save(key, kHash, data, ClusterLODCacheBuildPayload{ .meshPageBlobs = &pages }, &saved)) return Broken("the entry is saved");
+	if (!CLodCache::Save(key, kHash, part.data, ClusterLODCacheBuildPayload{ .meshPageBlobs = &part.pages }, &saved)) return Broken("the entry is saved");
 	if (saved.pageDiskLocators.size() != kPages) return Broken("the saved entry has a locator per page");
 	const std::wstring container = CLodCache::BuildCacheLookup(key, kHash).containerPath;
 	const auto source = [&] {

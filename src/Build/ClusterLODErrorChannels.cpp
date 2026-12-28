@@ -409,7 +409,7 @@ namespace org::clod::clod_detail {
 							spreadReserve += m < tags.size() && tags[m] >= 0 ? clod_normal_spread::BlockSize(meshlets[m].vertex_count) : 0u;
 						}
 					}
-					const uint64_t used = page.size() + 256u + spreadReserve;
+					const uint64_t used = page.size() + CLodPlanPartSections(clod_detail::LeafPartSections(count, CLOD_LEAF_MAX_SEGMENTS)).endBytes + 256u + spreadReserve;
 					const uint64_t free = used < CLOD_STREAMING_PAGE_SIZE_BYTES ? CLOD_STREAMING_PAGE_SIZE_BYTES - used : 0u;
 					for (uint32_t m = first; m < first + count && m < meshlets.size(); ++m)
 					{
@@ -1059,7 +1059,7 @@ namespace org::clod::clod_detail {
 							spreadReserve += m < tags.size() && tags[m] >= 0 ? clod_normal_spread::BlockSize(meshlets[m].vertex_count) : 0u;
 						}
 					}
-					const uint64_t used = page.size() + 256u + spreadReserve;
+					const uint64_t used = page.size() + CLodPlanPartSections(clod_detail::LeafPartSections(count, CLOD_LEAF_MAX_SEGMENTS)).endBytes + 256u + spreadReserve;
 					const uint64_t free = used < CLOD_STREAMING_PAGE_SIZE_BYTES ? CLOD_STREAMING_PAGE_SIZE_BYTES - used : 0u;
 					for (uint32_t m = first; m < first + count && m < meshlets.size(); ++m)
 					{

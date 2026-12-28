@@ -25,6 +25,8 @@ public:
 	static std::unique_ptr<CachedMesh> Open(const std::filesystem::path& metadataPath, std::string& outError);
 
 	const ClusterLODPrebuiltData& Prebuilt() const { return m_opened.data.prebuiltData; }
+	// The entry as the cache has it, with the index of its pages.
+	const CLodCache::CacheData& Data() const { return m_opened.data; }
 	// How to read the hierarchy; Prebuilt() is for the rest of the entry (its pages' locators, chunks and cache source).
 	CLodPartView Part() const { return Prebuilt(); }
 	uint64_t BuildConfigHash() const { return m_opened.data.buildConfigHash; }

@@ -27,22 +27,27 @@ using Json = nlohmann::ordered_json;
 
 [[noreturn]] void Fail(const std::string& message) { throw std::runtime_error(message); }
 
-struct Type { const char* cpp; const char* hlsl; uint32_t words; };
+struct Type { const char* cpp; const char* hlsl; uint32_t bytes; };
 
 const Type& TypeOf(const std::string& name)
 {
 	static const std::map<std::string, Type> types{
-		{ "u32", { "uint32_t", "uint", 1 } },
-		{ "i32", { "int32_t", "int", 1 } },
-		{ "f32", { "float", "float", 1 } },
-		{ "float2", { "DirectX::XMFLOAT2", "float2", 2 } },
-		{ "float4", { "DirectX::XMFLOAT4", "float4", 4 } },
-		{ "u64", { "uint64_t", "uint2", 2 } },
+		{ "u16", { "uint16_t", "uint", 2 } },
+		{ "u32", { "uint32_t", "uint", 4 } },
+		{ "i32", { "int32_t", "int", 4 } },
+		{ "f32", { "float", "float", 4 } },
+		{ "float2", { "DirectX::XMFLOAT2", "float2", 8 } },
+		{ "float4", { "DirectX::XMFLOAT4", "float4", 16 } },
+		{ "u64", { "uint64_t", "uint2", 8 } },
 	};
 	const auto found = types.find(name);
 	if (found == types.end()) Fail("unknown type '" + name + "'");
 	return found->second;
 }
+
+// How many elements a field has: 1, or an array's.
+uint32_t ElementsOf(const Json& field) { return field.value("elements", 1u); }
+uint32_t BytesOf(const Json& field) { return TypeOf(field.at("type")).bytes * ElementsOf(field); }
 
 std::string Text(const Json& node, const char* key) { return node.contains(key) ? node.at(key).get<std::string>() : std::string{}; }
 std::string Comment(const Json& node) { const auto doc = Text(node, "doc"); return doc.empty() ? "" : " // " + doc; }
@@ -75,15 +80,17 @@ void Validate(const Json& schema)
 {
 	for (const Json& record : schema.at("records")) {
 		const std::string name = record.at("name");
-		uint32_t word = 0;
+		uint32_t byte = 0;
 		for (const Json& field : record.at("fields")) {
-			const uint32_t words = TypeOf(field.at("type")).words;
-			// A load reads 16-byte rows, and C++ aligns a u64 to 8 bytes.
-			if (word / 4u != (word + words - 1u) / 4u) Fail(name + "." + Text(field, "name") + " crosses a 16-byte row");
-			if (field.at("type") == "u64" && word % 2u != 0u) Fail(name + "." + Text(field, "name") + " is not on 8 bytes");
-			word += words;
+			const uint32_t bytes = TypeOf(field.at("type")).bytes;
+			if (field.contains("elements") && (ElementsOf(field) < 2u || field.contains("default"))) Fail(name + "." + Text(field, "name") + ": an array has two elements or more, and no default");
+			for (uint32_t element = 0; element < ElementsOf(field); ++element, byte += bytes) {
+				// A load reads 16-byte rows, and C++ aligns scalars to their size.
+				if (byte / 16u != (byte + bytes - 1u) / 16u) Fail(name + "." + Text(field, "name") + " crosses a 16-byte row");
+				if (byte % (field.at("type") == "u64" ? 8u : std::min(bytes, 4u)) != 0u) Fail(name + "." + Text(field, "name") + " is not aligned");
+			}
 			if (!field.contains("bits")) continue;
-			if (field.at("type") != "u32") Fail(name + "." + Text(field, "name") + ": only a u32 has bit parts");
+			if (field.at("type") != "u32" || field.contains("elements")) Fail(name + "." + Text(field, "name") + ": only a u32 has bit parts");
 			uint32_t next = 0;
 			for (const Json& part : field.at("bits")) {
 				const uint32_t shift = part.at("shift"), width = part.at("width");
@@ -91,9 +98,11 @@ void Validate(const Json& schema)
 				next = shift + width;
 			}
 		}
-		if (word * 4u != record.at("size").get<uint32_t>()) Fail(std::format("{} has {} bytes, not its stated size", name, word * 4u));
+		if (byte != record.at("size").get<uint32_t>() || byte % 4u != 0u) Fail(std::format("{} has {} bytes, not its stated size", name, byte));
 	}
-	for (const Json& page : schema.at("pages")) {
+	std::vector<Json> layouts(schema.at("pages").begin(), schema.at("pages").end());
+	layouts.push_back(schema.at("partSections"));
+	for (const Json& page : layouts) {
 		std::map<std::string, bool> counts, sections;
 		for (const Json& count : page.at("counts")) counts[count.at("name")] = true;
 		for (const Json& section : page.at("sections")) {
@@ -157,7 +166,7 @@ std::string CppDefault(const Json& field)
 		for (std::size_t i = 0; i < value.size(); ++i) out += std::format("{}{}", i ? ", " : "", value[i].dump() + "f");
 		return out + " }";
 	}
-	return type == "u32" ? std::format(" = {}u", value.get<uint32_t>()) : std::format(" = {}", value.dump());
+	return type.starts_with("u") ? std::format(" = {}u", value.get<uint32_t>()) : std::format(" = {}", value.dump());
 }
 
 // The body of a bit part's reader, the same in both languages.
@@ -174,25 +183,34 @@ std::string Strip(std::string text)
 	return text.starts_with('(') && text.ends_with(')') ? text.substr(1, text.size() - 2) : text;
 }
 
-std::string CppPlanner(const Json& schema, const Json& page)
+// The struct of a layout's counts, the struct of its sections' places, the planner between them, and the maker of its header. A page's part
+// sections (schema "partSections") come before its own.
+std::string CppPlanner(const Json& schema, const Json& page, bool isPage)
 {
 	const std::string name = "CLod" + Text(page, "name"), header = page.at("header");
+	const std::string partName = "CLod" + Text(schema.at("partSections"), "name");
 	const bool hasMask = page.dump().find("CLOD_PAGE_ATTRIBUTE_") != std::string::npos;
+	const uint32_t align = page.value("align", 4u);
 	std::string bitsPer;
 	for (const Json& section : page.at("sections")) if (section.contains("bitsPer")) bitsPer = section.at("bitsPer");
 
-	std::string out = std::format("// How much of everything a {} page holds: all that its layout depends on.\nstruct {}Counts\n{{\n", Text(page, "name") == "TrianglePage" ? "triangle" : "voxel", name);
+	std::string out = std::format("// {}: all that its layout depends on.\nstruct {}Counts\n{{\n", isPage ? "How much of everything the page holds" : "How much a page has of what pages of any kind can have", name);
+	if (isPage) out += std::format("\t{}Counts part;\n", partName);
 	if (hasMask) out += "\tuint32_t attributeMask = 0; // CLOD_PAGE_ATTRIBUTE_*\n";
 	for (const Json& count : page.at("counts")) out += std::format("\tuint32_t {} = 0;{}\n", Text(count, "name"), Comment(count));
 	if (!bitsPer.empty()) out += std::format("\tstd::span<const uint64_t> bitsPerSet; // one per {}\n", bitsPer);
 	out += std::format("}};\n\n// Where the sections are, from the page's start. 0: the page does not have the section.\nstruct {}Plan\n{{\n", name);
+	if (isPage) out += std::format("\t{}Plan part;\n", partName);
 	for (const Json& section : page.at("sections")) out += std::format("\tuint32_t {} = 0;{}\n", Text(section, "name"), Comment(section));
-	out += "\tuint64_t totalBytes = 0; // of the whole page; the caller compares it with CLOD_PAGE_SIZE\n};\n\n";
+	out += isPage ? "\tuint64_t totalBytes = 0; // of the whole page; the caller compares it with CLOD_PAGE_SIZE\n};\n\n" : "\tuint64_t endBytes = 0; // where the page's other sections start\n};\n\n";
 
 	out += "// The one place that knows the order, presence and alignment of the sections.";
 	if (!bitsPer.empty()) out += " setOffsets, when given, gets the page-relative\n// byte offset of each set's bitstream (what the directory holds).";
 	out += std::format("\ninline {}Plan CLodPlan{}(const {}Counts& counts{})\n{{\n", name, Text(page, "name"), name, bitsPer.empty() ? "" : ", std::span<uint32_t> setOffsets = {}");
-	out += std::format("\tconst auto align4 = [](uint64_t bytes) {{ return (bytes + 3u) & ~uint64_t{{ 3 }}; }};\n\t{}Plan plan;\n\tuint64_t cursor = sizeof({});\n", name, header);
+	if (!page.at("sections").empty()) out += std::format("\tconst auto aligned = [](uint64_t bytes) {{ return (bytes + {}u) & ~uint64_t{{ {} }}; }};\n", align - 1u, align - 1u);
+	out += std::format("\t{}Plan plan;\n", name);
+	if (isPage) out += std::format("\tplan.part = CLodPlan{}(counts.part);\n\tuint64_t cursor = plan.part.endBytes;\n", Text(schema.at("partSections"), "name"));
+	else out += std::format("\tuint64_t cursor = {}u + sizeof({}); // behind the header of the page's kind and this one\n", Record(schema, "CLodPageHeader").at("size").get<uint32_t>(), header);
 	for (const Json& section : page.at("sections")) {
 		const std::string field = section.at("name"), when = Text(section, "when");
 		std::string body;
@@ -207,7 +225,7 @@ std::string CppPlanner(const Json& schema, const Json& page)
 			const uint32_t bytes = stride.is_string() ? Record(schema, stride).at("size").get<uint32_t>() : stride.get<uint32_t>();
 			std::string size = std::format("uint64_t{{ {} }}", bytes);
 			for (const Json& factor : section.at("count")) size += " * counts." + factor.get<std::string>();
-			body = std::format("plan.{} = static_cast<uint32_t>(cursor);\ncursor = align4(cursor + {});\n", field, size);
+			body = std::format("plan.{} = static_cast<uint32_t>(cursor);\ncursor = aligned(cursor + {});\n", field, size);
 		}
 		std::string indent = "\t";
 		if (!when.empty()) {
@@ -221,13 +239,19 @@ std::string CppPlanner(const Json& schema, const Json& page)
 		}
 		if (!when.empty()) out += "\t}\n";
 	}
-	out += "\tplan.totalBytes = cursor;\n\treturn plan;\n}\n\n";
+	out += std::format("\tplan.{} = cursor;\n\treturn plan;\n}}\n\n", isPage ? "totalBytes" : "endBytes");
 
-	out += std::format("// The header of a page laid out by the plan.\ninline {} CLodMake{}Header(const {}Counts& counts, const {}Plan& plan)\n{{\n\t{} header;\n",
-		header, Text(page, "name"), name, name, header);
+	const std::string unused = page.at("sections").empty() ? "[[maybe_unused]] " : "";
+	out += std::format("// The header of a page laid out by the plan{}.\ninline {} CLodMake{}Header({}const {}Counts& counts, {}const {}Plan& plan)\n{{\n\t{} header;\n",
+		isPage ? "" : "; throws std::out_of_range when a count or place does not fit", header, Text(page, "name"), unused, name, unused, name, header);
 	for (const Json& field : Record(schema, header).at("fields")) {
-		if (field.contains("countOf")) out += std::format("\theader.{} = counts.{};\n", Text(field, "name"), Text(field, "countOf"));
-		if (field.contains("offsetOf")) out += std::format("\theader.{} = plan.{};\n", Text(field, "name"), Text(field, "offsetOf"));
+		const std::string to = Text(field, "name");
+		const auto assign = [&](const std::string& value) {
+			if (field.at("type") != "u16") return std::format("\theader.{} = {};\n", to, value);
+			return std::format("\theader.{} = static_cast<uint16_t>(clod_format_detail::Pack({}, 0u, 16u, \"CLod page format: {}.{} does not fit in 16 bits\"));\n", to, value, header, to);
+		};
+		if (field.contains("countOf")) out += assign("counts." + Text(field, "countOf"));
+		if (field.contains("offsetOf")) out += assign("plan." + Text(field, "offsetOf") + (field.at("type") == "u16" ? " / CLOD_PAGE_SECTION_UNIT" : ""));
 	}
 	return out + "\treturn header;\n}\n";
 }
@@ -248,17 +272,18 @@ std::string Cpp(const Json& schema)
 	for (const Json& record : schema.at("records")) {
 		const std::string name = record.at("name");
 		out += std::format("\n// {}\nstruct {}\n{{\n", Text(record, "doc"), name);
-		uint32_t word = 0;
+		uint32_t byte = 0;
 		for (const Json& field : record.at("fields")) {
-			const Type& type = TypeOf(field.at("type"));
-			out += std::format("\t{} {}{}; // [{}]{}\n", type.cpp, Text(field, "name"), CppDefault(field), word, Text(field, "doc").empty() ? "" : " " + Text(field, "doc"));
-			word += type.words;
+			const std::string array = field.contains("elements") ? std::format("[{}]", ElementsOf(field)) : "";
+			out += std::format("\t{} {}{}{}; // [{}{}]{}\n", TypeOf(field.at("type")).cpp, Text(field, "name"), array, array.empty() ? CppDefault(field) : " = {}", byte / 4u,
+				byte % 4u != 0u ? " high" : "", Text(field, "doc").empty() ? "" : " " + Text(field, "doc"));
+			byte += BytesOf(field);
 		}
 		out += std::format("}};\nstatic_assert(sizeof({}) == {}u);\n", name, record.at("size").get<uint32_t>());
-		word = 0;
+		byte = 0;
 		for (const Json& field : record.at("fields")) {
-			out += std::format("static_assert(offsetof({}, {}) == {}u);\n", name, Text(field, "name"), word * 4u);
-			word += TypeOf(field.at("type")).words;
+			out += std::format("static_assert(offsetof({}, {}) == {}u);\n", name, Text(field, "name"), byte);
+			byte += BytesOf(field);
 		}
 		for (const Json& field : record.at("fields")) {
 			if (!field.contains("bits")) continue;
@@ -281,7 +306,8 @@ std::string Cpp(const Json& schema)
 			out += std::format("// {}'s word; throws std::out_of_range when a part does not fit.\nconstexpr uint32_t {}({})\n{{\n\treturn {};\n}}\n", Text(field, "name"), Text(field, "pack"), parameters, value);
 		}
 	}
-	for (const Json& page : schema.at("pages")) out += "\n" + CppPlanner(schema, page);
+	out += "\n" + CppPlanner(schema, schema.at("partSections"), false);
+	for (const Json& page : schema.at("pages")) out += "\n" + CppPlanner(schema, page, true);
 	return out + "\n}\n";
 }
 
@@ -295,14 +321,16 @@ std::string Hlsl(const Json& schema)
 	for (const Json& record : schema.at("records")) {
 		const std::string name = record.at("name");
 		out += std::format("\n// {}\n", Text(record, "doc"));
-		uint32_t word = 0;
+		uint32_t byte = 0;
 		for (const Json& field : record.at("fields")) {
-			out += std::format("#define {}_{}_BYTE_OFFSET {}u\n", UpperSnake(name), UpperSnake(Capital(Text(field, "name"))), word * 4u);
-			word += TypeOf(field.at("type")).words;
+			out += std::format("#define {}_{}_BYTE_OFFSET {}u\n", UpperSnake(name), UpperSnake(Capital(Text(field, "name"))), byte);
+			byte += BytesOf(field);
 		}
 		if (record.contains("stride")) out += std::format("static const uint {} = {}u;\n", Text(record, "stride"), record.at("size").get<uint32_t>());
 		out += std::format("struct {}\n{{\n", name);
-		for (const Json& field : record.at("fields")) out += std::format("    {} {};{}\n", TypeOf(field.at("type")).hlsl, Text(field, "name"), Comment(field));
+		for (const Json& field : record.at("fields")) {
+			out += std::format("    {} {}{};{}\n", TypeOf(field.at("type")).hlsl, Text(field, "name"), field.contains("elements") ? std::format("[{}]", ElementsOf(field)) : "", Comment(field));
+		}
 		out += "};\n";
 
 		const uint32_t words = record.at("size").get<uint32_t>() / 4u;
@@ -312,16 +340,19 @@ std::string Hlsl(const Json& schema)
 			out += std::format("    const uint{0} d{1} = slab.Load{0}(address + {2}u);\n", n == 1u ? "" : std::to_string(n), row, row * 16u);
 		}
 		out += std::format("    {} record;\n", name);
-		word = 0;
+		byte = 0;
 		for (const Json& field : record.at("fields")) {
 			const std::string type = field.at("type");
-			const uint32_t n = TypeOf(type).words, row = word / 4u, rowWords = std::min(4u, words - row * 4u);
-			std::string value = std::format("d{}", row);
-			if (n != rowWords) value += "." + std::string("xyzw").substr(word % 4u, n);
-			if (type == "i32") value = "asint(" + value + ")";
-			if (type.starts_with("f")) value = "asfloat(" + value + ")";
-			out += std::format("    record.{} = {};\n", Text(field, "name"), value);
-			word += n;
+			const uint32_t bytes = TypeOf(type).bytes;
+			for (uint32_t element = 0; element < ElementsOf(field); ++element, byte += bytes) {
+				const uint32_t n = std::max(bytes / 4u, 1u), row = byte / 16u, rowWords = std::min(4u, words - row * 4u);
+				std::string value = std::format("d{}", row);
+				if (n != rowWords) value += "." + std::string("xyzw").substr(byte / 4u % 4u, n);
+				if (type == "u16") value += byte % 4u != 0u ? " >> 16u" : " & 0xFFFFu";
+				if (type == "i32") value = "asint(" + value + ")";
+				if (type.starts_with("f")) value = "asfloat(" + value + ")";
+				out += std::format("    record.{}{} = {};\n", Text(field, "name"), field.contains("elements") ? std::format("[{}]", element) : "", value);
+			}
 		}
 		out += "    return record;\n}\n";
 		for (const Json& field : record.at("fields")) {

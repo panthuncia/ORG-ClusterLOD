@@ -274,6 +274,9 @@ struct ClusterLODExternalPart
 	uint32_t meshIndex = 0;
 	uint32_t nodeCount = 0;
 	uint32_t flags = 0;
+	// The host's encoding of the material that palette slots take from the part, so that they have it before the part is loaded. Empty for
+	// a part no slot names, or when the host gives none.
+	std::vector<std::byte> material;
 
 	bool operator==(const ClusterLODExternalPart&) const = default;
 };
@@ -902,15 +905,30 @@ struct ClusterLODRuntimeSummary
 };
 
 // The first of the groups that are only used together (CLOD_GROUP_FLAG_USED_WITH_NEXT) up to this one, or the group itself: the one
-// whose parent and errors are those of all of them. parents: ClusterLODRuntimeSummary's, of the branch asked about.
-inline uint32_t ClusterLODFirstUsedWith(std::span<const ClusterLODGroup> groups, const ClusterLODGroupRelation& parents, uint32_t group)
+// whose parent and errors are those of all of them. A later one names the one before it as its parent. The groups that refine into it do
+// not tell: those of a set above it carry the flag too.
+inline uint32_t ClusterLODFirstUsedWith(std::span<const ClusterLODGroup> groups, uint32_t group)
 {
-	for (;;) {
-		const auto of = parents.Of(group);
-		const auto before = std::ranges::find_if(of, [&](uint32_t parent) { return (groups[parent].flags & CLOD_GROUP_FLAG_USED_WITH_NEXT) != 0u; });
-		if (before == of.end()) return group;
-		group = *before;
-	}
+	while (groups[group].parentGroupId >= 0 && static_cast<size_t>(groups[group].parentGroupId) < groups.size() &&
+		(groups[groups[group].parentGroupId].flags & CLOD_GROUP_FLAG_USED_WITH_NEXT) != 0u) group = static_cast<uint32_t>(groups[group].parentGroupId);
+	return group;
+}
+
+// By group, the groups that must be in before it can replace them: those whose clusters refine into it, and the one it names.
+struct ClusterLODGroupParents {
+	bool forked = false;
+	ClusterLODGroupRelation triangle; // or of the whole part, when it is not forked
+	ClusterLODGroupRelation voxel;    // empty when it is not forked
+};
+ClusterLODGroupParents CollectClusterLODGroupParents(std::span<const ClusterLODGroup> groups, std::span<const ClusterLODGroupSegment> segments);
+// By group, the branches (CLOD_BRANCH_*) whose base it is part of: those a draw needs before it can show anything. 0 for all other groups,
+// and for those only a portal leads to.
+std::vector<uint32_t> ClusterLODBaseBranches(std::span<const ClusterLODGroup> groups, const ClusterLODGroupParents& parents,
+	std::span<const ClusterLODNode> nodes, uint32_t topNode);
+// Whether a group is of the base in every branch it is in. One that both branches share can be coarsest in one of them only.
+inline bool ClusterLODIsWhollyBase(const ClusterLODGroup& group, uint32_t baseBranches)
+{
+	return baseBranches != 0u && (ClusterLODGroupBranches(group.flags) & ~baseBranches) == 0u;
 }
 
 } // namespace org::clod

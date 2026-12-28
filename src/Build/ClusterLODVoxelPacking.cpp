@@ -1,4 +1,5 @@
 #include <ORGClusterLOD/ClusterLODUtilities.h>
+#include "Build/ClusterLODBuildState.h"
 #include "Build/ClusterLODPagePackingTelemetry.h"
 
 #include <limits>
@@ -236,7 +237,7 @@ namespace
 				pageCluster.kindFlagsAndBoneCount = CLodPackClusterCullMetadata(
 					CLOD_CLUSTER_KIND_VOXEL,
 					cullFlags,
-					static_cast<uint32_t>(pageClusterBones[clusterIndex].size()));
+					static_cast<uint32_t>(pageClusterBones[clusterIndex].size()), 0u);
 				StorePod(blob, plan.clusterRecords + clusterIndex * sizeof(CLodVoxelClusterRecord), pageCluster);
 				if (!pageClusterBones[clusterIndex].empty())
 				{
@@ -384,6 +385,7 @@ namespace
 				uint32_t chunkBoneIndexCount = countExplicitBones(sourceCluster.firstCube + cubeOffset, chunkCubes);
 				while (chunkCubes > 0u &&
 					CLodPlanVoxelPage({
+						.part = clod_detail::LeafPartSections(1u, 1u),
 						.clusters = pageClusterCount + 1u,
 						.cubes = pageCubeCount + chunkCubes,
 						.attributes = pageAttributeCount + chunkAttributes,

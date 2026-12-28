@@ -493,14 +493,15 @@ namespace CLodCache {
 				WritePod(out, part.meshIndex);
 				WritePod(out, part.nodeCount);
 				WritePod(out, part.flags);
+				WriteVectorPod(out, part.material);
 			}
 			WriteVectorPod(out, data.paletteParts);
 		}
 
 		bool ReadExternalParts(const std::vector<std::byte>& in, size_t& offset, ClusterLODPrebuiltData& data)
 		{
-			// What WriteExternalParts writes for a part whose strings and variant are empty: five lengths, two hashes, four words.
-			constexpr size_t kSmallestPart = 5u * sizeof(uint64_t) + 2u * sizeof(uint64_t) + 4u * sizeof(uint32_t);
+			// What WriteExternalParts writes for a part whose strings and variant are empty: six lengths, two hashes, four words.
+			constexpr size_t kSmallestPart = 6u * sizeof(uint64_t) + 2u * sizeof(uint64_t) + 4u * sizeof(uint32_t);
 			uint64_t count = 0;
 			if (!ReadPod(in, offset, count) || count > (in.size() - offset) / kSmallestPart) return false;
 			data.externalParts.resize(static_cast<size_t>(count));
@@ -509,7 +510,8 @@ namespace CLodCache {
 					!ReadString(in, offset, part.subsetName) || !ReadPod(in, offset, part.buildConfigHash) ||
 					!ReadString(in, offset, part.assetKey) || !ReadPod(in, offset, part.variantHash) ||
 					!ReadVectorPod(in, offset, part.variant) || !ReadPod(in, offset, part.partIndex) ||
-					!ReadPod(in, offset, part.meshIndex) || !ReadPod(in, offset, part.nodeCount) || !ReadPod(in, offset, part.flags)) {
+					!ReadPod(in, offset, part.meshIndex) || !ReadPod(in, offset, part.nodeCount) || !ReadPod(in, offset, part.flags) ||
+					!ReadVectorPod(in, offset, part.material)) {
 					return false;
 				}
 			}
@@ -520,10 +522,24 @@ namespace CLodCache {
 			return true;
 		}
 
+		// The pages with clusters, by their numbers in the tables. Of an index without errors.
+		std::vector<ClusterLODGroupDiskLocator> PageLocators(const PartIndex& index, size_t tablePages)
+		{
+			std::vector<ClusterLODGroupDiskLocator> out(tablePages);
+			for (size_t entry = 0; entry < index.pages.size(); ++entry) {
+				if (index.pageNumbers[entry] == PartIndex::kNoPage) continue;
+				ClusterLODGroupDiskLocator& locator = out[index.pageNumbers[entry]];
+				locator.blobOffset = index.pages[entry].offset;
+				locator.blobSizeBytes = index.pages[entry].bytes;
+				locator.checksum = index.pages[entry].checksum;
+			}
+			return out;
+		}
+
 		std::vector<std::byte> SerializeMetadata(
 			uint64_t buildConfigHash,
 			const ClusterLODPrebuiltData& prebuiltData,
-			const std::vector<ClusterLODGroupDiskLocator>& pageDiskLocators,
+			const PartIndex& partIndex,
 			const ClusterLODCacheSource& cacheSource)
 		{
 			std::vector<std::byte> out;
@@ -540,7 +556,13 @@ namespace CLodCache {
 				WriteVectorPod(out, prebuiltData.groupChunks);
 			}
 			WriteVectorPod(out, prebuiltData.groupDiskLocators);
-			WriteVectorPod(out, pageDiskLocators);
+			WriteVectorPod(out, partIndex.pages);
+			WriteVectorPod(out, partIndex.dependencies);
+			WritePod(out, partIndex.contentHash);
+			WriteVectorPod(out, partIndex.referenceContent);
+			WriteVectorPod(out, partIndex.pageNumbers);
+			WriteVectorPod(out, partIndex.nodeNumbers);
+			WriteVectorPod(out, partIndex.portalNumbers);
 			WriteVectorPod(out, prebuiltData.groupPageReferences);
 			WriteVectorPod(out, prebuiltData.groupPageReferenceOffsets);
 			WritePod(out, prebuiltData.trianglePageCount);
@@ -620,12 +642,19 @@ namespace CLodCache {
 				out.prebuiltData.groupChunks.clear();
 			}
 			if (!ReadVectorPod(blob, offset, out.prebuiltData.groupDiskLocators)) return false;
-			if (!ReadVectorPod(blob, offset, out.prebuiltData.pageDiskLocators)) return false;
+			if (!ReadVectorPod(blob, offset, out.partIndex.pages) || !ReadVectorPod(blob, offset, out.partIndex.dependencies) || !ReadPod(blob, offset, out.partIndex.contentHash) ||
+				!ReadVectorPod(blob, offset, out.partIndex.referenceContent) || !ReadVectorPod(blob, offset, out.partIndex.pageNumbers) ||
+				!ReadVectorPod(blob, offset, out.partIndex.nodeNumbers) || !ReadVectorPod(blob, offset, out.partIndex.portalNumbers)) {
+				return false;
+			}
 			if (!ReadVectorPod(blob, offset, out.prebuiltData.groupPageReferences)) return false;
 			if (!ReadVectorPod(blob, offset, out.prebuiltData.groupPageReferenceOffsets)) return false;
 			if (!ReadPod(blob, offset, out.prebuiltData.trianglePageCount)) return false;
 			if (!ReadPod(blob, offset, out.prebuiltData.voxelPageBase)) return false;
 			if (!ReadPod(blob, offset, out.prebuiltData.voxelPageCount)) return false;
+			const uint64_t tablePages = uint64_t{ out.prebuiltData.voxelPageBase } + out.prebuiltData.voxelPageCount;
+			if (tablePages > out.partIndex.pages.size() || !FindIndexError(out.partIndex, static_cast<size_t>(tablePages)).empty()) return false;
+			out.prebuiltData.pageDiskLocators = PageLocators(out.partIndex, static_cast<size_t>(tablePages));
 			if (!ReadString(blob, offset, out.prebuiltData.cacheSource.sourceIdentifier)) return false;
 			if (!ReadString(blob, offset, out.prebuiltData.cacheSource.primPath)) return false;
 			if (!ReadString(blob, offset, out.prebuiltData.cacheSource.subsetName)) return false;
@@ -705,44 +734,20 @@ namespace CLodCache {
 		// Whether an older builder wrote the entry and today's would write another: such an entry is a miss.
 		bool OutdatedByBuilder(const CacheData& data)
 		{
-			if (data.builderRevision >= 9u) return false;
-			const ClusterLODPrebuiltData& mesh = data.prebuiltData;
-			// Merged meshes: one group for all that a merged node's clusters refine into, and at most eight segments in a joined leaf.
-			if (!mesh.externalParts.empty() || mesh.cacheSource.primPath == kMergedMeshPrimPath) return true;
-			if (data.builderRevision >= 6u) return false;
-			// Assemblies, and merged meshes (whose external parts may be rebuilt under them too).
-			if (!mesh.assemblyInstances.empty() || !mesh.externalParts.empty() || mesh.cacheSource.primPath == kMergedMeshPrimPath) return true;
-			if (data.builderRevision == 5u) return false;
-			if (data.builderRevision == 4u) {
-				// Voxels made through a small transform that passed for a singular one: their normals were not transformed.
-				const auto isVoxel = [](const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u; };
-				return std::ranges::any_of(mesh.assemblyTransforms, [](const ClusterLODAssemblyTransform& t) {
-					const float determinant = t.row0.x * (t.row1.y * t.row2.z - t.row1.z * t.row2.y) + t.row0.y * (t.row1.z * t.row2.x - t.row1.x * t.row2.z) +
-						t.row0.z * (t.row1.x * t.row2.y - t.row1.y * t.row2.x);
-					return (std::abs(determinant) <= 1.0e-8f) != AssemblyTransformIsSingular(t, determinant);
-				}) && std::ranges::any_of(mesh.groups, isVoxel);
-			}
-			// Tangents were generated from the wrong bytes of the vertex.
-			if ((mesh.vertexFlags & kVertexTangents) != 0u) return true;
-			// A voxel grid that may have had over 4096 cells on an axis. representationError is the voxel width; the sphere's diameter
-			// is no shorter than the grid, up to the factor of two allowed here.
-			return std::ranges::any_of(mesh.groups, [](const ClusterLODGroup& group) {
-				return (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u && group.representationError > 0.0f &&
-					group.bounds.radius > 1024.0f * group.representationError;
-			});
+			return data.builderRevision < 10u; // every entry of the schema
 		}
 
 		static constexpr uint32_t kContainerMagic = 0x444F4C43u; // CLOD
 		static constexpr uint32_t kMetadataMagic = 0x4D4C4F43u; // COLM
 		static constexpr uint32_t kMetadataVersion = 1u;
 
-		static constexpr uint32_t kContainerVersion = 5u; // 5: contentHash and pageLayoutHash
+		static constexpr uint32_t kContainerVersion = 6u; // 6: the pages of a part's index, which locates them
 
 		struct ContainerHeader {
 			uint32_t magic = kContainerMagic;
 			uint32_t version = kContainerVersion;
-			uint32_t reserved = 0;
-			uint32_t pageCount = 0;
+			uint32_t entryCount = 0; // of the part's index
+			uint32_t pageCount = 0;  // those with clusters
 			uint64_t contentHash = 0; // of the pages' bytes and sizes, never 0: what a sidecar (opacity micromaps) was made from
 			uint64_t pageLayoutHash = CLOD_PAGE_LAYOUT_HASH; // format/clod_page.format.jsonc
 		};
@@ -887,6 +892,12 @@ namespace CLodCache {
 				fileSize = 0;
 				pageCount = 0;
 				valid = false;
+			}
+
+			// Empty when the file does not have them.
+			std::span<const std::byte> At(uint64_t offset, uint32_t bytes) const
+			{
+				return valid && offset <= fileSize && bytes <= fileSize - offset ? std::span(data + offset, bytes) : std::span<const std::byte>{};
 			}
 
 			bool ReadBlob(const ClusterLODGroupDiskLocator& locator, std::vector<std::byte>& outBlob) const
@@ -1135,19 +1146,12 @@ namespace CLodCache {
 			return file.good();
 		}
 
-		bool SaveContainerPayload(
-			const std::wstring& containerPath,
-			const ClusterLODPrebuiltData& prebuiltData,
-			const ClusterLODCacheBuildPayload& payload,
-			std::vector<ClusterLODGroupDiskLocator>& outPageLocators)
+		// Writes the part's pages one behind the other, and fills in the index what is known only then.
+		bool SaveContainerPayload(const std::wstring& containerPath, const PartEncoder& encoder, size_t tablePages, PartIndex& outIndex)
 		{
 			ZoneScopedN("CLodCache::SaveContainerPayload");
-			(void)prebuiltData;
-			const std::vector<std::vector<std::byte>> emptyPageBlobs;
-			const auto& pageBlobs = payload.meshPageBlobs != nullptr ? *payload.meshPageBlobs : emptyPageBlobs;
-			const uint32_t pageCount = static_cast<uint32_t>(pageBlobs.size());
-			TracyPlot("CLOD.Cache.SaveContainer.Pages", static_cast<int64_t>(pageCount));
-			outPageLocators.assign(pageCount, {});
+			outIndex = encoder.Index();
+			TracyPlot("CLOD.Cache.SaveContainer.Pages", static_cast<int64_t>(outIndex.pages.size()));
 
 			CachePack::NoteFileChanged(containerPath);
 			std::ofstream file(containerPath, std::ios::binary | std::ios::trunc);
@@ -1156,52 +1160,27 @@ namespace CLodCache {
 			}
 
 			ContainerHeader header{};
-			header.pageCount = pageCount;
+			header.entryCount = encoder.EntryCount();
+			header.pageCount = static_cast<uint32_t>(tablePages);
 			header.contentHash = 0x434C4F4450414745ull; // "CLODPAGE"
-			for (const std::vector<std::byte>& pageBlob : pageBlobs) header.contentHash = HashPageBytes(header.contentHash, pageBlob);
-			if (header.contentHash == 0u) header.contentHash = 1u;
 			file.write(reinterpret_cast<const char*>(&header), sizeof(header));
-			if (!file.good()) {
-				return false;
-			}
-
-			const std::streamoff directoryOffset = static_cast<std::streamoff>(file.tellp());
-			if (pageCount > 0) {
-				std::vector<ClusterLODGroupDiskLocator> emptyDirectory(pageCount);
-				file.write(reinterpret_cast<const char*>(emptyDirectory.data()), static_cast<std::streamsize>(emptyDirectory.size() * sizeof(ClusterLODGroupDiskLocator)));
-				if (!file.good()) {
-					return false;
-				}
-			}
-
-			for (uint32_t pageIndex = 0; pageIndex < pageCount; ++pageIndex) {
-				const uint64_t blobOffset64 = static_cast<uint64_t>(file.tellp());
-				const auto& pageBlob = pageBlobs[pageIndex];
-				if (!pageBlob.empty()) {
-					file.write(reinterpret_cast<const char*>(pageBlob.data()),
-						static_cast<std::streamsize>(pageBlob.size()));
-					if (!file.good()) return false;
-				}
-
-				const uint64_t blobEnd64 = static_cast<uint64_t>(file.tellp());
-				if (blobEnd64 < blobOffset64) return false;
-				const uint64_t blobSize64 = blobEnd64 - blobOffset64;
-				if (blobSize64 > static_cast<uint64_t>((std::numeric_limits<uint32_t>::max)())) return false;
-
-				auto& locator = outPageLocators[pageIndex];
-				locator.blobOffset = blobOffset64;
-				locator.blobSizeBytes = static_cast<uint32_t>(blobSize64);
-				locator.checksum = PageChecksum(pageBlob);
-			}
-			TracyPlot("CLOD.Cache.SaveContainer.Bytes", static_cast<int64_t>(file.tellp()));
-
-			if (pageCount > 0) {
-				file.seekp(directoryOffset, std::ios::beg);
+			uint64_t offset = sizeof(header);
+			for (uint32_t entry = 0; entry < encoder.EntryCount(); ++entry) {
+				const std::vector<std::byte> page = encoder.Page(entry);
+				header.contentHash = HashPageBytes(header.contentHash, page);
+				file.write(reinterpret_cast<const char*>(page.data()), static_cast<std::streamsize>(page.size()));
 				if (!file.good()) return false;
-				file.write(reinterpret_cast<const char*>(outPageLocators.data()), static_cast<std::streamsize>(outPageLocators.size() * sizeof(ClusterLODGroupDiskLocator)));
-				if (!file.good()) return false;
+				outIndex.pages[entry].offset = offset;
+				outIndex.pages[entry].bytes = static_cast<uint32_t>(page.size());
+				outIndex.pages[entry].checksum = PageChecksum(page);
+				offset += page.size();
 			}
+			TracyPlot("CLOD.Cache.SaveContainer.Bytes", static_cast<int64_t>(offset));
 
+			if (header.contentHash == 0u) header.contentHash = 1u;
+			outIndex.contentHash = header.contentHash;
+			file.seekp(0, std::ios::beg);
+			file.write(reinterpret_cast<const char*>(&header), sizeof(header));
 			return file.good();
 		}
 
@@ -1231,21 +1210,19 @@ namespace CLodCache {
 			return cache;
 		}
 
-		std::optional<CacheData> TryLoadMetadataFromMemoryCache(const std::wstring& cachePath)
+		std::shared_ptr<const CacheData> TryLoadMetadataFromMemoryCache(const std::wstring& cachePath)
 		{
 			std::lock_guard lock(MetadataMemoryCacheMutex());
 			const auto it = MetadataMemoryCache().find(cachePath);
-			if (it == MetadataMemoryCache().end() || !it->second) {
-				return std::nullopt;
-			}
-			return *it->second;
+			return it != MetadataMemoryCache().end() ? it->second : nullptr;
 		}
 
-		void StoreMetadataInMemoryCache(const std::wstring& cachePath, CacheData data)
+		std::shared_ptr<const CacheData> StoreMetadataInMemoryCache(const std::wstring& cachePath, CacheData data)
 		{
-			auto cached = std::make_shared<CacheData>(std::move(data));
+			std::shared_ptr<const CacheData> cached = std::make_shared<CacheData>(std::move(data));
 			std::lock_guard lock(MetadataMemoryCacheMutex());
-			MetadataMemoryCache().insert_or_assign(cachePath, std::move(cached));
+			MetadataMemoryCache().insert_or_assign(cachePath, cached);
+			return cached;
 		}
 
 		void EraseMetadataFromMemoryCache(const std::wstring& cachePath)
@@ -1364,12 +1341,21 @@ namespace CLodCache {
 			spdlog::debug("CLodCache::SaveImpl  metadata='{}' container='{}'",
 				ws2s(lookup.metadataPath), ws2s(lookup.containerPath));
 
+			static const std::vector<std::vector<std::byte>> noPages;
+			const std::vector<std::vector<std::byte>>& pages = payload.meshPageBlobs != nullptr ? *payload.meshPageBlobs : noPages;
+			std::string encodeError;
+			const std::unique_ptr<PartEncoder> encoder = PartEncoder::Create(prebuiltData, pages, CachedParts(), encodeError);
+			if (encoder == nullptr) {
+				spdlog::error("CLod cache entry '{}' '{}' cannot be written: {}", key.sourceIdentifier, key.primPath, encodeError);
+				return false;
+			}
+
 			{
 				std::error_code ec; // BuildCacheLookup does not create the entry's directory.
 				std::filesystem::create_directories(std::filesystem::path(lookup.containerPath).parent_path(), ec);
 			}
-			std::vector<ClusterLODGroupDiskLocator> pageDiskLocators;
-			if (!SaveContainerPayload(lookup.containerPath, prebuiltData, payload, pageDiskLocators)) {
+			PartIndex partIndex;
+			if (!SaveContainerPayload(lookup.containerPath, *encoder, pages.size(), partIndex)) {
 				spdlog::warn("Failed to write CLod container payload: {}", ws2s(lookup.containerPath));
 				return false;
 			}
@@ -1384,7 +1370,7 @@ namespace CLodCache {
 			std::vector<std::byte> blob;
 			{
 				ZoneScopedN("CLodCache::SaveImpl::SerializeMetadata");
-				blob = SerializeMetadata(buildConfigHash, prebuiltData, pageDiskLocators, cacheSource);
+				blob = SerializeMetadata(buildConfigHash, prebuiltData, partIndex, cacheSource);
 			}
 			TracyPlot("CLOD.Cache.MetadataBytes", static_cast<int64_t>(blob.size()));
 			{
@@ -1400,8 +1386,20 @@ namespace CLodCache {
 			savedData.schemaVersion = kSchemaVersion;
 			savedData.buildConfigHash = buildConfigHash;
 			savedData.prebuiltData = prebuiltData;
-			savedData.prebuiltData.pageDiskLocators = pageDiskLocators;
+			savedData.prebuiltData.pageDiskLocators = PageLocators(partIndex, pages.size());
+			savedData.partIndex = std::move(partIndex);
 			savedData.prebuiltData.cacheSource = cacheSource;
+
+			// For tests: what is written is read again and held against the format's rules.
+			static const bool validate = !GetClusterLODEnvironmentVariable("ORGCLOD_VALIDATE_SAVES").empty();
+			if (validate) {
+				const std::vector<std::string> findings = ValidateContainer(savedData, lookup.containerPath, CachedParts());
+				for (const std::string& finding : findings) spdlog::error("CLod cache entry '{}' '{}' is not valid: {}", key.sourceIdentifier, key.primPath, finding);
+				if (!findings.empty()) {
+					Remove(key, buildConfigHash);
+					return false;
+				}
+			}
 
 			if (outSavedPrebuiltData != nullptr) {
 				*outSavedPrebuiltData = savedData.prebuiltData;
@@ -1529,9 +1527,8 @@ namespace CLodCache {
 	uint64_t ComputeBuildConfigHash(std::string_view assetIdentifier)
 	{
 		// The builder revision that every entry in use has at least. Raise it to kBuilderRevision only when a change of the builder
-		// concerns every entry; otherwise OutdatedByBuilder tells the outdated ones apart. 3: tangent angles against the stored
-		// normal; the page layout's hash and every effective setting took the place of hand-kept numbers here.
-		constexpr uint32_t kOldestBuilderRevision = 3u;
+		// concerns every entry; otherwise OutdatedByBuilder tells the outdated ones apart.
+		constexpr uint32_t kOldestBuilderRevision = 10u;
 
 		// The effective settings: the defaults, the asset's rule in the settings document, then the environment. So a variable or a
 		// rule that sets a default keys the same caches as leaving it unset, and tuning one asset invalidates only its own. They
@@ -1590,13 +1587,13 @@ namespace CLodCache {
 		return std::filesystem::path(directory) / BuildCacheFileName(key, buildConfigHash);
 	}
 
-	std::optional<CacheData> TryLoad(const CacheKey& key, uint64_t expectedBuildConfigHash)
+	static std::shared_ptr<const CacheData> LoadShared(const CacheKey& key, uint64_t expectedBuildConfigHash)
 	{
 		ZoneScopedN("CLodCache::TryLoad");
 		const CacheLookup lookup = BuildCacheLookup(key, expectedBuildConfigHash);
 		if (key.primPath != kMergedMeshPrimPath && !IsCacheOnlyMode() && DamagedEntries::Get().Contains(lookup.metadataFileName)) {
 			spdlog::info("CLod cache entry '{}' '{}' has a damaged page: it is built again", key.sourceIdentifier, key.primPath);
-			return std::nullopt;
+			return nullptr;
 		}
 		if (auto memoryCached = TryLoadMetadataFromMemoryCache(lookup.metadataPath)) {
 			if (memoryCached->buildConfigHash == expectedBuildConfigHash &&
@@ -1606,7 +1603,7 @@ namespace CLodCache {
 		}
 		// ReadMetadataBlob reads the pack first: only a loose file needs the existence check, which is a filesystem call.
 		if (CachePack::Entry packed{}; !CachePack::Find(lookup.metadataPath, packed) && !std::filesystem::exists(lookup.metadataPath)) {
-			return std::nullopt;
+			return nullptr;
 		}
 
 		CacheData out;
@@ -1615,7 +1612,7 @@ namespace CLodCache {
 			ZoneScopedN("CLodCache::TryLoad::ReadMetadata");
 			if (!ReadMetadataBlob(lookup.metadataPath, bytes)) {
 				spdlog::warn("Failed to deserialize CLod cache blob: {}", ws2s(lookup.metadataPath));
-				return std::nullopt;
+				return nullptr;
 			}
 		}
 		TracyPlot("CLOD.Cache.LoadMetadataBytes", static_cast<int64_t>(bytes.size()));
@@ -1623,12 +1620,12 @@ namespace CLodCache {
 			ZoneScopedN("CLodCache::TryLoad::DeserializeMetadata");
 			if (!DeserializeMetadata(bytes, out)) {
 				spdlog::warn("Failed to deserialize CLod cache blob: {}", ws2s(lookup.metadataPath));
-				return std::nullopt;
+				return nullptr;
 			}
 		}
 
 		if (out.buildConfigHash != expectedBuildConfigHash || out.schemaVersion != kSchemaVersion || OutdatedByBuilder(out)) {
-			return std::nullopt;
+			return nullptr;
 		}
 
 		if (out.prebuiltData.cacheSource.sourceIdentifier.empty()) {
@@ -1650,15 +1647,44 @@ namespace CLodCache {
 		const uint32_t pageCount = out.prebuiltData.voxelPageBase + out.prebuiltData.voxelPageCount;
 		const bool hasContainerLocators = pageCount > 0u && (out.prebuiltData.pageDiskLocators.size() == pageCount);
 		if (hasContainerLocators) {
-			StoreMetadataInMemoryCache(lookup.metadataPath, out);
-			return out;
+			return StoreMetadataInMemoryCache(lookup.metadataPath, std::move(out));
 		}
 
 		spdlog::warn(
 			"CLod cache '{}' is missing disk locator metadata for {} mesh pages; treating as cache miss.",
 			ws2s(lookup.metadataPath),
 			pageCount);
-		return std::nullopt;
+		return nullptr;
+	}
+
+	std::optional<CacheData> TryLoad(const CacheKey& key, uint64_t expectedBuildConfigHash)
+	{
+		const std::shared_ptr<const CacheData> loaded = LoadShared(key, expectedBuildConfigHash);
+		return loaded ? std::optional(*loaded) : std::nullopt;
+	}
+
+	std::vector<std::string> ValidateContainer(const CacheData& data, const std::filesystem::path& containerPath, const ReferencedPartSource& references, size_t maxFindings,
+		const std::function<void(std::span<const std::byte> page)>& visit)
+	{
+#ifdef _WIN32
+		MappedContainerFile container;
+		if (!container.Open(containerPath.wstring())) return { "the container cannot be read" };
+		const auto page = [&](uint32_t entry) { return container.At(data.partIndex.pages[entry].offset, data.partIndex.pages[entry].bytes); };
+		std::vector<std::string> findings = ValidatePart(data.prebuiltData, data.partIndex, page, references, maxFindings);
+		for (uint32_t entry = 0; visit && findings.empty() && entry < data.partIndex.pages.size(); ++entry) visit(page(entry));
+		return findings;
+#else
+		return { "containers are only mapped on Windows" };
+#endif
+	}
+
+	ReferencedPartSource CachedParts()
+	{
+		return [](const ClusterLODExternalPart& part) -> ReferencedPart {
+			const std::shared_ptr<const CacheData> loaded = LoadShared({ part.sourceIdentifier, part.primPath, part.subsetName }, part.buildConfigHash);
+			if (!loaded) return {};
+			return { &loaded->prebuiltData, &loaded->partIndex, loaded };
+		};
 	}
 
 	namespace {

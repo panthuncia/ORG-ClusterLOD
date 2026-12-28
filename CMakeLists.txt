@@ -141,6 +141,8 @@ add_library(CLodCacheFormat STATIC
     include/ORGClusterLOD/CLodCache.h
     include/ORGClusterLOD/CLodCacheIdentity.h
     include/ORGClusterLOD/CLodMeshAsset.h
+    include/ORGClusterLOD/CLodPartFile.h
+    include/ORGClusterLOD/CLodPartIndex.h
     include/ORGClusterLOD/CLodPartView.h
     include/ORGClusterLOD/CLodOpacityMicromapCache.h
     include/ORGClusterLOD/CLodPageDecoder.h
@@ -163,6 +165,10 @@ add_library(CLodCacheFormat STATIC
     src/Cache/CachePaths.cpp
     src/Cache/CLodCache.cpp
     src/Cache/CLodOpacityMicromapCache.cpp
+    src/Cache/CLodPartEncoder.cpp
+    src/Cache/CLodPartTargets.cpp
+    src/Cache/CLodPartTargets.h
+    src/Cache/CLodPartValidator.cpp
     src/Cache/CLodPageDecoder.cpp
     src/Build/ClusterLODTextureColor.cpp
     src/Build/ClusterLODTextureDecode.cpp
@@ -227,6 +233,8 @@ add_library(CLodBuildCore STATIC
     src/Build/ClusterLODErrorChannels.cpp
     src/Build/ClusterLODHierarchy.cpp
     src/Build/ClusterLODPagePacking.cpp
+    src/Build/ClusterLODPagePlanner.cpp
+    src/Build/ClusterLODPagePlanner.h
     src/Build/ClusterLODPiecewiseBuild.cpp
     src/Build/ClusterLODPagePackingTelemetry.cpp
     src/Build/ClusterLODOptimalSimplify.cpp

@@ -61,7 +61,7 @@ uint32_t ComputeVoxelClusterCullMetadata(
 		flags |= CLOD_CLUSTER_CULL_FLAG_ANIMATED | CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW;
 	if (hasRigid)
 		flags |= CLOD_CLUSTER_CULL_FLAG_RIGID_COMPONENT;
-	return CLodPackClusterCullMetadata(CLOD_CLUSTER_KIND_VOXEL, flags, 0u);
+	return CLodPackClusterCullMetadata(CLOD_CLUSTER_KIND_VOXEL, flags, 0u, 0u);
 }
 
 namespace
@@ -3656,6 +3656,7 @@ PackedVoxelGroupBuildResult PackVoxelGroupToCubes(const PackVoxelGroupInput& inp
 		payload.aabbMax.z,
 		input.voxelError);
 	result.metadata.firstCube = input.firstCube;
+	if (payload.resolution > 0xFFFFu) throw std::length_error("a voxel grid is too fine for the page format");
 	result.metadata.resolution = payload.resolution;
 	result.metadata.uvDensity = payload.uvDensity;
 
@@ -3846,7 +3847,7 @@ void BuildVoxelClustersFromCubes(PackedVoxelGroupBuildResult& packed, uint32_t m
 			cluster.kindFlagsAndBoneCount = ComputeVoxelClusterCullMetadata(packed.cubeRecords, cluster.firstCube, cluster.cubeCount);
 			cluster.bounds = DirectX::XMFLOAT4(center.x, center.y, center.z, radius);
 			cluster.aabbMinAndVoxelWidth = packed.metadata.aabbMinAndVoxelWidth;
-			cluster.resolution = packed.metadata.resolution;
+			cluster.resolution = static_cast<uint16_t>(packed.metadata.resolution);
 			cluster.uvDensity = packed.metadata.uvDensity;
 			packed.clusterRecords.push_back(cluster);
 		}

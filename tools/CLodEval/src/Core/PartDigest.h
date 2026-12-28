@@ -24,7 +24,12 @@ struct PartDigest {
 	uint32_t nodes = 0;
 	uint32_t portals = 0;
 	uint64_t part = 0;      // bounds, material slots, vertex format and the parts it names
+	uint64_t leaves = 0;    // the leaves of each group taken together, which a group's division among pages does not change
+	uint64_t fields = 0;    // part, without the bounds: those are made from the hierarchy's
+	DirectX::XMFLOAT4 bounds{};
 	uint64_t hierarchy = 0; // spheres, errors, bones and leaves from every top node down
+	std::string depths;                  // of groups and of traversal
+	std::vector<std::string> references; // the keys of the parts it names
 	uint64_t portalHash = 0; // what each portal opens, its transform, errors, material base and bone remap
 
 	uint64_t Groups() const;

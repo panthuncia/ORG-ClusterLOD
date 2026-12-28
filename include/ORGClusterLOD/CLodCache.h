@@ -11,6 +11,8 @@
 #include <string_view>
 #include <vector>
 
+#include <ORGClusterLOD/CLodPartFile.h>
+#include <ORGClusterLOD/CLodPartIndex.h>
 #include <ORGClusterLOD/ClusterLODBuildTypes.h>
 
 namespace org::clod::CLodCache {
@@ -58,18 +60,14 @@ bool PageIsIntact(const ClusterLODGroupDiskLocator& locator, std::span<const std
 // 86: the metadata stores the vertex format the mesh was built from (ClusterLODPrebuiltData::vertexFlags).
 // 87: page locators carry their page's checksum, and node skinning infos say when a node has static parts beside its bones
 // (CLOD_NODE_SKINNING_FLAG_STATIC_PARTS). An assembly's instances without a coarser stand-in have the largest error, as any root.
-inline constexpr uint32_t kSchemaVersion = 87;
+// 88: a part's pages hold its hierarchy, runs and links beside its clusters, and the metadata has the part's index (CLodPartIndex.h) in
+// place of the page locators, which are filled from it. External parts can carry their material.
+inline constexpr uint32_t kSchemaVersion = 88;
 
 // Bump when the builder's output changes for the same settings and page layout, and say in OutdatedByBuilder (CLodCache.cpp) which
 // older entries that concerns: those are rebuilt, the others stay in use. Not part of an entry's key.
-// 4: assemblies' and merged meshes' bounds, mirrored merged triangles, assemblies' appearance blocks, generated tangents, and voxel
-// grids over 4096 cells.
-// 5: normals in the voxels of assemblies with an instance scaled below about 0.002.
-// 6: a merged node's children are one group with clusters and portals, and portals store how far into their parts they enter
-// (merged meshes and assemblies).
-// 8: a merged node's children are a group each, portals in groups of their own (merged meshes).
-// 9: a leaf joined over several segments of a merged node has at most eight (CLOD_LEAF_MAX_SEGMENTS).
-inline constexpr uint32_t kBuilderRevision = 9;
+// 10: at most eight groups in a page, the base in pages of its own, and pages that wait for each other in no circle.
+inline constexpr uint32_t kBuilderRevision = 10;
 
 struct CacheKey {
 	std::string sourceIdentifier;
@@ -82,6 +80,7 @@ struct CacheData {
 	uint64_t buildConfigHash = 0;
 	uint32_t builderRevision = kBuilderRevision; // the builder that wrote the entry
 	ClusterLODPrebuiltData prebuiltData;
+	PartIndex partIndex;
 };
 
 struct CacheLookup {
@@ -244,6 +243,12 @@ struct OpenedMetadata {
 };
 
 OpenedMetadata OpenMetadataFile(const std::filesystem::path& metadataPath);
+
+// Finds referenced parts among the cache's current entries.
+ReferencedPartSource CachedParts();
+// ValidatePart for an entry on disk. visit: gets every page of a valid one.
+std::vector<std::string> ValidateContainer(const CacheData& data, const std::filesystem::path& containerPath, const ReferencedPartSource& references, size_t maxFindings = 8,
+	const std::function<void(std::span<const std::byte> page)>& visit = {});
 
 // Cache-only mode makes a cache miss an error instead of a silent rebuild, so a tool can be sure
 // it is rendering the cache it was given. Builder entry points call ThrowIfCacheOnly. Importers

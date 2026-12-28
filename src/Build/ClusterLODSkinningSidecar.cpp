@@ -85,7 +85,7 @@ namespace org::clod::clod_detail
 			const size_t descriptorOffset = header.descriptorOffset +
 				static_cast<size_t>(segment.firstMeshletInPage + local) * sizeof(CLodMeshletDescriptor);
 			std::memcpy(&desc, blob.data() + descriptorOffset, sizeof(desc));
-			const uint32_t cullFlags = (desc.kindFlagsAndBoneCount >> 8u) & 0xFFu;
+			const uint32_t cullFlags = CLodClusterCullFlags({ .kindFlagsAndBoneCount = desc.kindFlagsAndBoneCount });
 			if ((cullFlags & CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW) != 0u)
 			{
 				outBoneOverflow = true;

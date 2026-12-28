@@ -1241,7 +1241,7 @@ bool CLodGeometryStore::ResolveLinkTargets(const CLodMeshRegistration& registrat
 		const auto append = [&](std::vector<Entered>& out, uint32_t branch, const ClusterLODGroupRelation& parents) {
 			for (const uint32_t local : locals) {
 				if ((ClusterLODGroupBranches(entered.groups[local].flags) & branch) == 0u) continue;
-				const uint32_t first = ClusterLODFirstUsedWith(entered.groups, parents, local);
+				const uint32_t first = ClusterLODFirstUsedWith(entered.groups, local);
 				const ClusterLODGroup& group = entered.groups[first];
 				float error = group.bounds.error;
 				if (branch == CLOD_BRANCH_VOXEL && group.branchGroupId >= 0 && static_cast<size_t>(group.branchGroupId) < entered.groups.size()) {

@@ -20,6 +20,9 @@
 #include <ORGClusterLOD/DefaultCLodSettings.h>
 #include <ORGClusterLOD/clodPageFormat.h>
 
+#include "../Support/ClustersOnly.h"
+#include "../Support/TinyPart.h"
+
 #include <DirectXMath.h>
 
 #include <algorithm>
@@ -89,7 +92,8 @@ int Broken(const std::string& what)
 	return kBroken;
 }
 
-// ---- Random entries. Every plain struct is filled with random bytes: the cache stores them and must not interpret them.
+// ---- Random entries. What the pages repeat (groups, segments, nodes) is a small part's; every other plain struct is filled with random
+// bytes: the cache stores them and must not interpret them.
 
 template <class T>
 std::vector<T> RandomPods(Random& random, uint32_t maxCount)
@@ -130,31 +134,41 @@ Entry RandomEntry(Random& random, bool compact)
 	const uint32_t n = compact ? 3u : 40u;
 	Entry entry;
 	ClusterLODPrebuiltData& d = entry.data;
-	d.groups = RandomPods<ClusterLODGroup>(random, n);
-	d.segments = RandomPods<ClusterLODGroupSegment>(random, n);
+	std::vector<uint32_t> clusters(random.Range(1u, compact ? 3u : 12u));
+	for (uint32_t& count : clusters) count = random.Chance(50) ? 1u : random.Range(1u, compact ? 3u : 300u);
+	clod_test::TinyPart part = clod_test::MakeTinyPart(clusters, static_cast<uint32_t>(random.Next()));
+	d = std::move(part.data);
+	entry.pages = std::move(part.pages);
 	d.segmentBounds = RandomPods<BoundingSphere>(random, n);
 	d.objectBoundingSphere = {};
 	d.objectBoundingSphere.sphere = { random.Unit(), random.Unit(), random.Unit(), random.Unit() };
 	d.groupChunks = RandomPods<ClusterLODGroupChunk>(random, n);
 	d.groupDiskLocators = RandomPods<ClusterLODGroupDiskLocator>(random, n);
-	d.groupPageReferences = RandomPods<uint32_t>(random, n);
-	d.groupPageReferenceOffsets = RandomPods<uint32_t>(random, n);
-	d.nodes = RandomPods<ClusterLODNode>(random, n);
-	d.nodeSkinningInfos = RandomPods<ClusterLODNodeSkinningInfo>(random, n);
 	d.nodeBoneIndices = RandomPods<uint32_t>(random, n);
+	if (random.Chance(50)) {
+		d.nodeSkinningInfos.resize(d.nodes.size());
+		for (ClusterLODNodeSkinningInfo& info : d.nodeSkinningInfos) {
+			info.boneListOffset = random.Below(static_cast<uint32_t>(d.nodeBoneIndices.size()) + 1u);
+			info.boneCount = static_cast<decltype(info.boneCount)>(random.Below(static_cast<uint32_t>(d.nodeBoneIndices.size()) - info.boneListOffset + 1u));
+		}
+	}
 	d.nodeBoneLimit = static_cast<uint32_t>(random.Next());
 	d.lodNodeRanges = RandomPods<ClusterLODNodeRangeAlloc>(random, n);
 	d.lodLevelRoots = RandomPods<uint32_t>(random, n);
 	d.assemblyTransforms = RandomPods<ClusterLODAssemblyTransform>(random, n);
 	d.assemblyInstances = RandomPods<ClusterLODAssemblyInstance>(random, n);
-	if (random.Chance(50)) {
-		d.portalEntryErrors.resize(d.assemblyInstances.size());
-		for (float& error : d.portalEntryErrors) error = random.Unit();
+	if (d.assemblyTransforms.empty()) d.assemblyInstances.clear();
+	for (ClusterLODAssemblyInstance& portal : d.assemblyInstances) {
+		portal.transformIndex = random.Below(static_cast<uint32_t>(d.assemblyTransforms.size()));
+		portal.targetNode = 0u;
+		portal.flags = 0u;
 	}
+	d.portalEntryErrors.resize(d.assemblyInstances.size());
+	for (float& error : d.portalEntryErrors) error = random.Unit();
 	d.assemblyBoneRemaps = RandomPods<ClusterLODAssemblyBoneRemap>(random, n);
 	d.assemblyBoneRemapIndices = RandomPods<uint32_t>(random, n);
 	d.partRecords = RandomPods<ClusterLODPartRecord>(random, n);
-	d.rootPartIndex = static_cast<uint32_t>(random.Next());
+	d.rootPartIndex = 0xFFFFFFFFu; // no record of the root: its top node is the first
 	d.maxDepth = static_cast<uint32_t>(random.Next());
 	d.maxTraversalDepth = static_cast<uint32_t>(random.Next());
 	// The two optional sections, each with its condition's corners.
@@ -173,6 +187,7 @@ Entry RandomEntry(Random& random, bool compact)
 		part.meshIndex = random.Below(100u);
 		part.nodeCount = random.Below(100u);
 		part.flags = random.Below(4u);
+		part.material = RandomBytes(random, random.Below(30u));
 		d.externalParts.push_back(std::move(part));
 	}
 	if (!d.externalParts.empty()) {
@@ -190,16 +205,6 @@ Entry RandomEntry(Random& random, bool compact)
 	d.vertexFlags = static_cast<uint32_t>(random.Next());
 	d.vertexByteSize = random.Below(200u);
 	d.skinningVertexByteSize = random.Below(200u);
-
-	const uint32_t pageCount = random.Range(1u, compact ? 3u : 12u);
-	constexpr uint32_t kSizes[] = { 0u, 1u, 7u, 8u, 9u, 4095u, 4096u, 4097u };
-	for (uint32_t i = 0; i < pageCount; ++i) {
-		const size_t size = random.Chance(50) ? kSizes[random.Below(static_cast<uint32_t>(std::size(kSizes)))] : random.Below(compact ? 200u : 30000u);
-		entry.pages.push_back(RandomBytes(random, size));
-	}
-	d.trianglePageCount = random.Below(pageCount + 1u);
-	d.voxelPageBase = d.trianglePageCount;
-	d.voxelPageCount = pageCount - d.trianglePageCount;
 	return entry;
 }
 
@@ -290,7 +295,7 @@ bool WriteFileBytes(const fs::path& path, const Bytes& bytes)
 	return out.good();
 }
 
-// The pages a container gives for the entry's locators.
+// The pages a container gives for the entry's locators: the saved ones, but for the sections that the file adds.
 std::string CheckPages(const fs::path& container, const ClusterLODPrebuiltData& data, const std::vector<Bytes>& pages)
 {
 	if (data.pageDiskLocators.size() != pages.size()) return std::to_string(pages.size()) + " page locators, got " + std::to_string(data.pageDiskLocators.size());
@@ -300,7 +305,8 @@ std::string CheckPages(const fs::path& container, const ClusterLODPrebuiltData& 
 		return "a container of " + std::to_string(pages.size()) + " pages, got " + std::to_string(count);
 	}
 	CLodCache::LoadedGroupPayload payload;
-	if (!CLodCache::LoadMeshPagesSelective(file, data.pageDiskLocators, 0u, count, {}, payload) || payload.pageBlobs != pages) return "the saved pages, got others";
+	if (!CLodCache::LoadMeshPagesSelective(file, data.pageDiskLocators, 0u, count, {}, payload) ||
+		!std::ranges::equal(payload.pageBlobs, pages, {}, clod_test::ClustersOnly, clod_test::ClustersOnly)) return "the saved pages, got others";
 	return {};
 }
 
@@ -435,12 +441,18 @@ std::string CaseDamagedMetadata(uint64_t seed, std::string& text)
 		if (ok && damage.cut) return "a shortened file refused, got it accepted";
 		if (opened.status == CLodCache::OpenMetadataStatus::NotFound) return "a status about the file that is there, got NotFound";
 		if (ok) {
-			// Accepted: a whole value. Saved and read again, it is the same one (a section count of 0 or 1 is stored alike).
+			// Accepted: a whole value. If it can be saved and read again, it is the same one (a section count of 0 or 1 is stored alike).
 			const CLodCache::CacheKey again{ "damaged", "/again/" + std::to_string(seed), "s" };
 			step = "saving the accepted entry again";
 			ClusterLODPrebuiltData accepted = opened.data.prebuiltData;
 			if (accepted.materialSlotCount == 0u && accepted.assemblyTransformMaterialBases.empty()) accepted.materialSlotCount = 1u;
-			if (!CLodCache::Save(again, hash, accepted, Payload(entry))) return "the accepted entry to save, got a refusal";
+			// The change may have made its tables contradict each other or the pages, which Save does not write.
+			const bool same = Difference(entry.data, accepted).empty();
+			if (!CLodCache::Save(again, hash, accepted, Payload(entry))) {
+				if (same) return "the accepted entry to save, got a refusal";
+				CLodCache::Remove(bad, hash);
+				return {};
+			}
 			const CLodCache::OpenedMetadata copy = CLodCache::OpenMetadataFile(CLodCache::BuildCacheLookup(again, hash).metadataPath);
 			CLodCache::Remove(again, hash);
 			if (copy.status != CLodCache::OpenMetadataStatus::Ok) return "the accepted entry, saved again, to open, got status " + std::to_string(static_cast<int>(copy.status));
