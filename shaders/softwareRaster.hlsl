@@ -97,7 +97,6 @@ struct SWClusterFlags
 {
     uint alphaTestEnabled;
     uint doubleSided;
-    uint groupFlags;
     uint debugOutputType;
 };
 
@@ -166,14 +165,6 @@ void SWLoadClusterSetup(SWClusterWork work, uint slot)
     ConstantBuffer<ClodFrameConstants> perFrameBuffer =
         ClodFrame();
     flags.debugOutputType = perFrameBuffer.debugMode;
-
-    flags.groupFlags = 0u;
-    if (flags.debugOutputType == CLOD_DEBUG_MODE_ASSEMBLY_VOXEL_INHERITANCE ||
-        flags.debugOutputType == CLOD_DEBUG_MODE_ASSEMBLY_PARTS)
-    {
-        flags.groupFlags = CLodLoadClusterGroup(
-            CLodVisibleClusterGroupID(work.packedCluster)).flags;
-    }
 
 #if defined(CLOD_SW_RASTER_DYNAMIC_ALPHA_TEST)
     // The work graph runs one pipeline for every material, so these come from the host's raster flags.
@@ -326,7 +317,6 @@ SWRasterDebug SWBuildRasterDebug(SWClusterWork work, SWClusterFlags flags)
         return debug;
     }
 
-    const bool isAssemblyVoxel = (flags.groupFlags & CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL) != 0u;
     if (outputType == CLOD_DEBUG_MODE_SW_RASTER)
     {
         debug.payload = ClodHostPackDebugUint(1u);
@@ -334,11 +324,7 @@ SWRasterDebug SWBuildRasterDebug(SWClusterWork work, SWClusterFlags flags)
     else if (outputType == CLOD_DEBUG_MODE_ASSEMBLY_VOXEL_INHERITANCE)
     {
         float3 color = float3(0.08f, 0.10f, 0.12f);
-        if (isAssemblyVoxel)
-        {
-            color = float3(1.0f, 0.58f, 0.08f);
-        }
-        else if (work.assemblyTransformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
+        if (work.assemblyTransformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
         {
             color = max(ClodHostDebugHashColor(work.assemblyTransformIndex + 17u), 0.18f.xxx);
         }
@@ -346,11 +332,9 @@ SWRasterDebug SWBuildRasterDebug(SWClusterWork work, SWClusterFlags flags)
     }
     else
     {
-        debug.payload = ClodHostPackDebugUint(isAssemblyVoxel
-            ? (0x40000000u ^ CLodVisibleClusterGroupID(work.packedCluster))
-            : (work.assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL
-                ? 1u
-                : (0x80000000u + work.assemblyTransformIndex)));
+        debug.payload = ClodHostPackDebugUint(work.assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL
+            ? 1u
+            : (0x80000000u + work.assemblyTransformIndex));
     }
     return debug;
 }

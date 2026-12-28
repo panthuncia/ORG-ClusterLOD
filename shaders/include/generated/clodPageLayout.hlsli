@@ -22,7 +22,6 @@ static const uint CLOD_PAGE_NODE_PORTAL = 3u;
 static const uint CLOD_RUN_FLAG_BRANCH_TRIANGLE = 1u << 0; // CLodPageRun's flags: drawn in the triangle branch
 static const uint CLOD_RUN_FLAG_BRANCH_VOXEL = 1u << 1; // drawn in the voxel branch; a part without forks has both
 static const uint CLOD_RUN_FLAG_CHANNELS = 1u << 2; // its measured and appearance errors are meant
-static const uint CLOD_RUN_FLAG_ASSEMBLY_VOXEL = 1u << 3; // voxels made from instances of parts
 static const uint CLOD_INSTANCE_NAME_FLAG_COMPOSED = 1u << 0; // CLodPartInstanceName's flags: the transform is composed at run time, for a part inside a part (stage 9; no builder sets it yet)
 static const uint CLOD_PAGE_ATTRIBUTE_NORMAL = 1u << 0; // attributeMask: which optional sections a triangle page has
 static const uint CLOD_PAGE_ATTRIBUTE_JOINTS = 1u << 1;

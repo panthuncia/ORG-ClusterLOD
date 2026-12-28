@@ -154,14 +154,13 @@ int AssemblyBounds()
 		std::printf("part radius %g\n", partRadius);
 		return Broken("the ribbon's own sphere has radius 1");
 	}
-	const std::vector<ClusterLODAssemblyPart> parts = { ClusterLODAssemblyPart{
-		.artifacts = &part, .coverageVertices = &ribbon.vertices, .coverageIndices = &ribbon.indices, .coverageVertexSize = ribbon.stride } };
+	const std::array parts{ &part };
 
 	// How far the farthest instanced vertex lies outside the assembly's sphere (<= 0: inside).
 	const auto outside = [&](const ClusterLODAssemblyTransform& transform, XMFLOAT4& sphere) {
 		std::vector<ClusterLODAssemblyInstanceSpec> instances(1);
 		instances[0].transform = transform;
-		const ClusterLODPrebuildArtifacts assembly = BuildClusterLODAssemblyArtifactsPreservingTriangleOnly(parts, instances, settings, 8u);
+		const ClusterLODPrebuildArtifacts assembly = BuildClusterLODAssembly(parts, instances);
 		sphere = assembly.prebuiltData.objectBoundingSphere.sphere;
 		float worst = -1.0e30f;
 		for (size_t offset = 0; offset < ribbon.vertices.size(); offset += ribbon.stride) {
@@ -377,12 +376,11 @@ int AssemblyBlocks()
 		}
 		return -1;
 	};
-	const auto assemble = [&](const ClusterLODPrebuildArtifacts& part, const ClusterLODBuilderSettings& settings) {
-		const std::vector<ClusterLODAssemblyPart> parts = { ClusterLODAssemblyPart{
-			.artifacts = &part, .coverageVertices = &sheet.vertices, .coverageIndices = &sheet.indices, .coverageVertexSize = sheet.stride } };
+	const auto assemble = [&](const ClusterLODPrebuildArtifacts& part) {
+		const std::array parts{ &part };
 		std::vector<ClusterLODAssemblyInstanceSpec> instances(2);
 		instances[1].transform.row0.w = 2.0f;
-		return BuildClusterLODAssemblyArtifactsPreservingTriangleOnly(parts, instances, settings, 8u);
+		return BuildClusterLODAssembly(parts, instances);
 	};
 	ClusterLODBuilderSettings settings = GetDefaultBuilderSettings();
 	settings.voxelFork = ClusterLODVoxelForkMode::Off;
@@ -390,7 +388,7 @@ int AssemblyBlocks()
 	settings.lodNormalSpread = false;
 	{
 		const ClusterLODPrebuildArtifacts part = Build(sheet, settings, { set });
-		if (firstBadPage(assemble(part, settings).cacheBuildData.meshPageBlobs, error) >= 0) return Broken("an assembly without blocks parses");
+		if (firstBadPage(assemble(part).cacheBuildData.meshPageBlobs, error) >= 0) return Broken("an assembly without blocks parses");
 	}
 	settings.lodNormalSpread = true;
 	const ClusterLODPrebuildArtifacts part = Build(sheet, settings, { set });
@@ -399,7 +397,7 @@ int AssemblyBlocks()
 	std::printf("CONTROL ok\n");
 
 	try {
-		const int bad = firstBadPage(assemble(part, settings).cacheBuildData.meshPageBlobs, error);
+		const int bad = firstBadPage(assemble(part).cacheBuildData.meshPageBlobs, error);
 		if (bad < 0) return kPass;
 		std::printf("BUG assembly-blocks: expected every page of the assembly to parse, got page %d: %s\n", bad, error.c_str());
 	} catch (const std::exception& e) {

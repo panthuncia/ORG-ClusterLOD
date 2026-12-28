@@ -297,12 +297,6 @@ void CLodAppendVoxelRasterWorkForLeaf(
     ClodCamera cullCamera,
     bool dirtyPageCullingEnabled)
 {
-
-    if ((voxelGroup.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL) != 0u)
-    {
-        WGTelemetryAdd(WG_COUNTER_ASSEMBLY_VOXEL_RASTER_WORK_RECORDS, 1);
-    }
-
     if (node.range.kind == CLOD_NODE_VOXEL_LEAF)
     {
 		const uint firstLocalSegment = node.range.indexOrOffset;

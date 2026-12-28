@@ -73,7 +73,7 @@ bool CLodRtGroupBuildable(CLodGpuGroup group, uint clusters, out uint slab, out 
     slab = 0u;
     signature = 0u;
     if (clusters == 0u || clusters > CLOD_RT_CACHE_MAX_GROUP_CLUSTERS) return false;
-    if ((group.flags & (CLOD_GROUP_FLAG_IS_VOXEL | CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL)) != 0u) return false;
+    if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) return false;
     uint offset = 0u;
     if (!CLodRtGroupPages(group, slab, offset, signature)) return false;
     const CLodPageHeader header = LoadPageHeader(slab, offset);

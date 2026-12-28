@@ -52,7 +52,6 @@
     { "name": "CLOD_RUN_FLAG_BRANCH_TRIANGLE", "bit": 0, "doc": "CLodPageRun's flags: drawn in the triangle branch" },
     { "name": "CLOD_RUN_FLAG_BRANCH_VOXEL", "bit": 1, "doc": "drawn in the voxel branch; a part without forks has both" },
     { "name": "CLOD_RUN_FLAG_CHANNELS", "bit": 2, "doc": "its measured and appearance errors are meant" },
-    { "name": "CLOD_RUN_FLAG_ASSEMBLY_VOXEL", "bit": 3, "doc": "voxels made from instances of parts" },
 
     { "name": "CLOD_INSTANCE_NAME_FLAG_COMPOSED", "bit": 0, "doc": "CLodPartInstanceName's flags: the transform is composed at run time, for a part inside a part (stage 9; no builder sets it yet)" },
 

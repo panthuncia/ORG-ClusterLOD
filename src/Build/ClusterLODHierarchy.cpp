@@ -679,7 +679,12 @@ namespace org::clod::clod_detail
 				const bool isVoxelGroup = (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u;
 				if (isVoxelGroup)
 				{
-					if (GetVoxelPackedClusterCountForGroup(state, groupIndex) == 0u || GetVoxelPackedCubeCountForGroup(state, groupIndex) == 0u || group.pageCount == 0u)
+					// A group copied from a file has its voxels in its pages only, where its segments name them.
+					const bool builtHere = groupIndex < state.voxelGroupMapping.groupToPackedMetadataIndex.size() && state.voxelGroupMapping.groupToPackedMetadataIndex[groupIndex] >= 0;
+					uint32_t clusters = 0u;
+					for (uint32_t s = group.firstSegment; s < group.firstSegment + group.segmentCount; ++s) clusters += state.segments[s].meshletCount;
+					const bool empty = builtHere ? GetVoxelPackedClusterCountForGroup(state, groupIndex) == 0u || GetVoxelPackedCubeCountForGroup(state, groupIndex) == 0u : clusters == 0u;
+					if (empty || group.pageCount == 0u)
 					{
 						voxelPayloadMissing++;
 					}

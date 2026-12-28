@@ -14,6 +14,9 @@
 // voxel branch in which such items are voxels. A voxel-branch node voxelizes its voxel children together, beside the
 // triangles of the others, so a stand of foliage becomes one voxel group at distance. Those children refine together.
 //
+// Parts of the file: the parts can also be in the merged file itself, each once (a USD assembly; BuildClusterLODAssembly in
+// ClusterLODMergedMesh.h). Everything else is the same.
+//
 // Nesting: an item may be a merged mesh (one this builder made). A portal cannot open it, because a portal replaces the
 // traversal's assembly transform instead of composing with it, so the root embeds it instead (flattens it): its groups,
 // nodes and pages are copied into the root and reached through a non-portal instance under the item's transform, its
@@ -62,6 +65,12 @@ struct ClusterLODMergeItem
 	// geometry is a cut of the merged mesh; `part` is unused, and the builder
 	// assigns materialBase (where the merged mesh's palette lands in the root's).
 	uint32_t embeddedMesh = UINT32_MAX;
+	// Into ClusterLODMergeSettings::fileParts: the item places a part of the file, at partNode of it. `part` is unused.
+	uint32_t filePart = UINT32_MAX;
+	// The item never merges: its portal is open at every distance, and it needs no geometry. For what the nodes cannot stand for, such as
+	// a skinned part, whose bones the portal renames.
+	uint32_t keepOpen = 0;
+	uint32_t boneRemap = UINT32_MAX; // into ClusterLODMergeSettings::boneRemaps; UINT32_MAX: none
 };
 
 // A merged mesh items embed: its cache data, with its external parts and palette, and every one of its pages.
@@ -92,6 +101,12 @@ struct ClusterLODMergeSettings
 	std::vector<uint32_t> paletteParts;
 	// The merged meshes items embed (ClusterLODMergeItem::embeddedMesh). Not copied: they must outlive the build.
 	std::span<const ClusterLODMergeEmbeddedMesh> embeddedMeshes;
+	// The parts of the file (a USD assembly's): copied into it once each, before the root's own groups, and opened by portals that stay
+	// inside it. All items place such parts, or none does. They all draw with one material. The build then also gives a mesh when nothing
+	// merges. Not copied: they must outlive the build.
+	std::span<const ClusterLODPrebuildArtifacts* const> fileParts;
+	std::span<const std::span<const uint32_t>> boneRemaps; // by ClusterLODMergeItem::boneRemap: the part's bones in the file's skeleton
+	uint32_t nodeBoneLimit = CLOD_NODE_BONE_LIMIT_DEFAULT;
 	uint32_t traversalNodeWidth = 8;
 	// The entry level: an item starts from the coarsest cut of its part whose error is within this share of the item's own radius
 	// (ClusterLODMergeEntryError, which callers ask for each item). Infinity starts from the coarsest clusters.

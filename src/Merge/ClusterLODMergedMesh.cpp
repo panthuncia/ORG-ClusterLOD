@@ -5,6 +5,8 @@
 #include <cmath>
 #include <format>
 #include <functional>
+#include <map>
+#include <stdexcept>
 #include <limits>
 #include <memory>
 #include <unordered_map>
@@ -71,7 +73,7 @@ namespace
 	// Nothing replaces a coarsest group: its error is the largest float, over every cut.
 	constexpr float kLargestCut = (std::numeric_limits<float>::max)() * 0.5f;
 
-	constexpr uint32_t kNotClusters = CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL | CLOD_GROUP_FLAG_BRANCH_SHADOW;
+	constexpr uint32_t kNotClusters = CLOD_GROUP_FLAG_BRANCH_SHADOW;
 
 	// A mesh's hierarchy as one branch sees it.
 	struct BranchView
@@ -118,14 +120,19 @@ float ClusterLODMergePartInfo::CutErrorWithin(float maxError) const
 
 ClusterLODMergePartInfo DescribeClusterLODMergePart(const org::clod::CLodMeshAsset& mesh, bool skinned)
 {
+	return DescribeClusterLODMergePart(mesh.GetPrebuiltData(), skinned);
+}
+
+ClusterLODMergePartInfo DescribeClusterLODMergePart(const ClusterLODPrebuiltData& mesh, bool skinned)
+{
 	ClusterLODMergePartInfo info;
 	if (skinned) {
 		info.reason = "skinned";
 		return info;
 	}
 	// A part-library assembly copies its parts into its own cache; a merged mesh names its parts, and may embed others.
-	const bool merged = !mesh.ExternalParts().empty();
-	const CLodPartView part = mesh.Part();
+	const bool merged = !mesh.externalParts.empty();
+	const CLodPartView part(mesh);
 	if (!part.Portals().empty() && !merged) {
 		info.reason = "part-library assembly";
 		return info;
@@ -135,7 +142,7 @@ ClusterLODMergePartInfo DescribeClusterLODMergePart(const org::clod::CLodMeshAss
 		info.reason = "no hierarchy";
 		return info;
 	}
-	const auto& chunks = mesh.GroupChunkHints();
+	const auto& chunks = mesh.groupChunks;
 	bool anyTriangles = merged;
 	for (uint32_t g = 0; g < groups.size(); ++g) {
 		const ClusterLODGroup& group = groups[g];
@@ -155,39 +162,21 @@ ClusterLODMergePartInfo DescribeClusterLODMergePart(const org::clod::CLodMeshAss
 	std::ranges::sort(info.cutErrors);
 	info.cutErrors.erase(std::unique(info.cutErrors.begin(), info.cutErrors.end()), info.cutErrors.end());
 	info.topNode = part.TopNode();
-	info.traversalDepth = mesh.MaxTraversalDepth();
+	info.traversalDepth = mesh.maxTraversalDepth;
 	info.lodSphere = part.Nodes()[info.topNode].traversalMetric.lodBoundingSphere;
-	info.radius = mesh.ObjectBounds().sphere.w;
+	info.radius = mesh.objectBoundingSphere.sphere.w;
 	info.valid = true;
 	return info;
 }
 
-ClusterLODMergeCut ExtractClusterLODMergeCut(
-	const org::clod::CLodMeshAsset& mesh, uint32_t branch, float maxError, const ClusterLODPortalPartCut& portalPart)
+// page: a page of the mesh by number, null when it cannot be read.
+static ClusterLODMergeCut ExtractCut(const ClusterLODPrebuiltData& data, const std::function<const std::vector<std::byte>*(uint32_t)>& pageBlob,
+	uint32_t branch, float maxError, const ClusterLODPortalPartCut& portalPart)
 {
 	ClusterLODMergeCut result;
-	const ClusterLODPrebuiltData data = mesh.GetPrebuiltData();
 	const CLodPartView part(data);
 	const BranchView view(part, branch);
 
-	// The mapped reader: the pack holds the container once the pack build has deleted loose files.
-	uint32_t pageCount = 0;
-	if (!CLodCache::ReadContainerPageCount(data.cacheSource, pageCount)) {
-		result.reason = "container unavailable";
-		return result;
-	}
-	const std::wstring containerPath = CLodCache::ResolveContainerPath(data.cacheSource);
-	std::unordered_map<uint32_t, std::vector<std::byte>> pages;
-	auto pageBlob = [&](uint32_t meshPage) -> const std::vector<std::byte>* {
-		if (const auto it = pages.find(meshPage); it != pages.end()) return &it->second;
-		CLodCache::LoadedGroupPayload payload;
-		const uint32_t index[1] = { meshPage };
-		if (!CLodCache::LoadMeshPagesSelectiveMapped(containerPath, data.pageDiskLocators, std::span<const uint32_t>(index, 1),
-				std::vector<bool>(1, true), payload) || payload.pageBlobs.empty()) {
-			return nullptr;
-		}
-		return &pages.emplace(meshPage, std::move(payload.pageBlobs.front())).first->second;
-	};
 	// False when the segment's page cannot be read: geometry missing a page would merge with a hole.
 	const auto appendTriangles = [&](ClusterLODMergeGeometry& g, uint32_t groupIndex, const ClusterLODGroupSegment& segment) {
 		uint32_t meshPage = 0;
@@ -302,13 +291,127 @@ ClusterLODMergeCut ExtractClusterLODMergeCut(
 		}
 		return true;
 	};
-	if (!appendSubtree(mesh.Part().TopNode(), nullptr, 0u, 0u)) return result;
+	if (!appendSubtree(part.TopNode(), nullptr, 0u, 0u)) return result;
 	if (g.indices.empty()) {
 		result.reason = "no triangles at the cut";
 		return result;
 	}
 	result.valid = true;
 	return result;
+}
+
+ClusterLODMergeCut ExtractClusterLODMergeCut(
+	const org::clod::CLodMeshAsset& mesh, uint32_t branch, float maxError, const ClusterLODPortalPartCut& portalPart)
+{
+	const ClusterLODPrebuiltData data = mesh.GetPrebuiltData();
+	// The mapped reader: the pack holds the container once the pack build has deleted loose files.
+	uint32_t pageCount = 0;
+	if (!CLodCache::ReadContainerPageCount(data.cacheSource, pageCount)) {
+		ClusterLODMergeCut result;
+		result.reason = "container unavailable";
+		return result;
+	}
+	const std::wstring containerPath = CLodCache::ResolveContainerPath(data.cacheSource);
+	std::unordered_map<uint32_t, std::vector<std::byte>> pages;
+	auto pageBlob = [&](uint32_t meshPage) -> const std::vector<std::byte>* {
+		if (const auto it = pages.find(meshPage); it != pages.end()) return &it->second;
+		CLodCache::LoadedGroupPayload payload;
+		const uint32_t index[1] = { meshPage };
+		if (!CLodCache::LoadMeshPagesSelectiveMapped(containerPath, data.pageDiskLocators, std::span<const uint32_t>(index, 1),
+				std::vector<bool>(1, true), payload) || payload.pageBlobs.empty()) {
+			return nullptr;
+		}
+		return &pages.emplace(meshPage, std::move(payload.pageBlobs.front())).first->second;
+	};
+	return ExtractCut(data, pageBlob, branch, maxError, portalPart);
+}
+
+ClusterLODMergeCut ExtractClusterLODMergeCut(const ClusterLODPrebuildArtifacts& mesh, uint32_t branch, float maxError)
+{
+	const auto& pages = mesh.cacheBuildData.meshPageBlobs;
+	return ExtractCut(mesh.prebuiltData, [&](uint32_t page) { return page < pages.size() ? &pages[page] : nullptr; }, branch, maxError, {});
+}
+
+ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODPrebuildArtifacts* const> parts,
+	std::span<const ClusterLODAssemblyInstanceSpec> instances, ClusterLODMergeSettings settings, ClusterLODMergeStats* stats)
+{
+	CLodCache::ThrowIfCacheOnly("BuildClusterLODAssembly");
+	if (parts.empty() || instances.empty()) throw std::runtime_error("ClusterLOD assembly: needs parts and instances");
+
+	struct Part
+	{
+		ClusterLODMergePartInfo info;
+		bool voxels = false;
+		std::map<std::pair<float, uint32_t>, uint32_t> cuts; // (error, branch): into geometries
+	};
+	std::vector<Part> described(parts.size());
+	size_t groups = 0;
+	for (size_t p = 0; p < parts.size(); ++p) {
+		if (parts[p] == nullptr) throw std::runtime_error("ClusterLOD assembly: null part");
+		const ClusterLODPrebuiltData& mesh = parts[p]->prebuiltData;
+		if (mesh.groups.empty() || mesh.nodes.empty()) throw std::runtime_error("ClusterLOD assembly: a part has no CLod hierarchy");
+		groups += mesh.groups.size();
+		const bool skinned = std::ranges::any_of(mesh.nodeSkinningInfos, [](const ClusterLODNodeSkinningInfo& info) { return info.boneCount != 0u || info.flags != 0u; });
+		described[p].info = DescribeClusterLODMergePart(mesh, skinned);
+		described[p].voxels = std::ranges::any_of(mesh.groups, [](const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u; });
+		for (const std::vector<std::byte>& bytes : parts[p]->cacheBuildData.meshPageBlobs) {
+			CLodCache::TrianglePage page;
+			if (CLodCache::GetPageKind(bytes) != CLodCache::PageKind::Triangle || !CLodCache::TrianglePage::Parse(bytes, page)) continue;
+			if (page.AttributeSetCount() > 1u || !page.HasNormals()) described[p].info.valid = false;
+		}
+	}
+
+	std::vector<ClusterLODMergeGeometry> geometries;
+	std::vector<ClusterLODMergeItem> items;
+	std::vector<std::span<const uint32_t>> boneRemaps;
+	items.reserve(instances.size());
+	bool voxels = false;
+	const auto cut = [&](uint32_t p, uint32_t branch, float maxError) -> uint32_t {
+		const std::pair key{ described[p].info.CutErrorWithin(maxError), branch };
+		const auto [it, added] = described[p].cuts.try_emplace(key, UINT32_MAX);
+		if (added) {
+			ClusterLODMergeCut extracted = ExtractClusterLODMergeCut(*parts[p], branch, key.first);
+			if (!extracted.valid) throw std::runtime_error("ClusterLOD assembly: " + extracted.reason);
+			it->second = static_cast<uint32_t>(geometries.size());
+			geometries.push_back(std::move(extracted.geometry));
+		}
+		return it->second;
+	};
+	for (const ClusterLODAssemblyInstanceSpec& spec : instances) {
+		if (spec.partIndex >= parts.size()) throw std::runtime_error("ClusterLOD assembly: instance part out of range");
+		const ClusterLODPrebuiltData& mesh = parts[spec.partIndex]->prebuiltData;
+		if (spec.rootNode >= mesh.nodes.size()) throw std::runtime_error("ClusterLOD assembly: instance root node out of range");
+		const Part& part = described[spec.partIndex];
+		ClusterLODMergeItem item;
+		item.filePart = spec.partIndex;
+		item.partNode = spec.rootNode;
+		DirectX::XMStoreFloat4x4(&item.partToHierarchy, ToMatrix(spec.transform));
+		item.partLodSphere = mesh.nodes[spec.rootNode].traversalMetric.lodBoundingSphere;
+		item.flags = spec.flags;
+		if (!spec.boneRemapIndices.empty()) {
+			item.boneRemap = static_cast<uint32_t>(boneRemaps.size());
+			boneRemaps.push_back(spec.boneRemapIndices);
+		}
+		// Geometry is a cut of the whole part.
+		item.keepOpen = !part.info.valid || !spec.boneRemapIndices.empty() || spec.rootNode != part.info.topNode ? 1u : 0u;
+		if (item.keepOpen == 0u) {
+			const float entry = ClusterLODMergeEntryError(settings, part.info.radius, item.partToHierarchy);
+			item.geometry = cut(spec.partIndex, CLOD_BRANCH_TRIANGLE, entry);
+			if (part.voxels) item.voxelGeometry = cut(spec.partIndex, CLOD_BRANCH_VOXEL, entry);
+			voxels |= part.voxels;
+		}
+		items.push_back(std::move(item));
+	}
+	// Each item has its portal's group and at most as many nodes' above it, once a branch.
+	if (groups + instances.size() * (voxels ? 4u : 2u) >= 0xFFFFu) {
+		for (ClusterLODMergeItem& item : items) {
+			item.keepOpen = 1u;
+			item.voxelGeometry = UINT32_MAX;
+		}
+	}
+	settings.fileParts = parts;
+	settings.boneRemaps = boneRemaps;
+	return BuildClusterLODMergeHierarchy(geometries, items, settings, stats);
 }
 
 ClusterLODExternalPart DescribeClusterLODExternalPart(const org::clod::CLodMeshAsset& part)

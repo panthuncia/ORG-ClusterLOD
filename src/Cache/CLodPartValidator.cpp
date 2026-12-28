@@ -323,7 +323,7 @@ namespace {
 					if (!ReadVoxelBoundary(page, run.voxelBoundary, run.group, voxel)) Report("entry {}: run {}'s voxel boundary is not its group's", entry, r);
 					if (!SameBits(BoundaryOf(run), leaf.own) || !SameBits(voxel, leaf.voxel)) Report("entry {}: run {}'s bounds or errors are not its leaf's", entry, r);
 					const uint32_t flags = (leaf.branches & CLOD_BRANCH_TRIANGLE ? CLOD_RUN_FLAG_BRANCH_TRIANGLE : 0u) | (leaf.branches & CLOD_BRANCH_VOXEL ? CLOD_RUN_FLAG_BRANCH_VOXEL : 0u) |
-						(leaf.channels ? CLOD_RUN_FLAG_CHANNELS : 0u) | ((tables.groups[run.group].flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL) != 0u ? CLOD_RUN_FLAG_ASSEMBLY_VOXEL : 0u);
+						(leaf.channels ? CLOD_RUN_FLAG_CHANNELS : 0u);
 					if (CLodRunFlags(run) != flags) Report("entry {}: run {}'s flags are not its group's", entry, r);
 				}
 			}
@@ -344,7 +344,8 @@ namespace {
 				return;
 			}
 			if (!NodesAt(to, block, 1u)) return Report("entry {}: portal {} enters at block {} of entry {}", entry, node.target, block, to);
-			if (to != entry) hierarchyParents.insert(hierarchyParents.end(), { to, entry });
+			// The tops of the parts within the part are in the root page, so that a portal never enters nodes that are not in.
+			if (to != 0u) Report("entry {}: portal {} enters at entry {}, not at the root page", entry, node.target, to);
 			// Several portals can enter at one node.
 			if (uint8_t& there = pages[to].nodeSeen[block - CLOD_PAGE_FIRST_NODE_BLOCK]; there == 0u) {
 				there = 1u;

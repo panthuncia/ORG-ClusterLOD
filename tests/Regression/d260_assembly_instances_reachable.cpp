@@ -1,15 +1,18 @@
-// An assembly's instances have nothing coarser that stands in for them, so no distance may reject them: every node above one needs an error
-// that no view finds small enough, as the nodes above a mesh's coarsest groups have. CPU only, in memory. Exit code: 0 pass, 1 bug,
+// What nothing coarser stands in for must be drawn at every distance: an assembly's coarsest merged groups, and the portals of the placements
+// that do not merge. Every node above one needs an error that no view finds small enough, as the nodes above a mesh's coarsest groups have.
+// Every placement must be drawn: by a portal, or by merged triangles that are its finest. CPU only, in memory. Exit code: 0 pass, 1 bug,
 // 2 broken control or setup.
 
 #include <ORGClusterLOD/CLodVertexFormat.h>
 #include <ORGClusterLOD/ClusterLODBuildTypes.h>
+#include <ORGClusterLOD/ClusterLODMergedMesh.h>
 #include <ORGClusterLOD/ClusterLODUtilities.h>
 #include <ORGClusterLOD/DefaultCLodSettings.h>
 
 #include <DirectXMath.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -35,13 +38,16 @@ int Broken(const char* what)
 struct SourceMesh {
 	std::vector<std::byte> vertices;
 	std::vector<uint32_t> indices;
-	uint32_t stride = VertexLayout::VertexSize(kVertexNormals);
+	uint32_t flags = kVertexNormals;
+	uint32_t stride = 0;
 };
 
-// A bumpy unit sheet of (cells x cells) quads with +z normals.
-SourceMesh MakeSheet(uint32_t cells)
+// A bumpy unit sheet of (cells x cells) quads, with +z normals if any.
+SourceMesh MakeSheet(uint32_t cells, bool normals)
 {
 	SourceMesh mesh;
+	mesh.flags = normals ? kVertexNormals : 0u;
+	mesh.stride = VertexLayout::VertexSize(mesh.flags);
 	for (uint32_t row = 0; row <= cells; ++row) {
 		for (uint32_t column = 0; column <= cells; ++column) {
 			const float u = static_cast<float>(column) / static_cast<float>(cells), v = static_cast<float>(row) / static_cast<float>(cells);
@@ -50,7 +56,7 @@ SourceMesh MakeSheet(uint32_t cells)
 			const size_t offset = mesh.vertices.size();
 			mesh.vertices.resize(offset + mesh.stride);
 			std::memcpy(mesh.vertices.data() + offset + VertexLayout::PositionOffset, &p, sizeof(p));
-			std::memcpy(mesh.vertices.data() + offset + VertexLayout::NormalOffset, &n, sizeof(n));
+			if (normals) std::memcpy(mesh.vertices.data() + offset + VertexLayout::NormalOffset, &n, sizeof(n));
 		}
 	}
 	const uint32_t rowStride = cells + 1u;
@@ -102,28 +108,36 @@ void CheckRoots(const ClusterLODPrebuiltData& data, uint32_t nodeIndex, uint32_t
 	check.smallest = (std::min)(check.smallest, error);
 }
 
-int Run()
+// Three sheets in a row. Those without normals do not merge.
+int Run(bool merges)
 {
-	const SourceMesh sheet = MakeSheet(48u);
+	const SourceMesh sheet = MakeSheet(48u, merges);
 	const ClusterLODBuilderSettings settings = Settings();
 	const ClusterLODPrebuildArtifacts part =
-		BuildClusterLODArtifactsFromGeometry(sheet.vertices, sheet.stride, nullptr, 0u, sheet.indices, {}, kVertexNormals, settings);
+		BuildClusterLODArtifactsFromGeometry(sheet.vertices, sheet.stride, nullptr, 0u, sheet.indices, {}, sheet.flags, settings);
 	RootCheck alone;
 	CheckRoots(part.prebuiltData, 0u, CLOD_NODE_SEGMENT_LEAF, 1.0e30f, 0u, alone);
 	if (!alone.ok || alone.leaves == 0u || alone.rejectable != 0u) return Broken("a mesh's coarsest groups are reached at every distance");
 
-	const std::vector<ClusterLODAssemblyPart> parts = { ClusterLODAssemblyPart{
-		.artifacts = &part, .coverageVertices = &sheet.vertices, .coverageIndices = &sheet.indices, .coverageVertexSize = sheet.stride } };
+	const std::array parts{ &part };
 	std::vector<ClusterLODAssemblyInstanceSpec> instances(3);
 	for (size_t i = 0; i < instances.size(); ++i) instances[i].transform.row0.w = 2.0f * static_cast<float>(i);
-	const ClusterLODPrebuildArtifacts assembly = BuildClusterLODAssemblyArtifactsPreservingTriangleOnly(parts, instances, settings, 8u);
-	RootCheck placed;
+	ClusterLODMergeStats stats;
+	const ClusterLODPrebuildArtifacts assembly = BuildClusterLODAssembly(parts, instances, ClusterLODAssemblySettings(), &stats);
+	RootCheck merged, placed;
+	CheckRoots(assembly.prebuiltData, 0u, CLOD_NODE_SEGMENT_LEAF, 1.0e30f, 0u, merged);
 	CheckRoots(assembly.prebuiltData, 0u, CLOD_NODE_PORTAL, 1.0e30f, 0u, placed);
-	if (!placed.ok || placed.leaves != instances.size()) return Broken("the assembly's root leads to its three instances");
-	std::printf("CONTROL ok\n");
-	if (placed.rejectable != 0u) {
-		std::printf("BUG d260: expected the instances to be reached at every distance, got %u of %u under a node with error %g\n",
-			placed.rejectable, placed.leaves, placed.smallest);
+	if (!placed.ok || !merged.ok) return Broken("the assembly's nodes are in range");
+	if (merges ? merged.leaves == 0u : placed.leaves != instances.size() || merged.leaves != 0u) return Broken("the root leads to merged clusters, or to the three instances");
+	const uint32_t drawn = static_cast<uint32_t>(assembly.prebuiltData.assemblyInstances.size()) + stats.foldedItems;
+	std::printf("CONTROL ok (%s: %u merged leaves, %u open instances)\n", merges ? "merging" : "open", merged.leaves, placed.leaves);
+	if (drawn != instances.size()) {
+		std::printf("BUG d260: expected a portal or merged triangles for each of the %zu instances, got %u\n", instances.size(), drawn);
+		return kBug;
+	}
+	if (placed.rejectable != 0u || merged.rejectable != 0u) {
+		std::printf("BUG d260: expected the coarsest to be reached at every distance, got %u of %u instances and %u of %u merged leaves under a node with error %g\n",
+			placed.rejectable, placed.leaves, merged.rejectable, merged.leaves, (std::min)(placed.smallest, merged.smallest));
 		return kBug;
 	}
 	return kPass;
@@ -135,7 +149,8 @@ int main()
 {
 	int result = kBroken;
 	try {
-		result = Run();
+		result = Run(true);
+		if (result == kPass) result = Run(false);
 	} catch (const std::exception& error) {
 		std::printf("CONTROL FAILED: unexpected exception: %s\n", error.what());
 	}

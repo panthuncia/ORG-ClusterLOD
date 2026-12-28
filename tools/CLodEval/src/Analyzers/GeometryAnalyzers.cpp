@@ -209,9 +209,8 @@ namespace {
 			const CLodPartView partView = mesh.Part();
 
 			std::vector<double> boundaries, width, widthOverBoundary, edgeOverWidth, cellsPerTriangle, triangleCountOverLeaf, childDepth, voxelLevelWidthRatio, parentBoundaryRatio;
-			uint64_t firstVoxelGroups = 0, assemblyVoxelGroups = 0, mixedChildren = 0;
+			uint64_t firstVoxelGroups = 0, mixedChildren = 0;
 			double replacedTriangles = 0.0, firstCells = 0.0, firstVoxelBytes = 0.0;
-			double assemblyMaxWidth = 0.0;
 
 			const auto groupVoxelStats = [&](uint32_t groupIndex, double& outWidth, double& outCells, double& outBytes) {
 				const ClusterLODGroup& group = partView.Groups()[groupIndex];
@@ -269,10 +268,6 @@ namespace {
 				}
 				double groupWidth = 0.0, groupCells = 0.0, groupBytes = 0.0;
 				groupVoxelStats(groupIndex, groupWidth, groupCells, groupBytes);
-				if ((group.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL) != 0u) {
-					++assemblyVoxelGroups;
-					assemblyMaxWidth = std::max(assemblyMaxWidth, groupWidth);
-				}
 
 				// One step up the voxel chain: how quickly do cells grow?
 				bool hasTriangleChild = false, hasVoxelChild = false;
@@ -339,18 +334,14 @@ namespace {
 				firstVoxelBytes += groupBytes;
 			}
 
-			if (firstVoxelGroups == 0u && assemblyVoxelGroups == 0u) {
+			if (firstVoxelGroups == 0u) {
 				return;
 			}
 			sink.Emit("transition.first_voxel_groups", static_cast<double>(firstVoxelGroups), Unit::Count, Better::Neutral, {}, Rollup::Sum);
 			sink.Emit("transition.groups_with_mixed_children", static_cast<double>(mixedChildren), Unit::Count, Better::Neutral, {}, Rollup::Sum);
-			sink.Emit("transition.assembly_voxel_groups", static_cast<double>(assemblyVoxelGroups), Unit::Count, Better::Neutral, {}, Rollup::Sum);
 			sink.Emit("transition.replaced_triangles", replacedTriangles, Unit::Count, Better::Neutral, {}, Rollup::Sum);
 			sink.Emit("transition.first_level_cells", firstCells, Unit::Count, Better::Neutral, {}, Rollup::Sum);
 			sink.Emit("transition.first_level_voxel_bytes", firstVoxelBytes, Unit::Bytes, Better::Lower, {}, Rollup::Sum);
-			if (assemblyMaxWidth > 0.0) {
-				sink.Emit("transition.assembly_max_voxel_width", assemblyMaxWidth, Unit::MeshUnits, Better::Neutral, {}, Rollup::Max);
-			}
 			const auto emit = [&](const char* id, std::vector<double>& samples, Unit unit) {
 				if (!samples.empty()) {
 					EmitDistribution(sink, id, samples, unit, Better::Neutral);

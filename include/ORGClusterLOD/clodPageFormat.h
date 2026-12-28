@@ -10,7 +10,7 @@
 #define CLOD_PAGE_SIZE 262144 // the most bytes of a page
 
 // Of the whole format. Two sides that disagree about it cannot read each other's pages.
-#define CLOD_PAGE_LAYOUT_HASH_LO 0xC6EEA6F5u
-#define CLOD_PAGE_LAYOUT_HASH_HI 0xFE89F86Fu
+#define CLOD_PAGE_LAYOUT_HASH_LO 0xC987002Fu
+#define CLOD_PAGE_LAYOUT_HASH_HI 0x41A4AA78u
 
 #endif

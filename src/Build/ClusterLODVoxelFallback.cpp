@@ -2010,7 +2010,6 @@ namespace org::clod::clod_detail
 		{
 			const ClusterLODGroup& group = state.groups[groupIndex];
 			if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u ||
-				(group.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL) != 0u ||
 				groupIndex >= parentRefCounts.size() ||
 				parentRefCounts[groupIndex] != 0u ||
 				GetVoxelPackedCubeCountForGroup(state, groupIndex) == 0u)

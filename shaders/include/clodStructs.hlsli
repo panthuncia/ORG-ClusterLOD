@@ -240,7 +240,6 @@ struct CLodRuntimeAssemblyTransform
 
 static const uint CLOD_GROUP_FLAG_IS_VOXEL = 1u << 0;
 static const uint CLOD_GROUP_FLAG_HAS_PORTALS = 1u << 1; // ClusterLODShaderTypes.h
-static const uint CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL = 1u << 2;
 static const uint CLOD_GROUP_FLAG_USED_WITH_NEXT = 1u << 3;
 static const uint CLOD_GROUP_FLAG_NO_STAND_IN = 1u << 12;
 // Forked DAGs (ClusterLODShaderTypes.h): branch-only groups, and the voxel-branch boundary records of shared groups.

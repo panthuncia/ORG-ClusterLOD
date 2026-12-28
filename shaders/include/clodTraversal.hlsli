@@ -352,7 +352,7 @@ bool CLodRtGroupUsable(CLodGpuGroup group)
     const uint clusters = CLodRtGroupClusterCount(group);
     if (clusters == 0u)
     {
-        return (group.flags & (CLOD_GROUP_FLAG_IS_VOXEL | CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL)) == 0u;
+        return (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u;
     }
     uint slab = 0u;
     uint signature = 0u;
@@ -751,10 +751,6 @@ bool CLodPrepareRenderableLeaf(
     if (leaf.isVoxel)
     {
         WGTelemetryAdd(WG_COUNTER_TRAVERSE_VOXEL_LEAF_RECORDS, 1);
-        if ((leaf.group.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL) != 0u)
-        {
-            WGTelemetryAdd(WG_COUNTER_ASSEMBLY_VOXEL_LEAF_RECORDS, 1);
-        }
     }
 
     const float3 groupWorldCenter = mul(float4(leaf.group.bounds.centerAndRadius.xyz, 1.0f), objectModelMatrix).xyz;
@@ -777,10 +773,6 @@ bool CLodPrepareRenderableLeaf(
         if (leaf.isVoxel)
         {
             WGTelemetryAdd(WG_COUNTER_TRAVERSE_VOXEL_REJECTED_BY_ERROR_RECORDS, 1);
-            if ((leaf.group.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL) != 0u)
-            {
-                WGTelemetryAdd(WG_COUNTER_ASSEMBLY_VOXEL_REJECTED_BY_ERROR_RECORDS, 1);
-            }
         }
         return false;
     }

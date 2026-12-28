@@ -56,8 +56,7 @@ void CLodHandleRenderableLeaf(
     const bool assemblyPartTraversal = rec.assemblyTransformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL;
     const bool assemblyPartVoxelLeaf =
         assemblyPartTraversal &&
-        leaf.isVoxel &&
-        ((leaf.group.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL) == 0u);
+        leaf.isVoxel;
     if (assemblyPartVoxelLeaf)
     {
         WGTelemetryAdd(WG_COUNTER_ASSEMBLY_PART_VOXEL_LEAF_RECORDS, 1);
@@ -74,19 +73,11 @@ void CLodHandleRenderableLeaf(
         leaf.errorOverDistance))
     {
         WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_CONDITION2, 1);
-        if ((leaf.group.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL) != 0u)
-        {
-            WGTelemetryAdd(WG_COUNTER_ASSEMBLY_VOXEL_SUPPRESSED_BY_CHILD_RECORDS, 1);
-        }
     }
     else if (!leaf.canRender)
     {
         // The group was requested above; keep traversal/request side effects
         // but do not emit render work until the page data is resident.
-        if ((leaf.group.flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL) != 0u)
-        {
-            WGTelemetryAdd(WG_COUNTER_ASSEMBLY_VOXEL_NONRESIDENT_RECORDS, 1);
-        }
     }
     else if (leaf.isVoxel)
     {

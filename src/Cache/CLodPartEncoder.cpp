@@ -566,7 +566,7 @@ struct PartEncoder::Impl
 	{
 		const uint32_t branches = parents.forked ? ClusterLODGroupBranches(tables.groups[group].flags) : CLOD_BRANCH_ALL;
 		return ((branches & CLOD_BRANCH_TRIANGLE) != 0u ? CLOD_RUN_FLAG_BRANCH_TRIANGLE : 0u) | ((branches & CLOD_BRANCH_VOXEL) != 0u ? CLOD_RUN_FLAG_BRANCH_VOXEL : 0u) |
-			(channels[group] != 0u ? CLOD_RUN_FLAG_CHANNELS : 0u) | ((tables.groups[group].flags & CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL) != 0u ? CLOD_RUN_FLAG_ASSEMBLY_VOXEL : 0u);
+			(channels[group] != 0u ? CLOD_RUN_FLAG_CHANNELS : 0u);
 	}
 
 	// 1 + the boundary's place among the page's, or 0 for a group that has none of its own in the voxel branch.

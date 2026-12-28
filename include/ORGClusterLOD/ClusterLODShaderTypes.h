@@ -89,7 +89,6 @@ static constexpr uint32_t CLOD_GROUP_FLAG_IS_VOXEL = 1u << 0;
 // enter. It has no residency of its own: the clusters hide, and the portals open, when it is wanted and what the portals enter is in
 // (ClusterLODPrebuiltData::portalEntryErrors); the portals only while the clusters' own group, its parent, is in too.
 static constexpr uint32_t CLOD_GROUP_FLAG_HAS_PORTALS = 1u << 1;
-static constexpr uint32_t CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL = 1u << 2;
 // Drawn only while the next group is resident too, whose parent it is: the groups in a row up to the first without this flag replace
 // the same clusters, which refine into that last one.
 static constexpr uint32_t CLOD_GROUP_FLAG_USED_WITH_NEXT = 1u << 3;

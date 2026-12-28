@@ -18,7 +18,7 @@ GroupErrorChannels ReadGroupErrorChannels(const CLodPartView& part)
 			return (node.traversalMetric.channelFlags & CLOD_NODE_CHANNELS_PRESENT) != 0u;
 		});
 	for (const ClusterLODGroup& group : part.Groups()) {
-		if ((group.flags & (CLOD_GROUP_FLAG_IS_VOXEL | CLOD_GROUP_FLAG_HAS_PORTALS | CLOD_GROUP_FLAG_IS_ASSEMBLY_VOXEL |
+		if ((group.flags & (CLOD_GROUP_FLAG_IS_VOXEL | CLOD_GROUP_FLAG_HAS_PORTALS |
 				CLOD_GROUP_BRANCH_FLAGS)) != 0u) {
 			present = false;
 		}

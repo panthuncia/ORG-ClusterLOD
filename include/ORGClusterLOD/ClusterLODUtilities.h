@@ -55,44 +55,4 @@ ClusterLODPrebuildArtifacts BuildVoxelOnlyClusterLODArtifactsFromPayload(
 	const ClusterLODBuilderSettings& settings,
 	uint32_t maxCubesPerCluster = CLOD_VOXEL_MAX_CUBES_PER_CLUSTER);
 
-struct ClusterLODAssemblyPart
-{
-	const ClusterLODPrebuildArtifacts* artifacts = nullptr;
-	const std::vector<std::byte>* coverageVertices = nullptr;
-	const std::vector<uint32_t>* coverageIndices = nullptr;
-	unsigned int coverageVertexSize = 0;
-	const std::vector<std::byte>* coverageSkinningVertices = nullptr;
-	unsigned int coverageSkinningVertexSize = 0;
-	bool doubleSidedCoverageTriangles = false;
-};
-
-struct ClusterLODAssemblyInstanceSpec
-{
-	uint32_t partIndex = 0;
-	uint32_t rootNode = 0;
-	ClusterLODAssemblyTransform transform{};
-	uint32_t flags = 0;
-	uint32_t boneRemapBase = CLOD_ASSEMBLY_BONE_REMAP_SENTINEL;
-	uint32_t boneRemapCount = 0;
-	std::vector<uint32_t> boneRemapIndices;
-};
-
-// Copies the parts into one mesh, each part's groups after the previous part's. Throws when a triangle cluster would refine into a
-// group past index 65,534, the most its descriptor holds: draw the parts as separate meshes then.
-ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifacts(
-	std::span<const ClusterLODAssemblyPart> parts,
-	std::span<const ClusterLODAssemblyInstanceSpec> instances,
-	const ClusterLODBuilderSettings& settings,
-	uint32_t preferredNodeWidth = 8u,
-	bool synthesizeVoxelParents = true);
-
-// Builds the preferred voxel-parent assembly when possible, while preserving
-// triangle-only parts through direct instance-root traversal when none of the
-// child hierarchies provides a usable voxel source.
-ClusterLODPrebuildArtifacts BuildClusterLODAssemblyArtifactsPreservingTriangleOnly(
-	std::span<const ClusterLODAssemblyPart> parts,
-	std::span<const ClusterLODAssemblyInstanceSpec> instances,
-	const ClusterLODBuilderSettings& settings,
-	uint32_t preferredNodeWidth = 8u);
-
 } // namespace org::clod

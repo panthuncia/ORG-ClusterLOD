@@ -9,12 +9,14 @@
 #include <ORGClusterLOD/CLodPageDecoder.h>
 #include <ORGClusterLOD/CLodVertexFormat.h>
 #include <ORGClusterLOD/ClusterLODBuildTypes.h>
+#include <ORGClusterLOD/ClusterLODMergedMesh.h>
 #include <ORGClusterLOD/ClusterLODUtilities.h>
 #include <ORGClusterLOD/DefaultCLodSettings.h>
 #include <ORGClusterLOD/clodPageFormat.h>
 
 #include <DirectXMath.h>
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -227,16 +229,12 @@ int AssemblyRefinedGroups()
 	if (!smallAlone.ok || !largeAlone.ok || smallAlone.wrong != 0u || largeAlone.wrong != 0u) return Broken("a mesh's pages and segments agree");
 	if (largeAlone.refined == 0u) return Broken("the large sheet has more than one level");
 
-	const auto part = [](const ClusterLODPrebuildArtifacts& artifacts, const SourceMesh& mesh) {
-		return ClusterLODAssemblyPart{
-			.artifacts = &artifacts, .coverageVertices = &mesh.vertices, .coverageIndices = &mesh.indices, .coverageVertexSize = mesh.stride };
-	};
-	const std::vector<ClusterLODAssemblyPart> parts = { part(smallPart, small), part(largePart, large) };
+	const std::array parts{ &smallPart, &largePart };
 	std::vector<ClusterLODAssemblyInstanceSpec> instances(2);
 	instances[0].partIndex = 0u;
 	instances[1].partIndex = 1u;
 	instances[1].transform.row0.w = 2.0f; // beside the first
-	const ClusterLODPrebuildArtifacts assembly = BuildClusterLODAssemblyArtifactsPreservingTriangleOnly(parts, instances, settings, 8u);
+	const ClusterLODPrebuildArtifacts assembly = BuildClusterLODAssembly(parts, instances);
 	// The parts' groups lead the assembly's, in part order.
 	const RefineCheck first = CheckRefinedGroups(assembly, 0u, smallGroups);
 	const RefineCheck second = CheckRefinedGroups(assembly, smallGroups, smallGroups + largeGroups);
@@ -275,12 +273,8 @@ int AssemblyGroupLimit()
 	std::vector<ClusterLODAssemblyInstanceSpec> instances(2);
 	instances[1].partIndex = 1u;
 	const auto build = [&](const ClusterLODPrebuildArtifacts& second) {
-		const auto part = [&](const ClusterLODPrebuildArtifacts& artifacts) {
-			return ClusterLODAssemblyPart{
-				.artifacts = &artifacts, .coverageVertices = &sheet.vertices, .coverageIndices = &sheet.indices, .coverageVertexSize = sheet.stride };
-		};
-		const std::vector<ClusterLODAssemblyPart> parts = { part(valid), part(second) };
-		(void)BuildClusterLODAssemblyArtifactsPreservingTriangleOnly(parts, instances, Settings(), 8u);
+		const std::array parts{ &valid, &second };
+		(void)BuildClusterLODAssembly(parts, instances);
 	};
 	build(valid);
 	std::printf("CONTROL ok (two parts within the limit build)\n");

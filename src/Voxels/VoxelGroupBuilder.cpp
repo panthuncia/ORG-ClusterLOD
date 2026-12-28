@@ -2115,41 +2115,11 @@ struct VoxelSourceTriangleBVH::EmbreeScene
 		std::vector<uint32_t> sourceTriangleIndices;
 	};
 
-	struct PartScene
-	{
-		RTCScene scene = nullptr;
-		const std::vector<std::byte>* vertices = nullptr;
-		size_t vertexStrideBytes = 0;
-		const std::vector<std::byte>* skinningVertices = nullptr;
-		size_t skinningVertexStrideBytes = 0;
-		const std::vector<uint32_t>* triangleIndices = nullptr;
-		uint32_t triangleCount = 0;
-		std::vector<uint32_t> triangleUvChartIds;
-		std::vector<DirectX::XMFLOAT2> triangleUvDensities;
-		std::vector<float> triangleAreas;
-		std::vector<uint32_t> uvDensitySampleTriangles;
-		std::vector<float> uvDensitySampleWeights;
-	};
-
-	struct InstanceRef
-	{
-		uint32_t partIndex = 0;
-		ClusterLODAssemblyTransform localToWorld{};
-		int32_t refinedGroup = -1;
-		uint32_t firstTriangle = 0;
-		uint32_t triangleCount = 0;
-		std::vector<uint32_t> boneRemapIndices;
-	};
-
 	static constexpr int32_t kUnfilteredRefinedGroupScene = std::numeric_limits<int32_t>::min();
 
 	std::vector<DirectX::XMFLOAT3> vertices;
 	std::vector<uint32_t> triangleUvChartIds;
 	std::vector<RefinedGroupScene> refinedGroupScenes;
-	std::vector<PartScene> partScenes;
-	std::vector<InstanceRef> instances;
-	std::vector<uint32_t> instanceIndexByGeometryId;
-	bool instanced = false;
 
 	~EmbreeScene()
 	{
@@ -2159,14 +2129,6 @@ struct VoxelSourceTriangleBVH::EmbreeScene
 			{
 				rtcReleaseScene(refinedGroupScene.scene);
 				refinedGroupScene.scene = nullptr;
-			}
-		}
-		for (PartScene& partScene : partScenes)
-		{
-			if (partScene.scene != nullptr)
-			{
-				rtcReleaseScene(partScene.scene);
-				partScene.scene = nullptr;
 			}
 		}
 	}
@@ -2187,58 +2149,6 @@ namespace
 		return device;
 	}
 
-	DirectX::XMFLOAT3 TransformCoveragePoint(
-		const ClusterLODAssemblyTransform& transform,
-		const DirectX::XMFLOAT3& point)
-	{
-		return DirectX::XMFLOAT3(
-			transform.row0.x * point.x + transform.row0.y * point.y + transform.row0.z * point.z + transform.row0.w,
-			transform.row1.x * point.x + transform.row1.y * point.y + transform.row1.z * point.z + transform.row1.w,
-			transform.row2.x * point.x + transform.row2.y * point.y + transform.row2.z * point.z + transform.row2.w);
-	}
-
-	DirectX::XMFLOAT3 TransformCoverageVector(
-		const ClusterLODAssemblyTransform& transform,
-		const DirectX::XMFLOAT3& vector)
-	{
-		const Float3 r0(transform.row0.x, transform.row0.y, transform.row0.z);
-		const Float3 r1(transform.row1.x, transform.row1.y, transform.row1.z);
-		const Float3 r2(transform.row2.x, transform.row2.y, transform.row2.z);
-		const Float3 c0 = r1.cross(r2);
-		const Float3 c1 = r2.cross(r0);
-		const Float3 c2 = r0.cross(r1);
-		const float det = r0.dot(c0);
-		if (AssemblyTransformIsSingular(transform, det))
-		{
-			return vector;
-		}
-
-		const float invDet = 1.0f / det;
-		const Float3 invRow0(c0.x * invDet, c1.x * invDet, c2.x * invDet);
-		const Float3 invRow1(c0.y * invDet, c1.y * invDet, c2.y * invDet);
-		const Float3 invRow2(c0.z * invDet, c1.z * invDet, c2.z * invDet);
-		const Float3 transformed(
-			invRow0.x * vector.x + invRow1.x * vector.y + invRow2.x * vector.z,
-			invRow0.y * vector.x + invRow1.y * vector.y + invRow2.y * vector.z,
-			invRow0.z * vector.x + invRow1.z * vector.y + invRow2.z * vector.z);
-		return ToXM(transformed.lengthSq() > 1.0e-20f ? transformed.normalized() : Float3(0.0f, 1.0f, 0.0f));
-	}
-
-	void StoreEmbreeTransform3x4(const ClusterLODAssemblyTransform& transform, float (&outTransform)[12])
-	{
-		outTransform[0] = transform.row0.x;
-		outTransform[1] = transform.row0.y;
-		outTransform[2] = transform.row0.z;
-		outTransform[3] = transform.row0.w;
-		outTransform[4] = transform.row1.x;
-		outTransform[5] = transform.row1.y;
-		outTransform[6] = transform.row1.z;
-		outTransform[7] = transform.row1.w;
-		outTransform[8] = transform.row2.x;
-		outTransform[9] = transform.row2.y;
-		outTransform[10] = transform.row2.z;
-		outTransform[11] = transform.row2.w;
-	}
 }
 
 VoxelSourceTriangleBVH::VoxelSourceTriangleBVH() = default;
@@ -2401,247 +2311,13 @@ void VoxelSourceTriangleBVH::Build(
 	}
 }
 
-void VoxelSourceTriangleBVH::BuildInstanced(
-	std::span<const VoxelSourceTrianglePart> parts,
-	std::span<const VoxelSourceTriangleInstance> instances,
-	bool doubleSidedTriangles)
-{
-	ZoneScopedN("VoxelSourceTriangleBVH::BuildInstanced");
-	m_vertices = nullptr;
-	m_vertexStrideBytes = 0;
-	m_skinningVertices = nullptr;
-	m_skinningVertexStrideBytes = 0;
-	m_triangleIndices = nullptr;
-	m_triangleRefinedGroupIds = nullptr;
-	m_doubleSidedTriangles = doubleSidedTriangles;
-	m_uvDensity = { 0.0f, 0.0f };
-	m_embreeScene.reset();
-
-	if (parts.empty() || instances.empty())
-	{
-		return;
-	}
-
-	RTCDevice device = GetVoxelCoverageEmbreeDevice();
-	if (device == nullptr)
-	{
-		return;
-	}
-
-	std::unique_ptr<EmbreeScene> embreeScene = std::make_unique<EmbreeScene>();
-	embreeScene->instanced = true;
-	embreeScene->partScenes.resize(parts.size());
-
-	auto buildPartScene = [&](size_t partIndex) -> bool
-	{
-		const VoxelSourceTrianglePart& part = parts[partIndex];
-		if (part.vertices == nullptr || part.triangleIndices == nullptr ||
-			part.vertexStrideBytes < sizeof(float) * 3u ||
-			part.triangleIndices->size() < 3u ||
-			(part.triangleIndices->size() % 3u) != 0u)
-		{
-			return false;
-		}
-
-		const size_t sourceVertexCount = part.vertices->size() / part.vertexStrideBytes;
-		const size_t sourceTriangleCount = part.triangleIndices->size() / 3u;
-		if (sourceVertexCount == 0u || sourceTriangleCount == 0u ||
-			sourceVertexCount > std::numeric_limits<uint32_t>::max() ||
-			sourceTriangleCount > std::numeric_limits<uint32_t>::max())
-		{
-			return false;
-		}
-
-		EmbreeScene::PartScene& partScene = embreeScene->partScenes[partIndex];
-		partScene.vertices = part.vertices;
-		partScene.vertexStrideBytes = part.vertexStrideBytes;
-		partScene.skinningVertices = part.skinningVertices;
-		partScene.skinningVertexStrideBytes = part.skinningVertexStrideBytes;
-		partScene.triangleIndices = part.triangleIndices;
-		partScene.triangleCount = static_cast<uint32_t>(sourceTriangleCount);
-		partScene.triangleUvChartIds = BuildTriangleUvChartIds(*part.vertices, part.vertexStrideBytes, *part.triangleIndices);
-		partScene.triangleUvDensities.resize(sourceTriangleCount, DirectX::XMFLOAT2(-1.0f, -1.0f));
-		partScene.triangleAreas.resize(sourceTriangleCount, 0.0f);
-		partScene.scene = rtcNewScene(device);
-
-		RTCGeometry geometry = rtcNewGeometry(device, RTC_GEOMETRY_TYPE_TRIANGLE);
-		DirectX::XMFLOAT3* embreeVertices = static_cast<DirectX::XMFLOAT3*>(rtcSetNewGeometryBuffer(
-			geometry,
-			RTC_BUFFER_TYPE_VERTEX,
-			0,
-			RTC_FORMAT_FLOAT3,
-			sizeof(DirectX::XMFLOAT3),
-			sourceVertexCount));
-		if (embreeVertices != nullptr)
-		{
-			for (size_t vertexIndex = 0; vertexIndex < sourceVertexCount; ++vertexIndex)
-			{
-				embreeVertices[vertexIndex] = ToXM(ReadPosition(*part.vertices, part.vertexStrideBytes, static_cast<uint32_t>(vertexIndex)));
-			}
-		}
-
-		EmbreeScene::Triangle* embreeTriangles = static_cast<EmbreeScene::Triangle*>(rtcSetNewGeometryBuffer(
-			geometry,
-			RTC_BUFFER_TYPE_INDEX,
-			0,
-			RTC_FORMAT_UINT3,
-			sizeof(EmbreeScene::Triangle),
-			sourceTriangleCount));
-		if (embreeTriangles != nullptr)
-		{
-			for (size_t triangleIndex = 0; triangleIndex < sourceTriangleCount; ++triangleIndex)
-			{
-				const size_t triangleBase = triangleIndex * 3u;
-				const Float3 p0 = ReadPosition(*part.vertices, part.vertexStrideBytes, (*part.triangleIndices)[triangleBase + 0u]);
-				const Float3 p1 = ReadPosition(*part.vertices, part.vertexStrideBytes, (*part.triangleIndices)[triangleBase + 1u]);
-				const Float3 p2 = ReadPosition(*part.vertices, part.vertexStrideBytes, (*part.triangleIndices)[triangleBase + 2u]);
-				const float area = 0.5f * std::sqrt(std::max(0.0f, (p1 - p0).cross(p2 - p0).lengthSq()));
-				partScene.triangleAreas[triangleIndex] = std::isfinite(area) ? area : 0.0f;
-				partScene.triangleUvDensities[triangleIndex] = ComputeTriangleUvDensity(
-					p0,
-					p1,
-					p2,
-					ReadTexcoord(*part.vertices, part.vertexStrideBytes, (*part.triangleIndices)[triangleBase + 0u]),
-					ReadTexcoord(*part.vertices, part.vertexStrideBytes, (*part.triangleIndices)[triangleBase + 1u]),
-					ReadTexcoord(*part.vertices, part.vertexStrideBytes, (*part.triangleIndices)[triangleBase + 2u]));
-				embreeTriangles[triangleIndex] = EmbreeScene::Triangle{
-					(*part.triangleIndices)[triangleBase + 0u],
-					(*part.triangleIndices)[triangleBase + 1u],
-					(*part.triangleIndices)[triangleBase + 2u],
-				};
-			}
-		}
-
-		constexpr size_t kMaxAffineUvDensitySamplesPerPart = 256u;
-		float totalValidArea = 0.0f;
-		for (float area : partScene.triangleAreas)
-		{
-			if (std::isfinite(area) && area > 1.0e-12f)
-			{
-				totalValidArea += area;
-			}
-		}
-		if (totalValidArea > 0.0f)
-		{
-			if (sourceTriangleCount <= kMaxAffineUvDensitySamplesPerPart)
-			{
-				partScene.uvDensitySampleTriangles.reserve(sourceTriangleCount);
-				partScene.uvDensitySampleWeights.reserve(sourceTriangleCount);
-				for (uint32_t triangleIndex = 0u; triangleIndex < sourceTriangleCount; ++triangleIndex)
-				{
-					const float area = partScene.triangleAreas[triangleIndex];
-					if (std::isfinite(area) && area > 1.0e-12f)
-					{
-						partScene.uvDensitySampleTriangles.push_back(triangleIndex);
-						partScene.uvDensitySampleWeights.push_back(area);
-					}
-				}
-			}
-			else
-			{
-				partScene.uvDensitySampleTriangles.reserve(kMaxAffineUvDensitySamplesPerPart);
-				partScene.uvDensitySampleWeights.reserve(kMaxAffineUvDensitySamplesPerPart);
-				const float sampleWeight = totalValidArea / static_cast<float>(kMaxAffineUvDensitySamplesPerPart);
-				float accumulatedArea = 0.0f;
-				size_t triangleIndex = 0u;
-				for (size_t sampleIndex = 0u; sampleIndex < kMaxAffineUvDensitySamplesPerPart; ++sampleIndex)
-				{
-					const float targetArea = (static_cast<float>(sampleIndex) + 0.5f) * sampleWeight;
-					while (triangleIndex + 1u < sourceTriangleCount &&
-						accumulatedArea + std::max(partScene.triangleAreas[triangleIndex], 0.0f) < targetArea)
-					{
-						accumulatedArea += std::max(partScene.triangleAreas[triangleIndex], 0.0f);
-						++triangleIndex;
-					}
-					partScene.uvDensitySampleTriangles.push_back(static_cast<uint32_t>(triangleIndex));
-					partScene.uvDensitySampleWeights.push_back(sampleWeight);
-				}
-			}
-		}
-
-		rtcCommitGeometry(geometry);
-		rtcAttachGeometry(partScene.scene, geometry);
-		rtcReleaseGeometry(geometry);
-		rtcCommitScene(partScene.scene);
-		return true;
-	};
-
-	std::vector<uint8_t> validParts(parts.size(), 0u);
-	for (size_t partIndex = 0; partIndex < parts.size(); ++partIndex)
-	{
-		validParts[partIndex] = buildPartScene(partIndex) ? 1u : 0u;
-	}
-
-	EmbreeScene::RefinedGroupScene topScene{};
-	topScene.refinedGroup = EmbreeScene::kUnfilteredRefinedGroupScene;
-	topScene.scene = rtcNewScene(device);
-
-	uint64_t totalTriangleCount = 0u;
-	for (const VoxelSourceTriangleInstance& sourceInstance : instances)
-	{
-		if (sourceInstance.partIndex >= parts.size() || validParts[sourceInstance.partIndex] == 0u)
-		{
-			continue;
-		}
-		const EmbreeScene::PartScene& partScene = embreeScene->partScenes[sourceInstance.partIndex];
-		if (partScene.scene == nullptr || partScene.triangleCount == 0u ||
-			totalTriangleCount > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) - partScene.triangleCount)
-		{
-			continue;
-		}
-
-		RTCGeometry instanceGeometry = rtcNewGeometry(device, RTC_GEOMETRY_TYPE_INSTANCE);
-		rtcSetGeometryInstancedScene(instanceGeometry, partScene.scene);
-		float instanceTransform[12]{};
-		StoreEmbreeTransform3x4(sourceInstance.localToWorld, instanceTransform);
-		rtcSetGeometryTransform(instanceGeometry, 0, RTC_FORMAT_FLOAT3X4_ROW_MAJOR, instanceTransform);
-		rtcCommitGeometry(instanceGeometry);
-		const uint32_t geometryId = rtcAttachGeometry(topScene.scene, instanceGeometry);
-		rtcReleaseGeometry(instanceGeometry);
-
-		const uint32_t instanceIndex = static_cast<uint32_t>(embreeScene->instances.size());
-		if (geometryId >= embreeScene->instanceIndexByGeometryId.size())
-		{
-			embreeScene->instanceIndexByGeometryId.resize(static_cast<size_t>(geometryId) + 1ull, std::numeric_limits<uint32_t>::max());
-		}
-		embreeScene->instanceIndexByGeometryId[geometryId] = instanceIndex;
-		embreeScene->instances.push_back(EmbreeScene::InstanceRef{
-			.partIndex = sourceInstance.partIndex,
-			.localToWorld = sourceInstance.localToWorld,
-			.refinedGroup = sourceInstance.refinedGroup,
-			.firstTriangle = static_cast<uint32_t>(totalTriangleCount),
-			.triangleCount = partScene.triangleCount,
-			.boneRemapIndices = std::vector<uint32_t>(
-				sourceInstance.boneRemapIndices.begin(), sourceInstance.boneRemapIndices.end()) });
-		totalTriangleCount += partScene.triangleCount;
-	}
-
-	if (embreeScene->instances.empty())
-	{
-		rtcReleaseScene(topScene.scene);
-		return;
-	}
-
-	rtcCommitScene(topScene.scene);
-	embreeScene->refinedGroupScenes.push_back(std::move(topScene));
-	TracyPlot("CLOD.Voxel.BVH.InstancedTriangles", static_cast<int64_t>(totalTriangleCount));
-	TracyPlot("CLOD.Voxel.BVH.Instances", static_cast<int64_t>(embreeScene->instances.size()));
-	spdlog::debug(
-		"Voxel coverage Embree instanced BVH built: parts={} instances={} logical_triangles={} scenes=1",
-		parts.size(),
-		embreeScene->instances.size(),
-		totalTriangleCount);
-	m_embreeScene = std::move(embreeScene);
-	m_uvDensity = ComputeUvDensity();
-}
-
 bool VoxelSourceTriangleBVH::IsValid() const
 {
 	if (m_embreeScene == nullptr || m_embreeScene->refinedGroupScenes.empty())
 	{
 		return false;
 	}
-	return m_embreeScene->instanced || (m_vertices != nullptr && m_triangleIndices != nullptr);
+	return m_vertices != nullptr && m_triangleIndices != nullptr;
 }
 
 void VoxelSourceTriangleBVH::SetRefinedGroupDomainMap(std::vector<std::vector<int32_t>> refinedGroupDomainMap)
@@ -2728,15 +2404,6 @@ bool VoxelSourceTriangleBVH::IntersectNearest(
 		const std::vector<int32_t>& domain = m_refinedGroupDomainMap[static_cast<size_t>(refinedGroupFilter)];
 		return std::binary_search(domain.begin(), domain.end(), triangleGroup);
 	};
-	auto instanceAcceptedByDomain = [&](const EmbreeScene::InstanceRef& instance)
-	{
-		if (!useDomainFilteredScene)
-		{
-			return true;
-		}
-		const std::vector<int32_t>& domain = m_refinedGroupDomainMap[static_cast<size_t>(refinedGroupFilter)];
-		return std::binary_search(domain.begin(), domain.end(), instance.refinedGroup);
-	};
 
 	float traceTMin = std::max(0.0f, tMin);
 	while (traceTMin < tMax)
@@ -2763,50 +2430,19 @@ bool VoxelSourceTriangleBVH::IntersectNearest(
 			return false;
 		}
 
-		if (m_embreeScene->instanced)
+		if (rayHit.hit.primID >= scene->sourceTriangleIndices.size())
 		{
-			const uint32_t instanceGeometryId = rayHit.hit.instID[0];
-			if (instanceGeometryId == RTC_INVALID_GEOMETRY_ID ||
-				instanceGeometryId >= m_embreeScene->instanceIndexByGeometryId.size())
-			{
-				return false;
-			}
-			const uint32_t instanceIndex = m_embreeScene->instanceIndexByGeometryId[instanceGeometryId];
-			if (instanceIndex == std::numeric_limits<uint32_t>::max() ||
-				instanceIndex >= m_embreeScene->instances.size())
-			{
-				return false;
-			}
-			const EmbreeScene::InstanceRef& instance = m_embreeScene->instances[instanceIndex];
-			if (rayHit.hit.primID >= instance.triangleCount)
-			{
-				return false;
-			}
-			if (instanceAcceptedByDomain(instance))
-			{
-				outTriangleIndex = instance.firstTriangle + rayHit.hit.primID;
-				outT = rayHit.ray.tfar;
-				outU = rayHit.hit.u;
-				outV = rayHit.hit.v;
-				return true;
-			}
+			return false;
 		}
-		else
-		{
-			if (rayHit.hit.primID >= scene->sourceTriangleIndices.size())
-			{
-				return false;
-			}
 
-			const uint32_t sourceTriangleIndex = scene->sourceTriangleIndices[rayHit.hit.primID];
-			if (triangleAcceptedByDomain(sourceTriangleIndex))
-			{
-				outTriangleIndex = sourceTriangleIndex;
-				outT = rayHit.ray.tfar;
-				outU = rayHit.hit.u;
-				outV = rayHit.hit.v;
-				return true;
-			}
+		const uint32_t sourceTriangleIndex = scene->sourceTriangleIndices[rayHit.hit.primID];
+		if (triangleAcceptedByDomain(sourceTriangleIndex))
+		{
+			outTriangleIndex = sourceTriangleIndex;
+			outT = rayHit.ray.tfar;
+			outU = rayHit.hit.u;
+			outV = rayHit.hit.v;
+			return true;
 		}
 
 		const float nextTraceTMin = std::max(
@@ -2826,130 +2462,22 @@ bool VoxelSourceTriangleBVH::GetTriangleSample(
 	uint32_t triangleIndex,
 	VoxelSourceTriangleSample& outSample) const
 {
-	if (m_embreeScene == nullptr)
+	if (m_embreeScene == nullptr || m_vertices == nullptr || m_triangleIndices == nullptr)
+	{
+		return false;
+	}
+	const size_t triangleBase = static_cast<size_t>(triangleIndex) * 3u;
+	if (m_vertexStrideBytes < sizeof(float) * 3u || triangleBase + 2u >= m_triangleIndices->size())
 	{
 		return false;
 	}
 
-	auto fillFromFlatTriangle = [&](
-		const std::vector<std::byte>& vertices,
-		size_t vertexStrideBytes,
-		const std::vector<uint32_t>& triangleIndices,
-		uint32_t localTriangleIndex,
-		const ClusterLODAssemblyTransform* transform,
-		const std::vector<std::byte>* skinningVertices,
-		size_t skinningVertexStrideBytes,
-		std::span<const uint32_t> boneRemapIndices) -> bool
+	for (uint32_t corner = 0; corner < 3u; ++corner)
 	{
-		const size_t triangleBase = static_cast<size_t>(localTriangleIndex) * 3u;
-		if (vertexStrideBytes < sizeof(float) * 3u || triangleBase + 2u >= triangleIndices.size())
-		{
-			return false;
-		}
-
-		for (uint32_t corner = 0; corner < 3u; ++corner)
-		{
-			const uint32_t vertexIndex = triangleIndices[triangleBase + corner];
-			DirectX::XMFLOAT3 position = ToXM(ReadPosition(vertices, vertexStrideBytes, vertexIndex));
-			DirectX::XMFLOAT3 normal = ToXM(ReadNormal(vertices, vertexStrideBytes, vertexIndex));
-			if (transform != nullptr)
-			{
-				position = TransformCoveragePoint(*transform, position);
-				normal = TransformCoverageVector(*transform, normal);
-			}
-			outSample.positions[corner] = position;
-			outSample.normals[corner] = normal;
-			outSample.uvs[corner] = ReadTexcoord(vertices, vertexStrideBytes, vertexIndex);
-		}
-		outSample.dominantBoneIndex = CLOD_VOXEL_STATIC_BONE_INDEX;
-		if (skinningVertices != nullptr && !skinningVertices->empty() && skinningVertexStrideBytes != 0u)
-		{
-			std::unordered_map<uint32_t, float> boneWeights;
-			boneWeights.reserve(8u);
-			for (uint32_t corner = 0; corner < 3u; ++corner)
-			{
-				PackedSkinningInfluences influences{};
-				if (!ReadSkinningInfluences(
-					*skinningVertices,
-					skinningVertexStrideBytes,
-					triangleIndices[triangleBase + corner],
-					influences))
-				{
-					continue;
-				}
-				AccumulateInfluenceSet(influences.joints0, influences.weights0, boneWeights);
-				AccumulateInfluenceSet(influences.joints1, influences.weights1, boneWeights);
-			}
-			const uint32_t localBoneIndex = SelectDominantBoneIndex(boneWeights);
-			if (localBoneIndex != CLOD_VOXEL_STATIC_BONE_INDEX)
-			{
-				outSample.dominantBoneIndex = localBoneIndex < boneRemapIndices.size()
-					? boneRemapIndices[localBoneIndex]
-					: localBoneIndex;
-			}
-		}
-		return true;
-	};
-
-	if (m_embreeScene->instanced)
-	{
-		const auto instanceIt = std::upper_bound(
-			m_embreeScene->instances.begin(),
-			m_embreeScene->instances.end(),
-			triangleIndex,
-			[](uint32_t value, const EmbreeScene::InstanceRef& instance) {
-				return value < instance.firstTriangle;
-			});
-		if (instanceIt == m_embreeScene->instances.begin())
-		{
-			return false;
-		}
-		const EmbreeScene::InstanceRef& instance = *(instanceIt - 1);
-		if (triangleIndex < instance.firstTriangle || triangleIndex >= instance.firstTriangle + instance.triangleCount ||
-			instance.partIndex >= m_embreeScene->partScenes.size())
-		{
-			return false;
-		}
-		const EmbreeScene::PartScene& part = m_embreeScene->partScenes[instance.partIndex];
-		if (part.vertices == nullptr || part.triangleIndices == nullptr)
-		{
-			return false;
-		}
-		if (!fillFromFlatTriangle(
-			*part.vertices,
-			part.vertexStrideBytes,
-			*part.triangleIndices,
-			triangleIndex - instance.firstTriangle,
-			&instance.localToWorld,
-			part.skinningVertices,
-			part.skinningVertexStrideBytes,
-			instance.boneRemapIndices))
-		{
-			return false;
-		}
-		const uint32_t localTriangleIndex = triangleIndex - instance.firstTriangle;
-		const uint32_t localChartId = localTriangleIndex < part.triangleUvChartIds.size()
-			? part.triangleUvChartIds[localTriangleIndex]
-			: localTriangleIndex;
-		outSample.uvChartId = (static_cast<uint64_t>(instance.partIndex) << 32u) | localChartId;
-		return true;
-	}
-
-	if (m_vertices == nullptr || m_triangleIndices == nullptr)
-	{
-		return false;
-	}
-	if (!fillFromFlatTriangle(
-		*m_vertices,
-		m_vertexStrideBytes,
-		*m_triangleIndices,
-		triangleIndex,
-		nullptr,
-		m_skinningVertices,
-		m_skinningVertexStrideBytes,
-		{}))
-	{
-		return false;
+		const uint32_t vertexIndex = (*m_triangleIndices)[triangleBase + corner];
+		outSample.positions[corner] = ToXM(ReadPosition(*m_vertices, m_vertexStrideBytes, vertexIndex));
+		outSample.normals[corner] = ToXM(ReadNormal(*m_vertices, m_vertexStrideBytes, vertexIndex));
+		outSample.uvs[corner] = ReadTexcoord(*m_vertices, m_vertexStrideBytes, vertexIndex);
 	}
 	outSample.uvChartId = triangleIndex < m_embreeScene->triangleUvChartIds.size()
 		? m_embreeScene->triangleUvChartIds[triangleIndex]
@@ -2986,131 +2514,7 @@ DirectX::XMFLOAT2 VoxelSourceTriangleBVH::ComputeUvDensity() const
 		}
 	};
 
-	if (m_embreeScene != nullptr && m_embreeScene->instanced)
-	{
-		struct SimilarityGroup
-		{
-			uint32_t partIndex = 0;
-			float scale = 1.0f;
-			float areaScaleSum = 0.0f;
-		};
-		std::vector<SimilarityGroup> similarityGroups;
-		std::vector<uint32_t> nonSimilarityInstances;
-		similarityGroups.reserve(m_embreeScene->instances.size());
-		nonSimilarityInstances.reserve(m_embreeScene->instances.size());
-
-		auto similarityScale = [](const ClusterLODAssemblyTransform& transform, float& outScale) -> bool
-		{
-			const Float3 c0(transform.row0.x, transform.row1.x, transform.row2.x);
-			const Float3 c1(transform.row0.y, transform.row1.y, transform.row2.y);
-			const Float3 c2(transform.row0.z, transform.row1.z, transform.row2.z);
-			const float l0 = c0.lengthSq();
-			const float l1 = c1.lengthSq();
-			const float l2 = c2.lengthSq();
-			const float maxLengthSq = std::max(l0, std::max(l1, l2));
-			if (!std::isfinite(maxLengthSq) || maxLengthSq <= 1.0e-12f)
-			{
-				return false;
-			}
-			const float tolerance = maxLengthSq * 1.0e-5f;
-			if (std::abs(l0 - l1) > tolerance || std::abs(l0 - l2) > tolerance ||
-				std::abs(c0.dot(c1)) > tolerance || std::abs(c0.dot(c2)) > tolerance || std::abs(c1.dot(c2)) > tolerance)
-			{
-				return false;
-			}
-			outScale = std::sqrt((l0 + l1 + l2) / 3.0f);
-			if (std::abs(outScale - 1.0f) <= 1.0e-5f)
-			{
-				outScale = 1.0f;
-			}
-			return std::isfinite(outScale) && outScale > 1.0e-6f;
-		};
-
-		for (uint32_t instanceIndex = 0u; instanceIndex < m_embreeScene->instances.size(); ++instanceIndex)
-		{
-			const EmbreeScene::InstanceRef& instance = m_embreeScene->instances[instanceIndex];
-			float scale = 1.0f;
-			if (!similarityScale(instance.localToWorld, scale))
-			{
-				nonSimilarityInstances.push_back(instanceIndex);
-				continue;
-			}
-			auto groupIt = std::find_if(similarityGroups.begin(), similarityGroups.end(), [&](const SimilarityGroup& group) {
-				return group.partIndex == instance.partIndex && std::bit_cast<uint32_t>(group.scale) == std::bit_cast<uint32_t>(scale);
-			});
-			if (groupIt == similarityGroups.end())
-			{
-				groupIt = similarityGroups.insert(similarityGroups.end(), SimilarityGroup{ instance.partIndex, scale, 0.0f });
-			}
-			groupIt->areaScaleSum += scale * scale;
-		}
-
-		size_t collapsedTriangleCount = 0u;
-		for (const SimilarityGroup& group : similarityGroups)
-		{
-			if (group.partIndex < m_embreeScene->partScenes.size())
-			{
-				collapsedTriangleCount += m_embreeScene->partScenes[group.partIndex].triangleCount;
-			}
-		}
-		uValues.reserve(collapsedTriangleCount);
-		vValues.reserve(collapsedTriangleCount);
-		uint64_t stableIndex = 0u;
-		for (const SimilarityGroup& group : similarityGroups)
-		{
-			if (group.partIndex >= m_embreeScene->partScenes.size())
-			{
-				continue;
-			}
-			const EmbreeScene::PartScene& part = m_embreeScene->partScenes[group.partIndex];
-			const size_t triangleCount = std::min(part.triangleUvDensities.size(), part.triangleAreas.size());
-			for (size_t triangleIndex = 0u; triangleIndex < triangleCount; ++triangleIndex)
-			{
-				const DirectX::XMFLOAT2 localDensity = part.triangleUvDensities[triangleIndex];
-				appendDensity(
-					DirectX::XMFLOAT2(localDensity.x / group.scale, localDensity.y / group.scale),
-					part.triangleAreas[triangleIndex] * group.areaScaleSum,
-					stableIndex++);
-			}
-		}
-
-		for (uint32_t instanceIndex : nonSimilarityInstances)
-		{
-			const EmbreeScene::InstanceRef& instance = m_embreeScene->instances[instanceIndex];
-			if (instance.partIndex >= m_embreeScene->partScenes.size())
-			{
-				continue;
-			}
-			const EmbreeScene::PartScene& part = m_embreeScene->partScenes[instance.partIndex];
-			const size_t sampleCount = std::min(part.uvDensitySampleTriangles.size(), part.uvDensitySampleWeights.size());
-			for (size_t sampleIndex = 0u; sampleIndex < sampleCount; ++sampleIndex)
-			{
-				const uint32_t triangleIndex = part.uvDensitySampleTriangles[sampleIndex];
-				const size_t triangleBase = static_cast<size_t>(triangleIndex) * 3u;
-				if (part.vertices == nullptr || part.triangleIndices == nullptr || triangleBase + 2u >= part.triangleIndices->size())
-				{
-					continue;
-				}
-				const Float3 p0 = ToFloat3(TransformCoveragePoint(instance.localToWorld, ToXM(ReadPosition(*part.vertices, part.vertexStrideBytes, (*part.triangleIndices)[triangleBase + 0u]))));
-				const Float3 p1 = ToFloat3(TransformCoveragePoint(instance.localToWorld, ToXM(ReadPosition(*part.vertices, part.vertexStrideBytes, (*part.triangleIndices)[triangleBase + 1u]))));
-				const Float3 p2 = ToFloat3(TransformCoveragePoint(instance.localToWorld, ToXM(ReadPosition(*part.vertices, part.vertexStrideBytes, (*part.triangleIndices)[triangleBase + 2u]))));
-				const float transformedArea = 0.5f * std::sqrt(std::max(0.0f, (p1 - p0).cross(p2 - p0).lengthSq()));
-				const float localArea = triangleIndex < part.triangleAreas.size() ? part.triangleAreas[triangleIndex] : 0.0f;
-				const float transformedSampleWeight = localArea > 1.0e-12f
-					? part.uvDensitySampleWeights[sampleIndex] * (transformedArea / localArea)
-					: 0.0f;
-				appendDensity(
-					ComputeTriangleUvDensity(
-						p0, p1, p2,
-						ReadTexcoord(*part.vertices, part.vertexStrideBytes, (*part.triangleIndices)[triangleBase + 0u]),
-						ReadTexcoord(*part.vertices, part.vertexStrideBytes, (*part.triangleIndices)[triangleBase + 1u]),
-						ReadTexcoord(*part.vertices, part.vertexStrideBytes, (*part.triangleIndices)[triangleBase + 2u])),
-					transformedSampleWeight,
-					stableIndex++);
-			}
-		}
-	}
-	else if (m_vertices != nullptr && m_triangleIndices != nullptr)
+	if (m_vertices != nullptr && m_triangleIndices != nullptr)
 	{
 		const uint32_t triangleCount = static_cast<uint32_t>(std::min<size_t>(
 			m_triangleIndices->size() / 3u,

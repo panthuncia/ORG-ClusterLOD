@@ -226,7 +226,6 @@ add_library(CLodBuildCore STATIC
     src/Build/CLodBuildHost.cpp
     src/Build/CLodMeshIngest.cpp
     src/Build/ClusterLOD.cpp
-    src/Build/ClusterLODAssembly.cpp
     src/Build/ClusterLODMergeHierarchy.cpp
     src/Merge/ClusterLODMergedMesh.cpp
     src/Build/ClusterLODClustering.cpp
