@@ -823,7 +823,7 @@ void CLodRtCacheArgsCS(uint3 id : SV_DispatchThreadID)
         const uint64_t ommIndices = indexPool + uint64_t(omm.x + ordinal) * CLOD_RT_OMM_INDEX_UNIT_BYTES;
         const uint64_t ommArray = omm.y == CLOD_RT_OMM_NONE ? 0ull : arrayPool + uint64_t(omm.y) * CLOD_RT_OMM_ARRAY_ALIGNMENT;
         RtasClusterBuildTriangleInfoSetOpacityMicromaps(build, ommArray, ommIndices, 4u, 0u, true);
-        ommKey = ommTable[(extra.w - 1u) * 2u].z;
+        ommKey = ommTable[(extra.w - 1u) * 2u].w; // the material identity
     }
 
     RWStructuredBuffer<CLodRtClasInfo> clasInfo = ResourceDescriptorHeap[CLOD_RT_CACHE_CLAS_INFO_UAV];

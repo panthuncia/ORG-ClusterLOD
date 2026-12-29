@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <algorithm>
+#include <chrono>
 #include <stdexcept>
 #include <tuple>
 #include <spdlog/spdlog.h>
@@ -104,6 +105,7 @@ bool PagePool::AddBuffer(uint64_t minimumBytes) {
 	const rhi::Device device = CLodHostServicesInstalled() ? CLodDevice() : rhi::Device{};
 	// Past the memory budget too, as Windows allows: it is often short for a moment while a scene loads, and a smaller buffer would
 	// take one of the few there can be for good.
+	const auto begin = std::chrono::steady_clock::now();
 	std::shared_ptr<org::Buffer> buffer;
 	for (;;) {
 		try {
@@ -127,7 +129,8 @@ bool PagePool::AddBuffer(uint64_t minimumBytes) {
 	}
 	m_slabResourceGroup->AddResource(buffer);
 	m_bufferBytes.fetch_add(bytes, std::memory_order_relaxed);
-	spdlog::info("PagePool: buffer {} of {} MiB", index, bytes >> 20u);
+	spdlog::info("PagePool: buffer {} of {} MiB made in {:.1f} ms", index, bytes >> 20u,
+		std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
 	std::unique_lock lock(m_slabMutex);
 	m_buffers.push_back({ std::move(buffer), bytes, head });
 	return true;
