@@ -63,7 +63,7 @@ inline void AppendScenePipelinesRevision(std::vector<uint64_t>& out, const org::
     for (const org::modules::ModulePipeline* pipeline : { &p.clear, &p.resetDraws, &p.count, &p.allocate, &p.addCoarseConsumers, &p.allocateFinish,
              &p.place, &p.writeInstances, &p.cacheInit, &p.cacheBegin, &p.cacheIndex, &p.cacheOmmMark, &p.cacheCollect, &p.cacheOmmRetire, &p.cacheCountPages, &p.cachePlacePages, &p.cacheListPages, &p.cacheEvict, &p.cacheAdmit, &p.cacheAssign,
              &p.cacheArgs, &p.cachePack, &p.cacheEnd, &p.ptlasInit, &p.ptlasClaimCells, &p.ptlasAssignCells, &p.ptlasRetire, &p.ptlasFinish,
-             &p.bcInit, &p.bcBegin, &p.bcIndex, &p.bcLookup, &p.bcFinish, &p.bcScatter }) {
+             &p.bcInit, &p.bcBegin, &p.bcIndex, &p.bcFree, &p.bcLookup, &p.bcFinish, &p.bcScatter }) {
         org::modules::AppendPipelineRevision(out, *pipeline);
     }
 }
@@ -139,10 +139,15 @@ public:
             pipelines.allocate = make(L"CLodRtAllocateCS", "CLod.RayTracing.Allocate.PSO");
             pipelines.addCoarseConsumers = make(L"CLodRtAddCoarseConsumersCS", "CLod.RayTracing.AddCoarseConsumers.PSO");
             pipelines.allocateFinish = make(L"CLodRtAllocateFinishCS", "CLod.RayTracing.AllocateFinish.PSO");
-            pipelines.place = makeCompared(L"CLodRtPlaceCS", "CLod.RayTracing.Place.PSO");
+            std::vector<org::modules::PipelineShaderDefine> placeDefines;
+            if (compared) placeDefines.push_back({ L"CLOD_ENABLE_SOURCE_GROUP_VALIDATION", L"1" });
+            if (m_system->ValidatesSlabs()) placeDefines.push_back({ L"CLOD_RT_VALIDATE_SLABS", L"1" });
+            pipelines.place = org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(
+                L"CLodShaders/rayTracingSceneBuild.hlsl", L"CLodRtPlaceCS", "CLod.RayTracing.Place.PSO", std::move(placeDefines)));
             pipelines.bcInit = make(L"CLodRtBcInitCS", "CLod.RayTracing.BlasCacheInit.PSO");
             pipelines.bcBegin = make(L"CLodRtBcBeginCS", "CLod.RayTracing.BlasCacheBegin.PSO");
             pipelines.bcIndex = make(L"CLodRtBcIndexCS", "CLod.RayTracing.BlasCacheIndex.PSO");
+            pipelines.bcFree = make(L"CLodRtBcFreeCS", "CLod.RayTracing.BlasCacheFree.PSO");
             pipelines.bcLookup = make(L"CLodRtBcLookupCS", "CLod.RayTracing.BlasCacheLookup.PSO");
             pipelines.bcFinish = make(L"CLodRtBcFinishCS", "CLod.RayTracing.BlasCacheFinish.PSO");
             pipelines.bcScatter = make(L"CLodRtBcScatterCS", "CLod.RayTracing.BlasCacheScatter.PSO");

@@ -23,7 +23,7 @@ using limits_test::ReadText;
 
 enum Buffer : uint32_t { Ctrl, Entries, PageNext, PageRefs, Queues, Table, Rebuilds };
 constexpr uint32_t kPagesPerSlab = 128u, kSlabs = 6u, kPages = kPagesPerSlab * kSlabs, kFirstPage = 100u;
-constexpr uint32_t kFrame = 1000u, kProtected = 3u, kEntries = 1024u, kKeepAge = 600u;
+constexpr uint32_t kFrame = 1000u, kProtected = 3u, kEntries = 1024u, kKeepAge = 300u, kIdleFrames = 600u;
 constexpr uint32_t kStates[kSlabs] = { CLOD_RT_SLAB_KEPT, CLOD_RT_SLAB_OPEN, CLOD_RT_SLAB_CLOSING, CLOD_RT_SLAB_NONE, CLOD_RT_SLAB_OPEN, CLOD_RT_SLAB_CLOSING };
 
 // The constants, by the slot number each name has in the header.
@@ -57,7 +57,7 @@ constexpr char kBind[] = R"(
 #undef CLOD_RT_CACHE_PROTECTED_FRAMES
 #define CLOD_RT_CACHE_PROTECTED_FRAMES 3u
 #undef CLOD_RT_CACHE_MAX_KEEP_AGE
-#define CLOD_RT_CACHE_MAX_KEEP_AGE 600u
+#define CLOD_RT_CACHE_MAX_KEEP_AGE 300u
 #undef CLOD_RT_CACHE_WATERMARK_PAGES
 #define CLOD_RT_CACHE_WATERMARK_PAGES 0u
 #undef CLOD_RT_CACHE_BUDGET
@@ -99,6 +99,7 @@ std::vector<uint32_t> SlabTable(uint32_t flags) {
 	table[CLOD_RT_SLAB_CLAS_PAGES] = kPagesPerSlab;
 	table[CLOD_RT_SLAB_CLAS_COUNT] = kSlabs;
 	table[CLOD_RT_SLAB_CLAS_FIRST_PAGE] = kFirstPage;
+	table[CLOD_RT_SLAB_IDLE_FRAMES] = kIdleFrames;
 	for (uint32_t slab = 0; slab < kSlabs; ++slab) table[CLOD_RT_SLAB_CLAS_STATES + slab] = kStates[slab];
 	return table;
 }
@@ -178,7 +179,7 @@ void Eviction(Kernels& k) {
 	constexpr uint32_t kOpen = kPagesPerSlab + 1u, kOpen2 = kPagesPerSlab * 4u + 7u, kClosing = kPagesPerSlab * 2u + 3u, kClosing2 = kPagesPerSlab * 5u + 1u;
 	// The frame's turn is for entries 512 to 575: frame 1000 & 15 is 8, times 64.
 	const std::vector<Entry> list = {
-		{ 512, 700, 0, kOpen, 0 }, { 513, 700, CLOD_RT_CACHE_ENTRY_FLAG_BASE, kOpen + 1u, 0 }, { 514, 100, 0, kOpen + 2u, 0 }, { 0, 700, 0, kOpen + 3u, 0 },
+		{ 512, 700, 0, kOpen, 0 }, { 513, 590, CLOD_RT_CACHE_ENTRY_FLAG_BASE, kOpen + 1u, 0 }, { 514, 100, 0, kOpen + 2u, 0 }, { 0, 700, 0, kOpen + 3u, 0 },
 		{ 1, 0, 0, kClosing, 0 }, { 2, 0, 0, kOpen2, kClosing2 }, { 3, 40, 0, kClosing + 1u, 0 }, { 4, 10, 0, kClosing + 2u, 0 }, { 5, 0, 0, kOpen2 + 1u, 0 },
 		{ 6, 0, 0, kClosing + 3u, 0 }, { 515, 5, 0, kOpen + 2u, 0 },
 	};
@@ -186,10 +187,10 @@ void Eviction(Kernels& k) {
 	const auto check = [&](const char* what, uint32_t id, bool stays) { Expect(alive(id) == stays, what, alive(id), stays); };
 
 	Evict(k, list, 0u, {});
-	check("idle past the keep age, its turn", 512, false);
-	check("a base idle past one keep age", 513, true);
+	check("idle past the idle time, its turn", 512, false);
+	check("a base idle for a little less", 513, true);
 	check("idle for less", 514, true);
-	check("idle past the keep age, not its turn", 0, true);
+	check("idle past the idle time, not its turn", 0, true);
 	check("in a closing slab, which only the flag makes one", 3, true);
 	Expect(k.gpu.Read(Ctrl)[CLOD_RT_CTRL_IDLE_PAGES] == 4u, "idle pages counted", k.gpu.Read(Ctrl)[CLOD_RT_CTRL_IDLE_PAGES], 4u);
 	Expect(k.gpu.Read(PageNext)[kOpen] == kFrame, "a freed page's frame", k.gpu.Read(PageNext)[kOpen], kFrame);
@@ -197,7 +198,7 @@ void Eviction(Kernels& k) {
 
 	// The CPU's list has entry 6's run.
 	Evict(k, list, CLOD_RT_SLAB_FLAG_DRAINING, { 1u, 0u, 1u, 0u, 7u, 1u, 9u, 3u });
-	check("idle past the keep age while draining", 0, false);
+	check("idle past the idle time while draining", 0, false);
 	check("in a closing slab, used", 1, true);
 	check("in a closing slab, idle", 3, false);
 	check("in a closing slab, idle for a moment", 4, true);
@@ -215,9 +216,9 @@ void Eviction(Kernels& k) {
 	Expect(rebuilds[0] == CLOD_RT_REBUILD_DRAINS_PER_FRAME, "a frame's share of a closing slab", rebuilds[0], CLOD_RT_REBUILD_DRAINS_PER_FRAME);
 	check("the rest waits where it is", 99, true);
 
-	// Short of memory: a quarter of the keep age.
+	// Short of memory: a quarter of the idle time.
 	Evict(k, { { 512, 160, 0, kOpen, 0 }, { 513, 140, 0, kOpen + 1u, 0 } }, CLOD_RT_SLAB_FLAG_SHORT, {});
-	check("idle for a quarter of the keep age, short of memory", 512, false);
+	check("idle for a quarter of the idle time, short of memory", 512, false);
 	check("idle for less than that", 513, true);
 }
 

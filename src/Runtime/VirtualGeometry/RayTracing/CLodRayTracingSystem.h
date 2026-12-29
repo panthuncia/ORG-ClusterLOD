@@ -18,6 +18,7 @@
 #include <ORGClusterLOD/Runtime/CLodRayTracing.h>
 #include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include <ORGModuleServices/Memory/SlabPool.h>
+#include <ORGModuleServices/Memory/SlabRanges.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
 #include "Render/ResourceUseDeclaration.h"
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
@@ -76,7 +77,7 @@ public:
         org::modules::ModulePipeline clear, resetDraws, count, allocate, addCoarseConsumers, allocateFinish, place, writeInstances;
         org::modules::ModulePipeline cacheInit, cacheBegin, cacheIndex, cacheOmmMark, cacheCollect, cacheOmmRetire, cacheCountPages, cachePlacePages, cacheListPages, cacheEvict, cacheAdmit, cacheAssign, cacheArgs, cachePack, cacheEnd;
         org::modules::ModulePipeline ptlasInit, ptlasClaimCells, ptlasAssignCells, ptlasRetire, ptlasFinish; // Partitioned TLAS only.
-        org::modules::ModulePipeline bcInit, bcBegin, bcIndex, bcLookup, bcFinish, bcScatter; // The BLAS cache.
+        org::modules::ModulePipeline bcInit, bcBegin, bcIndex, bcFree, bcLookup, bcFinish, bcScatter; // The BLAS cache.
     };
 
     struct VisibilityDescriptors {
@@ -98,6 +99,7 @@ public:
     void RequestOpacityMicromaps(bool enabled) noexcept override { m_ommRequested = enabled; }
     bool OpacityMicromapsEnabled() const noexcept { return m_ommEnabled; }
     bool OpacityMicromapsActive() const noexcept { return m_ommEnabled && m_ommRequested; }
+    bool ValidatesSlabs() const noexcept { return m_slabValidation; } // Read when the passes are declared.
 
     // Creates everything at its limits. Safe to call repeatedly; false when the device can't do clusters.
     bool EnsureInitialized(rhi::Device device, const RayTracingFeatureInfo& features) override;
@@ -229,16 +231,6 @@ private:
     void LogStats();
 
     // ---- Opacity micromaps (CPU side).
-    class RangeAllocator {
-    public:
-        void Reset(uint32_t total);
-        bool Allocate(uint32_t count, uint32_t& outFirst);
-        void Free(uint32_t first, uint32_t count);
-        uint32_t Used() const noexcept { return m_used; }
-    private:
-        std::map<uint32_t, uint32_t> m_free; // first -> count, coalesced.
-        uint32_t m_used = 0;
-    };
     // Whose micromaps (a table slot's name): a part's group's in a page with this content, baked for this material. Wherever its page is, and not
     // those of a part that took the number after.
     struct OmmKey {
@@ -347,6 +339,10 @@ private:
     std::array<uint32_t, CLOD_RT_SLAB_TABLE_WORDS> m_slabWords{};
     uint32_t m_firstCachePage = 0; // The transient arenas are before it.
     uint64_t m_slabsCountedAt = 0; // The update whose table the last counts read back were made with, + 1.
+    double m_idleSeconds = 0;
+    uint32_t m_idleFrames = 0; // kIdleSeconds at the frame rate of late.
+    double m_idleFramesFrom = 0; // When that count began, and at which update.
+    uint64_t m_idleFramesFromTick = 0;
     uint64_t m_slabMemoryQueried = 0;
     bool m_slabMemoryShort = false;
     bool m_slabValidation = false; // ORGCLOD_RT_SLAB_VALIDATE=1: the GPU checks each CLAS address it hands to a BLAS build
@@ -373,19 +369,21 @@ private:
     // rebuild less under motion (Zorah, moving camera: 0.28 ms at 4096, 0.67 ms with 4 m cells). ORGCLOD_RT_PTLAS_PARTITION_INSTANCES.
     float m_ptlasCellSize = 16.0f; // World units. ORGCLOD_RT_PTLAS_CELL.
     bool m_ptlasBuilt = false;
-    // The BLAS cache (rayTracingSceneBuild.hlsl, "The BLAS cache"). ORGCLOD_RT_BLAS_CACHE_MB sizes its pool (0 turns it off),
+    // The BLAS cache (rayTracingSceneBuild.hlsl, "The BLAS cache"). ORGCLOD_RT_BLAS_CACHE_MB limits its pool (0 turns it off),
     // ORGCLOD_RT_BLAS_CACHE_KEEP how many frames an unused BLAS is kept.
     bool m_bcEnabled = false;
     bool m_bcInitialized = false;
-    uint64_t m_bcPoolBytes = 256ull << 20u; // Zorah keeps ~45 MiB in use; the even split leaves the mid classes room.
+    uint64_t m_bcPoolBytes = 256ull << 20u; // At most. Zorah keeps ~45 MiB in use.
     uint32_t m_bcEntries = 1u << 15;
     uint32_t m_bcKeepFrames = 8u;
-    uint32_t m_bcRingItems = 0u; // Blocks across the classes; the entries' ring follows them.
+    std::unique_ptr<org::services::memory::SlabPool> m_bcSlabs; // A group per class.
+    std::array<uint32_t, CLOD_RT_BC_CLASSES> m_bcAsked{}; // Blocks a class was asked for in a frame: the most of late.
     GraphBuffer m_bcKeys, m_bcEntryTable, m_bcIndex, m_bcRings, m_bcCtrl, m_bcClasses, m_bcExplicitArgs, m_bcExplicitDst, m_bcBatchArgs, m_bcBatchMap,
-        m_bcBatchAddresses, m_bcPool;
-    std::array<uint64_t, 17> m_bcClassBytes{};
-    std::array<uint32_t, 17> m_bcClassBlocks{};
-    std::array<uint32_t, 17> m_bcClassUsed{};
+        m_bcBatchAddresses, m_bcPool, m_bcBlocks;
+    std::array<uint64_t, CLOD_RT_BC_CLASSES> m_bcClassBytes{};
+    std::array<uint32_t, CLOD_RT_BC_CLASSES> m_bcClassBlocks{}; // In a slab, or in a run of them.
+    void UpdateBlasSlabs(uint64_t tick, double seconds);
+    uint64_t m_bcCountedAt = 0; // As m_slabsCountedAt.
     uint64_t m_readbackBcOffset = 0u;
     uint64_t m_readbackPtlasOffset = 0u; // The first build starts from empty; later ones update in place.
     uint32_t m_tlasShrinkFrames = 0;
@@ -399,7 +397,8 @@ private:
     GraphBuffer m_ommArrayPool, m_ommIndexPool, m_ommUpload, m_ommTable, m_ommUsed, m_ommWanted, m_ommRebuild, m_ommRelease;
     // The pools are made on first use, so passes declare them through these, empty until then.
     std::shared_ptr<org::ResourceGroup> m_ommArrays, m_ommIndices;
-    RangeAllocator m_ommArrayAllocator, m_ommIndexAllocator;
+    std::unique_ptr<org::services::memory::SlabRanges> m_ommArraySlabs, m_ommIndexSlabs; // In CLOD_RT_OMM_ARRAY_ALIGNMENT, and in index units.
+    uint32_t m_ommRetire = 0; // This frame's CLOD_RT_CACHE_OMM_RETIRE.
     std::map<std::array<uint32_t, 13>, std::pair<uint64_t, uint64_t>> m_ommArraySizes; // Histogram -> result and scratch bytes.
     // The GPU table's contents. This side inserts; the GPU only turns entries into tombstones, which this side mirrors
     // when it reads the release back, and only then reuses.

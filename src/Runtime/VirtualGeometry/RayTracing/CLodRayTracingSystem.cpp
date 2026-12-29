@@ -1,6 +1,7 @@
 #include "VirtualGeometry/RayTracing/CLodRayTracingSystem.h"
 
 #include <algorithm>
+#include <bit>
 #include <format>
 #include <chrono>
 #include <cstdlib>
@@ -53,6 +54,12 @@ constexpr uint64_t kPageBytes = uint64_t(CLOD_RT_CACHE_PAGE_UNITS) * CLOD_RT_CAC
 // The scene build's readback slice: counters, control words, timers, then micromap requests (the build budget's) and releases.
 // The slabs of the CLAS pool: small enough that a part-filled one costs little, large enough that a burst needs few.
 constexpr uint32_t kClasSlabBytes = 16u << 20u;
+// The slabs of the BLAS cache: each size class has its own, so they are small. The classes from 16384 clusters on take runs.
+constexpr uint32_t kBlasSlabBytes = 1u << 20u;
+constexpr double kIdleSeconds = 60.0; // How long what nothing uses stays while there is memory. ORGCLOD_RT_IDLE_SECONDS.
+constexpr uint32_t kIdleFramesEvery = 256u; // The frame rate is looked at this often.
+constexpr uint32_t kOmmSlabBytes = 4u << 20u; // Of each micromap pool.
+constexpr uint32_t kOmmSweepFrames = 512u; // Between two looks for micromaps nothing uses.
 constexpr uint32_t kStressSlabBytes = 2u << 20u; // With ORGCLOD_RT_SLAB_VALIDATE=2
 // The frames of builds the cache has room for ahead of demand: the GPU's counts come back after the frames in flight, a new slab
 // is there by the frame after, and the GPU sees it in the one after that, when it may have taken a budget of its own already.
@@ -153,6 +160,8 @@ CLodRayTracingSystem::CLodRayTracingSystem() {
     if (const auto instances = read("ORGCLOD_RT_MAX_INSTANCES"))
         m_limits.maxInstances = static_cast<uint32_t>(std::min<unsigned long long>(instances, 1ull << 24));
     if (const auto mib = read("ORGCLOD_RT_CLAS_POOL_MB")) m_limits.clasPoolBytes = std::min<unsigned long long>(mib, 1ull << 16) << 20u;
+    m_idleSeconds = kIdleSeconds;
+    if (const auto idle = read("ORGCLOD_RT_IDLE_SECONDS")) m_idleSeconds = double(idle);
     if (const auto mib = read("ORGCLOD_RT_OMM_POOL_MB")) {
         const uint64_t defaultBytes = m_limits.ommArrayPoolBytes;
         m_limits.ommArrayPoolBytes = std::clamp<unsigned long long>(mib, 1ull, 4096ull) << 20u;
@@ -208,63 +217,35 @@ void CLodRayTracingSystem::Shutdown() {
 
 bool CLodRayTracingSystem::EnsureOmmPools() {
     if (m_ommPoolsReady || m_ommPoolsFailed) return m_ommPoolsReady;
-    const rhi::ResourceFlags uavFlag = rhi::RF_AllowUnorderedAccess;
-    constexpr rhi::HeapType local = rhi::HeapType::DeviceLocal;
-    bool ok = CreateBuffer(m_ommArrayPool, m_limits.ommArrayPoolBytes, local, AsStorageFlags(), "CLod RT micromap arrays");
-    ok = ok && CreateBuffer(m_ommIndexPool, uint64_t(m_limits.ommIndexUnits) * CLOD_RT_OMM_INDEX_UNIT_BYTES, local, uavFlag, "CLod RT micromap indices", View::Raw);
-    if (!ok) {
+    using org::services::memory::SlabRanges;
+    const auto make = [&](std::unique_ptr<SlabRanges>& slabs, GraphBuffer& pool, const char* name, uint64_t limit, org::SlabUse use, uint32_t unitBytes) {
+        org::services::memory::SlabPool::Desc desc{};
+        desc.buffer = { .name = name, .limitBytes = AlignUp(std::max<uint64_t>(limit, kOmmSlabBytes), kOmmSlabBytes), .slabBytes = kOmmSlabBytes, .use = use };
+        if (const char* keep = std::getenv("ORGCLOD_RT_SLAB_KEEP"); keep && keep[0] == '1') desc.settleTicks = ~0u;
+        if (m_slabStress) desc.settleTicks = 10u;
+        slabs = std::make_unique<SlabRanges>(desc, unitBytes);
+        pool.buffer = slabs->Buffer().Resource();
+        pool.bytes = desc.buffer.limitBytes;
+        pool.address = m_device.GetBufferDeviceAddress({ pool.Handle(), 0u });
+        org::memory::SetResourceUsageHint(*pool.buffer, "Cluster LOD ray tracing");
+    };
+    try {
+        make(m_ommArraySlabs, m_ommArrayPool, "CLod RT micromap arrays", m_limits.ommArrayPoolBytes, org::SlabUse::AccelerationStructure, CLOD_RT_OMM_ARRAY_ALIGNMENT);
+        make(m_ommIndexSlabs, m_ommIndexPool, "CLod RT micromap indices", uint64_t(m_limits.ommIndexUnits) * CLOD_RT_OMM_INDEX_UNIT_BYTES,
+            org::SlabUse::Buffer, CLOD_RT_OMM_INDEX_UNIT_BYTES);
+    }
+    catch (const std::exception& error) {
         m_ommPoolsFailed = true;
-        spdlog::warn("CLod RT: could not make the micromap pools; alpha tests stay in any-hit");
+        spdlog::warn("CLod RT: could not make the micromap pools ({}); alpha tests stay in any-hit", error.what());
         return false;
     }
-    m_ommArrayAllocator.Reset(static_cast<uint32_t>(m_limits.ommArrayPoolBytes / CLOD_RT_OMM_ARRAY_ALIGNMENT));
-    m_ommIndexAllocator.Reset(m_limits.ommIndexUnits);
     // The passes that use them declare these groups, so the graph picks them up when it next lowers.
     m_ommArrays->AddResource(m_ommArrayPool.buffer);
     m_ommIndices->AddResource(m_ommIndexPool.buffer);
     m_ommPoolsReady = true;
-    spdlog::info("CLod RT: micromap pools made on first use, {} MiB of arrays, {} MiB of indices",
+    spdlog::info("CLod RT: micromap pools made on first use, at most {} MiB of arrays, {} MiB of indices",
         m_ommArrayPool.bytes >> 20u, m_ommIndexPool.bytes >> 20u);
     return true;
-}
-
-void CLodRayTracingSystem::RangeAllocator::Reset(uint32_t total) {
-    m_free.clear();
-    if (total != 0u) m_free[0u] = total;
-    m_used = 0u;
-}
-
-bool CLodRayTracingSystem::RangeAllocator::Allocate(uint32_t count, uint32_t& outFirst) {
-    for (auto it = m_free.begin(); it != m_free.end(); ++it) {
-        if (it->second < count) continue;
-        outFirst = it->first;
-        const uint32_t remaining = it->second - count;
-        const uint32_t next = it->first + count;
-        m_free.erase(it);
-        if (remaining != 0u) m_free[next] = remaining;
-        m_used += count;
-        return true;
-    }
-    return false;
-}
-
-void CLodRayTracingSystem::RangeAllocator::Free(uint32_t first, uint32_t count) {
-    if (count == 0u) return;
-    m_used -= std::min(m_used, count);
-    auto next = m_free.lower_bound(first);
-    if (next != m_free.begin()) {
-        const auto previous = std::prev(next);
-        if (previous->first + previous->second == first) {
-            first = previous->first;
-            count += previous->second;
-            m_free.erase(previous);
-        }
-    }
-    if (next != m_free.end() && first + count == next->first) {
-        count += next->second;
-        m_free.erase(next);
-    }
-    m_free[first] = count;
 }
 
 rhi::ResourceHandle CLodRayTracingSystem::GraphBuffer::Handle() const {
@@ -528,7 +509,7 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
     m_blasResult->SetName("CLod RT BLAS data");
     org::memory::SetResourceUsageHint(*m_blasResult, "Cluster LOD ray tracing");
     // ---- The BLAS cache's size classes: a block holds the largest BLAS of its class, as an explicit-destination build of
-    // one BLAS of that many clusters sizes it. The pool is split evenly by bytes between the classes.
+    // one BLAS of that many clusters sizes it. The classes share the pool, each taking slabs as it needs them.
     {
         char* text = nullptr;
         size_t size = 0;
@@ -542,8 +523,8 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
     m_bcEnabled = m_bcPoolBytes != 0u;
     if (m_bcEnabled) {
         const uint32_t classes = static_cast<uint32_t>(m_bcClassBytes.size());
-        uint64_t poolBytes = 0u;
-        m_bcRingItems = 0u;
+        const uint32_t blasSlabBytes = std::max(kBlasSlabBytes, std::bit_ceil(static_cast<uint32_t>((m_bcPoolBytes + CLOD_RT_SLABS_MAX - 1u) / CLOD_RT_SLABS_MAX)));
+        org::services::memory::SlabPool::Desc slabs{};
         for (uint32_t c = 0; c < classes; ++c) {
             const uint32_t clusters = 1u << c;
             rhi::RayTracingClusterBottomLevelInputsDesc one{ clusters, clusters };
@@ -557,9 +538,9 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
                 break;
             }
             m_bcClassBytes[c] = AlignUp(onePrebuild.resultDataMaxSizeInBytes, 256u);
-            m_bcClassBlocks[c] = static_cast<uint32_t>(std::min<uint64_t>(m_bcEntries, (m_bcPoolBytes / classes) / m_bcClassBytes[c]));
-            poolBytes += m_bcClassBytes[c] * m_bcClassBlocks[c];
-            m_bcRingItems += m_bcClassBlocks[c];
+            const uint32_t run = static_cast<uint32_t>((m_bcClassBytes[c] + blasSlabBytes - 1u) / blasSlabBytes);
+            m_bcClassBlocks[c] = static_cast<uint32_t>(std::min<uint64_t>(uint64_t(run) * blasSlabBytes / m_bcClassBytes[c], CLOD_RT_BC_SLAB_BLOCK_WORDS * 32u));
+            slabs.groups.push_back({ run, m_bcClassBlocks[c] });
         }
         if (m_bcEnabled) {
             rhi::RayTracingRtasOperationInputs explicitInputs = blasInputs;
@@ -567,10 +548,30 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
             rhi::RayTracingRtasPrebuildInfo explicitPrebuild{};
             if (!rhi::IsOk(device.GetRayTracingAccelerationStructureOperationPrebuildInfo(explicitInputs, explicitPrebuild))) return false;
             explicitScratchBytes = explicitPrebuild.scratchDataSizeInBytes;
-            ok = ok && CreateBuffer(m_bcPool, AlignUp(std::max<uint64_t>(poolBytes, 256u), 256u), local, AsStorageFlags(), "CLod RT BLAS cache", View::None, 0u, true);
+            slabs.buffer = { .name = "CLod RT BLAS cache", .limitBytes = AlignUp(m_bcPoolBytes, blasSlabBytes), .slabBytes = blasSlabBytes,
+                .use = org::SlabUse::AccelerationStructure, .residencyPriority = rhi::ResidencyPriorityHigh };
+            slabs.quietTicks = m_protectedFrames + 1u;
+            slabs.reopens = false; // Its BLASes are gone from the table the frame after it closed.
+            if (const char* keep = std::getenv("ORGCLOD_RT_SLAB_KEEP"); keep && keep[0] == '1') slabs.settleTicks = ~0u;
+            if (m_slabStress) {
+                slabs.settleTicks = 10u;
+                slabs.drainBelow = 1.0f;
+            }
+            try {
+                m_bcSlabs = std::make_unique<org::services::memory::SlabPool>(slabs);
+            }
+            catch (const std::exception& error) {
+                spdlog::error("CLod RT: no BLAS cache pool: {}", error.what());
+                return false;
+            }
+            m_bcPool.buffer = m_bcSlabs->Buffer().Resource();
+            m_bcPool.bytes = slabs.buffer.limitBytes;
+            m_bcPool.address = m_device.GetBufferDeviceAddress({ m_bcPool.Handle(), 0u });
+            org::memory::SetResourceUsageHint(*m_bcPool.buffer, "Cluster LOD ray tracing");
+            ok = ok && CreateBuffer(m_bcBlocks, uint64_t(CLOD_RT_SLABS_MAX) * CLOD_RT_BC_SLAB_BLOCK_WORDS * 4u, local, uavFlag, "CLod RT BLAS cache blocks in use", View::Structured, 4u);
             ok = ok && CreateBuffer(m_bcEntryTable, uint64_t(m_bcEntries) * CLOD_RT_BC_ENTRY_BYTES, local, uavFlag, "CLod RT BLAS cache entries", View::Raw, 0u, true);
             ok = ok && CreateBuffer(m_bcIndex, uint64_t(m_bcEntries) * 2u * 4u, local, uavFlag, "CLod RT BLAS cache index", View::Structured, 4u);
-            ok = ok && CreateBuffer(m_bcRings, (uint64_t(m_bcRingItems) + m_bcEntries) * 4u, local, uavFlag, "CLod RT BLAS cache rings", View::Structured, 4u);
+            ok = ok && CreateBuffer(m_bcRings, (uint64_t(classes) * CLOD_RT_BC_LIST_BLOCKS + m_bcEntries) * 4u, local, uavFlag, "CLod RT BLAS cache rings", View::Structured, 4u);
             ok = ok && CreateBuffer(m_bcCtrl, CLOD_RT_BC_CTRL_BYTES, local, uavFlag, "CLod RT BLAS cache control", View::Raw, 0u, true);
             ok = ok && CreateBuffer(m_bcClasses, uint64_t(classes) * 16u, rhi::HeapType::Upload, {}, "CLod RT BLAS cache classes", View::Structured, 16u);
             const uint64_t argBytes = sizeof(rhi::PackedRayTracingClusterBuildBottomLevelInfo);
@@ -580,18 +581,14 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
             ok = ok && CreateBuffer(m_bcBatchMap, uint64_t(m_limits.maxBlases) * 4u, local, uavFlag, "CLod RT BLAS batch map", View::Structured, 4u);
             ok = ok && CreateBuffer(m_bcBatchAddresses, uint64_t(m_limits.maxBlases) * 8u, local, uavFlag, "CLod RT BLAS batch addresses", View::Structured, 8u);
             if (ok) {
-                uint32_t ringOffset = 0u;
-                uint64_t poolOffset = 0u;
                 auto* rows = reinterpret_cast<uint32_t*>(m_bcClasses.mapped);
                 for (uint32_t c = 0; c < classes; ++c) {
                     rows[c * 4u + 0u] = static_cast<uint32_t>(m_bcClassBytes[c]);
                     rows[c * 4u + 1u] = m_bcClassBlocks[c];
-                    rows[c * 4u + 2u] = ringOffset;
-                    rows[c * 4u + 3u] = static_cast<uint32_t>(poolOffset / 256u);
-                    ringOffset += m_bcClassBlocks[c];
-                    poolOffset += m_bcClassBytes[c] * m_bcClassBlocks[c];
+                    rows[c * 4u + 2u] = 0u;
+                    rows[c * 4u + 3u] = 0u;
                 }
-                spdlog::info("CLod RT BLAS cache: {} MiB pool, {} entries, keep {} frames; blocks per class (1..65536 clusters): {}", poolBytes >> 20u, m_bcEntries,
+                spdlog::info("CLod RT BLAS cache: at most {} MiB in slabs of {}, {} entries, keep {} frames; blocks in a slab (or run) per class (1..65536 clusters): {}", slabs.buffer.limitBytes >> 20u, blasSlabBytes >> 20u, m_bcEntries,
                     m_bcKeepFrames, [&] { std::string t; for (uint32_t c = 0; c < classes; ++c) t += std::to_string(m_bcClassBlocks[c]) + "x" + std::to_string(m_bcClassBytes[c] >> 10u) + "K "; return t; }());
             }
         }
@@ -827,7 +824,7 @@ void CLodRayTracingSystem::DeclareSceneBlas(org::RenderPassBuilder& builder, Sce
              &m_blasAddressArray, &m_bcKeys }) {
         builder.UnorderedAccess(buffer->buffer);
     }
-    if (m_slabValidation) builder.UnorderedAccess(m_slabTable.buffer);
+    if (m_slabValidation && !m_bcEnabled) builder.UnorderedAccess(m_slabTable.buffer);
     // The BLAS build, from the CLAS in the pool.
     builder.AccelerationStructureRead(m_clasPool.buffer);
     transients.blasResult = builder.AccelerationStructureBuild(m_blasResult).Resource();
@@ -835,7 +832,7 @@ void CLodRayTracingSystem::DeclareSceneBlas(org::RenderPassBuilder& builder, Sce
     builder.AccelerationStructureBuildOutput(m_blasSizes.buffer);
     if (m_bcEnabled) {
         // The cache: its tables, then two builds, into its blocks and into the batch; then where the batch's BLASes went.
-        for (const GraphBuffer* buffer : { &m_bcEntryTable, &m_bcIndex, &m_bcRings, &m_bcCtrl, &m_blasAddresses }) {
+        for (const GraphBuffer* buffer : { &m_bcEntryTable, &m_bcIndex, &m_bcRings, &m_bcCtrl, &m_bcBlocks, &m_slabTable, &m_blasAddresses }) {
             builder.UnorderedAccess(buffer->buffer);
         }
         builder.ShaderResource(m_bcClasses.buffer);
@@ -979,10 +976,11 @@ void CLodRayTracingSystem::BeginFrame(org::clod::CLodGeometryStore& store) {
         m_stats.bcNoRoom = last(CLOD_RT_BC_NO_ROOM);
         m_stats.bcEvicted = last(CLOD_RT_BC_EVICTED);
         m_stats.bcLive = last(CLOD_RT_BC_LIVE);
-        m_bcClassUsed.fill(0u);
-        for (uint32_t c = 0; c < m_bcClassBlocks.size(); ++c) {
-            m_bcClassUsed[c] = m_bcClassBlocks[c] - std::min(m_bcClassBlocks[c], bc[c * 2u + 1u] - bc[c * 2u]);
+        for (uint32_t c = 0; c < m_bcAsked.size(); ++c) {
+            m_bcAsked[c] = std::max(bc[c * 2u], m_bcAsked[c] - (m_bcAsked[c] + 63u) / 64u); // Forgotten within some hundred frames.
         }
+        for (uint32_t slab = 0u; slab < m_bcSlabs->SlabCount(); ++slab) m_bcSlabs->SetLive(slab, bc[CLOD_RT_BC_SLAB_LIVE + slab]);
+        m_bcCountedAt = uint64_t(bc[CLOD_RT_BC_SLAB_TICK]) + 1u;
     }
     if (m_partitionedTlas) {
         uint32_t ptlas[CLOD_RT_PTLAS_CTRL_BYTES / 4u]{};
@@ -1172,7 +1170,16 @@ void CLodRayTracingSystem::UpdateSlabs() {
     if (m_slabStress && tick > 200u) room = (tick / 90u) % 2u != 0u ? room / 2u : 0u;
     m_clasSlabs->Update({ &room, 1u }, tick, m_slabsCountedAt, m_slabMemoryShort);
 
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (m_idleFrames == 0u || tick - m_idleFramesFromTick >= kIdleFramesEvery) {
+        const double rate = m_idleFrames == 0u ? 60.0 : double(tick - m_idleFramesFromTick) / std::max(seconds - m_idleFramesFrom, 1e-3);
+        m_idleFrames = std::clamp(static_cast<uint32_t>(m_idleSeconds * rate), 2u * kIdleFramesEvery, 30000u) / kIdleFramesEvery * kIdleFramesEvery;
+        m_idleFramesFrom = seconds;
+        m_idleFramesFromTick = tick;
+    }
+
     m_slabWords.fill(0u);
+    m_slabWords[CLOD_RT_SLAB_IDLE_FRAMES] = m_idleFrames;
     m_slabWords[CLOD_RT_SLAB_TICK] = static_cast<uint32_t>(tick);
     m_slabWords[CLOD_RT_SLAB_FLAGS] = (m_clasSlabs->StateOf(0u) == Pool::State::Kept ? CLOD_RT_SLAB_FLAG_TRANSIENT : 0u)
         | (m_clasSlabs->Full() ? CLOD_RT_SLAB_FLAG_FULL : 0u) | (m_slabMemoryShort || m_slabStress ? CLOD_RT_SLAB_FLAG_SHORT : 0u)
@@ -1196,11 +1203,30 @@ void CLodRayTracingSystem::UpdateSlabs() {
             m_slabWords[CLOD_RT_SLAB_FLAGS] |= CLOD_RT_SLAB_FLAG_DRAINING;
         }
     }
-    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     if (const auto line = m_clasSlabs->Report(m_stats.clasBytesUsed + uint64_t(m_firstCachePage) * kPageBytes, m_stats.clasIdleBytes, seconds)) {
         spdlog::info("CLod RT CLAS memory: {}{}", *line, m_slabMemoryShort ? ", the device is short of memory" : "");
     }
     m_stats.clasMappedBytes = m_clasSlabs->Buffer().Figures().mappedBytes;
+    if (m_bcSlabs) UpdateBlasSlabs(tick, seconds);
+}
+
+void CLodRayTracingSystem::UpdateBlasSlabs(uint64_t tick, double seconds) {
+    using Pool = org::services::memory::SlabPool;
+    // Each class has room for as many new BLASes as a frame asked for of late. What finds none is built into the frame's batch.
+    std::array<uint64_t, CLOD_RT_BC_CLASSES> room{};
+    for (uint32_t c = 0u; c < room.size(); ++c) room[c] = m_slabStress && (tick / 90u) % 2u == 0u ? 0u : m_bcAsked[c];
+    m_bcSlabs->Update(room, tick, m_bcCountedAt, m_slabMemoryShort);
+    m_slabWords[CLOD_RT_SLAB_BLAS_BYTES] = m_bcSlabs->SlabBytes();
+    std::vector<uint32_t> open;
+    for (uint32_t slab = 0u; slab < m_bcSlabs->SlabCount(); ++slab) {
+        if (m_bcSlabs->StateOf(slab) != Pool::State::Open) continue;
+        m_slabWords[CLOD_RT_SLAB_BLAS_CLASSES + slab] = m_bcSlabs->GroupOf(slab) + 1u;
+        if (m_slabStress) open.push_back(slab);
+    }
+    if (!open.empty()) m_slabWords[CLOD_RT_SLAB_BLAS_CLASSES + open[(tick / 40u) % open.size()]] = 0u;
+    uint64_t used = 0u;
+    for (uint32_t c = 0u; c < room.size(); ++c) used += m_bcSlabs->Figures(c).live * m_bcClassBytes[c];
+    if (const auto line = m_bcSlabs->Report(used, 0u, seconds)) spdlog::info("CLod RT BLAS cache memory: {}", *line);
 }
 
 bool CLodRayTracingSystem::OmmArraySize(const std::array<uint32_t, 13>& levelCounts, uint64_t& resultBytes, uint64_t& scratchBytes) {
@@ -1331,8 +1357,8 @@ void CLodRayTracingSystem::ReleaseOmmEntries(const uint32_t* released, uint32_t 
         if (key.partPlusOne == 0u || key.partPlusOne == CLOD_RT_OMM_TOMBSTONE || released[i * 4u + 1u] != key.partPlusOne
             || released[i * 4u + 2u] != key.group || released[i * 4u + 3u] != key.stamp) continue; // Not what this side put there.
         OmmSlotAllocation& allocation = m_ommSlotAllocations[slot];
-        if (allocation.units != 0u) m_ommIndexAllocator.Free(allocation.firstUnit, allocation.units);
-        if (allocation.arrayUnits != 0u) m_ommArrayAllocator.Free(allocation.arrayFirst, allocation.arrayUnits);
+        if (allocation.units != 0u) m_ommIndexSlabs->Free(allocation.firstUnit, allocation.units);
+        if (allocation.arrayUnits != 0u) m_ommArraySlabs->Free(allocation.arrayFirst, allocation.arrayUnits);
         ReleaseOmmFile(allocation.path);
         allocation = {};
         entry = { CLOD_RT_OMM_TOMBSTONE };
@@ -1396,7 +1422,16 @@ void CLodRayTracingSystem::StageOmmLoads() {
         m_stats.ommFilesOpen = open;
         m_stats.ommPending = m_ommOpening + static_cast<uint32_t>(m_ommWaiting.size());
     }
-    // Loads that found no room, once something was freed.
+    if (m_ommPoolsReady) {
+        const uint64_t tick = uint64_t(m_frame) + 1u;
+        const bool arrays = m_ommArraySlabs->Update(tick, m_slabMemoryShort);
+        const bool indices = m_ommIndexSlabs->Update(tick, m_slabMemoryShort);
+        m_ommFreedSinceRetry = m_ommFreedSinceRetry || arrays || indices;
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (const auto line = m_ommArraySlabs->Report(seconds)) spdlog::info("CLod RT micromap array memory: {}", *line);
+        if (const auto line = m_ommIndexSlabs->Report(seconds)) spdlog::info("CLod RT micromap index memory: {}", *line);
+    }
+    // Loads that found no room, once something was freed or memory arrived.
     if (m_ommFreedSinceRetry && !m_ommRetries.empty()) {
         const size_t batch = std::min<size_t>(m_ommRetries.size(), 256u);
         for (size_t i = m_ommRetries.size() - batch; i < m_ommRetries.size(); ++i) {
@@ -1425,20 +1460,22 @@ void CLodRayTracingSystem::StageOmmLoads() {
         const bool hasArray = load.descCount != 0u;
         uint64_t arrayBytes = 0u;
         uint64_t scratchBytes = 0u;
-        if (uploadBytes > m_limits.ommUploadBytesPerFrame || (hasArray && (!OmmArraySize(load.levelCounts, arrayBytes, scratchBytes) || scratchBytes > m_ommScratch->GetSize()))) {
+        if (uploadBytes > m_limits.ommUploadBytesPerFrame || clusters > m_ommIndexSlabs->MostUnits()
+            || (hasArray && (!OmmArraySize(load.levelCounts, arrayBytes, scratchBytes) || scratchBytes > m_ommScratch->GetSize()
+                || arrayBytes / CLOD_RT_OMM_ARRAY_ALIGNMENT > m_ommArraySlabs->MostUnits()))) {
             if (!InsertOmmEntry(key, CLOD_RT_OMM_NONE, CLOD_RT_OMM_NONE)) m_ommKnown.erase(key); // Never fits: any-hit instead of waiting forever.
             ++m_stats.ommGroupsWithout;
             ++m_stats.ommWithoutReasons[OmmLoad::TooLarge];
             continue;
         }
         if (m_ommUploadBytes + uploadBytes > m_limits.ommUploadBytesPerFrame || m_ommScratchUsed + scratchBytes > m_ommScratch->GetSize()) break; // Next frame.
-        uint32_t firstUnit = 0u;
-        uint32_t arrayFirst = 0u;
         const uint32_t arrayUnits = static_cast<uint32_t>(arrayBytes / CLOD_RT_OMM_ARRAY_ALIGNMENT);
-        const bool indexRoom = m_ommIndexAllocator.Allocate(clusters, firstUnit);
-        const bool arrayRoom = indexRoom && (!hasArray || m_ommArrayAllocator.Allocate(arrayUnits, arrayFirst));
-        if (!arrayRoom) {
-            if (indexRoom) m_ommIndexAllocator.Free(firstUnit, clusters);
+        const auto indexPlace = m_ommIndexSlabs->Allocate(clusters);
+        const auto arrayPlace = hasArray ? m_ommArraySlabs->Allocate(arrayUnits) : std::optional<uint32_t>(0u);
+        if (!indexPlace || !arrayPlace) {
+            if (indexPlace) m_ommIndexSlabs->Free(*indexPlace, clusters);
+            if (hasArray && arrayPlace) m_ommArraySlabs->Free(*arrayPlace, arrayUnits);
+            if ((indexPlace || !m_ommIndexSlabs->Full()) && (arrayPlace || !m_ommArraySlabs->Full())) break; // Memory comes within some frames.
             // Full: the GPU retires idle groups' micromaps while this waits, and it is loaded again once some are freed.
             if (m_ommRetries.size() < m_limits.ommRetryCapacity) {
                 m_ommRetries.push_back(std::move(load.source));
@@ -1448,13 +1485,15 @@ void CLodRayTracingSystem::StageOmmLoads() {
             }
             continue;
         }
+        const uint32_t firstUnit = *indexPlace;
+        const uint32_t arrayFirst = *arrayPlace;
         uint8_t* upload = m_ommUpload.mapped + sliceBase;
         const uint64_t indicesOffset = m_ommUploadBytes;
         const uint64_t descsOffset = indicesOffset + AlignUp(indexBytes, kOmmUploadAlignment);
         const uint64_t dataOffset = descsOffset + AlignUp(descsBytes, kOmmUploadAlignment);
         if (!InsertOmmEntry(key, firstUnit, hasArray ? arrayFirst : CLOD_RT_OMM_NONE)) {
-            m_ommIndexAllocator.Free(firstUnit, clusters);
-            if (hasArray) m_ommArrayAllocator.Free(arrayFirst, arrayUnits);
+            m_ommIndexSlabs->Free(firstUnit, clusters);
+            if (hasArray) m_ommArraySlabs->Free(arrayFirst, arrayUnits);
             m_ommKnown.erase(key);
             continue;
         }
@@ -1489,14 +1528,18 @@ void CLodRayTracingSystem::StageOmmLoads() {
         m_stats.ommUploadBytesTotal += uploadBytes;
     }
     m_ommWaiting.erase(m_ommWaiting.begin(), m_ommWaiting.begin() + static_cast<ptrdiff_t>(done));
-    m_stats.ommArrayBytesUsed = uint64_t(m_ommArrayAllocator.Used()) * CLOD_RT_OMM_ARRAY_ALIGNMENT;
-    m_stats.ommIndexUnitsUsed = m_ommIndexAllocator.Used();
+    m_stats.ommArrayBytesUsed = m_ommPoolsReady ? uint64_t(m_ommArraySlabs->UsedUnits()) * CLOD_RT_OMM_ARRAY_ALIGNMENT : 0u;
+    m_stats.ommIndexUnitsUsed = m_ommPoolsReady ? m_ommIndexSlabs->UsedUnits() : 0u;
     m_stats.ommRetries = static_cast<uint32_t>(m_ommRetries.size());
     // Pressure: the GPU retires idle groups' micromaps until loads find room again.
     m_ommPressure = !m_ommRetries.empty()
         || m_stats.ommArrayBytesUsed * 10u > m_limits.ommArrayPoolBytes * 9u
         || uint64_t(m_stats.ommIndexUnitsUsed) * 10u > uint64_t(m_limits.ommIndexUnits) * 9u;
     m_stats.ommPressure = m_ommPressure;
+    // Now and then once around the table for those nothing has used for longer than a CLAS is ever kept.
+    const uint32_t every = m_slabStress ? 64u : kOmmSweepFrames, age = m_slabStress ? 60u : m_idleFrames * 2u;
+    const bool sweep = m_ommPoolsReady && m_stats.ommIndexUnitsUsed != 0u && m_frame % every < CLOD_RT_OMM_TABLE_ENTRIES / CLOD_RT_OMM_RETIRE_WINDOW_MAX;
+    m_ommRetire = m_ommPressure || sweep ? CLOD_RT_OMM_RETIRE_WINDOW_MAX | (m_ommPressure ? m_protectedFrames : age) << 16u : 0u;
     m_ommStaged = true;
 }
 
@@ -1582,8 +1625,9 @@ void CLodRayTracingSystem::LogStats() {
         std::string used;
         uint64_t usedBytes = 0u;
         for (uint32_t c = 0; c < m_bcClassBlocks.size(); ++c) {
-            used += std::to_string(m_bcClassUsed[c]) + "/" + std::to_string(m_bcClassBlocks[c]) + " ";
-            usedBytes += uint64_t(m_bcClassUsed[c]) * m_bcClassBytes[c];
+            const auto& figures = m_bcSlabs->Figures(c);
+            used += std::to_string(figures.live) + "/" + std::to_string(figures.capacity) + " ";
+            usedBytes += figures.live * m_bcClassBytes[c];
         }
         spdlog::info("CLod RT BLAS cache blocks in use per class (1..65536 clusters), {} MiB: {}", usedBytes >> 20u, used);
     }
@@ -1630,7 +1674,7 @@ void CLodRayTracingSystem::RecordCache(org::RecordingContext& recording, const S
     GlobalUavBarrier(commands);
     dispatch(pipelines.cacheCollect, CLOD_RT_CACHE_GROUP_THREADS, CLOD_RT_CACHE_GROUP_THREADS);
     GlobalUavBarrier(commands);
-    if (m_ommEnabled && cache[CLOD_RT_CACHE_OMM_RETIRE_WINDOW] != 0u) {
+    if (m_ommEnabled && cache[CLOD_RT_CACHE_OMM_RETIRE] != 0u) {
         dispatch(pipelines.cacheOmmMark, m_limits.maxEntries, 256u);
         GlobalUavBarrier(commands);
         dispatch(pipelines.cacheOmmRetire, CLOD_RT_OMM_RETIRE_WINDOW_MAX, 64u);
@@ -1752,7 +1796,7 @@ org::modules::record::MiscConstants CLodRayTracingSystem::CacheConstants() const
     cache[CLOD_RT_CACHE_OMM_ARRAY_POOL_HIGH] = High(m_ommArrayPool.address);
     cache[CLOD_RT_CACHE_OMM_REBUILD_UAV] = m_ommRebuild.uav;
     cache[CLOD_RT_CACHE_OMM_RELEASE_UAV] = m_ommRelease.uav;
-    cache[CLOD_RT_CACHE_OMM_RETIRE_WINDOW] = m_ommEnabled && m_ommPressure ? CLOD_RT_OMM_RETIRE_WINDOW_MAX : 0u;
+    cache[CLOD_RT_CACHE_OMM_RETIRE] = OpacityMicromapsActive() ? m_ommRetire : 0u;
     cache[CLOD_RT_CACHE_TRANSIENT_ID_BASE] = m_chunkCount * CLOD_RT_CACHE_CHUNK_IDS;
     cache[CLOD_RT_CACHE_MAX_KEEP_AGE] = m_limits.maxKeepAge;
     // Two frames of 4,096 cluster builds at 3 KiB a cluster: a usual frame's need, not a burst's.
@@ -1988,7 +2032,9 @@ void CLodRayTracingSystem::RecordBlasCache(org::RecordingContext& recording, con
     bc[CLOD_RT_BC_POOL_LOW] = Low(m_bcPool.address);
     bc[CLOD_RT_BC_POOL_HIGH] = High(m_bcPool.address);
     bc[CLOD_RT_BC_CLASSES_SRV] = m_bcClasses.srv;
-    bc[CLOD_RT_BC_ENTRY_RING_OFFSET] = m_bcRingItems;
+    bc[CLOD_RT_BC_ENTRY_RING_OFFSET] = CLOD_RT_BC_CLASSES * CLOD_RT_BC_LIST_BLOCKS;
+    bc[CLOD_RT_BC_SLAB_TABLE_UAV] = m_slabTable.uav;
+    bc[CLOD_RT_BC_BLOCKS_UAV] = m_bcBlocks.uav;
     const auto run = [&](const org::modules::ModulePipeline& pipeline, uint32_t threads, uint32_t width) {
         recording.BindComputePipeline(pipeline);
         org::modules::record::PushMiscConstants(recording, bc);
@@ -1999,12 +2045,14 @@ void CLodRayTracingSystem::RecordBlasCache(org::RecordingContext& recording, con
         RecordSceneClear(recording, pipelines, m_bcEntryTable, m_bcEntryTable.bytes);
         RecordSceneClear(recording, pipelines, m_bcCtrl, m_bcCtrl.bytes);
         GlobalUavBarrier(commands);
-        run(pipelines.bcInit, m_bcRingItems + m_bcEntries, 64u);
+        run(pipelines.bcInit, m_bcEntries, 64u);
         m_bcInitialized = true;
     }
     RecordSceneClear(recording, pipelines, m_bcIndex, m_bcIndex.bytes);
+    RecordSceneClear(recording, pipelines, m_bcBlocks, m_bcBlocks.bytes);
     run(pipelines.bcBegin, 1u, 1u);
     run(pipelines.bcIndex, m_bcEntries, 64u);
+    run(pipelines.bcFree, CLOD_RT_SLABS_MAX, 1u);
     run(pipelines.bcLookup, m_limits.maxBlases, 64u);
     run(pipelines.bcFinish, 1u, 1u);
     SceneStamp(commands, 4u);
@@ -2132,7 +2180,7 @@ void CLodRayTracingSystem::RecordSceneOmm(org::RecordingContext& recording, cons
 void CLodRayTracingSystem::AppendSceneRevision(std::vector<uint64_t>& out) const {
     out.push_back(uint64_t(m_tablesCleared) | (uint64_t(m_bcInitialized) << 1u) | (uint64_t(m_ptlasBuilt) << 2u)
         | (uint64_t(m_stats.droppedInstances != 0u) << 3u) | (uint64_t(OpacityMicromapsActive()) << 4u)
-        | (uint64_t(m_ommEnabled && m_ommPressure) << 5u) | (uint64_t(m_tlasBuilt) << 6u));
+        | (uint64_t(m_tlasBuilt) << 5u) | (uint64_t(OpacityMicromapsActive() ? m_ommRetire : 0u) << 32u));
     out.push_back((uint64_t(m_tlasBuildCount) << 32u) | m_tlasInstanceCount);
 }
 
