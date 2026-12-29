@@ -12,6 +12,7 @@
 //   lateparts   the same, with parts that are loaded when a view asks for them, at any time and some never: until then a group that is
 //               never resident stands for the part, and what stands in for its portals is drawn
 //   smallpool   a root and parts larger than the pool, looked at without moving: what is drawn comes to rest
+//   model       CLodPageResidency over random parts: after every step the old tables' bits, made from its changes, are its state and keep their rule
 //   lru         CLodPageLRU against a std::list
 //   budget      AllocateProportionalBudget: bounds, quanta, sums, flags and shares
 //   pagepool    PagePool's pages never overlap, stay where they are and always have memory while slabs come, go and change class
@@ -75,6 +76,7 @@
 #include "VirtualGeometry/Streaming/CLodUploadStream.h"
 
 #include "FakeSlabMemory.h"
+#include "pclod_page_residency.h"
 
 // The streaming service's steps are private and normally run on its worker. An explicit instantiation may name private
 // members, so the test calls the real ones (as clodrt_streaming_tests.cpp does).
@@ -1736,6 +1738,7 @@ const Property kProperties[] = {
 	{ "portals", &CasePortals, 60u, {} },
 	{ "lateparts", &CaseLateParts, 100u, {} },
 	{ "smallpool", &CaseSmallPool, 20u, {} },
+	{ "model", &CasePageResidency<Random>, 400u, {} },
 	{ "lru", &CaseLru, 400u, {} },
 	{ "budget", &CaseBudget, 200000u, {} },
 	{ "pagepool", &CasePagePool, 100u, {} },
@@ -1745,7 +1748,7 @@ int RunProperty(int argc, char** argv, org::Runtime& runtime) {
 	const std::string_view name = argc > 1 ? argv[1] : "";
 	const auto property = std::find_if(std::begin(kProperties), std::end(kProperties), [&](const Property& p) { return name == p.name; });
 	if (property == std::end(kProperties)) {
-		std::puts("usage: pclod_streaming_random residency|cancelled|parents|portals|lateparts|smallpool|lru|budget|pagepool [seed] [count]");
+		std::puts("usage: pclod_streaming_random residency|cancelled|parents|portals|lateparts|smallpool|model|lru|budget|pagepool [seed] [count]");
 		return kBroken;
 	}
 	const uint64_t firstSeed = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 1000u;
