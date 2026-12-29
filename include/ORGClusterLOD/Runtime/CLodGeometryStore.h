@@ -393,12 +393,13 @@ namespace org::clod {
 		};
 
 		// Global group index -> shared streaming state, readable from any thread without a lock. Writers hold
-		// m_authoringMutex. The index space is cut into chunks of 4096 groups; each chunk holds the ranges
+		// m_authoringMutex. The index space is cut into chunks of 2^chunkShift groups; each chunk holds the ranges
 		// that overlap it, sorted by begin, as an immutable vector swapped in atomically. A write therefore costs the
-		// chunks its range touches, never the scene, and a read is one atomic load and a binary search.
+		// chunks its range touches, never the scene, and a read is one atomic load and a binary search. A write copies its chunks:
+		// they must be small enough to hold few ranges.
 		class CLodGroupRangeIndex {
 		public:
-			CLodGroupRangeIndex() = default;
+			explicit CLodGroupRangeIndex(uint32_t chunkShift) : m_chunkShift(chunkShift) {}
 			CLodGroupRangeIndex(const CLodGroupRangeIndex&) = delete;
 			CLodGroupRangeIndex& operator=(const CLodGroupRangeIndex&) = delete;
 			~CLodGroupRangeIndex();
@@ -410,15 +411,15 @@ namespace org::clod {
 		private:
 			using Chunk = std::vector<CLodSharedStreamingRange>;
 			using ChunkSlot = std::atomic<std::shared_ptr<const Chunk>>;
-			static constexpr uint32_t kChunkShift = 12u;
 			static constexpr uint32_t kBlockShift = 10u;
-			static constexpr uint32_t kBlockCount = 256u; // 2^30 groups.
+			static constexpr uint32_t kBlockCount = 1024u; // With kBlockShift, 2^20 chunks.
 			struct Block {
 				std::array<ChunkSlot, 1u << kBlockShift> chunks;
 			};
 			ChunkSlot* WritableSlot(uint32_t chunk);
 			const ChunkSlot* ReadableSlot(uint32_t chunk) const;
 			template <typename Edit> void EditChunks(uint32_t begin, uint32_t end, Edit&& edit);
+			const uint32_t m_chunkShift;
 			std::array<std::atomic<Block*>, kBlockCount> m_blocks{};
 		};
 
@@ -495,8 +496,8 @@ namespace org::clod {
 		// Serializes the mutable authoring registry. Render consumers never acquire
 		// this lock; they consume immutable geometry-buffer versions from a frame snapshot.
 		mutable std::recursive_mutex m_authoringMutex;
-		CLodGroupRangeIndex m_clodGroupRangeIndex;
-		CLodGroupRangeIndex m_clodPartIndex; // The same by part number (CLodPartPageHeader::owner), one each.
+		CLodGroupRangeIndex m_clodGroupRangeIndex{ 12u };
+		CLodGroupRangeIndex m_clodPartIndex{ 3u }; // The same by part number (CLodPartPageHeader::owner), one each.
 		mutable std::mutex m_clodStreamingDomainEventsMutex;
 		std::vector<org::clod::CLodStreamingDomainEvent> m_clodStreamingDomainEvents;
 		std::atomic<uint64_t> m_clodStreamingDomainEventGeneration{0};

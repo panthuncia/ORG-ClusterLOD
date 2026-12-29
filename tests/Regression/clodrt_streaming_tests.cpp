@@ -4,17 +4,21 @@
 //   F2  a mesh removed while a group waits for its upload fence must give the group's pages back
 //   F4  the streaming domain snapshot must hold every active range, a hierarchy root's portal parts included
 //   F5  the store must name the same edges from both ends, whichever branches are drawn, for a mesh without forks
+//   grow  the page pool grows over all its buffers: no page moves, no two pages share bytes, and a full pool says so
 // The argument names the one to run. Returns 0 pass, 1 bug, 2 broken control or setup.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -534,6 +538,65 @@ int TestRelatedGroups() {
 	return kPass;
 }
 
+int TestPoolGrowth() {
+	constexpr uint64_t kMiB = 1ull << 20u;
+	clod::PagePool::Config config;
+	config.slabSize = config.pinnedSlabSize = kMiB;
+	config.numStreamingSlabs = 100;
+	config.initialStreamingSlabs = { 1u, 0u, 0u, 0u, 0u, 0u, 0u };
+	config.bufferBytes = { 2u * kMiB, 3u * kMiB, 4u * kMiB, 4u * kMiB };
+	config.debugName = "ClodrtGrowingPool";
+	clod::PagePool pool(config);
+	struct Place {
+		uint32_t address;
+		std::shared_ptr<org::Buffer> buffer;
+		uint64_t offset;
+	};
+	std::map<uint32_t, Place> places;
+	const auto fail = [](const char* what, uint32_t page) {
+		std::printf("BUG clodrt-grow: %s (page %u)\n", what, page);
+		return kBug;
+	};
+	const auto check = [&](const std::vector<uint32_t>& added) {
+		for (const uint32_t page : added) places[page] = { pool.GetPageAddress(page), pool.GetPageBuffer(page), pool.GetPageByteOffset(page) };
+		std::set<std::pair<uint32_t, uint64_t>> used; // 4 KiB steps by buffer
+		for (const auto& [page, place] : places) {
+			if (place.address != pool.GetPageAddress(page) || place.buffer != pool.GetPageBuffer(page) || place.offset != pool.GetPageByteOffset(page))
+				return fail("a page moved", page);
+			const uint32_t buffer = place.address >> clod::PagePool::kPageAddressOffsetBits;
+			const uint64_t offset = uint64_t{ place.address & ((1u << clod::PagePool::kPageAddressOffsetBits) - 1u) } << clod::PagePool::kPageAddressStepShift;
+			if (place.address == 0u || place.address >> clod::PagePool::kPageAddressBits != 0u) return fail("no valid address", page);
+			if (offset != place.offset || buffer >= pool.GetBufferCount() || pool.GetBuffer(buffer) != place.buffer) return fail("the address names another place", page);
+			const uint32_t size = pool.GetPageSize(page);
+			if (offset + size > place.buffer->GetSize()) return fail("past the buffer's end", page);
+			for (uint64_t step = offset; step < offset + size; step += 4096u)
+				if (!used.emplace(buffer, step).second) return fail("bytes of another page", page);
+		}
+		return kPass;
+	};
+	if (check(pool.GetGeneralPageIDs(4096u)) != kPass) return kBug;
+	uint32_t grown = 0;
+	for (const uint32_t size : { 4096u, 65536u, 262144u }) {
+		for (uint32_t i = 0; i < 3u; ++i, ++grown) {
+			if (check(pool.GrowGeneralPageClass(size)) != kPass) return kBug;
+			if (i == 0u && check(pool.AllocatePinnedPages(std::array{ size })) != kPass) return kBug;
+		}
+	}
+	if (pool.GetBufferCount() != clod::PagePool::kMaxBuffers) {
+		std::printf("CONTROL broken: %u buffers after %u slabs\n", pool.GetBufferCount(), grown);
+		return kBroken;
+	}
+	const size_t before = places.size();
+	std::vector<uint32_t> last;
+	for (uint32_t i = 0; i < 8u; ++i) {
+		last = pool.GrowGeneralPageClass(262144u);
+		if (check(last) != kPass) return kBug;
+	}
+	if (!last.empty() || pool.CanGrow()) return fail("a full pool still grows", 0u);
+	std::printf("PASS clodrt-grow: %zu pages, %zu before the pool was full\n", places.size(), before);
+	return kPass;
+}
+
 int Run(std::string_view id) {
 	Microsoft::WRL::ComPtr<IDXGIFactory6> factory;
 	Microsoft::WRL::ComPtr<IDXGIAdapter> warp;
@@ -562,7 +625,8 @@ int Run(std::string_view id) {
 	if (id == "F2") return TestRemoveWhileUploading();
 	if (id == "F4") return TestPortalPartSnapshot();
 	if (id == "F5") return TestRelatedGroups();
-	std::puts("usage: Regression_clodrt_streaming F1|F2|F4|F5");
+	if (id == "grow") return TestPoolGrowth();
+	std::puts("usage: Regression_clodrt_streaming F1|F2|F4|F5|grow");
 	return kBroken;
 }
 

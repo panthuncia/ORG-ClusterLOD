@@ -1269,10 +1269,10 @@ void CLodGeometryStore::CLodGroupRangeIndex::EditChunks(uint32_t begin, uint32_t
 	if (end <= begin) {
 		return;
 	}
-	for (uint32_t chunk = begin >> kChunkShift; chunk <= ((end - 1u) >> kChunkShift); ++chunk) {
+	for (uint32_t chunk = begin >> m_chunkShift; chunk <= ((end - 1u) >> m_chunkShift); ++chunk) {
 		ChunkSlot* slot = WritableSlot(chunk);
 		if (slot == nullptr) {
-			spdlog::error("CLod group range index: groups [{}, {}) are past its {} groups", begin, end, uint64_t(kBlockCount) << (kBlockShift + kChunkShift));
+			spdlog::error("CLod group range index: groups [{}, {}) are past its {} groups", begin, end, uint64_t(kBlockCount) << (kBlockShift + m_chunkShift));
 			return;
 		}
 		const std::shared_ptr<const Chunk> current = slot->load(std::memory_order_acquire);
@@ -1301,7 +1301,7 @@ void CLodGeometryStore::CLodGroupRangeIndex::Remove(uint32_t begin, uint32_t end
 
 std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::CLodGroupRangeIndex::Find(uint32_t groupGlobalIndex, uint32_t& outGroupLocalIndex) const {
 	outGroupLocalIndex = 0u;
-	const ChunkSlot* slot = ReadableSlot(groupGlobalIndex >> kChunkShift);
+	const ChunkSlot* slot = ReadableSlot(groupGlobalIndex >> m_chunkShift);
 	if (slot == nullptr) {
 		return nullptr;
 	}
