@@ -251,6 +251,9 @@ enum class CLodWorkGraphCounterIndex : uint32_t {
     SWRasterAlphaRejectedPixels,
     SWRasterVisibilityWrites,
 
+    // Clusters that asked for a place in the visible cluster list, over both phases and every kind of raster (VisibleClusterWrites counts
+    // hardware raster only). What is over the list's capacity was dropped.
+    VisibleClustersWanted,
     Count
 };
 

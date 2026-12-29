@@ -100,6 +100,8 @@ static const uint WG_COUNTER_DYNAMIC_WIND_BOUNDS_CACHE_PROBE_FAILURES = 234u;
 static const uint WG_COUNTER_DYNAMIC_WIND_BOUNDS_CACHE_INELIGIBLE = 236u;
 static const uint WG_COUNTER_RECEIVER_SUBPAGE_MESHLET_TESTS = 246u;
 static const uint WG_COUNTER_RECEIVER_SUBPAGE_MESHLET_REJECTS = 247u;
+// Clusters that asked for a place in the visible cluster list, with those it had no room for.
+static const uint WG_COUNTER_VISIBLE_CLUSTERS_WANTED = 260u;
 static const uint WG_COUNTER_TRAVERSE_COALESCED_LAUNCHES = 18;
 static const uint WG_COUNTER_TRAVERSE_COALESCED_INPUT_RECORDS = 19;
 static const uint WG_COUNTER_TRAVERSE_COALESCED_INPUT_COUNT_1 = 20;

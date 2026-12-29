@@ -193,6 +193,7 @@ void CLodAppendVoxelRasterClusterWork(
 
         uint combinedSlot = 0u;
         InterlockedAdd(replayState[0].visibleClusterCombinedCount, 1u, combinedSlot);
+        WGTelemetryAdd(WG_COUNTER_VISIBLE_CLUSTERS_WANTED, 1u);
         if (combinedSlot >= visibleClusterWriteCapacity)
         {
             InterlockedMin(replayState[0].visibleClusterCombinedCount, visibleClusterWriteCapacity);

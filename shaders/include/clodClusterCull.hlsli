@@ -758,6 +758,7 @@ void ClusterCullBody(
             uint hwCombinedBase = 0u;
             if (WaveGetLaneIndex() == hwLeader) {
                 InterlockedAdd(replayState[0].visibleClusterCombinedCount, hwWriteCount, hwCombinedBase);
+                WGTelemetryAdd(WG_COUNTER_VISIBLE_CLUSTERS_WANTED, hwWriteCount);
             }
             hwCombinedBase = WaveReadLaneAt(hwCombinedBase, hwLeader);
 
@@ -871,6 +872,7 @@ void ClusterCullBody(
                 uint hwCombinedBase = 0u;
                 if (WaveGetLaneIndex() == hwLeader) {
                     InterlockedAdd(replayState[0].visibleClusterCombinedCount, hwWriteCount, hwCombinedBase);
+                    WGTelemetryAdd(WG_COUNTER_VISIBLE_CLUSTERS_WANTED, hwWriteCount);
                 }
                 hwCombinedBase = WaveReadLaneAt(hwCombinedBase, hwLeader);
 
@@ -1067,6 +1069,7 @@ void ClusterCullBody(
                 uint hwCombinedBase = 0u;
                 if (WaveGetLaneIndex() == hwLeader) {
                     InterlockedAdd(replayState[0].visibleClusterCombinedCount, hwWriteCount, hwCombinedBase);
+                    WGTelemetryAdd(WG_COUNTER_VISIBLE_CLUSTERS_WANTED, hwWriteCount);
                 }
                 hwCombinedBase = WaveReadLaneAt(hwCombinedBase, hwLeader);
 
@@ -1153,6 +1156,7 @@ void ClusterCullBody(
                 uint reyesCombinedBase = 0u;
                 if (WaveGetLaneIndex() == reyesLeader) {
                     InterlockedAdd(replayState[0].visibleClusterCombinedCount, reyesIterCount, reyesCombinedBase);
+                    WGTelemetryAdd(WG_COUNTER_VISIBLE_CLUSTERS_WANTED, reyesIterCount);
                 }
                 reyesCombinedBase = WaveReadLaneAt(reyesCombinedBase, reyesLeader);
 
@@ -1207,6 +1211,7 @@ void ClusterCullBody(
                 uint swCombinedBase = 0;
                 if (WaveGetLaneIndex() == swLeader) {
                     InterlockedAdd(replayState[0].visibleClusterCombinedCount, swIterCount, swCombinedBase);
+                    WGTelemetryAdd(WG_COUNTER_VISIBLE_CLUSTERS_WANTED, swIterCount);
                 }
                 swCombinedBase = WaveReadLaneAt(swCombinedBase, swLeader);
 

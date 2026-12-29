@@ -202,7 +202,7 @@ private:
     bool IsGroupCommitReady(uint32_t groupIndex) const;
     // ORGCLOD_STREAMING_VALIDATE=1: every resident group's coarser group is resident. Reports what isn't.
     void ValidateResidency(ICLodGeometryStorage* meshManager);
-    // Every kPoolUseLogTicks, if it changed: slabs and pages of each size class.
+    // With ORGCLOD_PAGE_POOL_USE=1, every kPoolUseLogTicks, if it changed: slabs and pages of each size class. Visits every page.
     void LogPagePoolUse(ICLodGeometryStorage* meshManager);
     // Ends a load whose read is not in flight: gives back its preallocated pages and clears its request.
     void AbandonGroupLoad(uint32_t groupIndex, ICLodGeometryStorage* meshManager);

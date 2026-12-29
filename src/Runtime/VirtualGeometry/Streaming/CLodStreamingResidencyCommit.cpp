@@ -421,7 +421,12 @@ std::optional<uint32_t> CLodStreamingSystem::FindUnavailableParent(uint32_t grou
 }
 
 void CLodStreamingSystem::LogPagePoolUse(ICLodGeometryStorage* meshManager) {
-    const PagePool* pool = meshManager != nullptr ? meshManager->GetCLodPagePool() : nullptr;
+    // It visits every page, so only on request.
+    static const bool enabled = [] {
+        const char* text = std::getenv("ORGCLOD_PAGE_POOL_USE");
+        return text != nullptr && text[0] == '1';
+    }();
+    const PagePool* pool = enabled && meshManager != nullptr ? meshManager->GetCLodPagePool() : nullptr;
     if (pool == nullptr || m_streamingDiagnosticTick % kPoolUseLogTicks != 0u) return;
     struct Use {
         uint32_t slabs = 0u, used = 0u, idle = 0u, busy = 0u, free = 0u;
