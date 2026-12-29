@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -404,7 +405,7 @@ private:
     // when it reads the release back, and only then reuses.
     std::vector<std::array<uint32_t, CLOD_RT_OMM_SLOT_BYTES / 4u>> m_ommTableCpu;
     std::vector<OmmSlotAllocation> m_ommSlotAllocations;
-    std::map<OmmKey, uint32_t> m_ommKnown; // Those in the table, loading or waiting to retry: the page the run was in last.
+    std::set<OmmKey> m_ommKnown; // Those in the table, loading or waiting to retry.
     std::vector<OmmSource> m_ommRetries; // To load again once the pools have room.
     bool m_ommFreedSinceRetry = false;
     uint32_t m_ommInsertedSlot = 0; // InsertOmmEntry's last slot.
@@ -414,7 +415,6 @@ private:
     std::vector<OmmArrayBuild> m_ommBuilds;
     std::vector<OmmIndexCopy> m_ommCopies;
     std::vector<uint32_t> m_ommTableWrites; // Table slots.
-    std::vector<std::array<uint32_t, 4>> m_ommRebuilds; // CLOD_RT_CACHE_OMM_REBUILD_SRV's. One per run: two would leave it two entries.
     uint64_t m_ommUploadBytes = 0;
     uint64_t m_ommScratchUsed = 0;
     bool m_ommPoolsReady = false;

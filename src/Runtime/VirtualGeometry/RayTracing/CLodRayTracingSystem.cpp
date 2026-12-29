@@ -639,8 +639,7 @@ bool CLodRayTracingSystem::EnsureInitialized(rhi::Device device, const RayTracin
     if (m_ommEnabled) {
         // Per frame in flight: baked micromaps, which array builds read straight from here, then table writes, then
         // the rebuild list.
-        m_ommUploadSliceBytes = AlignUp(m_limits.ommUploadBytesPerFrame + uint64_t(m_limits.ommTableWritesPerFrame) * CLOD_RT_OMM_SLOT_BYTES
-            + (1u + uint64_t(m_limits.ommRebuildsPerFrame)) * kOmmRebuildBytes, kOmmUploadAlignment);
+        m_ommUploadSliceBytes = AlignUp(m_limits.ommUploadBytesPerFrame + uint64_t(m_limits.ommTableWritesPerFrame) * CLOD_RT_OMM_SLOT_BYTES, kOmmUploadAlignment);
         ok = ok && CreateBuffer(m_ommUpload, m_ommUploadSliceBytes * m_framesInFlight, rhi::HeapType::Upload, {}, "CLod RT baked micromaps");
         m_ommScratch = makeScratch(AlignUp(m_limits.ommScratchBytes, kOmmScratchAlignment), "CLod RT micromap scratch");
         m_ommScope = org::clod::CLodTaskRunner().CreateScope("CLodRayTracingMicromaps");
@@ -891,10 +890,9 @@ org::DeclaredViewToken CLodRayTracingSystem::DeclareSceneTlas(org::RenderPassBui
 }
 
 void CLodRayTracingSystem::DeclareSceneOmm(org::RenderPassBuilder& builder, SceneTransients& transients) const {
-    // As the CLAS pass declares them (RecordOmmUploads copies into the table, the rebuild list and the index pool, and builds
+    // As the CLAS pass declares them (RecordOmmUploads copies into the table and the index pool, and builds
     // micromap arrays from the upload heap).
     builder.UnorderedAccess(m_ommTable.buffer);
-    builder.UnorderedAccess(m_ommRebuild.buffer);
     builder.AccelerationStructureBuild(org::modules::ResourceGroupResolver(m_ommArrays));
     builder.AccelerationStructureBuildInput(org::modules::ResourceGroupResolver(m_ommIndices));
     if (m_ommUpload) {
@@ -1257,10 +1255,10 @@ void CLodRayTracingSystem::RequestOmmLoads(org::clod::CLodGeometryStore& store, 
     for (uint32_t i = 0u; i < count; ++i) {
         const uint32_t* const w = wanted + size_t(i) * (kOmmWantedBytes / 4u); // [a slot's name], [page, clusters, 0, 0]
         const OmmKey key{ w[0], w[1], w[2], w[3] };
-        if (const auto [known, added] = m_ommKnown.insert_or_assign(key, w[4]); !added) continue;
+        if (!m_ommKnown.insert(key).second) continue;
         OmmSource source{ key, {} };
         if (!store.GetCLodRayTracingRun(key.partPlusOne - 1u, key.group, w[4], w[5], source.run)) {
-            m_ommKnown.erase(key); // Its page has gone since. Asked for again when it is next built.
+            m_ommKnown.erase(key); // Its page has gone since. Asked for again while a run needs it.
             continue;
         }
         if (source.run.containerPath.empty()) {
@@ -1443,7 +1441,7 @@ void CLodRayTracingSystem::StageOmmLoads() {
     const uint64_t sliceBase = SliceOffset(m_ommUploadSliceBytes, m_frame % m_framesInFlight);
     size_t done = 0u;
     for (; done < m_ommWaiting.size(); ++done) {
-        if (m_ommTableWrites.size() >= m_limits.ommTableWritesPerFrame || m_ommRebuilds.size() >= m_limits.ommRebuildsPerFrame) break;
+        if (m_ommTableWrites.size() >= m_limits.ommTableWritesPerFrame) break;
         OmmLoad& load = m_ommWaiting[done];
         const OmmKey key = load.source.key;
         const uint32_t clusters = static_cast<uint32_t>(load.source.run.groupOrdinals.size());
@@ -1481,7 +1479,7 @@ void CLodRayTracingSystem::StageOmmLoads() {
                 m_ommRetries.push_back(std::move(load.source));
             }
             else {
-                m_ommKnown.erase(key); // Asked for again when it is next built.
+                m_ommKnown.erase(key); // Asked for again while a run needs it.
             }
             continue;
         }
@@ -1519,10 +1517,6 @@ void CLodRayTracingSystem::StageOmmLoads() {
         }
         m_ommCopies.push_back({ sliceBase + indicesOffset, firstUnit, clusters });
         m_ommUploadBytes += uploadBytes;
-        const uint32_t page = m_ommKnown.at(key), group = key.group + 1u;
-        if (std::ranges::none_of(m_ommRebuilds, [&](const auto& listed) { return listed[0] == page && listed[1] == group; })) {
-            m_ommRebuilds.push_back({ page, group, key.stamp, m_ommInsertedSlot + 1u });
-        }
         ++m_stats.ommGroupsLoaded;
         m_stats.ommMicromapsTotal += load.descCount;
         m_stats.ommUploadBytesTotal += uploadBytes;
@@ -1548,31 +1542,24 @@ void CLodRayTracingSystem::RecordOmmUploads(rhi::CommandList& commands, rhi::Res
     const uint64_t sliceBase = SliceOffset(m_ommUploadSliceBytes, m_frame % m_framesInFlight);
     uint8_t* upload = m_ommUpload.mapped + sliceBase;
     const uint64_t writesOffset = m_limits.ommUploadBytesPerFrame;
-    const uint64_t rebuildOffset = writesOffset + uint64_t(m_limits.ommTableWritesPerFrame) * CLOD_RT_OMM_SLOT_BYTES;
 
-    // The table and the rebuild list: copies, so the GPU sees an entry only once this frame has built what it names.
+    // The table: copies, so the GPU sees an entry only once this frame has built what it names. Runs that wait for it find it there (Evict).
     for (size_t i = 0; i < m_ommTableWrites.size(); ++i) {
         std::memcpy(upload + writesOffset + i * CLOD_RT_OMM_SLOT_BYTES, m_ommTableCpu[m_ommTableWrites[i]].data(), CLOD_RT_OMM_SLOT_BYTES);
     }
-    const uint32_t rebuildCount = static_cast<uint32_t>(m_ommRebuilds.size());
-    const std::array<uint32_t, 4> rebuildHeader = { rebuildCount, 0u, rebuildCount, 0u };
-    static_assert(sizeof(rebuildHeader) == kOmmRebuildBytes);
-    std::memcpy(upload + rebuildOffset, rebuildHeader.data(), kOmmRebuildBytes);
-    if (rebuildCount != 0u) std::memcpy(upload + rebuildOffset + kOmmRebuildBytes, m_ommRebuilds.data(), size_t(rebuildCount) * kOmmRebuildBytes);
 
-    // Declared by the CLAS pass as unordered access (the table, the rebuild list) and a build input (the index pool).
-    Transition(commands, { m_ommTable.Handle(), m_ommRebuild.Handle() }, kUav, kCopyDest);
+    // Declared by the CLAS pass as unordered access (the table) and a build input (the index pool).
+    Transition(commands, { m_ommTable.Handle() }, kUav, kCopyDest);
     if (m_ommPoolsReady) Transition(commands, { m_ommIndexPool.Handle() }, kBuildInput, kCopyDest);
     for (size_t i = 0; i < m_ommTableWrites.size(); ++i) {
         commands.CopyBufferRegion(m_ommTable.Handle(), uint64_t(m_ommTableWrites[i]) * CLOD_RT_OMM_SLOT_BYTES, m_ommUpload.Handle(),
             sliceBase + writesOffset + i * CLOD_RT_OMM_SLOT_BYTES, CLOD_RT_OMM_SLOT_BYTES);
     }
-    commands.CopyBufferRegion(m_ommRebuild.Handle(), 0u, m_ommUpload.Handle(), sliceBase + rebuildOffset, (1u + uint64_t(rebuildCount)) * kOmmRebuildBytes);
     for (const OmmIndexCopy& copy : m_ommCopies) {
         commands.CopyBufferRegion(m_ommIndexPool.Handle(), uint64_t(copy.firstUnit) * CLOD_RT_OMM_INDEX_UNIT_BYTES, m_ommUpload.Handle(),
             copy.uploadOffset, uint64_t(copy.units) * CLOD_RT_OMM_INDEX_UNIT_BYTES);
     }
-    Transition(commands, { m_ommTable.Handle(), m_ommRebuild.Handle() }, kCopyDest, kUav);
+    Transition(commands, { m_ommTable.Handle() }, kCopyDest, kUav);
     if (m_ommPoolsReady) Transition(commands, { m_ommIndexPool.Handle() }, kCopyDest, kBuildInput);
 
     if (!m_ommBuilds.empty()) {
@@ -1598,7 +1585,6 @@ void CLodRayTracingSystem::RecordOmmUploads(rhi::CommandList& commands, rhi::Res
     m_ommBuilds.clear();
     m_ommCopies.clear();
     m_ommTableWrites.clear();
-    m_ommRebuilds.clear();
     m_ommUploadBytes = 0u;
     m_ommScratchUsed = 0u;
     m_ommStaged = false;

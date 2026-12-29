@@ -1,6 +1,7 @@
 // The CLAS cache's pages while the memory under them comes and goes in slabs (rayTracingSceneBuild.hlsl, clodRayTracingSetupRootConstants.h
 // "The slab table"): the free page list must hold every page that may be given out and no other, above all none without memory, and
-// Evict must empty closing slabs without letting go of what the frame uses.
+// Evict must empty closing slabs without letting go of what the frame uses. Evict also has to list a used run that was built without its
+// micromaps until it has them: a run listed once, when they came in, lost them for good if that frame had no room for the rebuild.
 // Compiles the functions' own text, cut from the production files. WARP with BR_GPU_TESTS_WARP=1. Runs from the renderer's runtime
 // directory (dxcompiler.dll). Returns 0 pass, 1 bug, 2 broken setup.
 #include <algorithm>
@@ -21,7 +22,7 @@ namespace {
 using limits_test::Gpu;
 using limits_test::ReadText;
 
-enum Buffer : uint32_t { Ctrl, Entries, PageNext, PageRefs, Queues, Table, Rebuilds };
+enum Buffer : uint32_t { Ctrl, Entries, PageNext, PageRefs, Queues, Table, Rebuilds, OmmTable, OmmUsed, OmmWanted };
 constexpr uint32_t kPagesPerSlab = 128u, kSlabs = 6u, kPages = kPagesPerSlab * kSlabs, kFirstPage = 100u;
 constexpr uint32_t kFrame = 1000u, kProtected = 3u, kEntries = 1024u, kKeepAge = 300u, kIdleFrames = 600u;
 constexpr uint32_t kStates[kSlabs] = { CLOD_RT_SLAB_KEPT, CLOD_RT_SLAB_OPEN, CLOD_RT_SLAB_CLOSING, CLOD_RT_SLAB_NONE, CLOD_RT_SLAB_OPEN, CLOD_RT_SLAB_CLOSING };
@@ -43,7 +44,13 @@ constexpr char kBind[] = R"(
 #undef CLOD_RT_CACHE_OMM_REBUILD_UAV
 #define CLOD_RT_CACHE_OMM_REBUILD_UAV 13
 #undef CLOD_RT_CACHE_OMM_TABLE_UAV
-#define CLOD_RT_CACHE_OMM_TABLE_UAV 13
+#define CLOD_RT_CACHE_OMM_TABLE_UAV 15
+#undef CLOD_RT_CACHE_OMM_USED_UAV
+#define CLOD_RT_CACHE_OMM_USED_UAV 17
+#undef CLOD_RT_CACHE_OMM_WANTED_UAV
+#define CLOD_RT_CACHE_OMM_WANTED_UAV 19
+#undef CLOD_RT_CACHE_OMM_ACTIVE
+#define CLOD_RT_CACHE_OMM_ACTIVE 1u
 #undef CLOD_RT_CACHE_OMM_RETIRE_WINDOW
 #define CLOD_RT_CACHE_OMM_RETIRE_WINDOW 0u
 #undef CLOD_RT_CACHE_OMM_REBUILD_CAPACITY
@@ -62,6 +69,11 @@ constexpr char kBind[] = R"(
 #define CLOD_RT_CACHE_WATERMARK_PAGES 0u
 #undef CLOD_RT_CACHE_BUDGET
 #define CLOD_RT_CACHE_BUDGET 64u
+// Pages: the part that owns page p is p + 100, and its content is 9, but page 900's, which has changed.
+struct CLodPartPageHeader { uint owner; uint contentStamp; };
+uint CLodPageDescriptorIndex(uint page) { return page; }
+uint CLodPageByteOffset(uint page) { return 0u; }
+CLodPartPageHeader CLodLoadPartPageHeader(uint page, uint offset) { CLodPartPageHeader part; part.owner = page + 100u; part.contentStamp = page == 900u ? 8u : 9u; return part; }
 )";
 static_assert(kPages == 768u && kEntries == 1024u);
 
@@ -80,7 +92,8 @@ struct Kernels {
 		text = ReadText(CLOD_RT_CONSTANTS) + kBind;
 		for (const char* function : { "uint CLodRtCacheFrame(", "void CLodRtCacheCount(", "uint CLodRtSlabWord(", "uint CLodRtPageSlabState(", "uint CLodRtQueueCount(",
 				 "uint CLodRtQueueBase(", "uint CLodRtQueuePushPlaces(", "void CLodRtQueueWrite(", "uint CLodRtQueueAvailable(", "void CLodRtCacheFreeEntry(",
-				 "bool CLodRtPageFree(", "void CLodRtCacheCountPagesCS(", "void CLodRtCachePlacePagesCS(", "void CLodRtCacheListPagesCS(", "void CLodRtListDrain(",
+				 "bool CLodRtPageFree(", "void CLodRtCacheCountPagesCS(", "void CLodRtCachePlacePagesCS(", "void CLodRtCacheListPagesCS(", "uint CLodRtOmmHash(", "uint CLodRtOmmLookup(",
+				 "uint CLodRtCacheRequestMicromaps(", "uint CLodRtCacheAwaitedMicromaps(", "void CLodRtListRebuild(",
 				 "bool CLodRtEntryDrains(", "void CLodRtCacheEvictCS(" })
 			text += vsm_review::Block(scene, function) + "\n";
 	}
@@ -146,14 +159,17 @@ void FreePages(Kernels& k) {
 
 struct Entry {
 	uint32_t id, idle, flags, firstPage, secondPage; // secondPage 0: none
+	uint32_t identity = 0, ommSlotPlusOne = 0, geometryPage = 0; // geometryPage 0: id + 1
 };
 
 // Returns the pages' users after Evict, and leaves the rest in the buffers.
-void Evict(Kernels& k, const std::vector<Entry>& list, uint32_t flags, const std::vector<uint32_t>& rebuilds) {
+void Evict(Kernels& k, const std::vector<Entry>& list, uint32_t flags) {
 	std::vector<uint32_t> entries(kEntries * CLOD_RT_CACHE_ENTRY_BYTES / 4u), refs(kPages), next(kPages);
 	for (const Entry& e : list) {
 		uint32_t* words = entries.data() + size_t{ e.id } * (CLOD_RT_CACHE_ENTRY_BYTES / 4u);
-		words[0] = e.id + 1u;
+		words[0] = e.geometryPage ? e.geometryPage : e.id + 1u;
+		words[CLOD_RT_CACHE_ENTRY_OMM_OFFSET / 4u] = e.ommSlotPlusOne;
+		words[CLOD_RT_CACHE_ENTRY_IDENTITY_OFFSET / 4u] = e.identity;
 		words[1] = e.secondPage ? 2u : 1u;
 		words[2] = e.firstPage;
 		words[4] = 1u;
@@ -169,9 +185,7 @@ void Evict(Kernels& k, const std::vector<Entry>& list, uint32_t flags, const std
 	k.gpu.Write(PageRefs, refs);
 	k.gpu.Write(PageNext, next);
 	k.gpu.Write(Table, SlabTable(flags));
-	auto words = rebuilds;
-	words.resize((1u + 256u) * 4u);
-	k.gpu.Write(Rebuilds, words);
+	k.gpu.Write(Rebuilds, std::vector<uint32_t>((1u + 256u) * 4u));
 	k.Run("CLodRtCacheEvictCS", kEntries);
 }
 
@@ -186,7 +200,7 @@ void Eviction(Kernels& k) {
 	const auto alive = [&](uint32_t id) { return k.gpu.Read(Entries)[size_t{ id } * (CLOD_RT_CACHE_ENTRY_BYTES / 4u)] != 0u; };
 	const auto check = [&](const char* what, uint32_t id, bool stays) { Expect(alive(id) == stays, what, alive(id), stays); };
 
-	Evict(k, list, 0u, {});
+	Evict(k, list, 0u);
 	check("idle past the idle time, its turn", 512, false);
 	check("a base idle for a little less", 513, true);
 	check("idle for less", 514, true);
@@ -196,30 +210,84 @@ void Eviction(Kernels& k) {
 	Expect(k.gpu.Read(PageNext)[kOpen] == kFrame, "a freed page's frame", k.gpu.Read(PageNext)[kOpen], kFrame);
 	Expect(k.gpu.Read(PageRefs)[kOpen + 2u] == 2u, "a shared page's users", k.gpu.Read(PageRefs)[kOpen + 2u], 2u);
 
-	// The CPU's list has entry 6's run.
-	Evict(k, list, CLOD_RT_SLAB_FLAG_DRAINING, { 1u, 0u, 1u, 0u, 7u, 1u, 9u, 3u });
+	Evict(k, list, CLOD_RT_SLAB_FLAG_DRAINING);
 	check("idle past the idle time while draining", 0, false);
 	check("in a closing slab, used", 1, true);
 	check("in a closing slab, idle", 3, false);
 	check("in a closing slab, idle for a moment", 4, true);
 	auto rebuilds = k.gpu.Read(Rebuilds);
 	Expect(rebuilds[0] == 3u, "runs to build again", rebuilds[0], 3u);
-	std::vector<uint32_t> runs = { rebuilds[8], rebuilds[12] };
+	std::vector<uint32_t> runs = { rebuilds[4], rebuilds[8], rebuilds[12] };
 	std::ranges::sort(runs);
-	Expect(runs == std::vector<uint32_t>{ 2u, 3u }, "the runs in closing slabs", runs[0] * 100u + runs[1], 203u);
+	Expect(runs == std::vector<uint32_t>{ 2u, 3u, 7u }, "the runs in closing slabs", runs[0] * 10000u + runs[1] * 100u + runs[2], 20307u);
 	Expect(rebuilds[9] == 1u && rebuilds[10] == 9u && rebuilds[11] == CLOD_RT_REBUILD_DRAIN, "what such a run's row says", rebuilds[11], CLOD_RT_REBUILD_DRAIN);
 
 	std::vector<Entry> many;
 	for (uint32_t i = 0; i < 100u; ++i) many.push_back({ i, 0, 0, kClosing + i, 0 });
-	Evict(k, many, CLOD_RT_SLAB_FLAG_DRAINING, {});
+	Evict(k, many, CLOD_RT_SLAB_FLAG_DRAINING);
 	rebuilds = k.gpu.Read(Rebuilds);
 	Expect(rebuilds[0] == CLOD_RT_REBUILD_DRAINS_PER_FRAME, "a frame's share of a closing slab", rebuilds[0], CLOD_RT_REBUILD_DRAINS_PER_FRAME);
 	check("the rest waits where it is", 99, true);
 
 	// Short of memory: a quarter of the idle time.
-	Evict(k, { { 512, 160, 0, kOpen, 0 }, { 513, 140, 0, kOpen + 1u, 0 } }, CLOD_RT_SLAB_FLAG_SHORT, {});
+	Evict(k, { { 512, 160, 0, kOpen, 0 }, { 513, 140, 0, kOpen + 1u, 0 } }, CLOD_RT_SLAB_FLAG_SHORT);
 	check("idle for a quarter of the idle time, short of memory", 512, false);
 	check("idle for less than that", 513, true);
+}
+
+// As the shader's CLodRtOmmHash.
+uint32_t OmmSlot(uint32_t part, uint32_t group, uint32_t stamp, uint32_t identity) {
+	uint32_t h = part * 0x9E3779B1u;
+	h = (h ^ (h >> 15u) ^ group) * 0x85EBCA6Bu;
+	h = (h ^ (h >> 13u) ^ stamp) * 0xC2B2AE35u;
+	h = (h ^ (h >> 16u) ^ identity) * 0x9E3779B1u;
+	return (h ^ (h >> 15u)) & (CLOD_RT_OMM_TABLE_ENTRIES - 1u);
+}
+
+// A used run that waits for its micromaps is listed at every turn until it has them, whatever became of the list before.
+void Awaiting(Kernels& k) {
+	constexpr uint32_t kOpen = kPagesPerSlab + 1u, kClosing = kPagesPerSlab * 2u + 3u, kMaterial = 0xA0000005u;
+	std::vector<uint32_t> table(size_t{ CLOD_RT_OMM_TABLE_ENTRIES } * 8u);
+	const auto insert = [&](uint32_t id, uint32_t indexUnit) {
+		const uint32_t part = id + 1u + 100u, slot = OmmSlot(part + 1u, 0u, 9u, kMaterial);
+		const uint32_t words[] = { part + 1u, 0u, 9u, kMaterial, indexUnit, indexUnit };
+		std::ranges::copy(words, table.begin() + size_t{ slot } * 8u);
+		return slot + 1u;
+	};
+	const uint32_t loaded = insert(512u, 40u), drained = insert(518u, 80u);
+	insert(514u, CLOD_RT_OMM_NONE);
+	insert(0u, 120u);
+	insert(517u, 160u);
+	k.gpu.Write(OmmTable, table);
+	Evict(k, {
+		{ 512, 0, 0, kOpen, 0, kMaterial }, // Loaded.
+		{ 513, 0, 0, kOpen + 1u, 0, kMaterial }, // Not loaded: the CPU has to hear of it again.
+		{ 514, 0, 0, kOpen + 2u, 0, kMaterial }, // None were baked.
+		{ 515, 0, 0, kOpen + 3u, 0, kMaterial, 5u }, // Has them.
+		{ 516, 0, 0, kOpen + 4u, 0, kMaterial, 0u, 900u }, // Its page holds something else now.
+		{ 517, 1, 0, kOpen + 5u, 0, kMaterial }, // Not used this frame.
+		{ 518, 0, 0, kClosing, 0, kMaterial }, // Loaded, and in a closing slab: one rebuild does both.
+		{ 519, 0, 0, kOpen + 6u, 0 }, // Asks for none.
+		{ 0, 0, 0, kOpen + 7u, 0, kMaterial }, // Not its turn.
+	}, CLOD_RT_SLAB_FLAG_DRAINING);
+	for (const char* when : { "at first", "again, after a frame without room" }) {
+		const auto rebuilds = k.gpu.Read(Rebuilds);
+		std::printf("awaiting, %s\n", when);
+		Expect(rebuilds[0] == 2u, "runs to build with their micromaps", rebuilds[0], 2u);
+		const uint32_t first = rebuilds[4] == 513u ? 4u : 8u, other = 12u - first;
+		Expect(rebuilds[first] == 513u && rebuilds[first + 1u] == 1u && rebuilds[first + 2u] == 9u, "the run whose micromaps are in", rebuilds[first], 513u);
+		Expect(rebuilds[first + 3u] == loaded, "its table slot", rebuilds[first + 3u], loaded);
+		Expect(rebuilds[other] == 519u && rebuilds[other + 3u] == (CLOD_RT_REBUILD_DRAIN | drained), "the same, leaving a closing slab", rebuilds[other + 3u], CLOD_RT_REBUILD_DRAIN | drained);
+		const auto wanted = k.gpu.Read(OmmWanted);
+		Expect(k.gpu.Read(Ctrl)[CLOD_RT_CTRL_OMM_WANTED] == 1u, "micromaps asked for", k.gpu.Read(Ctrl)[CLOD_RT_CTRL_OMM_WANTED], 1u);
+		Expect(wanted[0] == 615u && wanted[3] == kMaterial && wanted[4] == 514u, "whose", wanted[0], 615u);
+		const uint32_t identity = k.gpu.Read(Entries)[size_t{ 514u } * (CLOD_RT_CACHE_ENTRY_BYTES / 4u) + CLOD_RT_CACHE_ENTRY_IDENTITY_OFFSET / 4u];
+		Expect(identity == 0u, "a run waits no longer for what was never baked", identity, 0u);
+		// Nothing was built: the frame ends, which empties the list, and the entries are as they were.
+		k.gpu.Write(Ctrl, Control());
+		k.gpu.Write(Rebuilds, std::vector<uint32_t>((1u + 256u) * 4u));
+		k.Run("CLodRtCacheEvictCS", kEntries);
+	}
 }
 
 } // namespace
@@ -234,8 +302,12 @@ int main() {
 		k.gpu.MakeWords(Queues, kPages + 4096u + kEntries, 0u);
 		k.gpu.MakeWords(Table, CLOD_RT_SLAB_TABLE_WORDS, 0u);
 		k.gpu.MakeWords(Rebuilds, (1u + 256u) * 4u, 0u);
+		k.gpu.MakeWords(OmmTable, CLOD_RT_OMM_TABLE_ENTRIES * 8u, 4u);
+		k.gpu.MakeWords(OmmUsed, CLOD_RT_OMM_TABLE_ENTRIES);
+		k.gpu.MakeWords(OmmWanted, 64u * 8u, 4u);
 		FreePages(k);
 		Eviction(k);
+		Awaiting(k);
 		if (g_bugs == 0) std::printf("ok\n");
 		return g_bugs == 0 ? 0 : 1;
 	} catch (const std::exception& e) {

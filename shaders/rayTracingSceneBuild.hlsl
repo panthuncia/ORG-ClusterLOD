@@ -446,27 +446,70 @@ void CLodRtCacheOmmRetireCS(uint3 id : SV_DispatchThreadID)
     releases[released] = uint4(slot, entry.xyz);
 }
 
-// Lists a run to be built again this frame, at a place outside closing slabs. A few a frame: until its turn the run stays where it is.
-void CLodRtListDrain(uint entry)
+// The table slot + 1 of the micromaps the asking material was baked with, once the CPU has loaded them; until then 0, and the
+// run is listed for the CPU. ruledOut: there are none to wait for.
+uint CLodRtCacheRequestMicromaps(uint2 key, uint stamp, uint clusters, uint identity, uint frame, out bool ruledOut)
+{
+    ruledOut = identity == 0u;
+    if (CLOD_RT_CACHE_OMM_ACTIVE == 0u || identity == 0u) return 0u;
+    const uint part = CLodLoadPartPageHeader(CLodPageDescriptorIndex(key.x), CLodPageByteOffset(key.x)).owner;
+    const uint4 name = uint4(part + 1u, key.y - 1u, stamp, identity);
+    const uint slot = CLodRtOmmLookup(name);
+    if (slot != CLOD_RT_CACHE_INVALID) {
+        RWStructuredBuffer<uint4> table = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_TABLE_UAV];
+        ruledOut = table[slot * 2u + 1u].x == CLOD_RT_OMM_NONE;
+        if (ruledOut) return 0u;
+        RWStructuredBuffer<uint> used = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_USED_UAV];
+        InterlockedMax(used[slot], frame); // What is built with them may stay transient, which no entry says.
+        return slot + 1u;
+    }
+    RWByteAddressBuffer ctrl = ResourceDescriptorHeap[CLOD_RT_CACHE_CTRL_UAV];
+    uint wanted = 0u;
+    ctrl.InterlockedAdd(CLOD_RT_CTRL_OMM_WANTED * 4u, 1u, wanted);
+    if (wanted < CLOD_RT_CACHE_BUDGET) {
+        RWStructuredBuffer<uint4> wantedList = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_WANTED_UAV];
+        wantedList[wanted * 2u] = name;
+        wantedList[wanted * 2u + 1u] = uint4(key.x, clusters, 0u, 0u);
+    }
+    return 0u;
+}
+
+// The table slot + 1 of the micromaps a used entry was built without, if they are in by now; else it asks for them again. State,
+// not an event: an entry whose rebuild found no room, or whose request was lost, comes back here at its next turn. Nothing else
+// brings them to a run that stays in use, and rays test its alpha at another mip until then (ClodHostRayThrough's testMip).
+uint CLodRtCacheAwaitedMicromaps(uint base, uint frame)
+{
+    RWByteAddressBuffer entries = ResourceDescriptorHeap[CLOD_RT_CACHE_ENTRIES_UAV];
+    const uint identity = entries.Load(base + CLOD_RT_CACHE_ENTRY_IDENTITY_OFFSET);
+    if (CLOD_RT_CACHE_OMM_ACTIVE == 0u || identity == 0u || entries.Load(base + CLOD_RT_CACHE_ENTRY_OMM_OFFSET) != 0u) return 0u;
+    const uint2 key = uint2(entries.Load(base), entries.Load(base + CLOD_RT_CACHE_ENTRY_GROUP_OFFSET));
+    const uint stamp = entries.Load(base + CLOD_RT_CACHE_ENTRY_STAMP_OFFSET);
+    // The list used the page this frame, so it is resident; what is there now may be another content, which gets an entry of its own.
+    if (CLodLoadPartPageHeader(CLodPageDescriptorIndex(key.x), CLodPageByteOffset(key.x)).contentStamp != stamp) return 0u;
+    bool ruledOut = false;
+    const uint slotPlusOne = CLodRtCacheRequestMicromaps(key, stamp, entries.Load(base + CLOD_RT_CACHE_ENTRY_CLUSTERS_OFFSET), identity, frame, ruledOut);
+    if (ruledOut) entries.Store(base + CLOD_RT_CACHE_ENTRY_IDENTITY_OFFSET, 0u);
+    return slotPlusOne;
+}
+
+// Lists a run to be built again this frame, with the micromaps of a table slot + 1. At most once per entry and frame: two rebuilds
+// of a run would leave it two entries. drain: it must leave a closing slab, a few a frame; until its turn the run stays where it is.
+void CLodRtListRebuild(uint entry, uint ommSlotPlusOne, bool drain)
 {
     RWByteAddressBuffer rebuilds = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_REBUILD_UAV];
-    uint asked = 0u;
-    rebuilds.InterlockedAdd(4u, 1u, asked);
-    if (asked >= CLOD_RT_REBUILD_DRAINS_PER_FRAME) return;
+    if (drain) {
+        uint asked = 0u;
+        rebuilds.InterlockedAdd(4u, 1u, asked);
+        if (asked >= CLOD_RT_REBUILD_DRAINS_PER_FRAME) return;
+    }
     RWByteAddressBuffer entries = ResourceDescriptorHeap[CLOD_RT_CACHE_ENTRIES_UAV];
     const uint base = entry * CLOD_RT_CACHE_ENTRY_BYTES;
     const uint2 key = uint2(entries.Load(base), entries.Load(base + CLOD_RT_CACHE_ENTRY_GROUP_OFFSET));
-    // Two rebuilds of a run would leave it two entries.
-    const uint listed = min(rebuilds.Load(8u), CLOD_RT_CACHE_OMM_REBUILD_CAPACITY);
-    [loop]
-    for (uint i = 0u; i < listed; ++i) {
-        if (all(rebuilds.Load2(16u + i * 16u) == key)) return;
-    }
     uint place = 0u;
     rebuilds.InterlockedAdd(0u, 1u, place);
     if (place >= CLOD_RT_CACHE_OMM_REBUILD_CAPACITY) return;
     rebuilds.Store4(16u + place * 16u, uint4(key, entries.Load(base + CLOD_RT_CACHE_ENTRY_STAMP_OFFSET),
-        CLOD_RT_REBUILD_DRAIN | entries.Load(base + CLOD_RT_CACHE_ENTRY_OMM_OFFSET)));
+        (drain ? CLOD_RT_REBUILD_DRAIN : 0u) | ommSlotPlusOne));
 }
 
 // Whether any of an entry's pages is in a closing slab.
@@ -488,6 +531,7 @@ bool CLodRtEntryDrains(uint base)
 // Per entry: one whose micromaps were retired gives back what it holds, and so does one not used for the idle time (a quarter of it
 // while the device is short of memory). A sixteenth of the entries is looked at for that each frame. While chunks or entries run short, or pages with no more slabs to come, all are, and
 // go by the current keep age (four times that for a part's base, which has no coarser stand-in). A run in a closing slab goes if it is idle, and is listed to be built elsewhere if it is used.
+// A used one still without its micromaps asks for them at its turn, and is listed to be built with them once they are in.
 // Never one this frame's list used: the frames before it that may still trace its CLAS are safe anyway, because the queues
 // give what is freed out again only after them. An entry whose page holds something else now ages like any other.
 [numthreads(64, 1, 1)]
@@ -507,7 +551,9 @@ void CLodRtCacheEvictCS(uint3 id : SV_DispatchThreadID)
     if (entries.Load(base) == 0u) return;
     const uint2 use = entries.Load2(base + CLOD_RT_CACHE_ENTRY_USED_OFFSET); // last frame, flags
     if (use.x == frame) {
-        if (draining && CLodRtEntryDrains(base)) CLodRtListDrain(id.x);
+        const uint awaited = turn ? CLodRtCacheAwaitedMicromaps(base, frame) : 0u;
+        if (draining && CLodRtEntryDrains(base)) CLodRtListRebuild(id.x, awaited != 0u ? awaited : entries.Load(base + CLOD_RT_CACHE_ENTRY_OMM_OFFSET), true);
+        else if (awaited != 0u) CLodRtListRebuild(id.x, awaited, false);
         return;
     }
     if (turn) CLodRtCacheCount(CLOD_RT_CTRL_IDLE_PAGES, entries.Load(base + 4u));
@@ -600,32 +646,6 @@ groupshared uint gsAdmitFull;
 groupshared uint gsAdmitClustersTaken;
 groupshared uint gsAdmitRangesTaken;
 
-// The table slot + 1 of the micromaps the asking material was baked with, once the CPU has loaded them; until then 0, and the
-// run is listed for the CPU.
-uint CLodRtCacheRequestMicromaps(uint2 key, uint stamp, uint clusters, uint identity, uint frame)
-{
-    if (CLOD_RT_CACHE_OMM_ACTIVE == 0u || identity == 0u) return 0u;
-    const uint part = CLodLoadPartPageHeader(CLodPageDescriptorIndex(key.x), CLodPageByteOffset(key.x)).owner;
-    const uint4 name = uint4(part + 1u, key.y - 1u, stamp, identity);
-    const uint slot = CLodRtOmmLookup(name);
-    if (slot != CLOD_RT_CACHE_INVALID) {
-        RWStructuredBuffer<uint4> table = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_TABLE_UAV];
-        if (table[slot * 2u + 1u].x == CLOD_RT_OMM_NONE) return 0u;
-        RWStructuredBuffer<uint> used = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_USED_UAV];
-        InterlockedMax(used[slot], frame); // What is built with them may stay transient, which no entry says.
-        return slot + 1u;
-    }
-    RWByteAddressBuffer ctrl = ResourceDescriptorHeap[CLOD_RT_CACHE_CTRL_UAV];
-    uint wanted = 0u;
-    ctrl.InterlockedAdd(CLOD_RT_CTRL_OMM_WANTED * 4u, 1u, wanted);
-    if (wanted < CLOD_RT_CACHE_BUDGET) {
-        RWStructuredBuffer<uint4> wantedList = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_WANTED_UAV];
-        wantedList[wanted * 2u] = name;
-        wantedList[wanted * 2u + 1u] = uint4(key.x, clusters, 0u, 0u);
-    }
-    return 0u;
-}
-
 // Whether CLAS can be built from a run: at most as many clusters as an entry holds, float positions, in a triangle page.
 bool CLodRtRunBuildable(uint page, uint clusters)
 {
@@ -636,8 +656,8 @@ bool CLodRtRunBuildable(uint page, uint clusters)
 }
 
 // One group, three passes over a fixed order: requests for runs that were usable last frame (transient then, or cached
-// and now stale), so nothing on screen loses its CLAS for a newcomer; the other requests; then cached runs whose
-// micromaps the CPU has just loaded, or whose slab is closing, built again (Pack replaces the old CLAS only once all the new
+// and now stale), so nothing on screen loses its CLAS for a newcomer; the other requests; then the cached runs Evict listed,
+// whose micromaps are in or whose slab is closing, built again (Pack replaces the old CLAS only once all the new
 // ones have a place). Each takes consecutive build arguments while the budget lasts; once one doesn't fit, the rest don't either.
 // A request that doesn't fit has no CLAS this frame, and asks again next frame.
 [numthreads(CLOD_RT_CACHE_GROUP_THREADS, 1, 1)]
@@ -736,7 +756,8 @@ void CLodRtCacheAdmitCS(uint tid : SV_GroupIndex)
             const bool fits = valid && !full && gsAdmitClusters + clustersBefore + clusters <= CLOD_RT_CACHE_BUDGET;
             if (fits) {
                 if (pass < 2u) {
-                    ommSlotPlusOne = CLodRtCacheRequestMicromaps(key, stamp, runClusters, identity, frame);
+                    bool ruledOut = false;
+                    ommSlotPlusOne = CLodRtCacheRequestMicromaps(key, stamp, runClusters, identity, frame, ruledOut);
                 }
                 else if (ommSlotPlusOne != 0u) {
                     RWStructuredBuffer<uint> used = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_USED_UAV];
@@ -793,6 +814,7 @@ void CLodRtCacheAssignCS(uint tid : SV_GroupIndex)
     RWByteAddressBuffer ctrl = ResourceDescriptorHeap[CLOD_RT_CACHE_CTRL_UAV];
     RWByteAddressBuffer ranges = ResourceDescriptorHeap[CLOD_RT_CACHE_RANGES_UAV];
     RWByteAddressBuffer entries = ResourceDescriptorHeap[CLOD_RT_CACHE_ENTRIES_UAV];
+    RWByteAddressBuffer rows = ResourceDescriptorHeap[CLOD_RT_CACHE_RUN_ROWS_UAV];
     const uint frame = CLodRtCacheFrame();
     const uint rangeCount = ctrl.Load(CLOD_RT_CTRL_RANGE_COUNT * 4u);
     if (tid == 0u) {
@@ -835,7 +857,10 @@ void CLodRtCacheAssignCS(uint tid : SV_GroupIndex)
             if (fits) {
                 const uint entry = CLodRtQueueItem(2u, gsAssignEntryHead + entriesBefore);
                 const uint entryBase = entry * CLOD_RT_CACHE_ENTRY_BYTES;
-                entries.Store(entryBase + CLOD_RT_CACHE_ENTRY_GROUP_OFFSET, key.y);
+                // Only a request's row has the identity: a rebuild keeps that of the entry it replaces.
+                const uint identity = range.y == CLOD_RT_RANGE_REQUEST ? rows.Load(CLodRtRunRowOffset(frame, range.x) + CLOD_RT_RUN_ROW_IDENTITY_OFFSET)
+                    : entries.Load((ranges.Load(r * CLOD_RT_CACHE_RANGE_BYTES + 32u) - 1u) * CLOD_RT_CACHE_ENTRY_BYTES + CLOD_RT_CACHE_ENTRY_IDENTITY_OFFSET);
+                entries.Store2(entryBase + CLOD_RT_CACHE_ENTRY_GROUP_OFFSET, uint2(key.y, identity));
                 entries.Store4(entryBase, uint4(key.x, 0u, 0u, ranges.Load(r * CLOD_RT_CACHE_RANGE_BYTES + 28u)));
                 entries.Store(entryBase + 16u, chunks);
                 [loop]
@@ -1303,7 +1328,7 @@ void CLodRtCacheEndCS()
     [loop]
     for (uint slabWord = CLOD_RT_CTRL_SLAB_LIVE; slabWord < CLOD_RT_CTRL_WORDS; slabWord += 4u) ctrl.Store4(slabWord * 4u, uint4(0u, 0u, 0u, 0u));
     RWByteAddressBuffer rebuilds = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_REBUILD_UAV];
-    rebuilds.Store3(0u, uint3(0u, 0u, 0u));
+    rebuilds.Store2(0u, uint2(0u, 0u));
     ctrl.Store(CLOD_RT_CTRL_FRAME * 4u, frame + 1u);
 }
 

@@ -207,13 +207,14 @@
 #define CLOD_RT_CACHE_ENTRY_COUNT UintRootConstant27
 #define CLOD_RT_CACHE_OMM_ACTIVE UintRootConstant28
 #define CLOD_RT_CACHE_COUNTERS_UAV UintRootConstant29 // For CLOD_RT_COUNTER_REJECTED_CLAS_ARGS.
-// Opacity micromaps: a table by run and material of what the CPU has loaded, the runs admitted without them, and the cached
-// runs to build again now that theirs are in.
+// Opacity micromaps: a table by run and material of what the CPU has loaded, the runs that ask for some, and the cached runs to
+// build again now that theirs are in.
 #define CLOD_RT_CACHE_OMM_TABLE_UAV UintRootConstant30
 #define CLOD_RT_CACHE_OMM_WANTED_UAV UintRootConstant31 // Two uint4 each, counted in CTRL_OMM_WANTED: [a slot's name], [page, clusters (CLodPageRun), 0, 0].
 #define CLOD_RT_CACHE_OMM_REBUILD_SRV UintRootConstant32 // Unused: both the lister and the reader take the UAV below.
-// The rebuild list, raw: [count, runs of closing slabs that asked, the CPU's count, 0], then [page, group + 1, content stamp, micromap table
-// slot + 1] each. The CPU lists runs whose micromaps are in; Evict adds runs that must leave a closing slab, with DRAIN in the last word.
+// The rebuild list, raw: [count, runs of closing slabs that asked, 0, 0], then [page, group + 1, content stamp, micromap table
+// slot + 1] each. Evict lists runs whose micromaps are in, and runs that must leave a closing slab, with DRAIN in the last word. A place
+// in it is no promise (the build budget or the pages may run out first), so whoever needs a rebuild is listed again until it has it.
 #define CLOD_RT_REBUILD_DRAIN 0x80000000u
 #define CLOD_RT_REBUILD_DRAINS_PER_FRAME 64u
 #define CLOD_RT_DRAIN_IDLE_FRAMES 30u // A run in a closing slab unused for longer is evicted instead of built again.
@@ -222,7 +223,7 @@
 #define CLOD_RT_CACHE_OMM_INDEX_POOL_HIGH UintRootConstant35
 #define CLOD_RT_CACHE_OMM_ARRAY_POOL_LOW UintRootConstant36
 #define CLOD_RT_CACHE_OMM_ARRAY_POOL_HIGH UintRootConstant37
-#define CLOD_RT_CACHE_OMM_REBUILD_UAV UintRootConstant38 // The rebuild list. CacheEnd empties it: the CPU writes it only when it has more.
+#define CLOD_RT_CACHE_OMM_REBUILD_UAV UintRootConstant38 // The rebuild list. CacheEnd empties it.
 #define CLOD_RT_CACHE_OMM_RELEASE_UAV UintRootConstant39 // uint4 per entry retired this frame: [slot, part + 1, group, content stamp].
 #define CLOD_RT_CACHE_OMM_RETIRE UintRootConstant40 // How many table slots are looked at this frame, mostly none, | how long one is unused << 16.
 #define CLOD_RT_CACHE_OMM_RETIRE_WINDOW (CLOD_RT_CACHE_OMM_RETIRE & 0xFFFFu)
@@ -270,9 +271,9 @@
 #define CLOD_RT_CACHE_GROUP_THREADS 1024u // The collect, admit, assign and pack passes are one group of this many.
 #define CLOD_RT_TRANSIENT_DIRECT 0x80000000u // In a transient word: the rest is the run's first CLAS ID.
 
-// Entries, 112 bytes: [page (0: free), page count, first page, micromap table slot + 1, chunk count, chunks (16), packed units,
-// built frame, content stamp, clusters (CLodPageRun), last frame used, flags, group + 1].
-#define CLOD_RT_CACHE_ENTRY_BYTES 112u
+// Entries, 116 bytes: [page (0: free), page count, first page, micromap table slot + 1, chunk count, chunks (16), packed units,
+// built frame, content stamp, clusters (CLodPageRun), last frame used, flags, group + 1, material identity].
+#define CLOD_RT_CACHE_ENTRY_BYTES 116u
 #define CLOD_RT_CACHE_ENTRY_OMM_OFFSET 12u
 #define CLOD_RT_CACHE_ENTRY_CHUNKS_OFFSET 20u
 #define CLOD_RT_CACHE_ENTRY_UNITS_OFFSET 84u
@@ -282,6 +283,7 @@
 #define CLOD_RT_CACHE_ENTRY_USED_OFFSET 100u
 #define CLOD_RT_CACHE_ENTRY_FLAGS_OFFSET 104u
 #define CLOD_RT_CACHE_ENTRY_GROUP_OFFSET 108u
+#define CLOD_RT_CACHE_ENTRY_IDENTITY_OFFSET 112u // Whose micromaps its run asks for: with no table slot, it waits for them. 0: none, or none were baked.
 #define CLOD_RT_CACHE_ENTRY_FLAG_BASE 1u // Of its part's base, which nothing coarser stands in for.
 
 // The demand bitset over this frame's rows, raw words: a summary bit per bitset word, then a bit per row.
