@@ -61,7 +61,7 @@ inline CLodRayTracingSceneRecording CLodRayTracingSceneRecordingMode() {
 // Every pipeline of the scene build's set, for a kept stage's revision.
 inline void AppendScenePipelinesRevision(std::vector<uint64_t>& out, const org::clod::CLodRayTracingSystem::ScenePipelines& p) {
     for (const org::modules::ModulePipeline* pipeline : { &p.clear, &p.resetDraws, &p.count, &p.allocate, &p.addCoarseConsumers, &p.allocateFinish,
-             &p.place, &p.writeInstances, &p.cacheInit, &p.cacheBegin, &p.cacheIndex, &p.cacheOmmMark, &p.cacheCollect, &p.cacheOmmRetire, &p.cacheEvict, &p.cacheAdmit, &p.cacheAssign,
+             &p.place, &p.writeInstances, &p.cacheInit, &p.cacheBegin, &p.cacheIndex, &p.cacheOmmMark, &p.cacheCollect, &p.cacheOmmRetire, &p.cacheCountPages, &p.cachePlacePages, &p.cacheListPages, &p.cacheEvict, &p.cacheAdmit, &p.cacheAssign,
              &p.cacheArgs, &p.cachePack, &p.cacheEnd, &p.ptlasInit, &p.ptlasClaimCells, &p.ptlasAssignCells, &p.ptlasRetire, &p.ptlasFinish,
              &p.bcInit, &p.bcBegin, &p.bcIndex, &p.bcLookup, &p.bcFinish, &p.bcScatter }) {
         org::modules::AppendPipelineRevision(out, *pipeline);
@@ -124,6 +124,9 @@ public:
             pipelines.cacheOmmMark = make(L"CLodRtCacheOmmMarkCS", "CLod.RayTracing.CacheOmmMark.PSO");
             pipelines.cacheCollect = make(L"CLodRtCacheCollectCS", "CLod.RayTracing.CacheCollect.PSO");
             pipelines.cacheOmmRetire = make(L"CLodRtCacheOmmRetireCS", "CLod.RayTracing.CacheOmmRetire.PSO");
+            pipelines.cacheCountPages = make(L"CLodRtCacheCountPagesCS", "CLod.RayTracing.CacheCountPages.PSO");
+            pipelines.cachePlacePages = make(L"CLodRtCachePlacePagesCS", "CLod.RayTracing.CachePlacePages.PSO");
+            pipelines.cacheListPages = make(L"CLodRtCacheListPagesCS", "CLod.RayTracing.CacheListPages.PSO");
             pipelines.cacheEvict = make(L"CLodRtCacheEvictCS", "CLod.RayTracing.CacheEvict.PSO");
             pipelines.cacheAdmit = make(L"CLodRtCacheAdmitCS", "CLod.RayTracing.CacheAdmit.PSO");
             pipelines.cacheAssign = make(L"CLodRtCacheAssignCS", "CLod.RayTracing.CacheAssign.PSO");

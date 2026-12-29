@@ -94,6 +94,10 @@
 // validity hash Place sums over its CLAS, and a flag word, nonzero when the BLAS can't be kept.
 #define CLOD_RT_SCENE_BC_KEYS_UAV UintRootConstant36 // BLAS stage only; the TLAS stage uses this constant for its rows.
 #define CLOD_RT_BC_KEY_BYTES 32u
+// ORGCLOD_RT_SLAB_VALIDATE=1: Place checks each CLAS address against the slab table (BLAS stage only, like the above). INVALID: off.
+#define CLOD_RT_SCENE_SLAB_TABLE_UAV UintRootConstant37
+#define CLOD_RT_SCENE_CLAS_POOL_LOW UintRootConstant40
+#define CLOD_RT_SCENE_CLAS_POOL_HIGH UintRootConstant41
 #define CLOD_RT_BC_ENTRY_BYTES 32u // uint4(key low, high, address low, high), uint4(class, block or ~0, last frame used, in use).
 #define CLOD_RT_BC_CLASSES 17u // 1, 2, 4 ... 65536 clusters.
 // The cache passes' own constants.
@@ -134,12 +138,31 @@
 #define CLOD_RT_BC_LAST_OFFSET 8u
 #define CLOD_RT_BC_CTRL_BYTES 256u
 
+// ---- The slab table: which slabs of the caches' pools have memory (CLodRayTracingSystem's SlabPools). The CPU writes it at the end of a frame
+// for the next one. Raw words: a header, then a state per slab.
+#define CLOD_RT_SLAB_TICK 0u // Of the CPU update this table is from. The GPU hands it back with its counts.
+#define CLOD_RT_SLAB_FLAGS 1u // CLOD_RT_SLAB_FLAG_*.
+#define CLOD_RT_SLAB_CLAS_PAGES 2u // Pages in a CLAS slab: a multiple of 64.
+#define CLOD_RT_SLAB_CLAS_COUNT 3u
+#define CLOD_RT_SLAB_CLAS_FIRST_PAGE 4u // The pages before it are the transient arenas'.
+#define CLOD_RT_SLAB_CLAS_STATES 16u
+#define CLOD_RT_SLABS_MAX 256u // Of each pool.
+#define CLOD_RT_SLAB_TABLE_WORDS (CLOD_RT_SLAB_CLAS_STATES + CLOD_RT_SLABS_MAX)
+#define CLOD_RT_SLAB_NONE 0u // No memory, or on its way in or out. Nothing may point there.
+#define CLOD_RT_SLAB_OPEN 1u
+#define CLOD_RT_SLAB_CLOSING 2u // What is there stays valid. Nothing new goes there, and what is used is built again elsewhere.
+#define CLOD_RT_SLAB_KEPT 3u // The transient arenas', which hands out what they leave of it (from FIRST_PAGE on) and never closes.
+#define CLOD_RT_SLAB_FLAG_TRANSIENT 1u // The transient arenas have their memory.
+#define CLOD_RT_SLAB_FLAG_FULL 2u // No more CLAS slabs come: the limit is reached, or the device had no memory.
+#define CLOD_RT_SLAB_FLAG_SHORT 4u // The device is close to its budget: idle runs go sooner.
+#define CLOD_RT_SLAB_FLAG_DRAINING 8u // A CLAS slab is closing.
+
 // The CLAS cache passes (CLodRtCache*CS). See clodRayTracingCache.hlsli.
 #define CLOD_RT_CACHE_RUN_ROWS_UAV UintRootConstant0
 #define CLOD_RT_CACHE_CTRL_UAV UintRootConstant1
 #define CLOD_RT_CACHE_ENTRIES_UAV UintRootConstant2 // Raw, CLOD_RT_CACHE_ENTRY_BYTES each.
-#define CLOD_RT_CACHE_PAGE_NEXT_UAV UintRootConstant3 // Per page: the next page of its run.
-#define CLOD_RT_CACHE_QUEUES_UAV UintRootConstant4 // Raw: the free page, chunk and entry queues, in that order.
+#define CLOD_RT_CACHE_PAGE_NEXT_UAV UintRootConstant3 // Per page: the next page of its run; of a free one, the frame it was freed.
+#define CLOD_RT_CACHE_QUEUES_UAV UintRootConstant4 // Raw: this frame's list of free pages, then the free chunk and entry queues.
 #define CLOD_RT_CACHE_REQUESTS_UAV UintRootConstant5 // uint2 [row, material identity]: runs the list needs, ascending.
 #define CLOD_RT_CACHE_DEMAND_UAV UintRootConstant6 // Raw: the demand bitset (CLOD_RT_DEMAND_*).
 #define CLOD_RT_CACHE_REQUEST_CAPACITY UintRootConstant7
@@ -154,13 +177,14 @@
 #define CLOD_RT_CACHE_OMM_USED_UAV UintRootConstant16 // uint per micromap table slot: the last frame known to use it.
 #define CLOD_RT_CACHE_PACK_SCRATCH_UAV UintRootConstant44 // Per cluster built: two words, its page's fill and its place.
 #define CLOD_RT_CACHE_PAGE_REFS_UAV UintRootConstant45 // Per page: the runs with clusters in it.
-// This frame's transient arena, a slice of the pool's allocation past its pages: its first 128-byte unit from the pool's
-// address, and its size in units.
+// This frame's transient arena, a slice of the pool before its pages: its first 128-byte unit from the pool's address, and
+// its size in units.
 #define CLOD_RT_CACHE_TRANSIENT_ARENA_UNIT UintRootConstant46
 #define CLOD_RT_CACHE_TRANSIENT_ARENA_UNITS UintRootConstant47
 #define CLOD_RT_CACHE_MOVE_ARGS_UAV UintRootConstant17
 #define CLOD_RT_CACHE_MOVE_DESTINATIONS_UAV UintRootConstant18
 #define CLOD_RT_CACHE_SLAB_ADDRESSES_SRV UintRootConstant19 // uint2 per page pool buffer: its device address.
+#define CLOD_RT_CACHE_SLAB_TABLE_UAV UintRootConstant20 // Raw: the slab table (CLOD_RT_SLAB_*).
 #define CLOD_RT_CACHE_POOL_LOW UintRootConstant21
 #define CLOD_RT_CACHE_POOL_HIGH UintRootConstant22
 #define CLOD_RT_CACHE_BUDGET UintRootConstant23 // Clusters built per frame at most.
@@ -174,18 +198,23 @@
 // runs to build again now that theirs are in.
 #define CLOD_RT_CACHE_OMM_TABLE_UAV UintRootConstant30
 #define CLOD_RT_CACHE_OMM_WANTED_UAV UintRootConstant31 // Two uint4 each, counted in CTRL_OMM_WANTED: [a slot's name], [page, clusters (CLodPageRun), 0, 0].
-#define CLOD_RT_CACHE_OMM_REBUILD_SRV UintRootConstant32 // Raw: [count, 0, 0, 0], then [page, group + 1, content stamp, table slot + 1] each.
+#define CLOD_RT_CACHE_OMM_REBUILD_SRV UintRootConstant32 // Unused: both the lister and the reader take the UAV below.
+// The rebuild list, raw: [count, runs of closing slabs that asked, the CPU's count, 0], then [page, group + 1, content stamp, micromap table
+// slot + 1] each. The CPU lists runs whose micromaps are in; Evict adds runs that must leave a closing slab, with DRAIN in the last word.
+#define CLOD_RT_REBUILD_DRAIN 0x80000000u
+#define CLOD_RT_REBUILD_DRAINS_PER_FRAME 64u
+#define CLOD_RT_DRAIN_IDLE_FRAMES 30u // A run in a closing slab unused for longer is evicted instead of built again.
 #define CLOD_RT_CACHE_OMM_REBUILD_CAPACITY UintRootConstant33
 #define CLOD_RT_CACHE_OMM_INDEX_POOL_LOW UintRootConstant34
 #define CLOD_RT_CACHE_OMM_INDEX_POOL_HIGH UintRootConstant35
 #define CLOD_RT_CACHE_OMM_ARRAY_POOL_LOW UintRootConstant36
 #define CLOD_RT_CACHE_OMM_ARRAY_POOL_HIGH UintRootConstant37
-#define CLOD_RT_CACHE_OMM_REBUILD_UAV UintRootConstant38 // CacheEnd empties the list: the CPU writes it only when it has more.
+#define CLOD_RT_CACHE_OMM_REBUILD_UAV UintRootConstant38 // The rebuild list. CacheEnd empties it: the CPU writes it only when it has more.
 #define CLOD_RT_CACHE_OMM_RELEASE_UAV UintRootConstant39 // uint4 per entry retired this frame: [slot, part + 1, group, content stamp].
 #define CLOD_RT_CACHE_OMM_RETIRE_WINDOW UintRootConstant40 // Table slots looked at per frame: zero without micromap pool pressure.
 #define CLOD_RT_CACHE_TRANSIENT_ID_BASE UintRootConstant41 // This frame's transient CLAS IDs: the build's cluster i takes BASE + i.
-#define CLOD_RT_CACHE_MAX_KEEP_AGE UintRootConstant42 // The longest a run the RT view stopped using is kept, in frames.
-#define CLOD_RT_CACHE_WATERMARK_PAGES UintRootConstant43 // Below this many free pages, idle runs are evicted.
+#define CLOD_RT_CACHE_MAX_KEEP_AGE UintRootConstant42 // How long a run the RT view stopped using is kept, in frames.
+#define CLOD_RT_CACHE_WATERMARK_PAGES UintRootConstant43 // Below this many free pages, and with no more slabs to come, idle runs go sooner.
 // Micromap table slots, two uint4: a name, [part + 1 (0: a free slot), group, content stamp, material identity], and [first index
 // unit or NONE, array offset in 128-byte units or NONE, 0, 0]. The group is the part's own number for it. With the page's content
 // stamp the name holds wherever the page is, and a part that takes a freed number gets nothing of the other's. Open addressing
@@ -223,7 +252,7 @@
 #define CLOD_RT_CACHE_PACK_WINDOW 8u // Pack tries a run's last this many pages for each cluster, first fit.
 #define CLOD_RT_CACHE_CHUNK_IDS 32u
 #define CLOD_RT_CACHE_MAX_CHUNKS (CLOD_RT_CACHE_MAX_RUN_CLUSTERS / CLOD_RT_CACHE_CHUNK_IDS)
-#define CLOD_RT_CACHE_HISTORY 8u // Queue tails kept, one per frame: PROTECTED_FRAMES is below this.
+#define CLOD_RT_CACHE_HISTORY 8u // Chunk and entry queue tails kept, one per frame: PROTECTED_FRAMES is below this.
 #define CLOD_RT_CACHE_GROUP_THREADS 1024u // The collect, admit, assign and pack passes are one group of this many.
 #define CLOD_RT_TRANSIENT_DIRECT 0x80000000u // In a transient word: the rest is the run's first CLAS ID.
 
@@ -247,14 +276,15 @@
 #define CLOD_RT_DEMAND_BITS_OFFSET (CLOD_RT_DEMAND_SUMMARY_WORDS * 4u)
 #define CLOD_RT_DEMAND_BYTES (CLOD_RT_DEMAND_BITS_OFFSET + CLOD_RT_DEMAND_BIT_WORDS * 4u)
 
-// Control words. Queue positions only ever grow; a queue's slot is the position modulo its item count.
+// Control words. Queue positions only ever grow; a queue's slot is the position modulo its item count. The pages are no queue but a list
+// made anew every frame: its head starts at 0 (so it ends as the pages taken), its tail is the count.
 #define CLOD_RT_CTRL_PAGE_HEAD 0u
 #define CLOD_RT_CTRL_PAGE_TAIL 1u
 #define CLOD_RT_CTRL_CHUNK_HEAD 2u
 #define CLOD_RT_CTRL_CHUNK_TAIL 3u
 #define CLOD_RT_CTRL_ENTRY_HEAD 4u
 #define CLOD_RT_CTRL_ENTRY_TAIL 5u
-#define CLOD_RT_CTRL_KEEP_AGE 6u // Idle runs older than this are evicted when pages run short.
+#define CLOD_RT_CTRL_KEEP_AGE 6u // Idle runs older than this are evicted when there is no more room to get.
 #define CLOD_RT_CTRL_FRAME 7u // The frame number the cache's marks and transient words use. End advances it.
 #define CLOD_RT_CTRL_TAIL_HISTORY 8u // Per frame (frame % HISTORY): the page, chunk and entry tails after it, 3 words.
 #define CLOD_RT_CTRL_FRAME_FIRST 40u // Words cleared at the end of every frame, through FRAME_END.
@@ -276,7 +306,10 @@
 #define CLOD_RT_CTRL_BUILD_ARG_COUNT 55u // The build's count: BUILD_COUNT clamped to the budget.
 #define CLOD_RT_CTRL_DISCARDED 56u // Runs built with no room in the cache or the transient arena: no CLAS this frame.
 #define CLOD_RT_CTRL_DISCARDED_CLUSTERS 57u
-#define CLOD_RT_CTRL_FRAME_END 60u
+#define CLOD_RT_CTRL_IDLE_PAGES 58u // Pages of runs this frame didn't use, among a sixteenth of the entries.
+#define CLOD_RT_CTRL_DRAINED 59u // Runs built again to leave a closing slab.
+#define CLOD_RT_CTRL_SLAB_TICK 60u // The slab table this frame used (CLOD_RT_SLAB_TICK).
+#define CLOD_RT_CTRL_FRAME_END 64u
 #define CLOD_RT_CTRL_BUILT_TOTAL 64u // Cumulative clusters built.
 #define CLOD_RT_CTRL_FREED_TOTAL 65u // Cumulative clusters evicted or replaced.
 #define CLOD_RT_CTRL_CACHED_GROUPS 66u
@@ -290,7 +323,10 @@
 #define CLOD_RT_CTRL_CACHED_UNITS 74u // Units used in cached runs' pages.
 #define CLOD_RT_CTRL_DISCARDED_TOTAL 75u
 #define CLOD_RT_CTRL_OVERSIZE 76u // Cumulative clusters larger than a page.
-#define CLOD_RT_CTRL_WORDS 80u
+#define CLOD_RT_CTRL_UNMAPPED_TOTAL 77u // Cumulative: CLAS addresses in slabs without memory, dropped (ORGCLOD_RT_SLAB_VALIDATE).
+#define CLOD_RT_CTRL_SLAB_LIVE 80u // Per CLAS slab: its pages in use when this frame started. Cleared at the end of every frame.
+#define CLOD_RT_CTRL_SLAB_FREE (CLOD_RT_CTRL_SLAB_LIVE + CLOD_RT_SLABS_MAX) // Per CLAS slab: its places in the page list. Likewise.
+#define CLOD_RT_CTRL_WORDS (CLOD_RT_CTRL_SLAB_FREE + CLOD_RT_SLABS_MAX)
 
 // Range records, one per run built this frame: [row, kind, first cluster built, cluster count, entry, page, content stamp,
 // micromap table slot + 1, the entry a rebuild replaces + 1, kept (usable last frame: assigned, packed and placed first),

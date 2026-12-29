@@ -17,6 +17,7 @@
 #include <ORGClusterLOD/RootConstants/clodRayTracingSetupRootConstants.h>
 #include <ORGClusterLOD/Runtime/CLodRayTracing.h>
 #include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGModuleServices/Memory/SlabPool.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
 #include "Render/ResourceUseDeclaration.h"
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
@@ -44,9 +45,13 @@ namespace org::clod {
 //   are moved into their pages and cached; the rest are transient: moved into this frame's transient arena, used from
 //   there this frame, and built again while they are needed and don't fit. So running out of cache space costs builds,
 //   never a stall, and a burst can build the whole build budget while the transient arenas stay small.
-// - Pages, chunks and entries come from FIFO queues of free items, which give out an item only once the frames that
-//   might trace it are done. Space is freed only while it runs short, from runs idle for the keep age, and never from
-//   one used in the protected frames.
+// - Chunks and entries come from FIFO queues of free items, pages from a list of the free ones made every frame. Both give
+//   out an item only once the frames that might trace it are done. A run idle for the keep age goes, sooner while space
+//   runs short, and never one used in the protected frames.
+// - The pages' memory comes and goes in slabs (m_clasSlabs). The GPU counts each slab's pages in use. The CPU reads the
+//   counts back, keeps room for what the frames until a new slab arrives can build, and closes slabs too many. The GPU
+//   hands out nothing in a closing slab and builds what is used there again elsewhere, a few runs a frame. A slab is
+//   released once it is empty and every queue is done with it. The slab table (CLOD_RT_SLAB_*) tells the GPU.
 // The CPU reads statistics back, tells the GPU where page slabs are when the page pool adds one, and loads opacity
 // micromaps: the GPU lists alpha-tested runs it built without the ones baked for the asking draw's material, the CPU
 // opens their .clodomm through blocking IO and uploads them, and the GPU builds those runs again with them. A run
@@ -56,8 +61,8 @@ namespace org::clod {
 // A cluster's CLAS ID (slot) indexes the tables of CLAS addresses and hit information. BLASes and the TLAS are rebuilt
 // from the RT view's cluster list each frame.
 //
-// Its buffers are render graph buffers, created once at their limits. The persistent ones keep their memory, address and
-// descriptors for the system's life (the GPU stores CLAS and BLAS addresses into them); the ones rebuilt each frame are
+// Its buffers are render graph buffers, created once at their limits. The persistent ones keep their memory (but for the
+// slab pools), address and descriptors for the system's life (the GPU stores CLAS and BLAS addresses into them); the ones rebuilt each frame are
 // placed by the graph. Every pass that touches one declares it (the Declare* functions here), so the graph orders those
 // passes and makes every barrier between them. Within a pass, the recording functions sync only between their own
 // dispatches and acceleration structure operations, and a buffer the pass leaves in another state than it declared has
@@ -69,7 +74,7 @@ public:
 
     struct ScenePipelines {
         org::modules::ModulePipeline clear, resetDraws, count, allocate, addCoarseConsumers, allocateFinish, place, writeInstances;
-        org::modules::ModulePipeline cacheInit, cacheBegin, cacheIndex, cacheOmmMark, cacheCollect, cacheOmmRetire, cacheEvict, cacheAdmit, cacheAssign, cacheArgs, cachePack, cacheEnd;
+        org::modules::ModulePipeline cacheInit, cacheBegin, cacheIndex, cacheOmmMark, cacheCollect, cacheOmmRetire, cacheCountPages, cachePlacePages, cacheListPages, cacheEvict, cacheAdmit, cacheAssign, cacheArgs, cachePack, cacheEnd;
         org::modules::ModulePipeline ptlasInit, ptlasClaimCells, ptlasAssignCells, ptlasRetire, ptlasFinish; // Partitioned TLAS only.
         org::modules::ModulePipeline bcInit, bcBegin, bcIndex, bcLookup, bcFinish, bcScatter; // The BLAS cache.
     };
@@ -303,7 +308,7 @@ private:
     GraphBuffer m_runRows, m_clusterRows, m_cacheCtrl, m_cacheEntries, m_pageNext, m_pageRefs, m_cacheQueues, m_cacheRanges, m_cachePending;
     GraphBuffer m_buildArgs, m_arenaAddresses, m_arenaSizes, m_moveArgs, m_moveDestinations, m_packScratch;
     // The build arena: every frame's builds land here, and are moved into pages or into that frame's transient arena,
-    // a slice of m_clasPool past its pages, one per frame that may still be tracing it. All within the CLAS pass, so the
+    // a slice at the start of m_clasPool, one per frame that may still be tracing it. All within the CLAS pass, so the
     // graph places it, like the scratch buffers.
     std::shared_ptr<org::Buffer> m_buildArena;
     uint32_t m_transientSlices = 1;
@@ -334,6 +339,18 @@ private:
     uint32_t m_chunkCount = 0;
     uint32_t m_protectedFrames = 2;
     uint32_t m_knownPoolBuffers = 0; // Slabs already in the slab address table.
+
+    // ---- The caches' memory. The CPU decides in BeginFrame; RecordSceneEnd copies the slab table for the next frame.
+    void UpdateSlabs();
+    std::unique_ptr<org::services::memory::SlabPool> m_clasSlabs;
+    GraphBuffer m_slabTable, m_slabUpload; // The upload: a slice per frame in flight.
+    std::array<uint32_t, CLOD_RT_SLAB_TABLE_WORDS> m_slabWords{};
+    uint32_t m_firstCachePage = 0; // The transient arenas are before it.
+    uint64_t m_slabsCountedAt = 0; // The update whose table the last counts read back were made with, + 1.
+    uint64_t m_slabMemoryQueried = 0;
+    bool m_slabMemoryShort = false;
+    bool m_slabValidation = false; // ORGCLOD_RT_SLAB_VALIDATE=1: the GPU checks each CLAS address it hands to a BLAS build
+    bool m_slabStress = false; // ORGCLOD_RT_SLAB_VALIDATE=2: that, and slabs open and drain without pause
 
     rhi::AccelerationStructurePtr m_tlas;
     uint32_t m_tlasSrv = 0;

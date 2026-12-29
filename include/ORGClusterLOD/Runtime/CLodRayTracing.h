@@ -18,7 +18,7 @@ namespace org::clod {
 
 // Its sizes, fixed at EnsureInitialized.
 struct CLodRayTracingLimits {
-    // The cache, in 8 KiB pages: its one size setting. Zero sizes it from the device's memory budget, a sixth of it
+    // The most the cache may hold, in 8 KiB pages: its one size setting. It takes memory as it needs it. Zero sets it from the device's memory budget, a sixth of it
     // within [768 MiB, 2 GiB]: an r100 flight's working set is about 730 MiB, Zorah's 1.6 GiB. ORGCLOD_RT_CLAS_POOL_MB
     // overrides it.
     uint64_t clasPoolBytes = 0;
@@ -50,7 +50,7 @@ struct CLodRayTracingLimits {
     uint32_t visibilityHashEntries = 1u << 19;
     uint32_t blasShareEntries = 1u << 17; // A power of two, at least twice the BLASes expected.
     uint32_t protectedFrames = 2u; // Frames that may still trace what a frame frees; at least the frames in flight.
-    uint32_t maxKeepAge = 600u; // Frames a group the RT view stopped using is kept when space runs short, at most.
+    uint32_t maxKeepAge = 600u; // Frames a group the RT view stopped using is kept, less when space runs short.
     // ORGCLOD_RT_OMM_POOL_MB overrides it; the index pool is scaled with it.
     uint64_t ommArrayPoolBytes = 128ull * 1024ull * 1024ull; // 27 MiB in use after an r100 flight.
     uint32_t ommIndexUnits = 1u << 17; // Clusters with micromap indices, at CLOD_RT_OMM_INDEX_UNIT_BYTES each; 26k at r100.
@@ -67,6 +67,11 @@ struct CLodRayTracingStats {
     bool initialized = false;
     uint64_t clasPoolBytes = 0;
     uint64_t clasBytesUsed = 0;
+    uint64_t clasMappedBytes = 0; // The memory the pool holds now, the transient arenas' included.
+    uint64_t clasIdleBytes = 0; // Of the used: runs the RT view didn't use last frame, from a sample.
+    uint32_t clasPagesTakenLastFrame = 0;
+    uint32_t drainedLastFrame = 0; // Runs built again to leave a slab that is closing.
+    uint32_t unmappedClasTotal = 0; // ORGCLOD_RT_SLAB_VALIDATE: CLAS addresses in slabs without memory.
     uint32_t cachedGroups = 0;
     uint32_t clasBuildsLastFrame = 0;
     uint32_t rejectedClasArgs = 0; // Cumulative: clusters built empty because their arguments were invalid.

@@ -18,8 +18,14 @@
 // arena into that frame's transient arena, and built again next frame if it is still needed and still doesn't fit. A
 // run with neither has no CLAS this frame, and its clusters are null references, which the BLAS build ignores.
 //
-// Free pages, chunks and entries wait in FIFO queues. A queue holds only free items, and an item freed in one frame can
-// be taken again only once the frames that might still trace it are done.
+// Free chunks and entries wait in FIFO queues. A queue holds only free items, and an item freed in one frame can be taken
+// again only once the frames that might still trace it are done. Free pages are listed anew every frame, by the same rule:
+// only those of slabs that have memory and are open (the slab table), the lowest slab first, so what is kept gathers there.
+//
+// Who keeps the address of a CLAS: CLAS_ADDRESSES by ID, read only for runs of this frame's table whose entry is live; the
+// BLASes of the frames in flight, by which time no page is given out again and no slab is released; and kept BLASes, which
+// are found only by a hash over the current addresses of their CLAS and the frames these were built. So a CLAS moves by
+// being built again at another place: from that frame on everything finds the new one.
 
 #include "CLodShaders/CLod/RootConstants/clodRayTracingSetupRootConstants.h"
 #include "CLodShaders/include/clodPageAccess.hlsli"
