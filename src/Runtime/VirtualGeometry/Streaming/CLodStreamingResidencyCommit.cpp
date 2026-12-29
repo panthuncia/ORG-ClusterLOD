@@ -3,8 +3,10 @@
 #include "VirtualGeometry/Streaming/CLodStreamingTraceInternals.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdlib>
+#include <format>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -416,6 +418,36 @@ std::optional<uint32_t> CLodStreamingSystem::FindUnavailableParent(uint32_t grou
         }
     }
     return std::nullopt;
+}
+
+void CLodStreamingSystem::LogPagePoolUse(ICLodGeometryStorage* meshManager) {
+    const PagePool* pool = meshManager != nullptr ? meshManager->GetCLodPagePool() : nullptr;
+    if (pool == nullptr || m_streamingDiagnosticTick % kPoolUseLogTicks != 0u) return;
+    struct Use {
+        uint32_t slabs = 0u, used = 0u, idle = 0u, busy = 0u, free = 0u;
+    };
+    std::array<Use, PagePool::GetPageSizeClassCount()> classes{};
+    for (const auto& slab : pool->GetGeneralSlabs()) {
+        Use& use = classes[pool->SelectPageSizeClassIndex(slab.pageSize)];
+        ++use.slabs;
+        for (uint32_t page = slab.firstPageID; page < slab.firstPageID + slab.pageCount; ++page) {
+            const auto state = page < m_pageState.size() ? m_pageState[page] : CLodPhysicalPageState::Free;
+            if (state == CLodPhysicalPageState::Free) ++use.free;
+            else if (state != CLodPhysicalPageState::Resident) ++use.busy;
+            else if (IsPageIdleFor(page, kPageColdIdleTicks)) ++use.idle;
+            else ++use.used;
+        }
+    }
+    const auto pinned = pool->GetPinnedUse();
+    std::string text;
+    for (uint32_t index = 0u; index < classes.size(); ++index) {
+        const Use& use = classes[index];
+        text += std::format("{}{} KiB: {} slabs, pages used {} idle {} loading or retiring {} free {}, pinned {} slabs, {} of {} pages", index == 0u ? "" : "; ",
+            pool->GetClassPageSize(index) / 1024u, use.slabs, use.used, use.idle, use.busy, use.free, pinned[index].slabs, pinned[index].used, pinned[index].pages);
+    }
+    if (text == m_lastPoolUse) return;
+    spdlog::info("CLod page pool use at tick {}: {}", m_streamingDiagnosticTick, text);
+    m_lastPoolUse = std::move(text);
 }
 
 void CLodStreamingSystem::ValidateResidency(ICLodGeometryStorage* meshManager) {

@@ -389,6 +389,19 @@ std::vector<PagePool::GeneralSlabInfo> PagePool::GetGeneralSlabs() const {
 	return result;
 }
 
+std::array<PagePool::PinnedClassUse, PagePool::kPageSizeClassCount> PagePool::GetPinnedUse() const {
+	std::array<PinnedClassUse, kPageSizeClassCount> result{};
+	std::shared_lock lock(m_slabMutex);
+	for (const Slab& slab : m_slabs) {
+		if (slab.role != SlabRole::Pinned) continue;
+		auto& use = result[SelectPageSizeClassIndex(slab.pageSize)];
+		++use.slabs;
+		use.pages += slab.pageCount;
+	}
+	for (size_t index = 0; index < result.size(); ++index) result[index].used = m_pinnedPagesUsed[index].load(std::memory_order_relaxed);
+	return result;
+}
+
 std::vector<uint32_t> PagePool::ConvertGeneralSlab(uint32_t slabIndex, uint32_t pageSizeBytes) {
 	std::vector<uint32_t> pages;
 	if (SelectPageSize(pageSizeBytes) != pageSizeBytes) return pages;
@@ -440,6 +453,7 @@ std::vector<uint32_t> PagePool::AllocatePinnedPages(std::span<const uint32_t> pa
 		pageIDs.push_back(freePages.back());
 		freePages.pop_back();
 		m_pinnedPageBytes.fetch_add(m_config.pageSizes[classIndex], std::memory_order_relaxed);
+		m_pinnedPagesUsed[classIndex].fetch_add(1u, std::memory_order_relaxed);
 	}
 	return pageIDs;
 }
@@ -462,6 +476,7 @@ void PagePool::FreePinnedPages(const std::vector<uint32_t>& pageIDs) {
 		}
 		m_freePinnedPageIDs[SelectPageSizeClassIndex(pageSize)].push_back(pageID);
 		m_pinnedPageBytes.fetch_sub(pageSize, std::memory_order_relaxed);
+		m_pinnedPagesUsed[SelectPageSizeClassIndex(pageSize)].fetch_sub(1u, std::memory_order_relaxed);
 	}
 }
 

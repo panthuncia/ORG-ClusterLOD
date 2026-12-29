@@ -3750,6 +3750,7 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
     {
         ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::PublishStats");
         ValidateResidency(meshManager);
+        LogPagePoolUse(meshManager);
         AccumulateStreamingDiagnostics(frameStats);
         PublishCLodStreamingOperationStats(frameStats);
         m_streamingDiagnosticsDecodedRequestsThisFrame = 0u;

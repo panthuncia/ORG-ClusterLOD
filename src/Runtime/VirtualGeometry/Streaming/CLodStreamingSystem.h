@@ -202,6 +202,8 @@ private:
     bool IsGroupCommitReady(uint32_t groupIndex) const;
     // ORGCLOD_STREAMING_VALIDATE=1: every resident group's coarser group is resident. Reports what isn't.
     void ValidateResidency(ICLodGeometryStorage* meshManager);
+    // Every kPoolUseLogTicks, if it changed: slabs and pages of each size class.
+    void LogPagePoolUse(ICLodGeometryStorage* meshManager);
     // Ends a load whose read is not in flight: gives back its preallocated pages and clears its request.
     void AbandonGroupLoad(uint32_t groupIndex, ICLodGeometryStorage* meshManager);
     uint32_t GetPendingLoadPriority(uint32_t groupIndex) const;
@@ -543,6 +545,8 @@ private:
     static constexpr uint64_t kPageStaleIdleTicks = 3600u;
     static constexpr uint64_t kPageColdIdleTicks = 60u;
     static constexpr uint64_t kPageWarmIdleTicks = 16u;
+    static constexpr uint64_t kPoolUseLogTicks = 300u;
+    std::string m_lastPoolUse;
     // A class grows at most once in this many ticks, so pages loaded in a burst can cool before it grows again.
     static constexpr uint64_t kPageClassGrowthIntervalTicks = 2u;
     std::array<uint64_t, PagePool::kPageSizeClassCount> m_pageClassLastGrowthTick{};

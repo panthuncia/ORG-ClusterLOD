@@ -159,6 +159,12 @@ public:
 		uint32_t pageSize = 0;
 	};
 	std::vector<GeneralSlabInfo> GetGeneralSlabs() const;
+	struct PinnedClassUse {
+		uint32_t slabs = 0;
+		uint32_t pages = 0;
+		uint32_t used = 0;
+	};
+	std::array<PinnedClassUse, kPageSizeClassCount> GetPinnedUse() const;
 	uint32_t GetGeneralSlabCount() const { return m_generalSlabCount; }
 	// Streaming worker only: every page of the slab must be free and out of every LRU. Returns the slab's new page IDs.
 	std::vector<uint32_t> ConvertGeneralSlab(uint32_t slabIndex, uint32_t pageSizeBytes);
@@ -202,6 +208,7 @@ private:
 	Traffic    m_traffic;
 	std::atomic<uint64_t> m_pinnedSlabBytes{ 0 };
 	std::atomic<uint64_t> m_pinnedPageBytes{ 0 };
+	std::array<std::atomic<uint32_t>, kPageSizeClassCount> m_pinnedPagesUsed{};
 	std::atomic<uint64_t> m_generalSlabBytes{ 0 };
 	std::atomic<uint64_t> m_bufferBytes{ 0 };
 	bool m_generalOutOfRoom = false; // a general slab found no room, and no buffer can be added
