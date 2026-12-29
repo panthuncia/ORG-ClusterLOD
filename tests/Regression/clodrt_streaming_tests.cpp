@@ -53,6 +53,9 @@
 #include "VirtualGeometry/Streaming/CLodStreamingSystem.h"
 #include "VirtualGeometry/Streaming/CLodUploadStream.h"
 
+#include "FakeSlabMemory.h"
+#include "Managers/Singletons/DeletionManager.h"
+
 // The streaming service's steps are private and normally run on its worker. An explicit instantiation may name private
 // members, so the test calls the real ones, in the order RunStreamingServiceWork does.
 template <class Tag, typename Tag::type Member>
@@ -179,11 +182,14 @@ class FakeStorage final : public clod::ICLodGeometryStorage {
 public:
 	explicit FakeStorage(std::vector<FakeMesh> meshes) : m_meshes(std::move(meshes)) {
 		clod::PagePool::Config config;
-		config.numStreamingSlabs = 1;
-		config.bufferBytes.fill(64ull << 20u);
-		config.initialStreamingSlabs = { 1u, 0u, 0u, 0u, 0u, 0u, 0u };
+		config.streamingBytes = config.slabSize;
+		config.pinnedBytes = 16ull << 20u;
 		config.debugName = "ClodrtPool";
+		fakeslabs::Install(config);
 		m_pool = std::make_unique<clod::PagePool>(config);
+		// Memory comes with the service's ticks, which the test does not run.
+		fakeslabs::GiveSlab(*m_pool, clod::PagePool::Role::Streaming, 0u);
+		fakeslabs::GiveSlab(*m_pool, clod::PagePool::Role::Pinned, 0u);
 	}
 
 	std::vector<clod::CLodStreamingDomainEvent> events;
@@ -538,62 +544,113 @@ int TestRelatedGroups() {
 	return kPass;
 }
 
+// The real memory, on the device: slabs come as pages are asked for, up to the limits, and go when they are empty.
 int TestPoolGrowth() {
 	constexpr uint64_t kMiB = 1ull << 20u;
+	using Role = clod::PagePool::Role;
 	clod::PagePool::Config config;
 	config.slabSize = config.pinnedSlabSize = kMiB;
-	config.numStreamingSlabs = 100;
-	config.initialStreamingSlabs = { 1u, 0u, 0u, 0u, 0u, 0u, 0u };
-	config.bufferBytes = { 2u * kMiB, 3u * kMiB, 4u * kMiB, 4u * kMiB };
+	config.streamingBytes = 6u * kMiB;
+	config.pinnedBytes = 4u * kMiB;
+	config.bufferBytes = 4u * kMiB; // two for streaming, one for pinned pages
+	config.settleTicks = 4u;
+	config.quietTicks = 2u;
 	config.debugName = "ClodrtGrowingPool";
 	clod::PagePool pool(config);
-	struct Place {
-		uint32_t address;
-		std::shared_ptr<org::Buffer> buffer;
-		uint64_t offset;
-	};
-	std::map<uint32_t, Place> places;
 	const auto fail = [](const char* what, uint32_t page) {
 		std::printf("BUG clodrt-grow: %s (page %u)\n", what, page);
 		return kBug;
 	};
-	const auto check = [&](const std::vector<uint32_t>& added) {
-		for (const uint32_t page : added) places[page] = { pool.GetPageAddress(page), pool.GetPageBuffer(page), pool.GetPageByteOffset(page) };
-		std::set<std::pair<uint32_t, uint64_t>> used; // 4 KiB steps by buffer
-		for (const auto& [page, place] : places) {
-			if (place.address != pool.GetPageAddress(page) || place.buffer != pool.GetPageBuffer(page) || place.offset != pool.GetPageByteOffset(page))
-				return fail("a page moved", page);
-			const uint32_t buffer = place.address >> clod::PagePool::kPageAddressOffsetBits;
-			const uint64_t offset = uint64_t{ place.address & ((1u << clod::PagePool::kPageAddressOffsetBits) - 1u) } << clod::PagePool::kPageAddressStepShift;
-			if (place.address == 0u || place.address >> clod::PagePool::kPageAddressBits != 0u) return fail("no valid address", page);
-			if (offset != place.offset || buffer >= pool.GetBufferCount() || pool.GetBuffer(buffer) != place.buffer) return fail("the address names another place", page);
-			const uint32_t size = pool.GetPageSize(page);
-			if (offset + size > place.buffer->GetSize()) return fail("past the buffer's end", page);
-			for (uint64_t step = offset; step < offset + size; step += 4096u)
-				if (!used.emplace(buffer, step).second) return fail("bytes of another page", page);
-		}
-		return kPass;
+	if (pool.GetBufferCount() != 3u || pool.GetGeneralSlabBytes() + pool.GetPinnedSlabBytes() != 0u) return fail("memory before a page needs it", 0u);
+	std::set<uint32_t> pages;
+	std::set<std::pair<uint32_t, uint64_t>> used; // 4 KiB steps by buffer
+	const auto take = [&](Role role, uint32_t classIndex) -> uint32_t {
+		const uint32_t page = pool.TakePage(role, classIndex);
+		if (page == clod::PagePool::kNoPage) return page;
+		const uint32_t address = pool.GetPageAddress(page), size = pool.GetPageSize(page);
+		const uint32_t buffer = address >> clod::PagePool::kPageAddressOffsetBits;
+		const uint64_t offset = uint64_t{ address & ((1u << clod::PagePool::kPageAddressOffsetBits) - 1u) } << clod::PagePool::kPageAddressStepShift;
+		if (address == 0u || offset != pool.GetPageByteOffset(page) || pool.GetBuffer(buffer) != pool.GetPageBuffer(page)) throw std::runtime_error("an address names another place");
+		if (!pages.insert(page).second || offset + size > pool.GetPageBuffer(page)->GetSize()) throw std::runtime_error("a page twice, or past the end");
+		for (uint64_t step = offset; step < offset + size; step += 4096u)
+			if (!used.emplace(buffer, step).second) throw std::runtime_error("bytes of another page");
+		return page;
 	};
-	if (check(pool.GetGeneralPageIDs(4096u)) != kPass) return kBug;
-	uint32_t grown = 0;
-	for (const uint32_t size : { 4096u, 65536u, 262144u }) {
-		for (uint32_t i = 0; i < 3u; ++i, ++grown) {
-			if (check(pool.GrowGeneralPageClass(size)) != kPass) return kBug;
-			if (i == 0u && check(pool.AllocatePinnedPages(std::array{ size })) != kPass) return kBug;
+	uint32_t waits = 0u;
+	const auto fill = [&](Role role, uint32_t classIndex, uint32_t ticks) {
+		uint32_t taken = 0u;
+		for (uint32_t tick = 0u; tick < ticks; ++tick) {
+			while (take(role, classIndex) != clod::PagePool::kNoPage) ++taken;
+			pool.Want(role, classIndex, pool.GetClassPageSize(classIndex));
+			pool.Update({});
+			++waits;
+			fakeslabs::Settle(pool);
 		}
+		return taken;
+	};
+	// The first page of the first slab is left out: address 0.
+	if (const uint32_t taken = fill(Role::Streaming, 4u, 20u); taken != 6u * 16u - 1u) return fail("the streaming limit is not reached, or passed", taken);
+	if (const uint32_t taken = fill(Role::Pinned, 0u, 20u); taken != 4u * 256u) return fail("the pinned limit is not reached, or passed", taken);
+	if (pool.CanGrow() || pool.GetGeneralSlabBytes() != 6u * kMiB || pool.GetPinnedSlabBytes() != 4u * kMiB) return fail("a full pool still grows", 0u);
+	for (const uint32_t page : pages) pool.GivePage(page);
+	for (uint32_t tick = 0u; tick < 40u; ++tick) {
+		pool.Update({ .seconds = 1.0 + tick });
+		org::DeletionManager::GetInstance().DrainAll(); // what frames do, once the queues are past them
+		fakeslabs::Settle(pool);
 	}
-	if (pool.GetBufferCount() != clod::PagePool::kMaxBuffers) {
-		std::printf("CONTROL broken: %u buffers after %u slabs\n", pool.GetBufferCount(), grown);
+	if (pool.GetGeneralSlabBytes() + pool.GetPinnedSlabBytes() != 0u) return fail("an empty pool keeps memory", 0u);
+	for (const uint32_t page : pages) if (pool.GetPageAddress(page) != 0u) return fail("a page without memory has an address", page);
+	std::printf("PASS clodrt-grow: %zu pages\n", pages.size());
+	return kPass;
+}
+
+// Sixteen times the pages in the same slabs: opening, closing and choosing a slab cost the same.
+int TestPoolCost() {
+	using Role = clod::PagePool::Role;
+	const auto measure = [](uint32_t scale, uint32_t& pages) {
+		clod::PagePool::Config config;
+		for (uint32_t& size : config.pageSizes) size *= scale;
+		config.streamingBytes = 2304ull << 20u;
+		config.pinnedSlabSize = 8u << 20u;
+		config.pinnedBytes = 1024ull << 20u;
+		config.debugName = "ClodrtCostPool";
+		fakeslabs::Install(config, false);
+		clod::PagePool pool(config);
+		std::vector<uint32_t> taken;
+		for (uint32_t classIndex = 0u; classIndex < clod::PagePool::kPageSizeClassCount; ++classIndex) {
+			pool.Want(Role::Streaming, classIndex, 20ull * config.slabSize); // seven times 20 of 144 slabs
+			pool.Want(Role::Pinned, classIndex, 18ull * config.pinnedSlabSize);
+		}
+		pool.Update({});
+		fakeslabs::Settle(pool);
+		pool.Update({});
+		for (const Role role : { Role::Streaming, Role::Pinned })
+			for (uint32_t classIndex = 0u; classIndex < clod::PagePool::kPageSizeClassCount; ++classIndex)
+				for (uint32_t page; (page = pool.TakePage(role, classIndex)) != clod::PagePool::kNoPage;) taken.push_back(page);
+		pages = static_cast<uint32_t>(taken.size());
+		double best = 1e9;
+		for (uint32_t round = 0; round < 9u; ++round) {
+			const auto start = std::chrono::steady_clock::now();
+			for (uint32_t step = 0; step < 1000u; ++step) {
+				pool.Update({});
+				(void)pool.MoveSlabTo(step % clod::PagePool::kPageSizeClassCount); // looks at every slab: none has anything to spare
+			}
+			best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+		}
+		return best; // us per tick
+	};
+	uint32_t few = 0u, many = 0u;
+	const double fewUs = measure(16u, few), manyUs = measure(1u, many);
+	std::printf("a tick and a choice: %.2f us with %u pages, %.2f us with %u\n", fewUs, few, manyUs, many);
+	if (many < 10u * few) {
+		std::puts("CONTROL broken: not ten times the pages");
 		return kBroken;
 	}
-	const size_t before = places.size();
-	std::vector<uint32_t> last;
-	for (uint32_t i = 0; i < 8u; ++i) {
-		last = pool.GrowGeneralPageClass(262144u);
-		if (check(last) != kPass) return kBug;
+	if (manyUs > 2.0 * fewUs) {
+		std::puts("BUG clodrt-cost: the pool's cost follows its pages");
+		return kBug;
 	}
-	if (!last.empty() || pool.CanGrow()) return fail("a full pool still grows", 0u);
-	std::printf("PASS clodrt-grow: %zu pages, %zu before the pool was full\n", places.size(), before);
+	std::puts("PASS clodrt-cost");
 	return kPass;
 }
 
@@ -626,7 +683,8 @@ int Run(std::string_view id) {
 	if (id == "F4") return TestPortalPartSnapshot();
 	if (id == "F5") return TestRelatedGroups();
 	if (id == "grow") return TestPoolGrowth();
-	std::puts("usage: Regression_clodrt_streaming F1|F2|F4|F5|grow");
+	if (id == "cost") return TestPoolCost();
+	std::puts("usage: Regression_clodrt_streaming F1|F2|F4|F5|grow|cost");
 	return kBroken;
 }
 

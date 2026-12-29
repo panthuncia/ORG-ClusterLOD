@@ -344,6 +344,9 @@ bool CLodStreamingSystem::PromoteGroupPagesAfterUploadDrain(uint32_t groupIndex)
         }
         if (!IsPhysicalPagePinnedStorage(page)) {
             PageLruForPage(page).Insert(page);
+            m_coolingPages.push_back({ page, m_streamingDiagnosticTick });
+            const PagePool* pool = m_geometryStorage != nullptr ? m_geometryStorage->GetCLodPagePool() : nullptr;
+            if (pool != nullptr && pool->IsPageLeaving(page)) m_leavingPages.push_back(page);
         }
         WakeReadyCompletionsForPage(page, key);
     }
@@ -421,34 +424,18 @@ std::optional<uint32_t> CLodStreamingSystem::FindUnavailableParent(uint32_t grou
 }
 
 void CLodStreamingSystem::LogPagePoolUse(ICLodGeometryStorage* meshManager) {
-    // It visits every page, so only on request.
     static const bool enabled = [] {
         const char* text = std::getenv("ORGCLOD_PAGE_POOL_USE");
         return text != nullptr && text[0] == '1';
     }();
     const PagePool* pool = enabled && meshManager != nullptr ? meshManager->GetCLodPagePool() : nullptr;
     if (pool == nullptr || m_streamingDiagnosticTick % kPoolUseLogTicks != 0u) return;
-    struct Use {
-        uint32_t slabs = 0u, used = 0u, idle = 0u, busy = 0u, free = 0u;
-    };
-    std::array<Use, PagePool::GetPageSizeClassCount()> classes{};
-    for (const auto& slab : pool->GetGeneralSlabs()) {
-        Use& use = classes[pool->SelectPageSizeClassIndex(slab.pageSize)];
-        ++use.slabs;
-        for (uint32_t page = slab.firstPageID; page < slab.firstPageID + slab.pageCount; ++page) {
-            const auto state = page < m_pageState.size() ? m_pageState[page] : CLodPhysicalPageState::Free;
-            if (state == CLodPhysicalPageState::Free) ++use.free;
-            else if (state != CLodPhysicalPageState::Resident) ++use.busy;
-            else if (IsPageIdleFor(page, kPageColdIdleTicks)) ++use.idle;
-            else ++use.used;
-        }
-    }
-    const auto pinned = pool->GetPinnedUse();
     std::string text;
-    for (uint32_t index = 0u; index < classes.size(); ++index) {
-        const Use& use = classes[index];
-        text += std::format("{}{} KiB: {} slabs, pages used {} idle {} loading or retiring {} free {}, pinned {} slabs, {} of {} pages", index == 0u ? "" : "; ",
-            pool->GetClassPageSize(index) / 1024u, use.slabs, use.used, use.idle, use.busy, use.free, pinned[index].slabs, pinned[index].used, pinned[index].pages);
+    for (uint32_t index = 0u; index < PagePool::GetPageSizeClassCount(); ++index) {
+        const auto use = pool->GetClassUse(PagePool::Role::Streaming, index);
+        const auto pinned = pool->GetClassUse(PagePool::Role::Pinned, index);
+        text += std::format("{}{} KiB: {} slabs, {} of {} pages taken, {} of those cold, pinned {} slabs, {} of {} pages", index == 0u ? "" : "; ",
+            pool->GetClassPageSize(index) / 1024u, use.slabs, use.used, use.pages, use.cold, pinned.slabs, pinned.used, pinned.pages);
     }
     if (text == m_lastPoolUse) return;
     spdlog::info("CLod page pool use at tick {}: {}", m_streamingDiagnosticTick, text);

@@ -1152,21 +1152,8 @@ void CLodStreamingSystem::ResetStreamingStateForShutdown() {
 		// strand every pinned page whenever a recipe replacement recreated CLod.
 		spdlog::info("CLod streaming shutdown: {:.1f} MiB of streaming pages allocated since start, {} ticks",
 			static_cast<double>(m_streamedPageBytesTotal) / 1048576.0, m_streamingDiagnosticTick);
-		std::vector<uint32_t> pinnedPagesToFree;
-		pinnedPagesToFree.reserve(m_pagePinnedStorage.size());
-		for (uint32_t page = 0; page < static_cast<uint32_t>(m_pagePinnedStorage.size()); ++page) {
-			if (m_pagePinnedStorage[page] != 0u) {
-				pinnedPagesToFree.push_back(page);
-				m_pagePinnedStorage[page] = 0u;
-			}
-		}
-		if (!pinnedPagesToFree.empty()) {
-			if (PagePool* pool = meshManager->GetCLodPagePool()) {
-				pool->FreePinnedPages(pinnedPagesToFree);
-				spdlog::info(
-					"CLod streaming shutdown returned {} pinned pages to the shared page pool",
-					pinnedPagesToFree.size());
-			}
+		if (PagePool* pool = meshManager->GetCLodPagePool()) {
+			pool->Reset();
 		}
     }
 
@@ -1183,8 +1170,17 @@ void CLodStreamingSystem::ResetStreamingStateForShutdown() {
     m_retiringPhysicalPages.clear();
     m_retiringPagesAwaitingUploadFence.clear();
     m_pageResidentGroups.clear();
-    m_pageProtectedThisUpdate.clear();
+    m_pageProtectedUpdate.clear();
     m_pagesProtectedThisUpdate.clear();
+    m_pagesProtectedLastUpdate.clear();
+    m_pageCold.clear();
+    m_pageRetiringCounted.clear();
+    m_retiringPagesByClass = {};
+    m_missedPagesByClass = {};
+    m_coolingPages.clear();
+    m_leavingPages.clear();
+    m_waitingPinnedGroups.clear();
+    m_waitingPinnedBytes = {};
     m_pageRetireAfterTick.clear();
     m_pageRetirePinned.clear();
     m_pagePinnedStorage.clear();
@@ -1417,6 +1413,7 @@ void CLodStreamingSystem::InstallStreamingUploadFunction(ICLodGeometryStorage* m
         std::move(meshUploadFn));
     // Pages take the bulk staging path, without a dynamic buffer's shadow copy.
     pool->SetUploadFunction(std::move(pagePoolUploadFn));
+    pool->SetUploadBatch(m_nextUploadBatchId.load(std::memory_order_relaxed) + 1u);
 }
 
 void CLodStreamingSystem::RequestStreamingFrameWork() {
@@ -2176,7 +2173,6 @@ void CLodStreamingSystem::InitializePageLru(ICLodGeometryStorage* meshManager) {
     if (!pool) return;
 
     const uint32_t totalPages = pool->GetTotalPageCount();
-    if (pool->GetGeneralPageCount() == 0 || totalPages == 0) return;
 
     m_pageOwnerGroup.assign(totalPages, -1);
     m_pageOwnerSegment.resize(totalPages, 0u);
@@ -2196,30 +2192,15 @@ void CLodStreamingSystem::InitializePageLru(ICLodGeometryStorage* meshManager) {
     m_pageResidentGroups.resize(totalPages);
     m_readyStreamingCompletionWaitersByPage.clear();
     m_readyStreamingCompletionWaitersByPage.resize(totalPages);
-    m_pageProtectedThisUpdate.assign(totalPages, 0u);
+    m_pageProtectedUpdate.assign(totalPages, 0u);
+    m_pageCold.assign(totalPages, 0u);
+    m_pageRetiringCounted.assign(totalPages, 0u);
     m_pageLastUseTick.assign(totalPages, 0u);
-    m_slabRebalance = {};
-
-    {
-        ZoneScopedN("CLodStreamingSystem::InitializePageLru::PopulateFreePages");
-        for (uint32_t classIndex = 0u;
-            classIndex < PagePool::GetPageSizeClassCount();
-            ++classIndex) {
-            const uint32_t classSize = pool->GetClassPageSize(classIndex);
-            for (uint32_t page : pool->GetGeneralPageIDs(classSize)) {
-                m_pageLrus[classIndex].Insert(page);
-            }
-        }
-    }
 
     m_pageLruInitialized = true;
 
     // Route PagePool uploads through the serial-drain-owned CLod upload stream.
     InstallStreamingUploadFunction(meshManager);
-    spdlog::info(
-        "CLodPageLRU initialized with {} general pages across {} size classes",
-        pool->GetGeneralPageCount(),
-        PagePool::GetPageSizeClassCount());
 }
 
 CLodPageLRU& CLodStreamingSystem::PageLruForPage(uint32_t page) {
@@ -2268,7 +2249,9 @@ void CLodStreamingSystem::EnsurePageTrackingCapacity(ICLodGeometryStorage* meshM
         m_pageOwnerMeshPageKey.resize(totalPages, kInvalidCLodMeshPageKey);
         m_pageResidentGroups.resize(totalPages);
         m_readyStreamingCompletionWaitersByPage.resize(totalPages);
-        m_pageProtectedThisUpdate.resize(totalPages, 0u);
+        m_pageProtectedUpdate.resize(totalPages, 0u);
+        m_pageCold.resize(totalPages, 0u);
+        m_pageRetiringCounted.resize(totalPages, 0u);
         m_pageLastUseTick.resize(totalPages, 0u);
     }
 }
@@ -2764,6 +2747,8 @@ void CLodStreamingSystem::InitializeActiveRange(
             if (preAlloc.segmentCount == 0u) {
                 SetGroupResidentBit(groupIndex, false);
                 m_streamingResidencyInitializedBitsCpu[word] &= ~mask;
+                m_waitingPinnedGroups.push_back({ groupIndex, m_pinnedShortfall });
+                for (size_t index = 0; index < m_pinnedShortfall.size(); ++index) m_waitingPinnedBytes[index] += m_pinnedShortfall[index];
                 continue;
             }
             preAlloc.requestGeneration = groupIndex < m_pendingStreamingRequestGenerationByGroup.size()
@@ -2833,6 +2818,9 @@ void CLodStreamingSystem::SealStreamingUploadBatch() {
         if (storage.fillQueued && storage.fillBatchId == 0u) storage.fillBatchId = batch->ticket->batchId;
     }
     m_outstandingUploadBatches.push_back(batch);
+    if (PagePool* pool = m_geometryStorage != nullptr ? m_geometryStorage->GetCLodPagePool() : nullptr) {
+        pool->SetUploadBatch(batch->ticket->batchId + 1u);
+    }
     if (!m_uploadBatchQueue.TryPush(batch)) {
         m_retainedUploadBatch = std::move(batch);
     }
@@ -3410,10 +3398,7 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
             BeginPageProtectionUpdate();
         }
         if (meshManager != nullptr) {
-            // Between protection updates, so a draining slab's pages in use are evictable too: their groups fall back
-            // to a parent and stream again into the class's slack.
-            ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::AdvanceSlabRebalance");
-            AdvanceSlabRebalance(meshManager);
+            AdvancePageSlabs(meshManager);
         }
         {
             ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::ProtectReferencedPages::UsedGroups");
@@ -3631,6 +3616,10 @@ void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
                             if (wordAddress < m_streamingPinnedGroupsBitsCpu.size() &&
                                 (m_streamingPinnedGroupsBitsCpu[wordAddress] & bitMask) != 0u) {
                                 m_streamingResidencyInitializedBitsCpu[wordAddress] &= ~bitMask;
+                            }
+                            if (pool != nullptr) {
+                                for (uint32_t index = 0u; index < m_pinnedShortfall.size(); ++index)
+                                    pool->Want(PagePool::Role::Pinned, index, m_pinnedShortfall[index]);
                             }
                             ParkStreamingRequestWaitingForPages(pending);
                             processed++;

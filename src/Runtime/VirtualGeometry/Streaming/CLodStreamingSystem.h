@@ -4,6 +4,7 @@
 #include <atomic>
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -377,6 +378,7 @@ private:
         uint32_t rejectedDirtyMetadata = 0;
         uint32_t evicted = 0;
         uint32_t freeClean = 0;
+        bool classTooSmall = false; // everything it could evict is in use
     };
     std::vector<uint32_t> PopFreePages(
         std::span<const uint32_t> pageSizeBytes,
@@ -389,16 +391,22 @@ private:
     void ReleaseGroupResidency(uint32_t groupIndex, ICLodGeometryStorage* meshManager, bool clearPageMapEntries);
     void RetirePhysicalPage(uint32_t page, ICLodGeometryStorage* meshManager, bool pinned);
     void DrainRetiredPhysicalPages(ICLodGeometryStorage* meshManager);
-    // Page pool headroom. A class grows only when the pages it would evict were used recently; at the slab cap, a slab
-    // of a class with a slab's worth of free or cold pages is drained and changes class.
-    void RequestSlabRebalance(uint32_t targetClassIndex, ICLodGeometryStorage* meshManager);
-    void AdvanceSlabRebalance(ICLodGeometryStorage* meshManager);
-    bool IsPageDraining(uint32_t page) const noexcept {
-        return m_slabRebalance.active && page - m_slabRebalance.firstPage < m_slabRebalance.pageCount;
-    }
+    // Once per tick, between two updates of the protection, so that pages in use can leave a slab, too: opens and closes the pool's slabs,
+    // evicts what is in a slab that changes class, and loads pinned groups that waited for memory.
+    void AdvancePageSlabs(ICLodGeometryStorage* meshManager);
+    void EvictLeavingPages(PagePool& pool, ICLodGeometryStorage* meshManager);
+    void RetryPinnedGroups(PagePool& pool, ICLodGeometryStorage* meshManager, bool newPages);
+    void ValidateGoneSlabs(const PagePool& pool, std::span<const std::pair<uint32_t, uint32_t>> gone) const;
+    // The pool's counts of cold pages, for the choice of the slab that changes class. A page is noted when it stops being protected and
+    // looked at once, kPageColdIdleTicks later.
+    void AdvancePageCooling(PagePool& pool);
+    void SetPageCold(uint32_t page, bool cold);
     bool IsPageIdleFor(uint32_t page, uint64_t ticks) const noexcept {
         const uint64_t lastUse = page < m_pageLastUseTick.size() ? m_pageLastUseTick[page] : 0u;
         return m_streamingDiagnosticTick >= lastUse + ticks;
+    }
+    bool IsPageProtected(uint32_t page) const noexcept {
+        return page < m_pageProtectedUpdate.size() && m_pageProtectedUpdate[page] == m_protectionUpdate;
     }
     bool IsPhysicalPageRetired(uint32_t page);
     bool IsPhysicalPagePinnedStorage(uint32_t page) const;
@@ -513,6 +521,7 @@ private:
 	std::vector<int32_t> m_pageOwnerGroup;       // page ID to group global index (-1 = unowned)
 	std::vector<uint32_t> m_pageOwnerSegment;    // page ID to segment index within owning group
     std::vector<CLodPhysicalPageState> m_pageState;
+    static constexpr uint64_t kRetireAfterUpload = ~uint64_t{ 0 };   // waits for the upload of the non-resident bits; its delay starts then
     std::vector<uint64_t> m_pageRetireAfterTick;
     std::vector<uint8_t> m_pageRetirePinned;
     std::vector<uint8_t> m_pagePinnedStorage;
@@ -525,18 +534,31 @@ private:
     std::vector<uint32_t> m_pendingPageOwnerSegment;
     std::vector<uint64_t> m_pageOwnerMeshPageKey;
     std::vector<std::unordered_set<uint32_t>> m_pageResidentGroups;
-    std::vector<uint8_t> m_pageProtectedThisUpdate;
+    std::vector<uint32_t> m_pageProtectedUpdate; // the last update of the protection that protected the page
+    uint32_t m_protectionUpdate = 1u;
     std::vector<uint64_t> m_pageLastUseTick; // Streaming tick a page was last protected (used) or allocated.
-    struct SlabRebalance {
-        bool active = false;
-        uint32_t slabIndex = 0;
-        uint32_t firstPage = 0;
-        uint32_t pageCount = 0;
-        uint32_t targetPageSize = 0;
-        uint64_t startTick = 0;
+    std::vector<uint8_t> m_pageCold; // Counted as cold in its slab.
+    std::vector<uint8_t> m_pageRetiringCounted; // Counted in m_retiringPagesByClass.
+    struct CoolingPage {
+        uint32_t page = 0;
+        uint64_t since = 0;
     };
-    SlabRebalance m_slabRebalance;
-    uint64_t m_lastSlabRebalanceTick = 0;
+    std::deque<CoolingPage> m_coolingPages;
+    // By class: streaming pages on their way to being free, and pages that requests of this tick did not get. No more is evicted than the
+    // second asks for beyond the first.
+    std::array<uint32_t, PagePool::kPageSizeClassCount> m_retiringPagesByClass{};
+    std::array<uint32_t, PagePool::kPageSizeClassCount> m_missedPagesByClass{};
+    uint32_t m_leavingSlabNumber = 0;          // the slab whose pages are being evicted (PagePool::Leaving)
+    uint32_t m_leavingSlabCursor = 0;
+    std::vector<uint32_t> m_leavingPages;      // of that slab, became resident since the cursor came by
+    // Pinned groups of ranges that became active before the pool had the pages, and what they need.
+    struct WaitingPinnedGroup {
+        uint32_t groupIndex = 0;
+        std::array<uint32_t, PagePool::kPageSizeClassCount> bytes{};
+    };
+    std::deque<WaitingPinnedGroup> m_waitingPinnedGroups;
+    std::array<uint64_t, PagePool::kPageSizeClassCount> m_waitingPinnedBytes{};
+    std::array<uint32_t, PagePool::kPageSizeClassCount> m_pinnedShortfall{}; // of the last pinned group that got no pages
     // Mesh pages that were evicted and not read again since, with the time, for PagePool::Traffic.
     std::unordered_map<uint64_t, uint64_t> m_evictedMeshPageMs;
     uint64_t m_streamedPageBytesTotal = 0; // Streaming pages handed out since start: far past the pool's size means churn.
@@ -547,10 +569,8 @@ private:
     static constexpr uint64_t kPageWarmIdleTicks = 16u;
     static constexpr uint64_t kPoolUseLogTicks = 300u;
     std::string m_lastPoolUse;
-    // A class grows at most once in this many ticks, so pages loaded in a burst can cool before it grows again.
-    static constexpr uint64_t kPageClassGrowthIntervalTicks = 2u;
-    std::array<uint64_t, PagePool::kPageSizeClassCount> m_pageClassLastGrowthTick{};
     std::vector<uint32_t> m_pagesProtectedThisUpdate;
+    std::vector<uint32_t> m_pagesProtectedLastUpdate;
     std::unordered_map<uint32_t, std::vector<uint32_t>> m_groupOwnedPages; // group to page IDs by segment (~0u = no page)
     std::unordered_map<uint32_t, std::vector<uint64_t>> m_groupOwnedMeshPageKeys; // group to mesh-page keys by page slot
     std::unordered_map<uint32_t, CommittedGroupPageMap> m_groupCommittedPageMaps;

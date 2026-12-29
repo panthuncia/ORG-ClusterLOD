@@ -37,6 +37,9 @@ public:
     // Returns ~0u if the LRU is empty.
     uint32_t PopOldest();
 
+    // The least-recently-used page, which stays where it is. ~0u if the LRU is empty.
+    uint32_t Oldest() const { return m_head; }
+
     // Is this page tracked in the LRU?
     bool Contains(uint32_t pageID) const;
 

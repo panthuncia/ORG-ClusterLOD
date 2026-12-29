@@ -433,8 +433,15 @@ bool CLodRefinedGroupUsable(
     missingGroup = groupGlobalIndex;
     bool usable = true;
     bool last = false;
+    // The bound is for a table without the group's targets (zeros have no last one): endless, it would hang the GPU.
     for (uint target = 0u; !last; ++target)
     {
+        if (target >= CLOD_LINK_MAX_TARGETS)
+        {
+            usable = false;
+            missingGroup = groupGlobalIndex;
+            break;
+        }
         uint needed = groupGlobalIndex;
         bool inView = true;
         last = true;

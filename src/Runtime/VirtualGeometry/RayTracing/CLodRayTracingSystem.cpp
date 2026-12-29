@@ -941,7 +941,7 @@ void CLodRayTracingSystem::BeginFrame(org::clod::CLodGeometryStore& store) {
     if (!m_stats.initialized) return;
     BT_ZONE_SCOPE("CLodRT::BeginFrame");
 
-    // New pool buffers: the GPU builds CLAS from their device addresses. Buffers are only ever added.
+    // The page pool's buffers: the GPU builds CLAS from their device addresses, which stay while their slabs come and go.
     if (PagePool* pool = store.GetCLodPagePool()) {
         const uint32_t buffers = pool->GetBufferCount();
         for (; m_knownPoolBuffers < buffers; ++m_knownPoolBuffers) {

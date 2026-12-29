@@ -204,10 +204,9 @@ CLodGeometryStore::CLodGeometryStore() {
 	// Page pool
 	{
 		PagePool::Config ppConfig;
-		ppConfig.pinnedSlabSize = 4 * 1024 * 1024;  // Small per-class pinned growth
-		// A cap, not a size: each class starts at one slab and grows only when the pages it would evict are in use; at the
-		// cap, a slab of a class with a slab of slack changes class (CLodStreamingSystem::RequestSlabRebalance). A split
-		// fixed at startup thrashed: the path-traced merged r100 scene streamed 550 MiB/s through one full class.
+		// Limits, not sizes: slabs get memory when pages need them. A class takes another slab when the pages it would evict are in use; at
+		// the limit, a slab of a class with a slab of slack changes class (PagePool::MoveSlabTo). A split fixed at startup thrashed: the
+		// path-traced merged r100 scene streamed 550 MiB/s through one full class.
 		constexpr uint32_t kDefaultPoolMiB = 2304u;
 		uint32_t poolMiB = kDefaultPoolMiB;
 		// Forced-leaf evaluation renders of one large asset can need more than the cap, and over it they evict their
@@ -215,17 +214,14 @@ CLodGeometryStore::CLodGeometryStore() {
 		if (const char* mib = std::getenv("ORGCLOD_PAGE_POOL_MIB")) {
 			poolMiB = std::max(256u, static_cast<uint32_t>(std::strtoul(mib, nullptr, 10))); // less to test a full pool
 		}
-		// The pinned slabs share the buffers and the cap does not count them: with the default sizes, 2816 MiB in all, streaming
-		// stops short of the default cap once more than 512 MiB are pinned. A larger cap asks for the largest buffers.
-		constexpr uint32_t kPinnedRoomMiB = 1024u;
-		constexpr uint32_t kMostMiB = static_cast<uint32_t>((PagePool::kMaxBuffers * PagePool::kMaxBufferBytes) >> 20u) - kPinnedRoomMiB;
+		// Pinned pages have the last of the four buffers.
+		constexpr uint32_t kMostMiB = static_cast<uint32_t>(((PagePool::kMaxBuffers - 1u) * PagePool::kMaxBufferBytes) >> 20u);
 		if (poolMiB > kMostMiB) {
 			spdlog::warn("CLod page pool: {} MiB asked for, {} is the most", poolMiB, kMostMiB);
 			poolMiB = kMostMiB;
 		}
-		if (poolMiB > kDefaultPoolMiB) ppConfig.bufferBytes.fill(PagePool::kMaxBufferBytes);
-		ppConfig.numStreamingSlabs = static_cast<uint32_t>((uint64_t{ poolMiB } << 20u) / ppConfig.slabSize);
-		ppConfig.debugName    = "CLodPagePool";
+		ppConfig.streamingBytes = uint64_t{ poolMiB } << 20u;
+		ppConfig.pinnedBytes = PagePool::kMaxBufferBytes;
 		m_clodPagePool = std::make_shared<PagePool>(ppConfig);
 	}
 }

@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <shared_mutex>
 #include <string>
 #include <span>
@@ -18,24 +19,22 @@
 #include "Resources/ResourceGroup.h"
 #include "Render/Runtime/UploadTypes.h"
 #include <ORGClusterLOD/Runtime/CLodGpuTypes.h>
-
-namespace org { class GpuBufferBacking; }
+#include <ORGModuleServices/Memory/SlabPool.h>
 
 namespace org::clod {
 
-// Size-class page allocator in a few large GPU buffers.
+// Size-class page allocator in up to four large GPU buffers whose memory comes and goes in slabs (SlabPool).
 //
-// - The pool is at most kMaxBuffers raw buffers of up to 1 GiB, made one at a time as it fills. A page's **address** is 20 bits:
-//   its buffer and its offset there in 4 KiB steps (shaders: clodPageAddress.hlsli). The buffers' views are next to each other
-//   in the descriptor heap, so an address gives the view without a table. Address 0 is no page.
-// - Each **slab** is a region of a buffer. General and pinned slabs share the buffers, so all pages have the same addresses.
-// - Every slab contains pages of exactly one size class.
-// - Logical pages are single LRU/eviction units; no contiguous-run allocation.
+// - The buffers are address ranges of up to 1 GiB, made at the start and without memory. Streaming pages are in the first ones, pinned
+//   pages in the others. A page's **address** is 20 bits: its buffer and its offset there in 4 KiB steps (shaders:
+//   clodPageAddress.hlsli). The buffers' views are next to each other in the descriptor heap, so an address gives the view without a
+//   table. Address 0 is no page.
+// - Each **slab** is a region of a buffer with memory of its own, and has pages of exactly one size class. It gets memory a few frames
+//   before it is likely to be needed and gives it back once it holds no page. No page is handed out where there is no memory.
+// - Pages are single eviction units; no runs of pages.
 //
-// Advantages over per-stream DynamicBuffer pools:
-//   - No free-list fragmentation, pages are uniform.
-//   - Adding a slab never copies existing data.
-//   - Eviction is O(1)
+// The streaming worker owns it: every function that isn't marked otherwise is for that thread. What streaming keeps per page (state,
+// owner, use) is its own; the pool keeps a count per slab, changed as pages come, go and cool, so nothing here visits the pages of a slab.
 class PagePool {
 public:
 	static constexpr uint32_t kPageSizeClassCount = 7u;
@@ -44,25 +43,29 @@ public:
 	static constexpr uint32_t kPageAddressOffsetBits = 18u; // CLOD_PAGE_ADDRESS_OFFSET_BITS
 	static constexpr uint32_t kPageAddressStepShift = 12u;  // CLOD_PAGE_ADDRESS_OFFSET_SHIFT
 	static constexpr uint64_t kMaxBufferBytes = 1ull << (kPageAddressOffsetBits + kPageAddressStepShift);
-	// Left out at the start of the first buffer, which keeps address 0 free.
-	static constexpr uint64_t kReservedHeadBytes = 64ull * 1024ull;
-	// Configuration for the page pool.
+	static constexpr uint32_t kNoPage = ~0u;
+
+	// Whose slabs: pages that streaming may evict, or pages that stay.
+	enum class Role : uint8_t { Streaming, Pinned };
+
 	struct Config {
 		std::array<uint32_t, kPageSizeClassCount> pageSizes{
 			4 * 1024, 8 * 1024, 16 * 1024, 32 * 1024, 64 * 1024, 128 * 1024, 256 * 1024
 		};
-		// General streaming slab size: the unit of growth and of rebalancing. Small, because every class has slabs of its own.
-		uint64_t slabSize     = 16 * 1024 * 1024;
-		uint64_t pinnedSlabSize = 4 * 1024 * 1024; // Per-class pinned growth increment.
-		uint32_t numStreamingSlabs = 16; // Shared cap across all size classes.
-		// A class without a slab can only get one while the pool may grow.
-		std::array<uint32_t, kPageSizeClassCount> initialStreamingSlabs{
-			1u, 1u, 1u, 1u, 1u, 1u, 1u
-		};
-		// The buffers' sizes, in the order they are made: small first, as what a buffer has left over is video memory nobody else
-		// can use.
-		std::array<uint64_t, kMaxBuffers> bufferBytes{ 256ull << 20u, 512ull << 20u, 1024ull << 20u, 1024ull << 20u };
+		// The unit in which memory comes, goes and changes class. Small, because every class has slabs of its own.
+		uint32_t slabSize = 16 * 1024 * 1024;
+		uint32_t pinnedSlabSize = 4 * 1024 * 1024;
+		// Limits, not sizes. Together they take kMaxBuffers buffers of at most bufferBytes.
+		uint64_t streamingBytes = 256ull << 20u;
+		uint64_t pinnedBytes = 64ull << 20u;
+		uint64_t bufferBytes = kMaxBufferBytes;
+		// How long a class must have had a slab too many before that is given back, and how long a slab must have been empty: the frames
+		// that may still read it.
+		uint32_t settleTicks = 600;
+		uint32_t quietTicks = 8;
 		std::string debugName = "CLodPagePool";
+		// For tests without a device: the memory of a buffer. Null: the device's.
+		std::function<std::shared_ptr<org::SlabMemory>(const org::SlabBufferDesc&)> makeMemory;
 	};
 
 	// Represents a contiguous allocation of pages.
@@ -85,11 +88,11 @@ public:
 	};
 	Traffic& GetTraffic() { return m_traffic; }
 	const Traffic& GetTraffic() const { return m_traffic; }
-	uint64_t GetPinnedSlabBytes() const { return m_pinnedSlabBytes.load(std::memory_order_relaxed); }
-	uint64_t GetPinnedPageBytes() const { return m_pinnedPageBytes.load(std::memory_order_relaxed); } // of those, in use
-	uint64_t GetGeneralSlabBytes() const { return m_generalSlabBytes.load(std::memory_order_relaxed); }
-	uint64_t GetBufferBytes() const { return m_bufferBytes.load(std::memory_order_relaxed); } // of all the pool's buffers
-	bool CanGrow() const { return m_generalSlabCount < m_config.numStreamingSlabs && !m_generalOutOfRoom; }
+	// Any thread: memory the slabs have, and what of it pages take. Without what is still on its way.
+	uint64_t GetPinnedSlabBytes() const { return m_slabBytes[1].load(std::memory_order_relaxed); }
+	uint64_t GetPinnedPageBytes() const { return m_pageBytes[1].load(std::memory_order_relaxed); }
+	uint64_t GetGeneralSlabBytes() const { return m_slabBytes[0].load(std::memory_order_relaxed); }
+	uint64_t GetGeneralPageBytes() const { return m_pageBytes[0].load(std::memory_order_relaxed); }
 
 	PagePool() : PagePool(Config{}) {}
 	explicit PagePool(const Config& config);
@@ -106,15 +109,13 @@ public:
 
 	// Accessors
 
-	// Number of slabs currently allocated.
-	uint32_t GetSlabCount() const;
-	// The buffers so far. One is only ever added, at the end.
-	uint32_t GetBufferCount() const;
+	// The buffers. They are all there from the start, at the same addresses for the pool's whole life.
+	uint32_t GetBufferCount() const { return static_cast<uint32_t>(m_pools.size()); }
 	std::shared_ptr<org::Buffer> GetBuffer(uint32_t bufferIndex) const;
-	// The descriptor-heap index of the first buffer's raw view; the others follow it (null views until they are made).
+	// The descriptor-heap index of the first buffer's raw view; the others follow it.
 	// ClodFrameConstants::pagePoolDescriptorBase.
 	uint32_t GetDescriptorBase() const { return m_descriptorSlots.empty() ? 0u : m_descriptorSlots.front().index; }
-	// Where a page is: its address, or its buffer and byte offset there. 0 and null for an unknown page.
+	// Any thread. Where a page is: its address, or its buffer and byte offset there. 0 and null for a page whose slab is gone.
 	uint32_t GetPageAddress(uint32_t globalPageID) const;
 	std::shared_ptr<org::Buffer> GetPageBuffer(uint32_t globalPageID) const;
 	uint64_t GetPageByteOffset(uint32_t globalPageID) const;
@@ -122,11 +123,8 @@ public:
 	// Get the ResourceGroup tracking all pool buffers (for render graph declarations).
 	std::shared_ptr<org::ResourceGroup> GetSlabResourceGroup() const { return m_slabResourceGroup; }
 
-	// Total pages across all slabs.
+	// Page IDs are below this. It grows as slabs open; the IDs of a slab that went are given to another.
 	uint32_t GetTotalPageCount() const;
-
-	// Total pages across general-purpose slabs.
-	uint32_t GetGeneralPageCount() const;
 
 	// Largest supported page size (legacy payload validation accessor).
 	uint64_t GetPageSize() const { return m_config.pageSizes.back(); }
@@ -137,44 +135,67 @@ public:
 	static constexpr uint32_t GetPageSizeClassCount() { return kPageSizeClassCount; }
 	uint32_t GetClassPageSize(uint32_t classIndex) const { return m_config.pageSizes[classIndex]; }
 
-	// Slab size in bytes.
-	uint64_t GetSlabSize() const { return m_config.slabSize; }
+	// A free page of an open slab, the lowest slab first, so that what is free gathers in the last ones. kNoPage: there is none now.
+	uint32_t TakePage(Role role, uint32_t classIndex);
+	// The page is free: nothing on the GPU reads it and nothing writes it, DirectStorage included.
+	void GivePage(uint32_t page);
+	// It was taken just now, and nothing was done with it.
+	void GiveUnusedPage(uint32_t page);
+	// Pages of this class were needed and there were none. The next Update asks for memory for them. To be said again until they come.
+	void Want(Role role, uint32_t classIndex, uint64_t bytes) { m_demand[RoleIndex(role)][classIndex].wanted += bytes; }
+	// Whether a page is cold: taken, but its class would lose nothing without it. For the choice of a slab that changes class.
+	void SetPageCold(uint32_t page, bool cold);
+	bool IsPinned(uint32_t page) const;
 
-	// Number of streaming slabs created up-front.
-	uint32_t GetNumStreamingSlabs() const { return m_config.numStreamingSlabs; }
-
-	uint32_t PageToSlabIndex(uint32_t globalPageID) const;
-
-	// Add a general slab for a class, respecting the shared slab cap. Returns
-	// the page IDs added so the matching LRU can be populated.
-	std::vector<uint32_t> GrowGeneralPageClass(uint32_t pageSizeBytes);
-	std::vector<uint32_t> GetGeneralPageIDs(uint32_t pageSizeBytes) const;
-
-	// Rebalancing between classes. A slab that changes class takes new page IDs when it needs more than it has, and leaves its
-	// old ones to the next slab that needs as many. No other slab's IDs move.
-	struct GeneralSlabInfo {
-		uint32_t slabIndex = 0;
-		uint32_t firstPageID = 0;
-		uint32_t pageCount = 0;
-		uint32_t pageSize = 0;
+	struct Tick {
+		double seconds = 0.0; // since any fixed time
+		// Uploads arrive in batches. Every one up to this has.
+		uint64_t arrivedUploads = 0;
+		// Streaming classes that get memory before they need it. Not one whose oldest pages could go instead.
+		std::array<bool, kPageSizeClassCount> ahead{};
 	};
-	std::vector<GeneralSlabInfo> GetGeneralSlabs() const;
-	struct PinnedClassUse {
+	struct Changes {
+		uint32_t newPages = 0; // free pages in slabs that opened
+		// The addresses of the slabs that went, first and last.
+		std::vector<std::pair<uint32_t, uint32_t>> gone;
+	};
+	// Once per tick of the streaming worker: slabs open, close and go. Its cost follows the slabs.
+	const Changes& Update(const Tick& tick);
+	// The batch that pages uploaded from now on go with.
+	void SetUploadBatch(uint64_t batch) { m_uploadBatch = batch; }
+
+	// Streaming may ask for more slabs and expect to get them.
+	bool CanGrow() const { return m_canGrow; }
+	// Memory for the class is on its way.
+	bool IsComing(Role role, uint32_t classIndex) const;
+	// Some slab is on its way in or out.
+	bool IsMemoryMoving() const;
+	// The pool is at its limit: a slab of another class with a slab's worth of free or cold pages gives its memory to this one. The caller
+	// evicts what is in it (LeavingSlab). For a class without a slab, any class that has two gives one. One at a time. False: no class can,
+	// or one is under way.
+	bool MoveSlabTo(uint32_t classIndex);
+	struct LeavingSlab {
+		uint32_t firstPage = 0;
+		uint32_t pageCount = 0; // 0: none
+		uint32_t number = 0;    // of the slabs that left so far
+	};
+	const LeavingSlab& Leaving() const { return m_leaving; }
+	bool IsPageLeaving(uint32_t page) const { return page - m_leaving.firstPage < m_leaving.pageCount; }
+	// For validation: the next streaming slab that has pages leaves, whatever its class has to spare.
+	bool VacateNext();
+
+	// The streaming owner is gone and with it all it had in the pool: every page is free.
+	void Reset();
+
+	struct ClassUse {
 		uint32_t slabs = 0;
 		uint32_t pages = 0;
 		uint32_t used = 0;
+		uint32_t cold = 0;
 	};
-	std::array<PinnedClassUse, kPageSizeClassCount> GetPinnedUse() const;
-	uint32_t GetGeneralSlabCount() const { return m_generalSlabCount; }
-	// Streaming worker only: every page of the slab must be free and out of every LRU. Returns the slab's new page IDs.
-	std::vector<uint32_t> ConvertGeneralSlab(uint32_t slabIndex, uint32_t pageSizeBytes);
-
-	// Allocate/free pinned pages from per-class small slabs.
-	std::vector<uint32_t> AllocatePinnedPages(std::span<const uint32_t> pageSizeBytes);
-	std::vector<uint32_t> AllocatePinnedPages(uint32_t count);
-
-	// Return pinned pages to the dedicated pinned-slab free list.
-	void FreePinnedPages(const std::vector<uint32_t>& pageIDs);
+	ClassUse GetClassUse(Role role, uint32_t classIndex) const;
+	// A log line per buffer that has news. Seconds since any fixed time.
+	void Report(double seconds);
 
 	// Upload callback signature: (data, dataSize, target, dstOffset).
 	using UploadFn = std::function<void(const void*, size_t, org::runtime::UploadTarget, size_t)>;
@@ -188,67 +209,79 @@ public:
 	void SetUploadFunction(PageUploadFn fn) { m_uploadFn = std::move(fn); }
 
 private:
-	enum class SlabRole : uint8_t {
-		General,
-		Pinned,
-	};
-
 	struct Slab {
-		uint32_t bufferIndex = 0;
+		uint32_t pool = 0;       // m_pools
+		uint32_t inPool = 0;     // its number there
 		uint64_t byteOffset = 0; // of the slab in its buffer
-		SlabRole role = SlabRole::General;
+		Role role = Role::Streaming;
+		org::services::memory::SlabPool::State state = org::services::memory::SlabPool::State::None;
+		uint32_t classIndex = 0;
 		uint32_t firstPageID = 0;
-		uint32_t pageCount = 0;
-		uint32_t pageSize = 0;
+		uint32_t pageCount = 0;      // 0: no memory
 		uint32_t pageIdCapacity = 0; // IDs from firstPageID that are this slab's; pageCount of them are in use.
+		uint32_t used = 0;           // pages taken
+		uint32_t cold = 0;           // of those
+		uint64_t lastUpload = 0;     // the newest batch that writes into it
+		std::vector<uint32_t> free;  // the next one to take last
 	};
+	struct Pool {
+		std::unique_ptr<org::services::memory::SlabPool> slabs;
+		Role role = Role::Streaming;
+		uint32_t firstSlab = 0; // m_slabs
+	};
+	struct Demand {
+		uint64_t wanted = 0;               // since the last Update
+		uint64_t taken = 0, takenBefore = 0; // in this stretch of time and in the one before
+	};
+	static constexpr size_t RoleIndex(Role role) { return static_cast<size_t>(role); }
 
-	Config     m_config;
-	uint32_t   m_generalSlabCount = 0;
-	Traffic    m_traffic;
-	std::atomic<uint64_t> m_pinnedSlabBytes{ 0 };
-	std::atomic<uint64_t> m_pinnedPageBytes{ 0 };
-	std::array<std::atomic<uint32_t>, kPageSizeClassCount> m_pinnedPagesUsed{};
-	std::atomic<uint64_t> m_generalSlabBytes{ 0 };
-	std::atomic<uint64_t> m_bufferBytes{ 0 };
-	bool m_generalOutOfRoom = false; // a general slab found no room, and no buffer can be added
+	void MakePool(Role role, uint64_t bytes);
+	void OpenSlab(uint32_t slabIndex, uint32_t classIndex);
+	void CloseSlab(uint32_t slabIndex);
+	void Refill(Slab& slab);
+	void StartLeaving(uint32_t slabIndex, uint32_t targetClass);
+	uint64_t RoomFor(Role role, uint32_t classIndex, const Tick& tick) const;
+	void UpdateFigures();
+	void UploadToPage(uint32_t globalPageID, uint32_t intraPageByteOffset, const void* data, size_t dataSize, const uint32_t* part);
+	uint32_t PageToSlabIndexLocked(uint32_t globalPageID) const;
+	uint64_t PageByteOffsetLocked(const Slab& slab, uint32_t globalPageID) const;
+	// `count` page IDs in a row that no slab has: a range left over, or new ones.
+	std::pair<uint32_t, uint32_t> AcquirePageIds(uint32_t count);
 
-	// The streaming worker grows the slab table while other threads (graph
-	// declaration, ray-tracing refresh) read it. Guards m_slabs, m_buffers and
-	// m_totalPageCapacity; everything else is owned by the streaming worker.
+	Config m_config;
+	Traffic m_traffic;
+	std::array<std::atomic<uint64_t>, 2> m_slabBytes{};
+	std::array<std::atomic<uint64_t>, 2> m_pageBytes{};
+
+	// The streaming worker opens and closes slabs while other threads (graph declaration, ray-tracing refresh) ask where a page is. Guards
+	// where slabs are and which page IDs they have; the counts and free lists are the worker's.
 	mutable std::shared_mutex m_slabMutex;
-	uint32_t   m_totalPageCapacity = 0;
-	std::vector<Slab> m_slabs;
-	struct PoolBuffer {
-		std::shared_ptr<org::Buffer> buffer;
-		uint64_t bytes = 0;
-		uint64_t used = 0; // slabs are never given back, so they are placed one after the other
-	};
-	std::vector<PoolBuffer> m_buffers;
+	uint32_t m_totalPageCapacity = 0;
+	std::vector<Slab> m_slabs; // all there can be, fixed
+	std::vector<uint32_t> m_pageSlabIndex;
+	std::vector<Pool> m_pools; // one per buffer, fixed
 	std::vector<rhi::DescriptorSlot> m_descriptorSlots; // kMaxBuffers in a row; empty without a descriptor service
-	std::vector<std::pair<uint32_t, uint32_t>> m_freePageIdRanges; // first ID and count, left by slabs that changed class
-	std::array<std::vector<uint32_t>, kPageSizeClassCount> m_freePinnedPageIDs;
-	std::vector<uint32_t> m_pageSlabIndex; // Slab of each page ID; guarded by m_slabMutex.
+	std::vector<std::pair<uint32_t, uint32_t>> m_freePageIdRanges; // first ID and count, left by slabs that went
+	std::array<std::array<std::set<uint32_t>, kPageSizeClassCount>, 2> m_open; // open slabs with a free page
+	std::array<std::array<Demand, kPageSizeClassCount>, 2> m_demand;
+	std::array<std::array<bool, kPageSizeClassCount>, 2> m_classUsed{}; // had a page taken at the last Update
+	double m_stretchStart = 0.0;
+	bool m_canGrow = true;
+	uint64_t m_tick = 0;
+	uint32_t m_leftSlabs = 0;
+	LeavingSlab m_leaving;
+	uint32_t m_leavingSlab = UINT32_MAX;
+	// The class that gets the memory of the slab that leaves, until it has asked for it.
+	uint32_t m_moveTarget = UINT32_MAX;
+	uint32_t m_nextVacated = 0;
+	uint64_t m_uploadBatch = 0;
+	Changes m_changes;
 
-	// ResourceGroup tracking all pool buffers for render graph auto-invalidation.
+	// ResourceGroup tracking all pool buffers for render graph declarations.
 	std::shared_ptr<org::ResourceGroup> m_slabResourceGroup;
 
 	// Generation-bound upload function. Cleared when the streaming owner shuts down.
 	PageUploadFn m_uploadFn;
-	void UploadToPage(uint32_t globalPageID, uint32_t intraPageByteOffset, const void* data, size_t dataSize, const uint32_t* part);
-
-	uint32_t PageToSlabIndexLocked(uint32_t globalPageID) const;
-	uint64_t PageByteOffsetLocked(const Slab& slab, uint32_t globalPageID) const;
-
-	// Room for a slab: the buffer and the offset in it. Adds a buffer when none has any; false when that is not possible.
-	bool PlaceSlab(uint64_t byteSize, uint32_t& bufferIndex, uint64_t& byteOffset);
-	bool AddBuffer(uint64_t minimumBytes);
-
-	// `count` page IDs in a row that no slab has: a range left over, or new ones.
-	std::pair<uint32_t, uint32_t> AcquirePageIds(uint32_t count);
-
-	// Allocate a new slab. Streaming slabs are capped by numStreamingSlabs.
-	bool AllocateNewSlab(SlabRole role, uint32_t pageSizeBytes, std::vector<uint32_t>* outPageIDs = nullptr);
 };
 
 } // namespace org::clod

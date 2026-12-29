@@ -506,27 +506,22 @@ uint32_t CLodStreamingSystem::ScrubStaleResidentGroups(uint32_t page) {
 }
 
 bool CLodStreamingSystem::IsPhysicalPageRetired(uint32_t page) {
-    if (!(page < m_pageState.size() &&
-        m_pageState[page] == CLodPhysicalPageState::Retiring &&
-        page < m_pageRetireAfterTick.size() &&
-        m_streamingDiagnosticTick >= m_pageRetireAfterTick[page])) {
+    if (page >= m_pageState.size() || m_pageState[page] != CLodPhysicalPageState::Retiring || page >= m_pageRetireAfterTick.size()) {
         return false;
     }
 
-    if (!m_streamingUploadCompletionFenceHandle.IsValid()) {
-        return true;
+    // Frames recorded before the non-resident bits arrived can still read the page, so the delay runs from that upload's completion.
+    if (m_pageRetireAfterTick[page] == kRetireAfterUpload) {
+        if (m_streamingUploadCompletionFenceHandle.IsValid()) {
+            const uint64_t fenceValue = page < m_pageReuseUploadFenceValue.size() ? m_pageReuseUploadFenceValue[page] : 0u;
+            if (fenceValue == 0u || m_streamingUploadCompletionFenceHandle.GetCompletedValue() < fenceValue) {
+                return false;
+            }
+        }
+        m_pageRetireAfterTick[page] = m_streamingDiagnosticTick + m_streamingReadbackRingSize + 2u;
+        return false;
     }
-    const uint64_t requiredEpoch = page < m_pageReuseRequiresNonResidentEpoch.size()
-        ? m_pageReuseRequiresNonResidentEpoch[page]
-        : 0u;
-    if (requiredEpoch == 0u) {
-        return true;
-    }
-    const uint64_t reuseFenceValue = page < m_pageReuseUploadFenceValue.size()
-        ? m_pageReuseUploadFenceValue[page]
-        : 0u;
-    return reuseFenceValue != 0u &&
-        m_streamingUploadCompletionFenceHandle.GetCompletedValue() >= reuseFenceValue;
+    return m_streamingDiagnosticTick >= m_pageRetireAfterTick[page];
 }
 
 bool CLodStreamingSystem::IsPhysicalPagePinnedStorage(uint32_t page) const {
@@ -599,10 +594,15 @@ void CLodStreamingSystem::RetirePhysicalPage(uint32_t page, ICLodGeometryStorage
     }
 
     m_pageState[page] = CLodPhysicalPageState::Retiring;
+    SetPageCold(page, false);
+    if (PagePool* pool = meshManager != nullptr ? meshManager->GetCLodPagePool() : nullptr; pool != nullptr && !pinned && !pool->IsPageLeaving(page)) {
+        ++m_retiringPagesByClass[pool->GetPageSizeClassIndex(page)];
+        m_pageRetiringCounted[page] = 1u;
+    }
     m_retiringPhysicalPages.push_back(page);
     if (page < m_pageRetireAfterTick.size()) {
         const uint64_t retireDelayTicks = static_cast<uint64_t>(m_streamingReadbackRingSize + 2u);
-        m_pageRetireAfterTick[page] = m_streamingDiagnosticTick + retireDelayTicks;
+        m_pageRetireAfterTick[page] = requiresNonResidentUpload ? kRetireAfterUpload : m_streamingDiagnosticTick + retireDelayTicks;
     }
     if (page < m_pageRetirePinned.size()) {
         m_pageRetirePinned[page] = pinned ? 1u : 0u;
@@ -647,7 +647,8 @@ void CLodStreamingSystem::DrainRetiredPhysicalPages(ICLodGeometryStorage* meshMa
     }
 
     TracyPlot("CLodStreaming.RetiringPhysicalPages", static_cast<int64_t>(m_retiringPhysicalPages.size()));
-    std::vector<uint32_t> pinnedPagesToFree;
+    PagePool* pool = meshManager != nullptr ? meshManager->GetCLodPagePool() : nullptr;
+    if (pool == nullptr) return;
     uint32_t availablePageCredits = 0u;
     size_t pendingWriteIndex = 0u;
     for (uint32_t page : m_retiringPhysicalPages) {
@@ -677,24 +678,16 @@ void CLodStreamingSystem::DrainRetiredPhysicalPages(ICLodGeometryStorage* meshMa
 
         LogPageOverwriteInvariant(page, ~0u, 0u, kInvalidCLodMeshPageKey, "retired-page-becoming-free");
 
-        if (pinned) {
-            pinnedPagesToFree.push_back(page);
-            if (page < m_pagePinnedStorage.size()) {
-                m_pagePinnedStorage[page] = 0u;
-            }
-        } else {
-            PageLruForPage(page).Insert(page);
-            ++availablePageCredits;
+        if (page < m_pagePinnedStorage.size()) {
+            m_pagePinnedStorage[page] = 0u;
         }
+        if (!pinned) ++availablePageCredits;
+        if (std::exchange(m_pageRetiringCounted[page], uint8_t{ 0u }) != 0u) --m_retiringPagesByClass[pool->GetPageSizeClassIndex(page)];
+        pool->GivePage(page);
     }
     m_retiringPhysicalPages.resize(pendingWriteIndex);
     WakeReadyPageCreditWaiters(availablePageCredits);
 
-    if (!pinnedPagesToFree.empty() && meshManager != nullptr) {
-        if (PagePool* pool = meshManager->GetCLodPagePool()) {
-            pool->FreePinnedPages(pinnedPagesToFree);
-        }
-    }
 }
 
 void CLodStreamingSystem::ReleaseGroupResidency(uint32_t groupIndex, ICLodGeometryStorage* meshManager, bool clearPageMapEntries) {
@@ -802,12 +795,16 @@ void CLodStreamingSystem::ReleaseGroupResidency(uint32_t groupIndex, ICLodGeomet
 }
 
 void CLodStreamingSystem::BeginPageProtectionUpdate() {
-    for (uint32_t page : m_pagesProtectedThisUpdate) {
-        if (page < m_pageProtectedThisUpdate.size()) {
-            m_pageProtectedThisUpdate[page] = 0u;
-        }
+    // A page of the update before last that the last one left out starts to cool.
+    for (const uint32_t page : m_pagesProtectedLastUpdate) {
+        if (page < m_pageProtectedUpdate.size() && !IsPageProtected(page)) m_coolingPages.push_back({ page, m_streamingDiagnosticTick });
     }
+    std::swap(m_pagesProtectedLastUpdate, m_pagesProtectedThisUpdate);
     m_pagesProtectedThisUpdate.clear();
+    if (++m_protectionUpdate == 0u) {
+        std::ranges::fill(m_pageProtectedUpdate, 0u);
+        m_protectionUpdate = 1u;
+    }
     for (uint32_t word : m_protectedGroupWordsScratch) {
         if (word < m_protectedGroupsBitsScratch.size()) {
             m_protectedGroupsBitsScratch[word] = 0u;
@@ -836,14 +833,11 @@ bool CLodStreamingSystem::MarkGroupProtectedThisUpdate(uint32_t groupIndex) {
 }
 
 void CLodStreamingSystem::MarkPageProtectedThisUpdate(uint32_t page) {
-    if (page >= m_pageProtectedThisUpdate.size()) {
-        return;
-    }
-    if (m_pageProtectedThisUpdate[page] != 0u) {
+    if (page >= m_pageProtectedUpdate.size() || m_pageProtectedUpdate[page] == m_protectionUpdate) {
         return;
     }
 
-    m_pageProtectedThisUpdate[page] = 1u;
+    m_pageProtectedUpdate[page] = m_protectionUpdate;
     m_pagesProtectedThisUpdate.push_back(page);
 }
 
@@ -912,10 +906,11 @@ void CLodStreamingSystem::ProtectGroupAndAncestors(uint32_t groupIndex) {
             return true;
         }
         for (uint32_t page : pagesIt->second) {
-            if (page != ~0u && page < m_pageProtectedThisUpdate.size()) {
+            if (page != ~0u && page < m_pageProtectedUpdate.size()) {
                 MarkPageProtectedThisUpdate(page);
                 PageLruForPage(page).Touch(page);
-                if (page < m_pageLastUseTick.size()) m_pageLastUseTick[page] = m_streamingDiagnosticTick;
+                m_pageLastUseTick[page] = m_streamingDiagnosticTick;
+                SetPageCold(page, false);
             }
         }
         return true;
@@ -960,7 +955,7 @@ bool CLodStreamingSystem::IsPhysicalPageEvictable(uint32_t page) const {
     if (page >= m_pageState.size()) {
         return false;
     }
-    if (page < m_pageProtectedThisUpdate.size() && m_pageProtectedThisUpdate[page] != 0u) {
+    if (IsPageProtected(page)) {
         return false;
     }
     if (m_pageState[page] != CLodPhysicalPageState::Resident) {
@@ -1017,80 +1012,19 @@ std::vector<uint32_t> CLodStreamingSystem::PopFreePages(
             ++outStats->rejectedDirtyMetadata;
         }
     };
-    const auto recordPendingWrite = [&]() {
-        if (outStats != nullptr) {
-            ++outStats->rejectedPendingWrite;
-        }
-    };
     const auto recordProtected = [&]() {
         if (outStats != nullptr) {
             ++outStats->rejectedProtected;
         }
     };
 
-    const auto tryAcquireCleanFreePage = [&](uint32_t page) -> bool {
-        if (page >= m_pageState.size()) {
-            recordDirtyMetadata();
-            return false;
-        }
-        if (m_pageState[page] == CLodPhysicalPageState::PreAllocatedCpuUpload ||
-            m_pageState[page] == CLodPhysicalPageState::PendingDirectStorageWrite ||
-            m_pageState[page] == CLodPhysicalPageState::Retiring) {
-            recordPendingWrite();
-            return false;
-        }
-        if (m_pageState[page] != CLodPhysicalPageState::Free || page >= m_pageOwnerGroup.size()) {
-            return false;
-        }
-
-        m_pageOwnerGroup[page] = -1;
-        m_pageOwnerSegment[page] = 0u;
-        if (page < m_pageOwnerMeshPageKey.size()) {
-            m_pageOwnerMeshPageKey[page] = kInvalidCLodMeshPageKey;
-        }
-        m_pendingPageOwnerGroup[page] = ~0u;
-        m_pendingPageOwnerSegment[page] = 0u;
-        if (outStats != nullptr) {
-            ++outStats->freeClean;
-        }
-
-        PageLruForPage(page).Remove(page);
-        // A fresh page gets the warm grace only: until the views use it, it isn't a reason to grow.
-        if (page < m_pageLastUseTick.size()) {
-            m_pageLastUseTick[page] = m_streamingDiagnosticTick + kPageWarmIdleTicks > kPageColdIdleTicks
-                ? m_streamingDiagnosticTick + kPageWarmIdleTicks - kPageColdIdleTicks
-                : 0u;
-        }
-        if (!IsPhysicalPageCleanForFreshAllocation(page)) {
-            recordDirtyMetadata();
-            const uint64_t ownerKey = page < m_pageOwnerMeshPageKey.size()
-                ? m_pageOwnerMeshPageKey[page]
-                : kInvalidCLodMeshPageKey;
-            spdlog::warn(
-                "CLod streaming: refusing to allocate physical page {} because stale ownership remained after free cleanup (state={}, ownerGroup={}, ownerKey={}, residentGroups={}, pendingOwner={}, writeToken={})",
-                page,
-                page < m_pageState.size() ? static_cast<uint32_t>(m_pageState[page]) : UINT32_MAX,
-                page < m_pageOwnerGroup.size() ? m_pageOwnerGroup[page] : -1,
-                ownerKey,
-                page < m_pageResidentGroups.size() ? static_cast<uint32_t>(m_pageResidentGroups[page].size()) : 0u,
-                page < m_pendingPageOwnerGroup.size() ? m_pendingPageOwnerGroup[page] : UINT32_MAX,
-                0u);
-            return false;
-        }
-
-        pages.push_back(page);
-        m_streamedPageBytesTotal += desiredPageSize;
-        return true;
-    };
-
-    uint32_t lruSize = pageLru.Size();
     const uint32_t requestScanLimit = count > UINT32_MAX / 64u ? UINT32_MAX : count * 64u;
     const uint32_t backlogPressure = std::max<uint32_t>(m_pendingStreamingRequestCount, m_streamingRequestsInProgressCount);
     const uint32_t pressureScanLimit = std::clamp<uint32_t>(backlogPressure / 8u, 64u, 2048u);
     const uint32_t desiredScanLimit = std::max<uint32_t>(
         256u,
         std::max<uint32_t>(requestScanLimit, pressureScanLimit));
-    const uint32_t scanLimit = std::min<uint32_t>(lruSize, desiredScanLimit);
+    const uint32_t scanLimit = std::min<uint32_t>(pageLru.Size(), desiredScanLimit);
     if (outStats != nullptr) {
         outStats->scanLimit = scanLimit;
         outStats->evictionBudgetLimit = m_pagePopEvictionBudgetThisUpdate;
@@ -1102,35 +1036,43 @@ std::vector<uint32_t> CLodStreamingSystem::PopFreePages(
         }
     };
 
-    // Protected pages don't end a scan: each one moves the pages it passes to the back, so idle pages can be behind protected ones.
-    {
-        ZoneScopedN("CLodStreamingSystem::PopFreePages::ScanFreePages");
-        uint32_t attemptsRemaining = scanLimit;
-        while (pages.size() < count && attemptsRemaining-- > 0u) {
-            uint32_t page = pageLru.PopOldest();
-            if (page == ~0u) {
-                break;
-            }
-            if (outStats != nullptr) {
-                ++outStats->scanned;
-            }
-
-            if (IsPageDraining(page)) {
-                pageLru.Remove(page);
-                continue;
-            }
-            if (page < m_pageProtectedThisUpdate.size() && m_pageProtectedThisUpdate[page] != 0u) {
-                recordProtected();
-                continue;
-            }
-
-            if (tryAcquireCleanFreePage(page)) {
-                continue;
-            }
+    const uint32_t desiredClass = pool->SelectPageSizeClassIndex(desiredPageSize);
+    while (pages.size() < count) {
+        const uint32_t page = pool->TakePage(PagePool::Role::Streaming, desiredClass);
+        if (page == PagePool::kNoPage) break;
+        if (!IsPhysicalPageCleanForFreshAllocation(page)) {
+            // The pool does not see it again: a page with an owner left would be written over.
+            recordDirtyMetadata();
+            spdlog::error("CLod streaming: free page {} still has an owner (state={}, group={}, resident groups={})", page,
+                page < m_pageState.size() ? static_cast<uint32_t>(m_pageState[page]) : UINT32_MAX,
+                page < m_pageOwnerGroup.size() ? m_pageOwnerGroup[page] : -1,
+                page < m_pageResidentGroups.size() ? m_pageResidentGroups[page].size() : 0u);
+            continue;
         }
+        if (outStats != nullptr) {
+            ++outStats->freeClean;
+        }
+        // A fresh page gets the warm grace only: until the views use it, it isn't a reason to grow.
+        m_pageLastUseTick[page] = m_streamingDiagnosticTick + kPageWarmIdleTicks > kPageColdIdleTicks
+            ? m_streamingDiagnosticTick + kPageWarmIdleTicks - kPageColdIdleTicks
+            : 0u;
+        pages.push_back(page);
+        m_streamedPageBytesTotal += desiredPageSize;
+    }
+    if (pages.size() >= count) {
+        stampFinalStats();
+        return pages;
     }
 
-    if (pages.size() >= count) {
+    if (pool->CanGrow() && pool->IsComing(PagePool::Role::Streaming, desiredClass)) {
+        if (outStats != nullptr) outStats->classTooSmall = true;
+        stampFinalStats();
+        return pages;
+    }
+    uint32_t& missed = m_missedPagesByClass[desiredClass];
+    missed += count - static_cast<uint32_t>(pages.size());
+    const auto enoughRetires = [&] { return m_retiringPagesByClass[desiredClass] >= missed; };
+    if (enoughRetires()) {
         stampFinalStats();
         return pages;
     }
@@ -1142,30 +1084,19 @@ std::vector<uint32_t> CLodStreamingSystem::PopFreePages(
     const auto evictIdlePages = [&](uint64_t minIdleTicks, uint32_t& hotPages) {
         ZoneScopedN("CLodStreamingSystem::PopFreePages::EvictResidentPages");
         uint32_t attemptsRemaining = scanLimit;
-        while (pages.size() < count && attemptsRemaining-- > 0u) {
+        while (!enoughRetires() && attemptsRemaining-- > 0u) {
             uint32_t page = pageLru.PopOldest();
             if (page == ~0u) break;
             if (outStats != nullptr) {
                 ++outStats->scanned;
             }
-            if (IsPageDraining(page)) {
-                pageLru.Remove(page);
-                continue;
-            }
-
-            if (page < m_pageProtectedThisUpdate.size() && m_pageProtectedThisUpdate[page] != 0u) {
+            if (IsPageProtected(page)) {
                 recordProtected();
                 ++hotPages;
                 continue;
             }
             if (page >= m_pageState.size()) {
                 recordDirtyMetadata();
-                continue;
-            }
-            if (m_pageState[page] == CLodPhysicalPageState::PreAllocatedCpuUpload ||
-                m_pageState[page] == CLodPhysicalPageState::PendingDirectStorageWrite ||
-                m_pageState[page] == CLodPhysicalPageState::Retiring) {
-                recordPendingWrite();
                 continue;
             }
             if (page < m_pageResidentGroups.size() && !m_pageResidentGroups[page].empty()) {
@@ -1199,8 +1130,6 @@ std::vector<uint32_t> CLodStreamingSystem::PopFreePages(
                 ++m_pagePopEvictionsThisUpdate;
                 ++evictedThisCall;
                 continue;
-            } else if (tryAcquireCleanFreePage(page)) {
-                continue;
             } else {
                 recordDirtyMetadata();
                 continue;
@@ -1219,134 +1148,145 @@ std::vector<uint32_t> CLodStreamingSystem::PopFreePages(
     }
 
     // Everything this class would evict is in use: it needs more pages.
-    const uint32_t desiredClass = pool->SelectPageSizeClassIndex(desiredPageSize);
-    if (pageLru.Size() != 0u && m_pageClassLastGrowthTick[desiredClass] != 0u &&
-        m_streamingDiagnosticTick < m_pageClassLastGrowthTick[desiredClass] + kPageClassGrowthIntervalTicks) {
+    if (outStats != nullptr) outStats->classTooSmall = true;
+    if (pool->CanGrow() || pool->IsComing(PagePool::Role::Streaming, desiredClass)) {
         stampFinalStats();
         return pages;
     }
-    {
-        std::vector<uint32_t> newPages =
-            pool->GrowGeneralPageClass(desiredPageSize);
-        if (!newPages.empty()) m_pageClassLastGrowthTick[desiredClass] = m_streamingDiagnosticTick;
-        if (!newPages.empty()) {
-            EnsurePageTrackingCapacity(meshManager);
-            for (uint32_t page : newPages) {
-                pageLru.Insert(page);
-            }
-            // The new slab's pages, not the LRU's oldest (which are the ones in use).
-            for (uint32_t page : newPages) {
-                if (pages.size() >= count) break;
-                tryAcquireCleanFreePage(page);
-            }
-            stampFinalStats();
-            return pages;
-        }
-    }
 
-    // At the slab cap: take a slab from a class with room to spare. Meanwhile evict pages that are only warm, never ones
+    // At the limit: take a slab from a class with room to spare. Meanwhile evict pages that are only warm, never ones
     // in use: refusing keeps the coarser parent, where evicting would thrash.
-    RequestSlabRebalance(pool->SelectPageSizeClassIndex(desiredPageSize), meshManager);
+    (void)pool->MoveSlabTo(desiredClass);
     uint32_t warmHotPages = 0u;
     evictIdlePages(kPageWarmIdleTicks, warmHotPages);
     stampFinalStats();
     return pages;
 }
 
-void CLodStreamingSystem::RequestSlabRebalance(uint32_t targetClassIndex, ICLodGeometryStorage* meshManager) {
-    PagePool* pool = meshManager != nullptr ? meshManager->GetCLodPagePool() : nullptr;
-    if (pool == nullptr || m_slabRebalance.active ||
-        m_streamingDiagnosticTick < m_lastSlabRebalanceTick + kPageColdIdleTicks / 8u) {
-        return;
-    }
-    m_lastSlabRebalanceTick = m_streamingDiagnosticTick;
-    const auto slabs = pool->GetGeneralSlabs();
-    constexpr uint32_t kClasses = PagePool::GetPageSizeClassCount();
-    std::array<uint32_t, kClasses> slabsPerClass{};
-    std::array<uint64_t, kClasses> slackPages{}; // Free or cold, across the class.
-    std::vector<uint32_t> hotPerSlab(slabs.size(), 0u);
-    for (size_t s = 0; s < slabs.size(); ++s) {
-        const auto& slab = slabs[s];
-        const uint32_t classIndex = pool->SelectPageSizeClassIndex(slab.pageSize);
-        ++slabsPerClass[classIndex];
-        for (uint32_t page = slab.firstPageID; page < slab.firstPageID + slab.pageCount; ++page) {
-            const bool free = page < m_pageState.size() && m_pageState[page] == CLodPhysicalPageState::Free;
-            if (free || (page < m_pageState.size() && m_pageState[page] == CLodPhysicalPageState::Resident &&
-                    IsPageIdleFor(page, kPageColdIdleTicks))) {
-                ++slackPages[classIndex];
-            } else {
-                ++hotPerSlab[s];
-            }
-        }
-    }
-    // A donor keeps a slab, and has a whole slab of slack: whatever its drained slab still uses fits in the rest.
-    size_t best = slabs.size();
-    for (size_t s = 0; s < slabs.size(); ++s) {
-        const uint32_t classIndex = pool->SelectPageSizeClassIndex(slabs[s].pageSize);
-        if (classIndex == targetClassIndex || slabsPerClass[classIndex] < 2u || slackPages[classIndex] < slabs[s].pageCount) {
-            continue;
-        }
-        if (best == slabs.size() || hotPerSlab[s] < hotPerSlab[best]) best = s;
-    }
-    if (best == slabs.size()) {
-        org::clod::CLodAddCounter("CLod.Streaming.PagePool.RebalanceUnavailable");
-        return;
-    }
-    const auto& donor = slabs[best];
-    m_slabRebalance = { true, donor.slabIndex, donor.firstPageID, donor.pageCount,
-        pool->GetClassPageSize(targetClassIndex), m_streamingDiagnosticTick };
-    spdlog::info("CLod streaming: rebalancing page slab {} from {} KiB to {} KiB pages ({} of {} pages in use)",
-        donor.slabIndex, donor.pageSize / 1024u, m_slabRebalance.targetPageSize / 1024u, hotPerSlab[best], donor.pageCount);
+void CLodStreamingSystem::SetPageCold(uint32_t page, bool cold) {
+    if (page >= m_pageCold.size() || (m_pageCold[page] != 0u) == cold) return;
+    m_pageCold[page] = cold ? 1u : 0u;
+    if (PagePool* pool = m_geometryStorage != nullptr ? m_geometryStorage->GetCLodPagePool() : nullptr) pool->SetPageCold(page, cold);
 }
 
-void CLodStreamingSystem::AdvanceSlabRebalance(ICLodGeometryStorage* meshManager) {
-    if (!m_slabRebalance.active) return;
+void CLodStreamingSystem::AdvancePageCooling(PagePool& pool) {
+    while (!m_coolingPages.empty() && m_streamingDiagnosticTick >= m_coolingPages.front().since + kPageColdIdleTicks) {
+        const uint32_t page = m_coolingPages.front().page;
+        m_coolingPages.pop_front();
+        // One that was used since is noted again when that ends.
+        if (page < m_pageState.size() && m_pageState[page] == CLodPhysicalPageState::Resident && IsPageIdleFor(page, kPageColdIdleTicks) && !pool.IsPinned(page))
+            SetPageCold(page, true);
+    }
+}
+
+void CLodStreamingSystem::AdvancePageSlabs(ICLodGeometryStorage* meshManager) {
+    ZoneScopedN("CLodStreamingSystem::AdvancePageSlabs");
     PagePool* pool = meshManager != nullptr ? meshManager->GetCLodPagePool() : nullptr;
     if (pool == nullptr) return;
-    constexpr uint32_t kEvictionsPerUpdate = 256u;
-    uint32_t evictions = 0u;
-    bool drained = true;
-    const uint32_t first = m_slabRebalance.firstPage;
-    for (uint32_t page = first; page < first + m_slabRebalance.pageCount; ++page) {
-        if (page >= m_pageState.size()) continue;
-        const CLodPhysicalPageState state = m_pageState[page];
-        if (state == CLodPhysicalPageState::Free && IsPhysicalPageCleanForFreshAllocation(page)) {
-            PageLruForPage(page).Remove(page);
-            continue;
-        }
-        drained = false;
-        if (state == CLodPhysicalPageState::Resident && evictions < kEvictionsPerUpdate) {
-            if (page < m_pageResidentGroups.size() && !m_pageResidentGroups[page].empty()) ScrubStaleResidentGroups(page);
-            if (EvictPhysicalPage(page, meshManager)) ++evictions;
-        }
-        // Uploading or retiring: wait for it.
+    AdvancePageCooling(*pool);
+    m_missedPagesByClass = {};
+
+    PagePool::Tick tick{};
+    tick.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    tick.arrivedUploads = m_outstandingUploadBatches.empty()
+        ? m_nextUploadBatchId.load(std::memory_order_relaxed)
+        : m_outstandingUploadBatches.front()->ticket->batchId - 1u;
+    for (uint32_t index = 0u; index < m_pageLrus.size(); ++index) {
+        const uint32_t oldest = m_pageLrus[index].Oldest();
+        tick.ahead[index] = oldest == ~0u || !IsPageIdleFor(oldest, kPageStaleIdleTicks);
     }
-    if (!drained) {
-        if (m_streamingDiagnosticTick > m_slabRebalance.startTick + 20u * kPageColdIdleTicks) {
-            // Never expected; don't hold the slab's pages back for good.
-            spdlog::warn("CLod streaming: page slab {} did not drain; rebalance abandoned", m_slabRebalance.slabIndex);
-            for (uint32_t page = first; page < first + m_slabRebalance.pageCount; ++page) {
-                if (page < m_pageState.size() && m_pageState[page] == CLodPhysicalPageState::Free &&
-                    IsPhysicalPageCleanForFreshAllocation(page)) {
-                    PageLruForPage(page).Insert(page);
-                }
-            }
-            m_slabRebalance = {};
-        }
+    for (size_t index = 0; index < m_waitingPinnedBytes.size(); ++index)
+        pool->Want(PagePool::Role::Pinned, static_cast<uint32_t>(index), m_waitingPinnedBytes[index]);
+    pool->SetUploadBatch(m_nextUploadBatchId.load(std::memory_order_relaxed) + 1u);
+    const PagePool::Changes& changes = pool->Update(tick);
+    EnsurePageTrackingCapacity(meshManager);
+    ValidateGoneSlabs(*pool, changes.gone);
+    if (changes.newPages != 0u) WakeReadyPageCreditWaiters(changes.newPages);
+    // Checks that slabs in use can go: one after the other does.
+    static const bool stress = [] {
+        const char* text = std::getenv("ORGCLOD_PAGE_SLAB_VALIDATE");
+        return text != nullptr && text[0] == '2';
+    }();
+    if (stress && m_streamingDiagnosticTick % 40u == 0u) (void)pool->VacateNext();
+    EvictLeavingPages(*pool, meshManager);
+    RetryPinnedGroups(*pool, meshManager, changes.newPages != 0u);
+    pool->Report(tick.seconds);
+}
+
+void CLodStreamingSystem::EvictLeavingPages(PagePool& pool, ICLodGeometryStorage* meshManager) {
+    const PagePool::LeavingSlab leaving = pool.Leaving();
+    if (leaving.pageCount == 0u) {
+        m_leavingPages.clear();
         return;
     }
-
-    const std::vector<uint32_t> newPages = pool->ConvertGeneralSlab(m_slabRebalance.slabIndex, m_slabRebalance.targetPageSize);
-    m_slabRebalance = {};
-    if (newPages.empty()) return;
-    EnsurePageTrackingCapacity(meshManager);
-    CLodPageLRU& lru = m_pageLrus[pool->SelectPageSizeClassIndex(pool->GetPageSize(newPages.front()))];
-    for (uint32_t page : newPages) {
-        if (page < m_pageLastUseTick.size()) m_pageLastUseTick[page] = 0u;
-        lru.Insert(page);
+    if (leaving.number != m_leavingSlabNumber) {
+        m_leavingSlabNumber = leaving.number;
+        m_leavingSlabCursor = 0u;
+        m_leavingPages.clear();
     }
-    org::clod::CLodAddCounter("CLod.Streaming.PagePool.Rebalanced");
-    WakeReadyPageCreditWaiters(static_cast<uint32_t>(newPages.size()));
+    constexpr uint32_t kEvictionsPerUpdate = 256u;
+    uint32_t evictions = 0u;
+    const auto evict = [&](uint32_t page) {
+        // One that is uploading comes to m_leavingPages when it is resident; one that retires goes by itself.
+        if (page >= m_pageState.size() || m_pageState[page] != CLodPhysicalPageState::Resident) return;
+        ScrubStaleResidentGroups(page);
+        if (EvictPhysicalPage(page, meshManager)) ++evictions;
+    };
+    for (; m_leavingSlabCursor < leaving.pageCount && evictions < kEvictionsPerUpdate; ++m_leavingSlabCursor) evict(leaving.firstPage + m_leavingSlabCursor);
+    while (!m_leavingPages.empty() && evictions < kEvictionsPerUpdate) {
+        const uint32_t page = m_leavingPages.back();
+        m_leavingPages.pop_back();
+        evict(page);
+    }
+}
+
+void CLodStreamingSystem::RetryPinnedGroups(PagePool& pool, ICLodGeometryStorage* meshManager, bool newPages) {
+    // Without new pages now and then all the same: pinned pages also come back one by one.
+    if (m_waitingPinnedGroups.empty() || (!newPages && m_streamingDiagnosticTick % 16u != 0u)) return;
+    uint32_t initialized = 0u, queued = 0u;
+    // Groups wait for pages of one class or another, so one that gets none does not end it, but many in a row do.
+    constexpr uint32_t kMostFailures = 128u;
+    uint32_t failures = 0u;
+    for (size_t left = m_waitingPinnedGroups.size(); left != 0u && failures < kMostFailures; --left) {
+        const WaitingPinnedGroup waiting = m_waitingPinnedGroups.front();
+        m_waitingPinnedGroups.pop_front();
+        for (size_t index = 0; index < waiting.bytes.size(); ++index) m_waitingPinnedBytes[index] -= waiting.bytes[index];
+        const size_t before = m_waitingPinnedGroups.size();
+        InitializeActiveRange(meshManager, waiting.groupIndex, 1u, initialized, queued); // back into the list if it fails again
+        failures = m_waitingPinnedGroups.size() != before ? failures + 1u : 0u;
+    }
+    (void)pool;
+}
+
+void CLodStreamingSystem::ValidateGoneSlabs(const PagePool& pool, std::span<const std::pair<uint32_t, uint32_t>> gone) const {
+    // It visits every group that has pages, so only on request.
+    static const bool enabled = [] {
+        const char* text = std::getenv("ORGCLOD_PAGE_SLAB_VALIDATE");
+        return text != nullptr && (text[0] == '1' || text[0] == '2');
+    }();
+    if (!enabled || gone.empty()) return;
+    const auto isGone = [&](uint32_t address) {
+        return std::ranges::any_of(gone, [&](const auto& slab) { return address >= slab.first && address <= slab.second; });
+    };
+    uint32_t groups = 0u, entries = 0u, wrong = 0u;
+    for (const auto& [groupIndex, committed] : m_groupCommittedPageMaps) {
+        ++groups;
+        for (const GroupPageMapEntry& entry : committed.pageMapEntries) {
+            ++entries;
+            if (entry.pageAddress != 0u && isGone(entry.pageAddress)) ++wrong;
+        }
+    }
+    uint32_t orphans = 0u;
+    for (const auto& [groupIndex, pages] : m_groupOwnedPages) {
+        for (const uint32_t page : pages) {
+            if (page != ~0u && pool.GetPageAddress(page) == 0u) ++orphans;
+        }
+    }
+    if (wrong != 0u || orphans != 0u) {
+        spdlog::error("CLod streaming invariant: {} page map entries and {} pages of groups point into slabs that are gone", wrong, orphans);
+    } else {
+        spdlog::info("CLod streaming: {} page slabs gone; none of {} page map entries of {} groups points there", gone.size(), entries, groups);
+    }
 }
 
 CLodStreamingSystem::PreAllocatedPages CLodStreamingSystem::PreAllocatePagesForGroup(
@@ -1467,13 +1407,16 @@ CLodStreamingSystem::PreAllocatedPages CLodStreamingSystem::PreAllocatePagesForG
             return PreAllocatedPages{};
         }
 
-        freshPages = pool->AllocatePinnedPages(missingPageSizes);
-        {
-            ZoneScopedN("CLodStreamingSystem::PreAllocatePagesForGroup::AllocatePinnedPages::EnsurePageTrackingCapacity");
-            EnsurePageTrackingCapacity(meshManager);
+        for (const uint32_t requestedSize : missingPageSizes) {
+            const uint32_t page = pool->TakePage(PagePool::Role::Pinned, pool->SelectPageSizeClassIndex(requestedSize));
+            if (page == PagePool::kNoPage) break;
+            freshPages.push_back(page);
         }
         if (freshPages.size() < missingCount) {
-            pool->FreePinnedPages(freshPages);
+            for (const uint32_t page : freshPages) pool->GiveUnusedPage(page);
+            m_pinnedShortfall = {};
+            for (const uint32_t requestedSize : missingPageSizes)
+                m_pinnedShortfall[pool->SelectPageSizeClassIndex(requestedSize)] += pool->SelectPageSize(requestedSize);
             return PreAllocatedPages{};
         }
         for (uint32_t page : freshPages) {
@@ -1536,10 +1479,11 @@ CLodStreamingSystem::PreAllocatedPages CLodStreamingSystem::PreAllocatePagesForG
             }
             {
                 ZoneScopedN("CLodStreamingSystem::PreAllocatePagesForGroup::PopFreePages::RestorePartialPages");
-                for (uint32_t page : freshPages) {
-                    if (IsPhysicalPageCleanForFreshAllocation(page)) {
-                        PageLruForPage(page).Insert(page);
-                    }
+                for (const uint32_t page : freshPages) pool->GiveUnusedPage(page);
+                // All that the group misses, not only the first page.
+                if (popStats.classTooSmall) {
+                    for (const uint32_t requestedSize : missingPageSizes)
+                        pool->Want(PagePool::Role::Streaming, pool->SelectPageSizeClassIndex(requestedSize), pool->SelectPageSize(requestedSize));
                 }
             }
             ReleasePreAllocatedPages(result, meshManager);

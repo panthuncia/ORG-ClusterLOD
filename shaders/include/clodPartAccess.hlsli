@@ -236,7 +236,9 @@ ClusterLODGroupSegment CLodLoadNodeSegment(ClusterLODNode node)
     if (more != 0u)
     {
         const ClusterLODGroupSegment last = CLodLoadSegment(node.range.indexOrOffset + more);
-        run.meshletCount = last.firstMeshletInPage + last.meshletCount - run.firstMeshletInPage;
+        // Segments that don't belong together would wrap to billions of clusters, and culling loops over them. An index has 16 bits.
+        const uint end = last.firstMeshletInPage + last.meshletCount;
+        run.meshletCount = end > run.firstMeshletInPage ? min(end - run.firstMeshletInPage, 0xFFFFu) : 0u;
     }
     return run;
 }
