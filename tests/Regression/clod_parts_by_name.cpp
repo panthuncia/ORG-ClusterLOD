@@ -631,6 +631,7 @@ public:
 		if (onGone) onGone(part);
 		m_store.SetCLodPartGone(part);
 	}
+	void SetCLodPartBaseIn(uint32_t part, uint32_t activation, bool in) override { m_store.SetCLodPartBaseIn(part, activation, in); }
 	std::function<void(uint32_t)> onGone;
 
 private:
@@ -653,7 +654,7 @@ public:
 		m_storage.onGone = [this](uint32_t part) { PartGone(part); };
 		StartStreaming();
 	}
-	uint32_t returns = 0, reused = 0, resets = 0, checks = 0, released = 0;
+	uint32_t returns = 0, reused = 0, resets = 0, checks = 0, released = 0, waited = 0;
 
 	std::string Play(uint32_t steps, bool toTheEnd) {
 		for (uint32_t step = 0; step < steps && m_run.error.empty(); ++step) {
@@ -696,7 +697,8 @@ private:
 		bool registered = false;
 		uint32_t part = 0;
 		uint32_t identity = 0;
-		std::vector<uint32_t> templates; // that are drawn
+		std::vector<uint32_t> templates; // that frames draw once they are ready
+		bool ready = false;              // the last of them: from then on its base is in
 		uint32_t leaving = 0;            // templates that wait for frames
 	};
 	struct Drawn {
@@ -704,6 +706,7 @@ private:
 		uint32_t part = 0, identity = 0;
 		uint32_t root = ~0u;
 		std::shared_ptr<const std::vector<CLodPartReference>> references;
+		bool ready = false;
 	};
 	struct Leaving {
 		size_t mesh = 0;
@@ -775,6 +778,15 @@ private:
 		if (created[0].pendingResources) return;
 		Expect(created[0].valid && created[0].clodMeshMetadataIndex == mesh.part, "a template of a registered mesh, with its number");
 		mesh.templates.push_back(created[0].meshTemplateIndex);
+		mesh.ready = false;
+	}
+	// As the host asks before it draws a template for the first time.
+	bool Ready(Mesh& mesh) {
+		if (mesh.ready) return true;
+		std::lock_guard lock(m_run.store.AuthoringMutex());
+		mesh.ready = m_run.store.IsTemplateReady(mesh.templates.back());
+		if (!mesh.ready) ++waited;
+		return mesh.ready;
 	}
 	// Its rows go once the frames up to now are over.
 	void Hide() {
@@ -812,12 +824,13 @@ private:
 		frame.rows = m_run.Rows<CLodMeshMetadata>(res::MeshMetadata);
 		CLodStreamingDomainSnapshot snapshot;
 		m_run.store.GetCLodStreamingDomainSnapshot(snapshot);
-		for (const Mesh& mesh : m_meshes) {
-			if (mesh.templates.empty()) continue;
+		for (Mesh& mesh : m_meshes) {
+			// Some hosts do not wait.
+			if (mesh.templates.empty() || (!Ready(mesh) && Below(4u) != 0u)) continue;
 			const auto streamed = std::ranges::find(snapshot.streamedParts, mesh.part, &CLodStreamedPart::part);
 			Expect(streamed != snapshot.streamedParts.end() && streamed->keepBase, "a mesh with a template streamed, with its base");
 			if (!m_run.error.empty()) return;
-			frame.drawn.push_back({ NameOf(mesh), mesh.part, mesh.isRoot ? mesh.index : ~0u, mesh.isRoot ? mesh.index : ~0u, streamed->references });
+			frame.drawn.push_back({ NameOf(mesh), mesh.part, mesh.isRoot ? mesh.index : ~0u, mesh.isRoot ? mesh.index : ~0u, streamed->references, mesh.ready });
 		}
 		m_frames.push_back(std::move(frame));
 	}
@@ -827,6 +840,7 @@ private:
 			++checks;
 			Expect(StoreRun::Loaded(frame.rows.at(drawn.part)), "a row for a mesh that is drawn");
 			Page(drawn.name, drawn.part);
+			if (drawn.ready) Expect(Usable(drawn.part), std::format("the base of '{}' in from the time on that it was said to be: {}", drawn.name, m_streamer.Describe(CLodPackEntryName(0u, drawn.part))));
 			if (drawn.references == nullptr || drawn.root == ~0u) continue;
 			const auto names = m_reference.find(drawn.root); // none with a spoiled part
 			for (size_t i = 0; i < drawn.references->size(); ++i) {
@@ -906,6 +920,10 @@ private:
 		Expect(std::ranges::all_of(m_words, [](uint32_t word) { return word == 0u || word == CLOD_DIRECTORY_UNLOADABLE; }), "no page to be found once streaming has stopped");
 		m_contents.clear();
 		m_late.clear();
+		for (Mesh& mesh : m_meshes) {
+			mesh.ready = false;
+			if (!mesh.templates.empty()) Expect(!Ready(mesh), "no template ready while no page is in");
+		}
 		StartStreaming();
 	}
 	void Arrive() {
@@ -1009,6 +1027,9 @@ private:
 			Quiet();
 			Submit();
 			if (m_frames.empty() || !m_run.error.empty()) return;
+			for (const Mesh& mesh : m_meshes) {
+				if (round == 2u && !mesh.templates.empty()) Expect(mesh.ready, std::format("'{}' ready after some time", NameOf(mesh)));
+			}
 			for (const Drawn& drawn : m_frames.front().drawn) {
 				if (round == 2u) Expect(Usable(drawn.part), std::format("the base of '{}' in while it is drawn", drawn.name));
 				if (drawn.references == nullptr) continue;
@@ -1087,7 +1108,7 @@ int RunLife(uint64_t first, uint32_t count, bool faulty) {
 		}
 	}
 	int failures = 0;
-	uint64_t returns = 0, reused = 0, resets = 0, checks = 0, released = 0;
+	uint64_t returns = 0, reused = 0, resets = 0, checks = 0, released = 0, waited = 0;
 	const auto begin = std::chrono::steady_clock::now();
 	uint32_t cases = 0;
 	for (uint64_t seed = first; seed < first + count && failures < 3; ++seed, ++cases) {
@@ -1095,14 +1116,14 @@ int RunLife(uint64_t first, uint32_t count, bool faulty) {
 		org::DeletionManager::GetInstance().DrainAll(); // what the case before left: no queue runs
 		LifeRun run(seed, reference, faulty);
 		const std::string error = run.Play(200u + static_cast<uint32_t>(seed * 7919u % 2500u), seed % 4u != 0u);
-		returns += run.returns, reused += run.reused, resets += run.resets, checks += run.checks, released += run.released;
+		returns += run.returns, reused += run.reused, resets += run.resets, checks += run.checks, released += run.released, waited += run.waited;
 		if (error.empty()) continue;
 		++failures;
 		std::printf("BUG clod-life: expected %s [seed %llu]\n", error.c_str(), static_cast<unsigned long long>(seed));
 	}
-	std::printf("life: %u cases, %d failures; %llu templates released, %llu meshes came back, %llu under a number that was another's, %llu resets, %llu looks\n", cases, failures,
+	std::printf("life: %u cases, %d failures; %llu templates released, %llu meshes came back, %llu under a number that was another's, %llu resets, %llu looks, %llu times not ready\n", cases, failures,
 		static_cast<unsigned long long>(released), static_cast<unsigned long long>(returns), static_cast<unsigned long long>(reused), static_cast<unsigned long long>(resets),
-		static_cast<unsigned long long>(checks));
+		static_cast<unsigned long long>(checks), static_cast<unsigned long long>(waited));
 	if (failures == 0 && cases >= 20u && (returns == 0u || reused == 0u || resets == 0u)) {
 		std::puts("CONTROL FAILED: expected returns, numbers used again, and resets");
 		return kBroken;

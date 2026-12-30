@@ -385,6 +385,7 @@ void CLodGeometryStore::PublishUses(const std::shared_ptr<CLodSharedStreamingSta
 	if (!mesh->IsActive()) {
 		if (wasActive) PublishCLodStreamingDomainEventForSharedState(CLodStreamingDomainEventKind::PartDeactivated, mesh);
 	} else if (!wasActive || keepsBase != keptBase) {
+		++mesh->activation;
 		PublishCLodStreamingDomainEventForSharedState(CLodStreamingDomainEventKind::PartActivated, mesh);
 	}
 }
@@ -418,6 +419,27 @@ void CLodGeometryStore::RemoveTemplate(uint32_t meshTemplateIndex) {
 	}
 	--mesh->templates;
 	PublishUses(mesh, true, true);
+}
+
+bool CLodGeometryStore::IsTemplateReady(uint32_t meshTemplateIndex) {
+	const auto found = m_meshOfTemplate.find(meshTemplateIndex);
+	if (found == m_meshOfTemplate.end()) return true;
+	const auto baseIn = [](const CLodSharedStreamingState& mesh) { return StreamedPages(mesh) == nullptr || mesh.IsBaseIn(); };
+	bool ready = baseIn(*found->second);
+	for (const auto& part : found->second->withoutStandIn) {
+		if (part->failed || (part->state != nullptr && baseIn(*part->state))) continue;
+		ready = false;
+		if (part->state == nullptr) continue; // asked for when it was named
+		CLodStreamingDomainEvent event;
+		event.kind = CLodStreamingDomainEventKind::PartWanted;
+		event.streamed.part = part->state->clodMeshMetadataIndex;
+		PublishCLodStreamingDomainEvent(std::move(event));
+	}
+	return ready;
+}
+
+void CLodGeometryStore::SetCLodPartBaseIn(uint32_t part, uint32_t activation, bool in) {
+	if (const auto state = FindPart(part)) state->baseInOf.store(in ? activation : 0u, std::memory_order_release);
 }
 
 void CLodGeometryStore::PublishMaxTraversalDepth() {
@@ -767,11 +789,16 @@ void CLodGeometryStore::PublishCLodStreamingDomainEvent(org::clod::CLodStreaming
 	}
 }
 
+std::shared_ptr<const CLodPartPages> CLodGeometryStore::StreamedPages(const CLodSharedStreamingState& state) {
+	return state.groupCount == 0u || state.cacheSource.containerFileName.empty() ? nullptr : state.partPages;
+}
+
 CLodStreamedPart CLodGeometryStore::StreamedPart(const CLodSharedStreamingState& state) const {
 	CLodStreamedPart part;
 	part.part = state.clodMeshMetadataIndex;
-	part.pages = state.cacheSource.containerFileName.empty() ? nullptr : state.partPages;
+	part.pages = StreamedPages(state);
 	part.keepBase = state.templates != 0u;
+	part.activation = state.activation;
 	if (part.keepBase && part.pages != nullptr) part.earlyPages = state.earlyPages;
 	part.references = state.references;
 	return part;

@@ -178,6 +178,7 @@ void CLodGeometryStore::DropNamedPart(const std::shared_ptr<PortalPart>& part) {
 }
 
 void CLodGeometryStore::UnlinkPortalParts(const std::shared_ptr<CLodSharedStreamingState>& root) {
+	root->withoutStandIn.clear();
 	for (const auto& part : std::exchange(root->namedByPortals, {})) {
 		std::erase_if(part->waitingRoots, [&](const auto& waiting) { return waiting.lock() == root; });
 		if (--part->roots == 0u) DropNamedPart(part);
@@ -274,6 +275,7 @@ bool CLodGeometryStore::LinkPortalParts(const CLodMeshRegistration& registration
 			const auto& part = parts[portal.stackDepth];
 			const bool standIn = (state.groups[group].flags & CLOD_GROUP_FLAG_NO_STAND_IN) == 0u && !summary.parents.Of(group).empty();
 			if (!standIn && part->state == nullptr && !part->failed) RequestCLodPart(part->standInPart, UINT32_MAX);
+			if (!standIn && !std::ranges::contains(state.withoutStandIn, part)) state.withoutStandIn.push_back(part);
 			continue;
 		}
 		const float entryError = portalIndex < entryErrors.size() ? entryErrors[portalIndex] : FLT_MAX;

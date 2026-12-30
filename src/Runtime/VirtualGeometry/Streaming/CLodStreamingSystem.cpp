@@ -1266,6 +1266,9 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
         case Kind::PartFailed:
             m_streamer.PartFailed(event.standInPart);
             break;
+        case Kind::PartWanted:
+            m_streamer.WantBase(event.streamed.part);
+            break;
         case Kind::PartForgotten: {
             m_streamer.ForgetPart(event.streamed.part);
             // What waits for a page that never came would wait for a page of the number's next part.

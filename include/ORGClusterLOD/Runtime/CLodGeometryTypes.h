@@ -83,6 +83,7 @@ struct CLodStreamedPart {
 	uint32_t part = 0; // its CLodMeshMetadata row
 	std::shared_ptr<const CLodPartPages> pages; // null for a mesh without a cache file: nothing of it streams
 	bool keepBase = false;                 // something draws the part itself, so its base stays in
+	uint32_t activation = 0;               // another one whenever the part was activated anew (ICLodGeometryStorage::SetCLodPartBaseIn)
 	// Pages to read before a view asks, at the lowest priority: what the portals into meshes embedded in this one need to open.
 	struct EarlyPage {
 		uint32_t page = 0;     // CLodPackEntryName
@@ -119,6 +120,8 @@ enum class CLodStreamingDomainEventKind : uint8_t {
 	// Nothing on the CPU names the part's number (streamed.part) any more, loaded or not, and no frame that draws it is left. The storage gives
 	// the number to another part once ICLodGeometryStorage::SetCLodPartGone was called for it: no event names it before.
 	PartForgotten,
+	// A template waits for the base of this part (streamed.part), which nothing else asks for (CLodGeometryStore::IsTemplateReady).
+	PartWanted,
 };
 
 struct CLodStreamingDomainEvent {

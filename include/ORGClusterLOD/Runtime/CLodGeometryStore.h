@@ -157,6 +157,9 @@ namespace org::clod {
 		std::vector<CLodTemplateRegistration> CreateStaticTemplates(std::span<const CLodStaticTemplateDesc> descs);
 		// Their rows are used again at once: no frame that draws with them may be left. A mesh that nothing else draws may lose its base then.
 		void ReleaseStaticTemplates(std::span<const uint32_t> meshTemplateIndices);
+		// Whether a frame that draws the template finds geometry everywhere: its mesh's base is in, and so is each part that nothing stands in for.
+		// Otherwise it is on its way, for as long as this is asked. A template need not wait for it. The caller holds AuthoringMutex().
+		bool IsTemplateReady(uint32_t meshTemplateIndex);
 		// Writes a template's whole row again (CLodMeshTemplate, clodMeshMetadataIndex included). Any thread.
 		void WriteTemplateRow(uint32_t meshTemplateIndex, const CLodMeshTemplate& row);
 
@@ -187,6 +190,7 @@ namespace org::clod {
 		void RequestCLodPart(uint32_t standInPart, uint32_t priority);
 		void ServiceCLodParts();
 		void SetCLodPartGone(uint32_t part);
+		void SetCLodPartBaseIn(uint32_t part, uint32_t activation, bool in);
 		CLodPartLoadStats GetCLodPartLoadStats() const;
 		void SetDirectStorageEnabled(bool enabled);
 		uint64_t DiskStreamingGeneration() const;
@@ -269,6 +273,10 @@ namespace org::clod {
 			uint32_t openingRoots = 0; // whose portalParts have it
 			bool opensParts = false;
 			std::vector<std::shared_ptr<PortalPart>> namedByPortals; // each part once
+			std::vector<std::shared_ptr<PortalPart>> withoutStandIn; // those that the view sees a hole for until they are in
+			uint32_t activation = 0;         // CLodStreamedPart
+			std::atomic<uint32_t> baseInOf{ 0u }; // the activation whose base is in, or 0. From the streaming system's thread
+			bool IsBaseIn() const { return activation != 0u && baseInOf.load(std::memory_order_acquire) == activation; }
 			// The other meshes its portals open. They are only reached through what draws this one, which keeps them active, so that they
 			// can stream. Each once.
 			std::vector<std::shared_ptr<CLodSharedStreamingState>> portalParts;
@@ -318,6 +326,7 @@ namespace org::clod {
 		// Gives a part to the roots that waited for it, which keep it active.
 		void PartRegistered(PortalPart& part);
 		CLodStreamedPart StreamedPart(const CLodSharedStreamingState& state) const;
+		static std::shared_ptr<const CLodPartPages> StreamedPages(const CLodSharedStreamingState& state); // null when nothing of it streams
 		// A registration without a host's mesh, for one of the same entry. False when there is none, or it differs.
 		bool AdoptLoadedPart(const CLodMeshRegistration& registration);
 		// named: the part by name that the mesh is, whose number it takes unless another mesh has it already. Null when it is refused.

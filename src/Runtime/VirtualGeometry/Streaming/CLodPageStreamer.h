@@ -83,6 +83,8 @@ public:
 	void PartFailed(uint32_t standInPart);
 	// The part, there or a stand-in or neither, goes for good. Its number is named by no event until ICLodGeometryStorage::SetCLodPartGone.
 	void ForgetPart(uint32_t part);
+	// Loads the root page and the base at the lowest priority, if they are not in.
+	void WantBase(uint32_t part) { RequestBase(part, 1u, 0u); }
 	void SetBranches(uint32_t branches);
 	uint32_t Branches() const { return m_branches; }
 	// Early pages of the parts that were added: once all events of the tick are in.
@@ -178,6 +180,10 @@ private:
 		bool leaving = false; // goes once its reads have ended: they may still write
 		std::optional<CLodStreamedPart> next; // what comes in its place then
 		bool forgotten = false;               // its number is free then
+		// ICLodGeometryStorage::SetCLodPartBaseIn
+		uint64_t baseBatch = 0; // that a page of the base was last published with
+		bool baseNoted = false; // in m_basesNoted
+		bool baseTold = false;  // that it is in
 	};
 	struct StandIn {
 		bool loaded = false;
@@ -205,6 +211,9 @@ private:
 	void Leave(uint32_t part);
 	void FinishLeaving(uint32_t part);
 	void RetireNumber(uint32_t part);
+	void NoteBase(uint32_t part);
+	bool IsBasePublished(uint32_t part) const;
+	void TellBases();
 	void KeepBase(uint32_t part, bool keep);
 	uint32_t RequestBase(uint32_t part, uint32_t priority, uint64_t decodedNs);
 	uint32_t RequestPage(uint32_t page, uint32_t priority, uint64_t decodedNs);
@@ -232,6 +241,7 @@ private:
 
 	std::unordered_map<uint32_t, Part> m_parts;
 	std::unordered_map<uint32_t, StandIn> m_standIns;
+	std::vector<uint32_t> m_basesNoted; // parts whose base came, went, or is to be told of anew
 	std::vector<CLodStreamedPart::EarlyPage> m_earlyPages;
 	std::vector<Page> m_pages; // by slot
 	std::set<QueueKey> m_queue;     // loads whose read has not started
