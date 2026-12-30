@@ -43,7 +43,8 @@ public:
         std::shared_ptr<org::Buffer> deepVisibilityOverflowCounterBuffer,
         std::shared_ptr<org::Buffer> deepVisibilityStatsBuffer,
         uint32_t patchVisibilityIndexBase,
-        bool readsVirtualShadowMap);  // CLodExtensionOptions::shadeWithVirtualShadowMap
+        bool readsVirtualShadowMap,  // CLodExtensionOptions::shadeWithVirtualShadowMap
+        std::shared_ptr<org::ResourceGroup> slabs);
 
     DeepVisibilityResolveBindings Declare(org::PassBuilder& builder);
     void Initialize();
@@ -69,6 +70,7 @@ private:
     std::shared_ptr<org::Buffer> m_deepVisibilityStatsBuffer;
     uint32_t m_patchVisibilityIndexBase = 0u;
     std::shared_ptr<org::PixelBuffer> m_primaryHeadPointerTexture;
+    std::shared_ptr<org::ResourceGroup> m_slabs;
 
     org::PixelBuffer* m_pHDRTarget = nullptr;
     bool m_declaredResourcesChanged = true;

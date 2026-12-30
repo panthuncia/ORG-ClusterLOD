@@ -8,6 +8,7 @@
 #include "Interfaces/IResourceProvider.h"
 #include "Render/RenderGraph/RenderGraphExtension.h"
 #include <ORGClusterLOD/Runtime/CLodModule.h>
+#include "VirtualGeometry/Culling/CLodWalkComparison.h"
 #include "VirtualGeometry/GraphIntegration/CLodExtensionComponents.h"
 #include "VirtualGeometry/Streaming/CLodStreamingGraphBinding.h"
 
@@ -49,6 +50,7 @@ struct CLodPipelineResources {
     std::shared_ptr<org::Buffer> m_visibleClustersBuffer;
     std::shared_ptr<org::Buffer> m_visibleClusterTransformIndicesBuffer;
     std::shared_ptr<org::Buffer> m_visibleClustersCounterBuffer;
+    CLodWalkReplay m_comparedReplay; // while two walks are compared
     // Unified culling: the ray tracing view's cluster list, side band and counter, which phase 1 writes.
     std::shared_ptr<org::Buffer> m_rtVisibleClustersBuffer, m_rtVisibleClusterTransformIndicesBuffer, m_rtVisibleClustersCounterBuffer;
     uint32_t m_rtVisibleClusterCapacity = 0u;

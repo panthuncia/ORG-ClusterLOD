@@ -633,6 +633,8 @@ inline constexpr uint32_t CLodStreamingRequestCapacity = (1u << 16);
 // link target can name.
 inline constexpr uint32_t CLodTouchedGroupBitsGroups = (1u << 24);
 inline constexpr uint32_t CLodTouchedGroupBitsWordCount = CLodTouchedGroupBitsGroups / 32u;
+// The walk over pages marks pages instead, by address, behind the groups' bits (CLOD_USED_PAGE_BITS_FIRST_WORD in clodPartPages.hlsli).
+inline constexpr uint32_t CLodUsedBitsWordCount = CLodTouchedGroupBitsWordCount + (1u << 20u) / 32u;
 
 constexpr uint32_t CLodBitsetWordCount(uint32_t bitCount)
 {

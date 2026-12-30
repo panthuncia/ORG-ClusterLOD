@@ -18,6 +18,12 @@ void CheckPartTables(const ClusterLODPrebuiltData& tables, size_t pageCount);
 // Of tables that CheckPartTables accepts.
 std::vector<uint32_t> GroupsUsedTogether(std::span<const ClusterLODGroup> groups, uint32_t group);
 
+// Whether a CLAS can be built of the group's clusters: triangles, and no more of them than one takes.
+bool GroupIsTraced(const ClusterLODPrebuiltData& tables, uint32_t group);
+
+// The group whose clusters stand for this one's set in a branch, or -1 for the coarsest.
+int32_t CoarserGroup(std::span<const ClusterLODGroup> groups, uint32_t group, uint32_t branch);
+
 // Works out which pages of a part must be in before a portal into it can open: those of the part's cut at the portal's entry error. The
 // pages coarser than them are what they wait for themselves.
 class PartTargets
@@ -30,7 +36,7 @@ public:
 	{
 		std::vector<uint32_t> entries;    // 0 alone: the base is enough
 		std::vector<uint32_t> linkGroups; // whose portals lead on
-		bool allTriangles = false;
+		bool allTriangles = false;        // that CLAS can be built of
 	};
 
 	// Of a part that is not there: every portal names its root page.

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <format>
+#include <ranges>
 #include <utility>
 
 #include <spdlog/spdlog.h>
@@ -129,7 +130,7 @@ void CLodPageStreamer::SetParts(std::span<const CLodStreamedPart> parts, std::sp
 	}
 	for (const uint32_t number : unwanted) RemovePart(number);
 	m_standIns.clear();
-	for (const CLodStreamingDomainSnapshot::Part& part : standIns) m_standIns[part.standInPart] = { part.loaded, part.failed, part.loadedPart };
+	for (const CLodStreamingDomainSnapshot::Part& part : standIns) m_standIns[part.standInPart] = { part.loaded, part.failed };
 	for (const CLodStreamedPart& part : parts) AddPart(part);
 }
 
@@ -185,8 +186,8 @@ void CLodPageStreamer::SetBranches(uint32_t branches) {
 	}
 }
 
-void CLodPageStreamer::PartLoaded(uint32_t standInPart, uint32_t part, uint32_t priority) {
-	m_standIns[standInPart] = { .loaded = true, .part = part };
+void CLodPageStreamer::PartLoaded(uint32_t part, uint32_t priority) {
+	m_standIns[part] = { .loaded = true };
 	if (priority != 0u) RequestBase(part, priority, 0u);
 }
 
@@ -201,18 +202,6 @@ void CLodPageStreamer::RequestEarlyPages() {
 CLodPageStreamer::Slot CLodPageStreamer::Find(uint32_t page) const {
 	const Slot slot = m_residency.Find(CLodEntryNamePart(page), CLodEntryNameEntry(page));
 	return slot != kNone ? FirstOf(slot) : kNone;
-}
-
-uint32_t CLodPageStreamer::Resolve(uint32_t page) const {
-	const auto standIn = m_standIns.find(CLodEntryNamePart(page));
-	if (standIn == m_standIns.end() || !standIn->second.loaded) return page;
-	const uint32_t part = standIn->second.part;
-	if (const CLodPartPages* pages = m_residency.PagesOf(part)) {
-		for (const uint32_t entry : pages->baseEntries) {
-			if ((pages->pages[entry].baseBranches & m_branches) != 0u) return CLodPackEntryName(entry, part);
-		}
-	}
-	return CLodPackEntryName(0u, part);
 }
 
 bool CLodPageStreamer::IsPublished(uint32_t page) const {
@@ -233,7 +222,7 @@ void CLodPageStreamer::AppendUnpublished(uint32_t page, std::vector<uint32_t>& o
 }
 
 bool CLodPageStreamer::IsUnloadable(uint32_t page) {
-	if (const auto standIn = m_standIns.find(CLodEntryNamePart(page)); standIn != m_standIns.end()) return standIn->second.failed;
+	if (const auto standIn = m_standIns.find(CLodEntryNamePart(page)); standIn != m_standIns.end() && standIn->second.failed) return true;
 	const Slot slot = Find(page);
 	return slot != kNone && m_residency.IsUnloadable(slot);
 }
@@ -249,9 +238,9 @@ void CLodPageStreamer::NoteSubmitted(uint64_t batch) {
 uint32_t CLodPageStreamer::RequestBase(uint32_t part, uint32_t priority, uint64_t decodedNs) {
 	const CLodPartPages* pages = m_residency.PagesOf(part);
 	if (pages == nullptr) return 0u;
-	uint32_t begun = Request(CLodPackEntryName(0u, part), priority, decodedNs);
+	uint32_t begun = RequestPage(CLodPackEntryName(0u, part), priority, decodedNs);
 	for (const uint32_t entry : pages->baseEntries) {
-		if ((pages->pages[entry].baseBranches & m_branches) != 0u) begun += Request(CLodPackEntryName(entry, part), priority, decodedNs);
+		if ((pages->pages[entry].baseBranches & m_branches) != 0u) begun += RequestPage(CLodPackEntryName(entry, part), priority, decodedNs);
 	}
 	return begun;
 }
@@ -259,11 +248,15 @@ uint32_t CLodPageStreamer::RequestBase(uint32_t part, uint32_t priority, uint64_
 uint32_t CLodPageStreamer::Request(uint32_t page, uint32_t priority, uint64_t decodedNs) {
 	const uint32_t number = CLodEntryNamePart(page);
 	if (const auto standIn = m_standIns.find(number); standIn != m_standIns.end()) {
-		// Of a frame whose tables are older than the part: it wants what the part's portals enter.
-		if (standIn->second.loaded) return RequestBase(standIn->second.part, priority, decodedNs);
-		if (!standIn->second.failed) m_storage->RequestCLodPart(number, priority);
-		return 0u;
+		if (!standIn->second.loaded && !standIn->second.failed) m_storage->RequestCLodPart(number, priority);
+		// Whoever knows only the part wants what portals enter first.
+		if (CLodEntryNameEntry(page) == 0u) return RequestBase(number, priority, decodedNs);
 	}
+	return RequestPage(page, priority, decodedNs);
+}
+
+uint32_t CLodPageStreamer::RequestPage(uint32_t page, uint32_t priority, uint64_t decodedNs) {
+	const uint32_t number = CLodEntryNamePart(page);
 	const auto part = m_parts.find(number);
 	if (part == m_parts.end() || part->second.leaving) return 0u;
 	const Slot slot = Find(page);
@@ -775,13 +768,19 @@ void CLodPageStreamer::PublishSlot(Slot slot, Published now) {
 		if (std::exchange(m_pages[page].word, value) != value) m_words.push_back({ part, page - (slot - entry), value, page });
 	};
 	if (entry == 0u) {
-		m_storage->SetCLodRootPageAddress(part, now == Published::Usable ? addresses[0] : 0u);
+		m_storage->SetCLodRootPageAddress(part, now == Published::Usable ? addresses[0] : now == Published::Unloadable ? CLOD_DIRECTORY_UNLOADABLE : 0u);
 		// Its directory comes empty from the file. The other pages of its own set are written with it, and what can never load is said again; nothing else can be usable yet.
 		for (Slot page = slot + 1u; page < slot + pages.EntryCount(); ++page) {
 			m_pages[page].word = 0u;
 			if (now != Published::Usable) continue;
 			if (page < slot + count) write(page, addresses[page - slot]);
 			else if (m_pages[FirstOf(page)].published == Published::Unloadable) write(page, CLOD_DIRECTORY_UNLOADABLE);
+		}
+		if (const auto& references = m_parts.at(part).info.references; now == Published::Usable && references != nullptr && !references->empty()) {
+			// They are in front of the directory, the first one last.
+			std::vector<uint32_t> rows;
+			for (const CLodPartReference& reference : *references | std::views::reverse) rows.append_range(std::array{ reference.part, reference.rootSlot });
+			m_pool->UploadPageWords(m_pages[slot].poolPage, m_pages[slot].directoryOffset - static_cast<uint32_t>(rows.size() * sizeof(uint32_t)), rows);
 		}
 	} else if (m_pages[slot - entry].published == Published::Usable) {
 		for (uint32_t i = 0; i < count; ++i) write(slot + i, now == Published::Usable ? addresses[i] : now == Published::Unloadable ? CLOD_DIRECTORY_UNLOADABLE : 0u);

@@ -430,7 +430,8 @@ void CLodRasterPipeline::AppendPhaseReyesStructuralPasses(
                 phaseIndex,
                 traits.type == CLodExtensionType::Shadow
                     ? ReyesClassifyMode::ShadowFineDisplacedOnly
-                    : ReyesClassifyMode::Default)));
+                    : ReyesClassifyMode::Default,
+                m_options.slabResourceGroup)));
 
     outPasses.push_back(
         org::ExternalPassDesc::Compute(
@@ -522,7 +523,8 @@ void CLodRasterPipeline::AppendPhaseReyesStructuralPasses(
                     enableReyesPatchOcclusion,
                     enableReyesPatchOcclusion ? m_reyesReplaySplitQueueBuffer : nullptr,
                     enableReyesPatchOcclusion ? m_reyesReplaySplitQueueCounterBuffer : nullptr,
-                    enableReyesPatchOcclusion ? m_reyesReplaySplitQueueOverflowBuffer : nullptr)));
+                    enableReyesPatchOcclusion ? m_reyesReplaySplitQueueOverflowBuffer : nullptr,
+                    m_options.slabResourceGroup)));
     }
 
     if (phaseIndex == 1u) {
@@ -675,6 +677,9 @@ void CLodRasterPipeline::InitializeCoreResources()
         false,
         true);
     m_occlusionReplayBuffer->SetName(MakeVariantResourceName(traits, "Occlusion Replay Buffer"));
+
+    if (const CLodWalkMode walk = RequestedCLodWalkMode(); walk == CLodWalkMode::Compare || walk == CLodWalkMode::Split)
+        m_comparedReplay = CreateCLodWalkReplay(MakeVariantResourceName(traits, "CLod"));
 
     m_occlusionReplayStateBuffer = CreateAliasedUnmaterializedStructuredBuffer(1, sizeof(CLodReplayBufferState), true, false, false, false);
     m_occlusionReplayStateBuffer->SetName(MakeVariantResourceName(traits, "Occlusion Replay State Buffer"));
@@ -1299,6 +1304,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
             resources.phase1Counters = {m_visibleClustersCounterBuffer, m_swVisibleClustersCounterBuffer};
         }
         resources.occlusionReplay = {m_occlusionReplayBuffer, m_occlusionReplayStateBuffer, m_occlusionNodeGpuInputsBuffer};
+        resources.comparedReplay = m_comparedReplay;
         resources.telemetry = m_workGraphTelemetryBuffer;
         resources.pagePoolSlabs = slabGroup;
         resources.voxelQueues = {phaseBuffer(m_voxelRasterWorkBuffer, m_voxelRasterWorkBufferPhase2, isPhase1), m_voxelRasterWorkCounterBuffer,

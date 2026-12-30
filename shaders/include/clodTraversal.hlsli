@@ -55,11 +55,18 @@ bool CLodReplayTopNodeOcclusionCandidate(
     TraverseNodeRecord rec,
     CLodMeshMetadata clodMeshMetadata)
 {
+#if CLOD_PAGE_WALK
+    return
+        rec.assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL &&
+        CLodNodeIsPartsTop(rec.nodeIdPacked, clodMeshMetadata.rootPageSlot) &&
+        CLodWorkGraphOcclusionEnabled();
+#else
     return
         UnpackSourceTag(rec.nodeIdPacked) == CLOD_RECORD_SOURCE_REPLAY &&
         rec.assemblyTransformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL &&
         UnpackNodeId(rec.nodeIdPacked) == CLodResolveTopNode(clodMeshMetadata) &&
         CLodWorkGraphOcclusionEnabled();
+#endif
 }
 
 bool CLodReplayTopNodeOccluded(
@@ -247,6 +254,8 @@ static bool g_clodMayStream = true;
 // Unified main view, per thread: the record is of a ray-tracing-only workload (pure compute: computeCulling.hlsl's
 // CLOD_PC_RT_ONLY_*_BIT), so its clusters go to the ray tracing view's list only.
 static bool g_clodRtOnly = false;
+// The walk over pages, per thread: rays are done with the record, and it goes on as raster's alone (CLOD_WALK_RAYS_DONE).
+static bool g_clodRaysDone = false;
 
 // Set while the record lies behind a portal whose group is wanted but not in yet: what stands in for that group is drawn, and
 // the record only asks for the groups it wants. Without it, nested merged geometry would arrive one level per round trip.
@@ -295,19 +304,13 @@ uint CLodPageNameOfGroup(uint groupGlobalIndex)
     return CLodPageName(group.partIndex, CLodGroupEntry(group));
 }
 
-void CLodRequestGroupLoad(
-    uint groupGlobalIndex,
+// page: CLodPageName.
+void CLodRequestPageLoad(
+    uint page,
     uint drawRecordIndex,
     uint viewId,
     float requestPriorityErrorOverDistance)
 {
-    WGTelemetryAdd(WG_COUNTER_STREAM_REQUEST_ATTEMPTS, 1u);
-    if (groupGlobalIndex >= CLodStreamedGroupCount())
-    {
-        WGTelemetryAdd(WG_COUNTER_STREAM_REQUEST_RANGE_REJECTS, 1u);
-        return;
-    }
-
     RWStructuredBuffer<CLodStreamingRequest> loadRequests =
         ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::StreamingLoadRequests)];
     RWStructuredBuffer<uint> loadRequestKeys =
@@ -320,7 +323,7 @@ void CLodRequestGroupLoad(
     {
         WGTelemetryAdd(WG_COUNTER_STREAM_REQUEST_APPENDS, 1u);
         CLodStreamingRequest req = (CLodStreamingRequest)0;
-        req.page = CLodPageNameOfGroup(groupGlobalIndex);
+        req.page = page;
         req.drawRecordIndex = drawRecordIndex;
         req.viewId = CLodPackViewPriority(viewId, requestPriorityErrorOverDistance);
         loadRequests[requestIndex] = req;
@@ -328,6 +331,21 @@ void CLodRequestGroupLoad(
         const uint priority16 = (req.viewId >> 16u) & 0xffffu;
         loadRequestKeys[requestIndex] = 0xffffu - priority16;
     }
+}
+
+void CLodRequestGroupLoad(
+    uint groupGlobalIndex,
+    uint drawRecordIndex,
+    uint viewId,
+    float requestPriorityErrorOverDistance)
+{
+    WGTelemetryAdd(WG_COUNTER_STREAM_REQUEST_ATTEMPTS, 1u);
+    if (groupGlobalIndex >= CLodStreamedGroupCount())
+    {
+        WGTelemetryAdd(WG_COUNTER_STREAM_REQUEST_RANGE_REJECTS, 1u);
+        return;
+    }
+    CLodRequestPageLoad(CLodPageNameOfGroup(groupGlobalIndex), drawRecordIndex, viewId, requestPriorityErrorOverDistance);
 }
 
 #if CLOD_RT_VIEW || CLOD_UNIFIED_RT
@@ -461,10 +479,10 @@ bool CLodRefinedGroupUsable(
     return usable && (link || CLodViewCanDrawGroup(groupGlobalIndex));
 }
 
-// The pages this shadow view draws around the bounds lack a group that is not in yet: they are drawn again when it arrives
-// (CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies). False when nothing records that.
-bool CLodRecordShadowRedrawForGroup(
-    uint groupGlobalIndex,
+// The shadow pages that this view draws around the bounds lack a page (CLodPageName) that is not in yet: they are drawn again when it
+// arrives (CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies). False when nothing records that.
+bool CLodRecordShadowRedrawForPage(
+    uint page,
     float3 groupWorldCenter,
     float groupWorldRadius,
     float groupErrorOverDistance,
@@ -474,11 +492,6 @@ bool CLodRecordShadowRedrawForGroup(
     uint drawRecordIndex,
     uint viewId)
 {
-    // The missing group in front of this one is recorded, and drawing it again finds this one.
-    if (g_clodRequestOnly)
-    {
-        return true;
-    }
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
     if (CLodWorkGraphVirtualShadowPredictiveLodInvalidationEnabled())
     {
@@ -498,13 +511,37 @@ bool CLodRecordShadowRedrawForGroup(
             boundsCenterWorld,
             boundsRadiusWorld,
             viewId,
-            CLodPageNameOfGroup(groupGlobalIndex),
+            page,
             drawRecordIndex,
             coarsestMip);
         return true;
     }
 #endif
     return false;
+}
+
+bool CLodRecordShadowRedrawForGroup(
+    uint groupGlobalIndex,
+    float3 groupWorldCenter,
+    float groupWorldRadius,
+    float groupErrorOverDistance,
+    float3 boundsCenterWorld,
+    float boundsRadiusWorld,
+    ClodCullingCamera lodCam,
+    uint drawRecordIndex,
+    uint viewId)
+{
+    // The missing group in front of this one is recorded, and drawing it again finds this one.
+    if (g_clodRequestOnly)
+    {
+        return true;
+    }
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+    return CLodRecordShadowRedrawForPage(CLodPageNameOfGroup(groupGlobalIndex), groupWorldCenter, groupWorldRadius,
+        groupErrorOverDistance, boundsCenterWorld, boundsRadiusWorld, lodCam, drawRecordIndex, viewId);
+#else
+    return false;
+#endif
 }
 
 // Whether a portal is wanted, on the terms a group's clusters are drawn on (CLodPrepareRenderableLeaf). Its part is drawn if

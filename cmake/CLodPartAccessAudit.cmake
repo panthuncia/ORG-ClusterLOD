@@ -1,4 +1,4 @@
-# Fails if a shader reads a part's tables itself instead of through shaders/include/clodPartAccess.hlsli (docs/glossary.md),
+# Fails if a shader reads a part's tables itself instead of through shaders/include/clodPartAccess.hlsli or clodPartPages.hlsli (docs/glossary.md),
 # or if a shader after culling looks a cluster up through its group: it finds everything by the page the cluster is in (clodPageAccess.hlsli).
 # Run as: cmake "-DCLOD_SHADER_ROOTS=<folder>;<folder>..." -P <this file>. A host passes its own shader folders too.
 if(NOT CLOD_SHADER_ROOTS)
@@ -19,6 +19,7 @@ set(_groupLookupFiles
     clodPartAccess clodScene clodDrawMesh visibleClusterPacking # the lookups themselves
     clodTraversal clodRayTracingGroups clodClusterCull computeCulling workGraphCulling clodVoxelRasterWork # traversal and culling, until stage 7
     clodSourceGroupValidation # compares both ways, until stage 7
+    clodWalkCompare # names the part of what differs between the two walks, until stage 7b
     clodUsedPages # the touched groups' pages, until traversal marks pages in stage 7
     rayTracedVisibility) # one read of the draw's part record, which stage 7 keeps
 list(JOIN _groupLookupFiles "|" _groupLookupFiles)
@@ -33,7 +34,7 @@ foreach(_root IN LISTS CLOD_SHADER_ROOTS)
     file(GLOB_RECURSE _files "${_root}/*.hlsl" "${_root}/*.hlsli" "${_root}/*.brsl")
     foreach(_file IN LISTS _files)
         math(EXPR _count "${_count} + 1")
-        if(_file MATCHES "/clodPartAccess\\.hlsli$")
+        if(_file MATCHES "/(clodPartAccess|clodPartPages)\\.hlsli$")
             continue()
         endif()
         if(NOT _file MATCHES "/(${_groupLookupFiles})\\.(hlsl|hlsli|brsl)$")

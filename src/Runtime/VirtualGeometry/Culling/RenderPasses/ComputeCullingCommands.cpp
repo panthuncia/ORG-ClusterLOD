@@ -13,6 +13,7 @@
 #include <ORGClusterLOD/RootConstants/clodClearUintBufferRootConstants.h>
 #include <ORGClusterLOD/RootConstants/clodCreateCommandRootConstants.h>
 #include <ORGClusterLOD/RootConstants/clodPureComputeCullingRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodWalkCompareRootConstants.h>
 #include <ORGClusterLOD/RootConstants/clodWorkGraphRootConstants.h>
 #include <ORGClusterLOD/Runtime/CLodTelemetry.h>
 
@@ -78,22 +79,133 @@ class ComputeCullingRecorder {
 public:
     ComputeCullingRecorder(const ComputeCullingBindings& bindings, const ComputeCullingFrame& frame,
         org::PassRecordContext& context)
-        : m_bindings(bindings), m_frame(frame), m_context(context), m_programs(bindings.programs)
+        : m_bindings(bindings), m_frame(frame), m_context(context), m_replay(bindings.replay), m_replayState(bindings.replayState)
     {
+        Use(frame.walk);
     }
 
     void Record()
     {
+        if (m_frame.comparedWalk) RecordComparedWalk();
+        Use(m_frame.walk);
+        RecordWalk(m_frame.comparedWalk && m_frame.splitRaysAndRaster ? CLOD_WG_FLAG_SPLIT_RAYS_AND_RASTER : 0u);
+        if (m_frame.comparedWalk) CompareLists();
+        CreateRasterBucketCommand();
+    }
+
+private:
+    void Use(CLodWalk walk)
+    {
+        m_walk = walk;
+        m_programs = &*m_bindings.programs[static_cast<size_t>(walk)];
+    }
+
+    void RecordWalk(uint32_t flags)
+    {
         m_shared = SharedConstants();
+        m_shared[CLOD_WG_FLAGS] |= flags | (m_frame.comparedWalk ? CLOD_WG_FLAG_NO_COARSE_CUT : 0u);
+        m_level = 0;
         ClearFrameCounters();
         if (m_bindings.isFirstPass) SeedFromObjectCull();
         else SeedFromOcclusionReplay();
         TraverseLevels();
         CullSkinnedVoxelLeaves();
-        CreateRasterBucketCommand();
     }
 
-private:
+    // The first of two walks writes where the second will, but for what it keeps for its own phase 2. Its lists are hashed, and
+    // everything is as before it.
+    void RecordComparedWalk()
+    {
+        const auto& b = m_bindings;
+        const auto& f = b.frontiers;
+        const auto& c = *b.comparison;
+        Use(*m_frame.comparedWalk);
+        m_replay = c.replay;
+        m_replayState = c.replayState;
+        if (b.isFirstPass) {
+            ClearCounter(m_replayState, sizeof(CLodReplayBufferState) / sizeof(uint32_t));
+            UavBarrier({m_replayState});
+        }
+        ClearCounter(c.table, CLOD_WALK_COMPARE_SLOTS);
+        UavBarrier({c.table});
+        RecordWalk(0u);
+        HashLists(0u);
+
+        ReadToUav({f.currentNodes, f.currentNodeCounter, f.nextNodes, f.nextNodeCounter, f.currentLeaves, f.currentLeafCounter,
+            f.nextLeaves, f.nextLeafCounter});
+        ReclaimArgs(f.nodeDispatchArgs, m_nodeArgsInUse);
+        ReclaimArgs(f.leafDispatchArgs, m_leafArgsInUse);
+        ReclaimArgs(f.clusterDispatchArgs, m_clusterArgsInUse);
+        for (const Token& counter : {b.visibleClustersCounter, b.swVisibleClustersCounter, b.rtVisibleClustersCounter})
+            if (Declared(counter)) ClearCounter(counter);
+        UavBarrier({b.visibleClusters, b.visibleClusterTransformIndices, b.visibleClustersCounter, b.swVisibleClustersCounter,
+            b.rtVisibleClusters, b.rtVisibleClusterTransformIndices, b.rtVisibleClustersCounter, m_replay, m_replayState});
+        m_replay = b.replay;
+        m_replayState = b.replayState;
+    }
+
+    void HashList(uint32_t side, uint32_t kind, const Token& clusters, const Token& sideBand, const Token& counter, const Token& base, uint32_t capacity)
+    {
+        const auto& c = *m_bindings.comparison;
+        const auto& arguments = m_bindings.frontiers.clusterDispatchArgs;
+        ReclaimArgs(arguments, m_clusterArgsInUse);
+        BuildDispatchArgs(counter, arguments, 64u, capacity);
+        UavToIndirect({arguments});
+        Bind(c.hash);
+        RootConstants constants{};
+        constants[CLOD_WALK_COMPARE_CLUSTERS_DESCRIPTOR_INDEX] = Uav(clusters);
+        constants[CLOD_WALK_COMPARE_SIDE_BAND_DESCRIPTOR_INDEX] = Uav(sideBand);
+        constants[CLOD_WALK_COMPARE_COUNTER_DESCRIPTOR_INDEX] = Uav(counter);
+        constants[CLOD_WALK_COMPARE_BASE_COUNTER_DESCRIPTOR_INDEX] = SrvOrZero(base);
+        constants[CLOD_WALK_COMPARE_CAPACITY] = capacity;
+        constants[CLOD_WALK_COMPARE_KIND] = kind;
+        constants[CLOD_WALK_COMPARE_SIDE] = side;
+        constants[CLOD_WALK_COMPARE_TABLE_DESCRIPTOR_INDEX] = Uav(c.table);
+        constants[CLOD_WALK_COMPARE_SAMPLES_DESCRIPTOR_INDEX] = Uav(c.samples);
+        constants[CLOD_WALK_COMPARE_RESULT_DESCRIPTOR_INDEX] = Uav(c.result);
+        Push(constants);
+        ExecuteIndirect(arguments);
+        m_clusterArgsInUse = true;
+    }
+
+    void HashLists(uint32_t side)
+    {
+        const auto& b = m_bindings;
+        const auto& c = *b.comparison;
+        UavBarrier({b.visibleClusters, b.visibleClusterTransformIndices, b.visibleClustersCounter, b.swVisibleClustersCounter,
+            b.rtVisibleClusters, b.rtVisibleClusterTransformIndices, b.rtVisibleClustersCounter});
+        // Raster's lists are what they were only where raster has the rays' cut.
+        if (!m_frame.splitRaysAndRaster) {
+            HashList(side, CLOD_WALK_COMPARE_KIND_HARDWARE, b.visibleClusters, b.visibleClusterTransformIndices, b.visibleClustersCounter,
+                b.phase1VisibleClustersCounter, b.maxVisibleClusters);
+            if (Declared(b.swVisibleClustersCounter))
+                HashList(side, CLOD_WALK_COMPARE_KIND_SOFTWARE, b.visibleClusters, b.visibleClusterTransformIndices, b.swVisibleClustersCounter,
+                    b.phase1SwVisibleClustersCounter, b.maxVisibleClusters);
+        }
+        if (Declared(b.rtVisibleClusters))
+            HashList(side, CLOD_WALK_COMPARE_KIND_RAYS, b.rtVisibleClusters, b.rtVisibleClusterTransformIndices, b.rtVisibleClustersCounter,
+                Token{}, b.rtVisibleClusterCapacity);
+        UavBarrier({c.table, c.samples, c.result});
+    }
+
+    void CompareLists()
+    {
+        const auto& c = *m_bindings.comparison;
+        HashLists(1u);
+        RootConstants constants{};
+        constants[CLOD_WALK_COMPARE_TABLE_DESCRIPTOR_INDEX] = Uav(c.table);
+        constants[CLOD_WALK_COMPARE_SAMPLES_DESCRIPTOR_INDEX] = Uav(c.samples);
+        constants[CLOD_WALK_COMPARE_RESULT_DESCRIPTOR_INDEX] = Uav(c.result);
+        Bind(c.diff);
+        Push(constants);
+        m_context.Commands().Dispatch(CLOD_WALK_COMPARE_SLOTS / 64u, 1u, 1u);
+        UavBarrier({c.result});
+        Bind(c.finish);
+        Push(constants);
+        Dispatch();
+        UavBarrier({c.result});
+    }
+
     // Views and commands.
 
     uint32_t Uav(const Token& token) { return m_context.Index(token); }
@@ -119,7 +231,7 @@ private:
     void Dispatch() { m_context.Commands().Dispatch(1u, 1u, 1u); }
     void ExecuteIndirect(const Token& arguments)
     {
-        m_context.ExecuteIndirect(m_programs.dispatchSignature, arguments.Resource());
+        m_context.ExecuteIndirect(m_programs->dispatchSignature, arguments.Resource());
     }
     // Names the next indirect dispatch for PIX and DRED breadcrumbs (a hang report then says which stage and level),
     // and opens a sub-range of the pass for it ("<pass>/<stage> L<level>"), timed and profiled when the graph's
@@ -135,7 +247,8 @@ private:
     {
         EndStage();
         char name[64];
-        std::snprintf(name, sizeof(name), "%s L%u", stage, m_level);
+        const char* walk = !m_frame.nameWalk ? "" : m_walk == CLodWalk::Pages ? "pages: " : "tables: ";
+        std::snprintf(name, sizeof(name), "%s%s L%u", walk, stage, m_level);
         m_stage.emplace(name);
     }
     void EndStage() { m_stage.reset(); }
@@ -197,7 +310,7 @@ private:
 
     void ClearCounter(const Token& buffer, uint32_t count = 1u)
     {
-        Bind(m_programs.clearCounter);
+        Bind(m_programs->clearCounter);
         RootConstants constants{};
         constants[CLOD_CLEAR_UINT_BUFFER_DESCRIPTOR_INDEX] = Uav(buffer);
         constants[CLOD_CLEAR_UINT_BUFFER_VALUE] = 0u;
@@ -208,7 +321,7 @@ private:
 
     void BuildDispatchArgs(const Token& counter, const Token& arguments, uint32_t itemsPerGroup, uint32_t countLimit)
     {
-        Bind(m_programs.buildDispatchArgs);
+        Bind(m_programs->buildDispatchArgs);
         RootConstants constants = m_shared;
         constants[CLOD_PC_DISPATCH_COUNTER_DESCRIPTOR_INDEX] = Srv(counter);
         constants[CLOD_PC_DISPATCH_ARGS_DESCRIPTOR_INDEX] = Uav(arguments);
@@ -221,7 +334,7 @@ private:
     void BuildNodeAndLeafDispatchArgs()
     {
         const auto& frontiers = m_bindings.frontiers;
-        Bind(m_programs.buildDualDispatchArgs);
+        Bind(m_programs->buildDualDispatchArgs);
         RootConstants constants = m_shared;
         constants[CLOD_PC_DISPATCH_COUNTER_DESCRIPTOR_INDEX] = Srv(m_currentNodeCounter);
         constants[CLOD_PC_DISPATCH_ARGS_DESCRIPTOR_INDEX] = Uav(frontiers.nodeDispatchArgs);
@@ -235,10 +348,10 @@ private:
 
     void BuildReplayDispatchArgs(const Token& arguments, uint32_t replaySource, uint32_t threadsPerGroup)
     {
-        Bind(m_programs.buildReplayDispatchArgs);
+        Bind(m_programs->buildReplayDispatchArgs);
         RootConstants constants{};
         constants[CLOD_WG_VISIBLE_CLUSTERS_CAPACITY] = m_bindings.maxVisibleClusters;
-        constants[CLOD_WG_OCCLUSION_REPLAY_STATE_DESCRIPTOR_INDEX] = Uav(m_bindings.replayState);
+        constants[CLOD_WG_OCCLUSION_REPLAY_STATE_DESCRIPTOR_INDEX] = Uav(m_replayState);
         constants[CLOD_PC_DISPATCH_ARGS_DESCRIPTOR_INDEX] = Uav(arguments);
         constants[CLOD_PC_DISPATCH_THREADS_PER_GROUP] = threadsPerGroup;
         constants[CLOD_PC_REPLAY_SOURCE_INDEX] = replaySource;
@@ -259,8 +372,8 @@ private:
         shared[CLOD_WG_FORCED_LEVEL] = m_frame.settings.forcedTraversalDepth;
         shared[CLOD_WG_SW_VISIBLE_CLUSTERS_COUNTER_DESCRIPTOR_INDEX] = UavOrZero(b.swVisibleClustersCounter);
         shared[CLOD_WG_TELEMETRY_DESCRIPTOR_INDEX] = Uav(b.telemetry);
-        shared[CLOD_WG_OCCLUSION_REPLAY_BUFFER_DESCRIPTOR_INDEX] = Uav(b.replay);
-        shared[CLOD_WG_OCCLUSION_REPLAY_STATE_DESCRIPTOR_INDEX] = Uav(b.replayState);
+        shared[CLOD_WG_OCCLUSION_REPLAY_BUFFER_DESCRIPTOR_INDEX] = Uav(m_replay);
+        shared[CLOD_WG_OCCLUSION_REPLAY_STATE_DESCRIPTOR_INDEX] = Uav(m_replayState);
         shared[CLOD_WG_WORKGRAPH_NODE_INPUTS_DESCRIPTOR_INDEX] = 0u;
         shared[CLOD_WG_VIEW_RASTER_INFO_BUFFER_DESCRIPTOR_INDEX] = m_frame.viewRasterInfoTable;
         shared[CLOD_WG_VIEW_DEPTH_SRV_INDICES_DESCRIPTOR_INDEX] = b.perViewDepthOcclusion ? m_frame.viewDepthTable : 0u;
@@ -336,7 +449,7 @@ private:
     void SeedFromObjectCull()
     {
         const auto& frontiers = m_bindings.frontiers;
-        Bind(m_programs.objectCull);
+        Bind(m_programs->objectCull);
         BeginStage("object cull");
         RootConstants constants = m_shared;
         constants[CLOD_PC_FRONTIER_OUTPUT_DESCRIPTOR_INDEX] = Uav(frontiers.currentNodes);
@@ -364,7 +477,7 @@ private:
         const auto& frontiers = m_bindings.frontiers;
         BuildReplayDispatchArgs(frontiers.nodeDispatchArgs, kReplaySourceNodes, kTraverseThreadsPerGroup);
         UavToIndirect({frontiers.nodeDispatchArgs});
-        Bind(m_programs.seedReplayNodes);
+        Bind(m_programs->seedReplayNodes);
         RootConstants nodes = m_shared;
         nodes[CLOD_PC_FRONTIER_OUTPUT_DESCRIPTOR_INDEX] = Uav(frontiers.currentNodes);
         nodes[CLOD_PC_FRONTIER_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(frontiers.currentNodeCounter);
@@ -376,7 +489,7 @@ private:
 
         BuildReplayDispatchArgs(frontiers.clusterDispatchArgs, kReplaySourceClusters, kReplayClusterThreadsPerGroup);
         UavToIndirect({frontiers.clusterDispatchArgs});
-        Bind(m_programs.seedReplayClusters);
+        Bind(m_programs->seedReplayClusters);
         RootConstants clusters = m_shared;
         clusters[CLOD_PC_CLUSTER_OUTPUT_DESCRIPTOR_INDEX] = Uav(frontiers.clusters);
         clusters[CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(frontiers.clusterCounter);
@@ -400,7 +513,7 @@ private:
         BuildDispatchArgs(frontiers.clusterCounter, frontiers.clusterDispatchArgs, 64u / m_frame.expansionFactor,
             m_bindings.maxVisibleClusters);
         UavToIndirect({frontiers.clusterDispatchArgs});
-        Bind(m_programs.cullClusters);
+        Bind(m_programs->cullClusters);
         RootConstants constants = m_shared;
         constants[CLOD_PC_FRONTIER_INPUT_DESCRIPTOR_INDEX] = Srv(frontiers.clusters);
         constants[CLOD_PC_FRONTIER_INPUT_COUNT_DESCRIPTOR_INDEX] = Srv(frontiers.clusterCounter);
@@ -442,7 +555,7 @@ private:
         m_level = level;
         if (level > 0u) ReadToUav({m_nextNodes, m_nextNodeCounter, m_nextLeaves, m_nextLeafCounter});
 
-        Bind(m_programs.clearTraversalCounters);
+        Bind(m_programs->clearTraversalCounters);
         RootConstants clear = m_shared;
         clear[CLOD_PC_FRONTIER_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(m_nextNodeCounter);
         clear[CLOD_PC_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(m_nextLeafCounter);
@@ -456,19 +569,19 @@ private:
         BuildNodeAndLeafDispatchArgs();
         UavToIndirect({frontiers.nodeDispatchArgs, frontiers.leafDispatchArgs});
 
-        ExpandFrontier(m_programs.traverseNodes, m_currentNodes, m_currentNodeCounter, frontiers.nodeDispatchArgs, "traverse nodes");
+        ExpandFrontier(m_programs->traverseNodes, m_currentNodes, m_currentNodeCounter, frontiers.nodeDispatchArgs, "traverse nodes");
         UavBarrier({m_nextNodes, m_nextNodeCounter, m_nextLeaves, m_nextLeafCounter,
             frontiers.clusters, frontiers.clusterCounter});
-        ExpandFrontier(m_programs.traverseLeaves, m_currentLeaves, m_currentLeafCounter, frontiers.leafDispatchArgs, "traverse leaves");
+        ExpandFrontier(m_programs->traverseLeaves, m_currentLeaves, m_currentLeafCounter, frontiers.leafDispatchArgs, "traverse leaves");
         m_nodeArgsInUse = true;
         m_leafArgsInUse = true;
 
         UavToRead({m_nextNodes, m_nextNodeCounter, m_nextLeaves, m_nextLeafCounter,
             frontiers.clusters, frontiers.clusterCounter});
-        UavBarrier({b.replay, b.replayState});
+        UavBarrier({m_replay, m_replayState});
         CullClusterFrontier();
         ReadToUav({frontiers.clusters, frontiers.clusterCounter});
-        UavBarrier({b.visibleClusters, b.visibleClustersCounter, b.replay, b.replayState});
+        UavBarrier({b.visibleClusters, b.visibleClustersCounter, m_replay, m_replayState});
 
         std::swap(m_currentNodes, m_nextNodes);
         std::swap(m_currentNodeCounter, m_nextNodeCounter);
@@ -481,7 +594,7 @@ private:
         const auto& frontiers = m_bindings.frontiers;
         UavToRead({frontiers.currentNodes, frontiers.currentNodeCounter,
             frontiers.currentLeaves, frontiers.currentLeafCounter});
-        UavBarrier({m_bindings.visibleClustersCounter, m_bindings.replay, m_bindings.replayState});
+        UavBarrier({m_bindings.visibleClustersCounter, m_replay, m_replayState});
 
         m_currentNodes = frontiers.currentNodes;
         m_currentNodeCounter = frontiers.currentNodeCounter;
@@ -506,7 +619,7 @@ private:
         BuildDispatchArgs(frontiers.voxelLeafCounter, frontiers.leafDispatchArgs, kTraverseThreadsPerGroup,
             CLOD_PC_VOXEL_LEAF_CAPACITY);
         UavToIndirect({frontiers.leafDispatchArgs});
-        Bind(m_programs.skinnedVoxelLeaves);
+        Bind(m_programs->skinnedVoxelLeaves);
         RootConstants constants = m_shared;
         constants[CLOD_PC_FRONTIER_INPUT_DESCRIPTOR_INDEX] = Srv(frontiers.voxelLeaves);
         constants[CLOD_PC_FRONTIER_INPUT_COUNT_DESCRIPTOR_INDEX] = Srv(frontiers.voxelLeafCounter);
@@ -522,7 +635,7 @@ private:
     {
         const auto& b = m_bindings;
         UavToRead({b.visibleClustersCounter, b.replayState});
-        Bind(m_programs.createRasterBucketCommand);
+        Bind(m_programs->createRasterBucketCommand);
         RootConstants constants = m_shared;
         constants[CLOD_CREATE_VISIBLE_CLUSTERS_COUNTER_DESCRIPTOR_INDEX] = Srv(b.visibleClustersCounter);
         constants[CLOD_CREATE_RASTER_BUCKET_HISTOGRAM_COMMAND_DESCRIPTOR_INDEX] = Uav(b.rasterBucketHistogramCommand);
@@ -538,7 +651,9 @@ private:
     const ComputeCullingBindings& m_bindings;
     const ComputeCullingFrame& m_frame;
     org::PassRecordContext& m_context;
-    const ComputeCullingPrograms& m_programs;
+    const ComputeCullingPrograms* m_programs = nullptr;
+    CLodWalk m_walk = CLodWalk::Pages;
+    Token m_replay, m_replayState;
     RootConstants m_shared{};
     bool m_nodeArgsInUse = false;
     bool m_leafArgsInUse = false;

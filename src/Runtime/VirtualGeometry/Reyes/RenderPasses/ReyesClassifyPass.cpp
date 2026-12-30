@@ -3,6 +3,7 @@
 
 #include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
+#include <ORGModuleServices/Modules/ResourceGroupResolver.h>
 #include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
@@ -26,7 +27,8 @@ ReyesClassifyPass::ReyesClassifyPass(
     std::shared_ptr<org::Buffer> indirectArgsBuffer,
     std::shared_ptr<org::Buffer> telemetryBuffer,
     uint32_t phaseIndex,
-    ReyesClassifyMode classifyMode)
+    ReyesClassifyMode classifyMode,
+    std::shared_ptr<org::ResourceGroup> slabs)
     : m_visibleClustersBuffer(std::move(visibleClustersBuffer))
     , m_visibleClusterTransformIndicesBuffer(std::move(visibleClusterTransformIndicesBuffer))
     , m_visibleClustersCounterBuffer(std::move(visibleClustersCounterBuffer))
@@ -41,7 +43,8 @@ ReyesClassifyPass::ReyesClassifyPass(
     , m_indirectArgsBuffer(std::move(indirectArgsBuffer))
     , m_telemetryBuffer(std::move(telemetryBuffer))
     , m_phaseIndex(phaseIndex)
-    , m_classifyMode(classifyMode) {
+    , m_classifyMode(classifyMode)
+    , m_slabs(std::move(slabs)) {
 }
 
 ReyesClassifyBindings ReyesClassifyPass::Declare(org::PassBuilder& builder)
@@ -53,6 +56,7 @@ ReyesClassifyBindings ReyesClassifyPass::Declare(org::PassBuilder& builder)
         org::clod::res::AssemblyTransforms,
         org::clod::res::AssemblyBoneRemapIndices,
         org::clod::in::view::Cameras);
+    if (m_slabs) builder.ShaderResource(org::modules::ResourceGroupResolver(m_slabs)); // Assembly transforms are in the parts' pages.
     org::clod::DeclareCLodSceneImports(builder);
     org::clod::DeclareCLodDeformationImports(builder);
     builder.ConstantBuffer(org::clod::res::Frame);

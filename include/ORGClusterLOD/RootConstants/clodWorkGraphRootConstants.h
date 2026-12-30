@@ -65,6 +65,8 @@
 #define CLOD_WG_FLAG_VSM_PREDICTIVE_LOD_INVALIDATION (1u << 6)
 #define CLOD_WG_FLAG_DISABLE_FRUSTUM_CULLING (1u << 7)
 #define CLOD_WG_FLAG_VSM_RECEIVER_SUBPAGE_MASK (1u << 8)
+#define CLOD_WG_FLAG_NO_COARSE_CUT (1u << 9) // every draw is walked, so two walks can be compared by their lists
+#define CLOD_WG_FLAG_SPLIT_RAYS_AND_RASTER (1u << 10) // the unified view walks covered draws twice: for rays, and for raster
 #define CLOD_WG_SW_RASTER_THRESHOLD_SHIFT 16
 
 #endif // CLOD_WORKGRAPH_ROOT_CONSTANTS_H

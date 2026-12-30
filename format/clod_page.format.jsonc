@@ -39,6 +39,7 @@
     { "name": "CLOD_PAGE_SECTION_UNIT", "value": 16, "doc": "the part header's offsets count these bytes" },
     { "name": "CLOD_LINK_MAX_TARGETS", "value": 16 },
     { "name": "CLOD_PORTAL_SLOT_NONE", "value": 65535 },
+    { "name": "CLOD_PART_REFERENCE_ROWS", "value": 8, "doc": "a part's references are padded to a multiple of these, so that the directory behind them starts on 64 bytes: a page and 12 bits name it" },
 
     { "name": "CLOD_PAGE_FLAG_ROOT", "bit": 0, "doc": "CLodPartPageHeader.flags: entry 0" },
     { "name": "CLOD_PAGE_FLAG_BASE_TRIANGLE", "bit": 1, "doc": "of the part's base, for the triangle branch (and for a part without a voxel branch): all pages of the base load and go together" },
@@ -49,9 +50,16 @@
     { "name": "CLOD_PAGE_NODE_VOXELS", "value": 2 },
     { "name": "CLOD_PAGE_NODE_PORTAL", "value": 3 },
 
+    { "name": "CLOD_PAGE_NODE_FLAG_TRACED", "bit": 0, "doc": "CLodPageNode's flags. Leaf: a CLAS can be built of its clusters. Portal: rays draw what stands for it in the triangle branch" },
+    { "name": "CLOD_PAGE_NODE_FLAG_VOXEL_STAND_IN", "bit": 1, "doc": "portal: voxels stand for it in the triangle branch, so rays go through it at any distance" },
+    { "name": "CLOD_PAGE_NODE_FLAG_NO_STAND_IN", "bit": 2, "doc": "the builder left it without anything coarser that covers it" },
+    { "name": "CLOD_PAGE_NODE_FLAG_TOP_TRIANGLE", "bit": 3, "doc": "its group is of the coarsest in the triangle branch" },
+    { "name": "CLOD_PAGE_NODE_FLAG_TOP_VOXEL", "bit": 4, "doc": "the same in the voxel branch" },
+
     { "name": "CLOD_RUN_FLAG_BRANCH_TRIANGLE", "bit": 0, "doc": "CLodPageRun's flags: drawn in the triangle branch" },
     { "name": "CLOD_RUN_FLAG_BRANCH_VOXEL", "bit": 1, "doc": "drawn in the voxel branch; a part without forks has both" },
-    { "name": "CLOD_RUN_FLAG_CHANNELS", "bit": 2, "doc": "its measured and appearance errors are meant" },
+    { "name": "CLOD_RUN_FLAG_CHANNELS", "bit": 2, "doc": "its measured and appearance errors are channels of their own. Without them the measured error is the quadric one and the appearance error is 0, here and in nodes and links" },
+    { "name": "CLOD_RUN_FLAG_TRACED", "bit": 3, "doc": "a CLAS can be built of its clusters: triangles, and no more of them in its group than one takes" },
 
     { "name": "CLOD_INSTANCE_NAME_FLAG_COMPOSED", "bit": 0, "doc": "CLodPartInstanceName's flags: the transform is composed at run time, for a part inside a part (stage 9; no builder sets it yet)" },
 
@@ -136,7 +144,17 @@
         { "name": "runsOffset", "type": "u16", "offsetOf": "runs" },
         { "name": "linkCount", "type": "u16", "countOf": "links" },
         { "name": "linksOffset", "type": "u16", "offsetOf": "links" },
-        { "name": "reserved", "type": "u16", "elements": 5 }
+        { "name": "referenceCount", "type": "u16", "countOf": "references" },
+        { "name": "referencesOffset", "type": "u16", "offsetOf": "references" },
+        { "name": "reserved", "type": "u16", "elements": 3 }
+      ]
+    },
+    {
+      "name": "CLodPartReference", "size": 8, "stride": "CLOD_PART_REFERENCE_STRIDE",
+      "doc": "Another part that this one names, written when loaded. In the root page, right in front of the directory and counted back from it: reference 1 is the last row. Rows of no reference are 0.",
+      "fields": [
+        { "name": "part", "type": "u32", "doc": "its number, which it has whether it is loaded or not" },
+        { "name": "rootSlot", "type": "u32", "doc": "CLodMeshMetadata::rootPageSlot of that part" }
       ]
     },
     {
@@ -147,9 +165,11 @@
           { "name": "kind", "shift": 0, "width": 2, "get": "CLodPageNodeKind" },
           { "name": "branches", "shift": 2, "width": 2, "get": "CLodPageNodeBranches" },
           { "name": "channels", "shift": 4, "width": 1, "get": "CLodPageNodeHasChannels" },
-          { "name": "childCount", "shift": 8, "width": 8, "get": "CLodPageNodeChildCount" },
-          { "name": "voxelBoundary", "shift": 16, "width": 16, "get": "CLodPageNodeVoxelBoundary" }
-        ], "doc": "branches: the leaf's or portal's group's, 1 triangle, 2 voxel; 0 for an internal node. childCount: of an internal node. voxelBoundary: 1 + the page's voxel boundary that replaces errors in the voxel branch, 0 for none" },
+          { "name": "childCount", "shift": 5, "width": 4, "get": "CLodPageNodeChildCount" },
+          { "name": "flags", "shift": 9, "width": 7, "get": "CLodPageNodeFlags" },
+          { "name": "level", "shift": 16, "width": 6, "get": "CLodPageNodeLevel" },
+          { "name": "voxelBoundary", "shift": 22, "width": 10, "get": "CLodPageNodeVoxelBoundary" }
+        ], "doc": "branches: the leaf's or portal's group's, 1 triangle, 2 voxel; 0 for an internal node. childCount: of an internal node. flags: CLOD_PAGE_NODE_FLAG_*, 0 for an internal node. level: the group's, 0 the finest; 0 for an internal node. voxelBoundary: 1 + the page's voxel boundary that replaces errors in the voxel branch, 0 for none" },
         { "name": "target", "type": "u32", "doc": "internal: its first child (CLodPackNodeAddress). Leaf: its clusters' first run (CLodPackRunAddress). Portal: the page's portal" },
         { "name": "clusters", "type": "u32", "pack": "CLodPackClusterRange", "bits": [
           { "name": "first", "shift": 0, "width": 16, "get": "CLodPageNodeFirstCluster" },
@@ -161,7 +181,10 @@
         { "name": "quadricError", "type": "f32" },
         { "name": "measuredError", "type": "f32" },
         { "name": "appearanceError", "type": "f32" },
-        { "name": "memberLink", "type": "u32", "doc": "a leaf whose group replaces clusters only together with other groups or portals: the page's link to all of them (CLodPackLinkName), without which it must not draw. 0 for every other node" }
+        { "name": "links", "type": "u32", "pack": "CLodPackNodeLinks", "bits": [
+          { "name": "member", "shift": 0, "width": 16, "get": "CLodPageNodeMemberLink" },
+          { "name": "refined", "shift": 16, "width": 16, "get": "CLodPageNodeRefinedLink" }
+        ], "doc": "names of links of the node's own page (CLodPackLinkName), 0 for none. member: of a leaf whose group replaces clusters only together with other groups or portals: all of them, without which it must not draw. refined: of a leaf whose clusters all refine into the same: that, so that a leaf whose clusters all hide is known without its page. Every voxel leaf that refines has one" }
       ]
     },
     {
@@ -194,7 +217,7 @@
         { "name": "partName", "type": "u32", "pack": "CLodPackPartInstanceName", "bits": [
           { "name": "part", "shift": 0, "width": 17, "get": "CLodPartInstancePart" },
           { "name": "flags", "shift": 17, "width": 15, "get": "CLodPartInstanceFlags" }
-        ], "doc": "part: in the file 0 for a part within this one, else 1 + the part reference; written when loaded: the part's number. flags: CLOD_INSTANCE_NAME_FLAG_*" },
+        ], "doc": "part: 0 for a part within this one, else 1 + the part reference (CLodPartReference). flags: CLOD_INSTANCE_NAME_FLAG_*" },
         { "name": "materialBase", "type": "u32", "doc": "added to the part's material slots" },
         { "name": "firstBoneRemap", "type": "u32", "doc": "in the page's bone remaps" },
         { "name": "boneRemapCount", "type": "u16", "doc": "0: the part's bones are this part's" },
@@ -212,8 +235,8 @@
           { "name": "entry", "shift": 9, "width": 15, "get": "CLodPortalNodeEntry" },
           { "name": "flags", "shift": 24, "width": 8, "get": "CLodPortalFlags" }
         ], "doc": "where traversal goes on in the instance's part. flags: CLOD_INSTANCE_FLAG_*, for all that is below" },
-        { "name": "sourceEntry", "type": "u16", "doc": "the page with the clusters that stand for it; CLOD_PORTAL_SLOT_NONE when nothing does" },
-        { "name": "depth", "type": "u16", "doc": "of portals within portals, at least 1" },
+        { "name": "sourceEntry", "type": "u16", "doc": "the page with the clusters that stand for it in the triangle branch (in its own, if it has one only); CLOD_PORTAL_SLOT_NONE when nothing does" },
+        { "name": "voxelSourceEntry", "type": "u16", "doc": "the same in the voxel branch" },
         { "name": "entryError", "type": "f32", "doc": "in the part's space: the error of the part's cut that is as good as what stands for it" }
       ]
     },
@@ -251,7 +274,7 @@
         { "name": "target", "type": "u32", "pack": "CLodPackEntryName", "bits": [
           { "name": "entry", "shift": 0, "width": 15, "get": "CLodLinkTargetEntry" },
           { "name": "part", "shift": 15, "width": 17, "get": "CLodLinkTargetPart" }
-        ], "doc": "the first page; the same word as a request. part: as in CLodPartInstanceRecord" }
+        ], "doc": "the first page. part: as in CLodPartInstanceRecord. With the part's number there it is a request's word" }
       ]
     },
     {
@@ -441,17 +464,19 @@
     "name": "PartSections", "header": "CLodPartPageHeader", "align": 16,
     "counts": [
       { "name": "directoryEntries" }, { "name": "nodes" }, { "name": "skinnedNodes", "doc": "0, or as many as nodes" }, { "name": "nodeBones" }, { "name": "voxelBoundaries" },
-      { "name": "instances" }, { "name": "portals" }, { "name": "boneRemaps" }, { "name": "runs" }, { "name": "links" }
+      { "name": "instances" }, { "name": "portals" }, { "name": "boneRemaps" }, { "name": "runs" }, { "name": "links" },
+      { "name": "references", "doc": "a multiple of CLOD_PART_REFERENCE_ROWS" }
     ],
     "sections": [
       { "name": "nodes", "stride": "CLodPageNode", "count": [ "nodes" ], "when": "nodes", "doc": "at CLOD_PAGE_FIRST_NODE_BLOCK" },
+      { "name": "instances", "stride": "CLodPartInstanceRecord", "count": [ "instances" ], "when": "instances", "doc": "behind the nodes, so on 64 bytes: a page and 10 bits name one" },
+      { "name": "references", "stride": "CLodPartReference", "count": [ "references" ], "when": "references", "doc": "written when loaded, 0 in the file. The root page only" },
+      { "name": "directory", "stride": 4, "count": [ "directoryEntries" ], "when": "directoryEntries", "doc": "written when loaded: a word for each entry of the part, 0 in the file. The root page only. On 64 bytes" },
       { "name": "nodeSkinning", "stride": "CLodPageNodeSkinning", "count": [ "skinnedNodes" ], "when": "skinnedNodes" },
       { "name": "nodeBones", "stride": 4, "count": [ "nodeBones" ], "when": "nodeBones", "doc": "bone indices" },
       { "name": "voxelBoundaries", "stride": "CLodVoxelBoundary", "count": [ "voxelBoundaries" ], "when": "voxelBoundaries" },
-      { "name": "instances", "stride": "CLodPartInstanceRecord", "count": [ "instances" ], "when": "instances" },
       { "name": "portals", "stride": "CLodPortalRecord", "count": [ "portals" ], "when": "portals" },
       { "name": "boneRemaps", "stride": 4, "count": [ "boneRemaps" ], "when": "boneRemaps", "doc": "by the instance's part's bone, this part's bone" },
-      { "name": "directory", "stride": 4, "count": [ "directoryEntries" ], "when": "directoryEntries", "doc": "written when loaded: a word for each entry of the part, 0 in the file. The root page only" },
       { "name": "runs", "stride": "CLodPageRun", "count": [ "runs" ], "when": "runs", "doc": "in the clusters' order" },
       { "name": "links", "stride": "CLodLink", "count": [ "links" ], "when": "links", "doc": "links, each with its further targets and its voxel link behind it" }
     ]

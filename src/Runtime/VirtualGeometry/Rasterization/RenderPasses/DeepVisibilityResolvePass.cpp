@@ -12,6 +12,7 @@
 #include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGClusterLOD/Runtime/CLodFrame.h>
 #include <ORGClusterLOD/Runtime/CLodRasterPipelines.h>
+#include <ORGModuleServices/Modules/ResourceGroupResolver.h>
 #include <ORGClusterLOD/RootConstants/clodDeepVisibilityResolveRootConstants.h>
 #include <ORGClusterLOD/RootConstants/clodFetchRootConstants.h>
 #include <ORGClusterLOD/RootConstants/clodMaterialResolveRootConstants.h>
@@ -29,7 +30,8 @@ DeepVisibilityResolvePass::DeepVisibilityResolvePass(
     std::shared_ptr<org::Buffer> deepVisibilityOverflowCounterBuffer,
     std::shared_ptr<org::Buffer> deepVisibilityStatsBuffer,
     uint32_t patchVisibilityIndexBase,
-    bool readsVirtualShadowMap)
+    bool readsVirtualShadowMap,
+    std::shared_ptr<org::ResourceGroup> slabs)
     : m_visibleClustersBuffer(std::move(visibleClustersBuffer))
     , m_reyesDiceQueueBuffer(std::move(reyesDiceQueueBuffer))
     , m_reyesTessTableConfigsBuffer(std::move(reyesTessTableConfigsBuffer))
@@ -41,6 +43,7 @@ DeepVisibilityResolvePass::DeepVisibilityResolvePass(
     , m_deepVisibilityStatsBuffer(std::move(deepVisibilityStatsBuffer))
     , m_patchVisibilityIndexBase(patchVisibilityIndexBase)
     , m_readsVirtualShadowMap(readsVirtualShadowMap)
+    , m_slabs(std::move(slabs))
 {
 }
 
@@ -61,6 +64,8 @@ DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilde
     org::clod::DeclareCLodShaderInterfaces(*builder, { org::clod::kShaderInterfaceMaterialShade, org::clod::kShaderInterfaceMaterialResolve });
     builder->UnorderedAccess(org::clod::in::outputs::HDRColor);
     builder->UnorderedAccess(org::clod::in::outputs::DebugVisualization);
+
+    if (m_slabs) builder->ShaderResource(org::modules::ResourceGroupResolver(m_slabs)); // the surface fetch reads the parts' pages
 
     DeepVisibilityResolveBindings bindings;
     // With the host's shading defines for the host flags this declaration sees, as the pass always took them.

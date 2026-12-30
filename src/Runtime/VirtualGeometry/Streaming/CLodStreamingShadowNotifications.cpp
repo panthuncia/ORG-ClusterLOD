@@ -158,8 +158,8 @@ void CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies(
     // What each page asked about waits for: many shadow pages wait for the same.
     std::unordered_map<uint32_t, std::vector<VirtualShadowDependencyBucket*>> waitedFor;
     for (const auto& request : requests) {
-        // CLod's dependency key is the page. With tables older than a part, it is what stood for the part.
-        const uint32_t source = m_streamer.Resolve(request.dependencyKey);
+        // CLod's dependency key is the page. A part that is not loaded is named by its root page.
+        const uint32_t source = request.dependencyKey;
         const VirtualShadowDependency dependency{org::vsm::VsmPageToken{
             request.PhysicalPageIndex(),
             request.allocationGeneration,

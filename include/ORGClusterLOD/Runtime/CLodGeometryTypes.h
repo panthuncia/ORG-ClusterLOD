@@ -98,6 +98,8 @@ struct CLodStreamedPart {
 		uint32_t branches = 3; // the CLOD_BRANCH_* of the views that need it
 	};
 	std::vector<EarlyPage> earlyPages;
+	// The parts that its pages name by their place in the file (CLOD_PAGE_FORMAT: references), which go into its root page as it comes in.
+	std::shared_ptr<const std::vector<CLodPartReference>> references;
 };
 
 struct CLodStreamingDomainSnapshot {
@@ -107,10 +109,9 @@ struct CLodStreamingDomainSnapshot {
 	// The parts by name that had no groups when a root named them (CLodStreamingDomainEvent's part events).
 	struct Part {
 		uint32_t standInGroup = 0;
-		uint32_t standInPart = 0; // the part number of that group
+		uint32_t standInPart = 0; // its number, which it keeps once it is loaded
 		bool loaded = false;
 		bool failed = false;
-		uint32_t loadedPart = 0; // of a loaded one
 	};
 	std::vector<Part> parts;
 };
@@ -137,8 +138,7 @@ struct CLodStreamingDomainEvent {
 	// The groups to pin: empty for a mesh that only portals enter. An ActiveRangeAdded for a range that is active already adds these.
 	std::vector<CLodActiveGroupRange> baseRanges;
 	CLodStreamedPart streamed;    // ActiveRangeAdded; of ActiveRangeRemoved, its number
-	uint32_t standInPart = 0;     // of the part events: the number that requests for the part carry
-	uint32_t loadedPart = 0;      // PartLoaded
+	uint32_t standInPart = 0;     // of the part events: its number, before and after it is loaded
 	uint32_t priority = 0;        // PartLoaded
 };
 

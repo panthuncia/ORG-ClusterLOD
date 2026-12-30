@@ -633,27 +633,31 @@ struct PageCosts {
 		CLodCache::PartSections part;
 		if (!CLodCache::PartSections::Parse(bytes, part)) return;
 		const CLodPartSectionsPlan& plan = part.Plan();
-		const uint32_t starts[] = { plan.nodes, plan.nodeSkinning, plan.nodeBones, plan.voxelBoundaries, plan.instances, plan.portals, plan.boneRemaps, plan.directory, plan.runs,
-			plan.links, static_cast<uint32_t>(plan.endBytes) };
-		uint64_t Sections::* const of[] = { &Sections::nodes, &Sections::nodes, &Sections::nodes, &Sections::nodes, &Sections::instances, &Sections::portals, &Sections::instances,
-			&Sections::directory, &Sections::runs, &Sections::links };
+		struct Section {
+			uint32_t start;
+			uint64_t Sections::* of;
+		};
+		std::vector<Section> placed = { { plan.nodes, &Sections::nodes }, { plan.nodeSkinning, &Sections::nodes }, { plan.nodeBones, &Sections::nodes },
+			{ plan.voxelBoundaries, &Sections::nodes }, { plan.instances, &Sections::instances }, { plan.portals, &Sections::portals }, { plan.boneRemaps, &Sections::instances },
+			{ plan.directory, &Sections::directory }, { plan.runs, &Sections::runs }, { plan.links, &Sections::links } };
+		std::erase_if(placed, [](const Section& section) { return section.start == 0u; });
+		std::ranges::sort(placed, {}, &Section::start);
+		placed.push_back({ static_cast<uint32_t>(plan.endBytes), nullptr });
 		const uint64_t pool = std::bit_ceil(std::max<uint64_t>(bytes.size(), 4096u));
 		for (size_t s = 0; s < sections.size(); ++s) {
 			if (s == 1u && (part.Header().flags & (CLOD_PAGE_FLAG_BASE_TRIANGLE | CLOD_PAGE_FLAG_BASE_VOXEL)) == 0u) continue;
-			uint64_t named = 0;
-			for (size_t i = 0; i + 1u < std::size(starts); ++i) {
-				if (starts[i] == 0u) continue;
-				size_t next = i + 1u;
-				while (starts[next] == 0u) ++next;
-				sections[s].*of[i] += starts[next] - starts[i];
-				named += starts[next] - starts[i];
+			uint64_t named = 0, hierarchy = 0;
+			for (size_t i = 0; i + 1u < placed.size(); ++i) {
+				const uint64_t size = placed[i + 1u].start - placed[i].start;
+				sections[s].*placed[i].of += size;
+				named += size;
+				if (placed[i].of != &Sections::runs && placed[i].of != &Sections::links) hierarchy += size;
 			}
 			sections[s].headers += plan.endBytes - named;
 			sections[s].clusters += bytes.size() - plan.endBytes;
 			sections[s].rounding += pool - bytes.size();
 			sections[s].finerRounding += (bytes.size() <= pool / 4u * 3u && pool > 4096u ? pool / 4u * 3u : pool) - bytes.size();
-			const uint64_t ownEnd = plan.runs != 0u ? plan.runs : plan.links != 0u ? plan.links : plan.endBytes, start = sizeof(CLodPageHeader) + sizeof(CLodPartPageHeader);
-			const uint64_t without = bytes.size() - (ownEnd - start);
+			const uint64_t without = bytes.size() - hierarchy;
 			sections[s].hierarchyRounding += pool - std::bit_ceil(std::max<uint64_t>(without, 4096u));
 		}
 	}
@@ -692,7 +696,7 @@ void CountLinks(std::span<const std::byte> bytes, std::map<uint32_t, uint64_t>& 
 	}
 	if (CLodCache::PartSections::Parse(bytes, part)) {
 		for (uint32_t p = 0; p < part.Counts().portals; ++p) names.insert(part.Portal(p).link);
-		for (uint32_t n = 0; n < part.Counts().nodes; ++n) names.insert(part.Node(n).memberLink);
+		for (uint32_t n = 0; n < part.Counts().nodes; ++n) names.insert({ CLodPageNodeMemberLink(part.Node(n)), CLodPageNodeRefinedLink(part.Node(n)) });
 	}
 	names.erase(0u);
 	for (const uint32_t name : names) ++links[CLodLinkNameMoreTargets({ name }) + 1u];

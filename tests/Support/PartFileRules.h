@@ -174,7 +174,7 @@ public:
 		}));
 		Refuse("no node is lost", "no way leads to node", EachNode([](PartFile& f, uint32_t e, uint32_t n, uint32_t kind) {
 			if (kind != CLOD_PAGE_NODE_INTERNAL || CLodPageNodeChildCount(f.Sections(e).Node(n)) < 2u) return false;
-			f.Edit<CLodPageNode>(e, f.Sections(e).Plan().nodes, n, [](auto& node) { node.kindAndFlags -= 1u << 8u; });
+			f.Edit<CLodPageNode>(e, f.Sections(e).Plan().nodes, n, [](auto& node) { node.kindAndFlags -= 1u << 5u; });
 			return true;
 		}));
 		Refuse("leaves cover the clusters once", "leaves", EachNode([](PartFile& f, uint32_t e, uint32_t n, uint32_t kind) {
@@ -192,10 +192,35 @@ public:
 			return true;
 		}));
 		Refuse("a member of a set has its link", "link", EachNode([](PartFile& f, uint32_t e, uint32_t n, uint32_t) {
-			if (f.Sections(e).Node(n).memberLink == 0u) return false;
-			f.Edit<CLodPageNode>(e, f.Sections(e).Plan().nodes, n, [](auto& node) { node.memberLink = 0u; });
+			if (CLodPageNodeMemberLink(f.Sections(e).Node(n)) == 0u) return false;
+			f.Edit<CLodPageNode>(e, f.Sections(e).Plan().nodes, n, [](auto& node) { node.links &= ~0xFFFFu; });
 			return true;
 		}));
+		Refuse("a leaf has the link of what replaces it", "refining node", EachNode([](PartFile& f, uint32_t e, uint32_t n, uint32_t kind) {
+			// One cluster refines into one set. The clusters of a larger leaf may be left to decide for themselves.
+			if (kind == CLOD_PAGE_NODE_INTERNAL || kind == CLOD_PAGE_NODE_PORTAL || CLodPageNodeClusterCount(f.Sections(e).Node(n)) != 1u || CLodPageNodeRefinedLink(f.Sections(e).Node(n)) == 0u) return false;
+			f.Edit<CLodPageNode>(e, f.Sections(e).Plan().nodes, n, [](auto& node) { node.links &= 0xFFFFu; });
+			return true;
+		}));
+		Refuse("a node says what rays can draw", "has flags", EachNode([](PartFile& f, uint32_t e, uint32_t n, uint32_t kind) {
+			if (kind == CLOD_PAGE_NODE_INTERNAL) return false;
+			f.Edit<CLodPageNode>(e, f.Sections(e).Plan().nodes, n, [](auto& node) { node.kindAndFlags ^= CLOD_PAGE_NODE_FLAG_TRACED << 9u; });
+			return true;
+		}));
+		Refuse("a run says what rays can draw", "flags are not its group's", EachRun([](PartFile& f, uint32_t e, uint32_t r) {
+			f.Edit<CLodPageRun>(e, f.Sections(e).Plan().runs, r, [](auto& run) { run.kindSlotAndFlags ^= CLOD_RUN_FLAG_TRACED << 17u; });
+			return true;
+		}));
+		Refuse("a link says whether rays can follow", "is wrong about its targets' kind", EachNode([](PartFile& f, uint32_t e, uint32_t n, uint32_t kind) {
+			if (kind != CLOD_PAGE_NODE_PORTAL) return false;
+			f.Edit<CLodPortalRecord>(e, f.Sections(e).Plan().portals, f.Sections(e).Node(n).target, [](auto& portal) { portal.link ^= 0x8000u; });
+			return true;
+		}));
+		Refuse("part references are empty in the file", "part references are not empty", [&](PartFile& f) {
+			if (f.Sections(0u).Counts().references == 0u) return false;
+			f.Edit<CLodPartReference>(0u, f.Sections(0u).Plan().references, 0u, [](auto& row) { row.rootSlot = 1u; });
+			return true;
+		});
 
 		Refuse("a portal's instance is there", "is into instance", EachPortal([](PartFile& f, uint32_t e, uint32_t p) {
 			f.Edit<CLodPortalRecord>(e, f.Sections(e).Plan().portals, p, [](auto& portal) { portal.instance = 0xFFFFu; });
@@ -207,6 +232,10 @@ public:
 		}));
 		Refuse("a portal's source is its parent's page", "'s source is entry", EachPortal([](PartFile& f, uint32_t e, uint32_t p) {
 			f.Edit<CLodPortalRecord>(e, f.Sections(e).Plan().portals, p, [](auto& portal) { portal.sourceEntry ^= 1u; });
+			return true;
+		}));
+		Refuse("and so is that of the voxel branch", "in the voxel branch", EachPortal([](PartFile& f, uint32_t e, uint32_t p) {
+			f.Edit<CLodPortalRecord>(e, f.Sections(e).Plan().portals, p, [](auto& portal) { portal.voxelSourceEntry ^= 1u; });
 			return true;
 		}));
 		Refuse("a part reference is there", "of part reference", [&](PartFile& f) {

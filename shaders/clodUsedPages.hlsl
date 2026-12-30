@@ -1,8 +1,9 @@
 // Tells the CPU which pages of the pool the GPU uses: only what changed, so that what stays in use costs the CPU nothing. Culling sets a bit
-// for each group that a cut wants (CLodMarkGroupTouched); here the groups become their pages. CLodUseReportReader reads the report.
+// for each group that a cut wants (CLodMarkGroupTouched), and the walk over pages one for each page (CLodMarkPageUsed); here the groups
+// become their pages. CLodUseReportReader reads the report.
 //
 // Three dispatches, one after the other:
-//   Begin     the report's header, and this frame's map to zero
+//   Begin     the report's header, and this frame's map to the marked pages
 //   Collect   a bit in this frame's map for the page of each marked group, where it has one
 //   Report    a page that the CPU does not know as used is reported at once; one that no frame of an epoch used, at the epoch's end
 //
@@ -12,6 +13,7 @@
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/clodPartAccess.hlsli"
+#include "CLodShaders/include/clodPartPages.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodUsedPagesRootConstants.h"
 
 #define CLOD_USED_PAGES_THREADS 64
@@ -27,7 +29,8 @@ void BeginCSMain(uint3 thread : SV_DispatchThreadID)
     RWStructuredBuffer<uint> state = ResourceDescriptorHeap[CLOD_USED_PAGES_STATE_DESCRIPTOR_INDEX];
     if (thread.x < CLOD_USE_MAP_WORDS)
     {
-        state[UseMapWord(CLOD_USE_MAP_NOW, thread.x)] = 0u;
+        StructuredBuffer<uint> marked = ResourceDescriptorHeap[CLOD_USED_PAGES_GROUPS_DESCRIPTOR_INDEX];
+        state[UseMapWord(CLOD_USE_MAP_NOW, thread.x)] = marked[CLOD_USED_PAGE_BITS_FIRST_WORD + thread.x];
     }
     if (thread.x != 0u)
     {

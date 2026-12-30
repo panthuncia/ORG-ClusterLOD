@@ -39,7 +39,7 @@ struct CLodClusterRunRecord
 {
     uint drawRecordIndex;
     uint viewId;
-    uint groupIdPacked;         // [31]=sourceTag, [30:0]=groupId
+    uint groupIdPacked;         // [31]=sourceTag, [30:0]=groupId. In the walk over pages: the part's directory (CLodDirectoryName)
     uint clusterIndexAndCount;  // [31:16]=count, [15:0]=firstLocalMeshletIndex
     uint pageAddress;           // clodPageAddress.hlsli
     uint assemblyTransformIndex;
@@ -149,7 +149,11 @@ bool ReplayTryAppendNode(uint drawRecordIndex, uint viewId, uint nodeId, uint as
 
     // TraverseNodeRecord layout: drawRecordIndex, nodeIdPacked, viewId, assemblyTransformIndex.
     const uint byteOffset = slot * CLOD_NODE_REPLAY_STRIDE_BYTES;
+#if CLOD_PAGE_WALK
+    const uint packed = nodeId; // with its marks (CLOD_WALK_*)
+#else
     const uint packed = PackTraverseNodeId(nodeId, CLOD_RECORD_SOURCE_REPLAY, 1u, 0u);
+#endif
     replayBuffer.Store4(byteOffset, uint4(drawRecordIndex, packed, viewId, assemblyTransformIndex));
     return true;
 }
@@ -174,8 +178,13 @@ bool ReplayTryAppendMeshlet(uint drawRecordIndex, uint viewId, uint groupId, uin
     // CLodClusterRunRecord layout: drawRecordIndex, viewId, groupIdPacked,
     // clusterIndexAndCount, pageAddress, assemblyTransformIndex. This is also the work-graph node-record ABI.
     const uint byteOffset = CLOD_REPLAY_MESHLET_REGION_OFFSET + slot * CLOD_MESHLET_REPLAY_STRIDE_BYTES;
+#if CLOD_PAGE_WALK
+    const uint group = groupId; // the directory
+#else
+    const uint group = PackGroupId(groupId, CLOD_RECORD_SOURCE_REPLAY);
+#endif
     replayBuffer.Store4(byteOffset,       uint4(drawRecordIndex, viewId,
-                                                PackGroupId(groupId, CLOD_RECORD_SOURCE_REPLAY),
+                                                group,
                                                 PackClusterIndexAndCount(localMeshletIndex, 1u)));
     replayBuffer.Store2(byteOffset + 16u, uint2(pageAddress, assemblyTransformIndex));
     return true;

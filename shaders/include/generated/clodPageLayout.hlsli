@@ -12,6 +12,7 @@ static const uint CLOD_PAGE_MAX_NODES = 510u; // so that every block is in the p
 static const uint CLOD_PAGE_SECTION_UNIT = 16u; // the part header's offsets count these bytes
 static const uint CLOD_LINK_MAX_TARGETS = 16u;
 static const uint CLOD_PORTAL_SLOT_NONE = 65535u;
+static const uint CLOD_PART_REFERENCE_ROWS = 8u; // a part's references are padded to a multiple of these, so that the directory behind them starts on 64 bytes: a page and 12 bits name it
 static const uint CLOD_PAGE_FLAG_ROOT = 1u << 0; // CLodPartPageHeader.flags: entry 0
 static const uint CLOD_PAGE_FLAG_BASE_TRIANGLE = 1u << 1; // of the part's base, for the triangle branch (and for a part without a voxel branch): all pages of the base load and go together
 static const uint CLOD_PAGE_FLAG_BASE_VOXEL = 1u << 2; // the same for the voxel branch
@@ -19,9 +20,15 @@ static const uint CLOD_PAGE_NODE_INTERNAL = 0u; // CLodPageNode's kind
 static const uint CLOD_PAGE_NODE_TRIANGLES = 1u;
 static const uint CLOD_PAGE_NODE_VOXELS = 2u;
 static const uint CLOD_PAGE_NODE_PORTAL = 3u;
+static const uint CLOD_PAGE_NODE_FLAG_TRACED = 1u << 0; // CLodPageNode's flags. Leaf: a CLAS can be built of its clusters. Portal: rays draw what stands for it in the triangle branch
+static const uint CLOD_PAGE_NODE_FLAG_VOXEL_STAND_IN = 1u << 1; // portal: voxels stand for it in the triangle branch, so rays go through it at any distance
+static const uint CLOD_PAGE_NODE_FLAG_NO_STAND_IN = 1u << 2; // the builder left it without anything coarser that covers it
+static const uint CLOD_PAGE_NODE_FLAG_TOP_TRIANGLE = 1u << 3; // its group is of the coarsest in the triangle branch
+static const uint CLOD_PAGE_NODE_FLAG_TOP_VOXEL = 1u << 4; // the same in the voxel branch
 static const uint CLOD_RUN_FLAG_BRANCH_TRIANGLE = 1u << 0; // CLodPageRun's flags: drawn in the triangle branch
 static const uint CLOD_RUN_FLAG_BRANCH_VOXEL = 1u << 1; // drawn in the voxel branch; a part without forks has both
-static const uint CLOD_RUN_FLAG_CHANNELS = 1u << 2; // its measured and appearance errors are meant
+static const uint CLOD_RUN_FLAG_CHANNELS = 1u << 2; // its measured and appearance errors are channels of their own. Without them the measured error is the quadric one and the appearance error is 0, here and in nodes and links
+static const uint CLOD_RUN_FLAG_TRACED = 1u << 3; // a CLAS can be built of its clusters: triangles, and no more of them in its group than one takes
 static const uint CLOD_INSTANCE_NAME_FLAG_COMPOSED = 1u << 0; // CLodPartInstanceName's flags: the transform is composed at run time, for a part inside a part (stage 9; no builder sets it yet)
 static const uint CLOD_PAGE_ATTRIBUTE_NORMAL = 1u << 0; // attributeMask: which optional sections a triangle page has
 static const uint CLOD_PAGE_ATTRIBUTE_JOINTS = 1u << 1;
@@ -121,7 +128,9 @@ uint CLodClusterCullLink(CLodClusterCullHeader record) { return record.kindFlags
 #define CLOD_PART_PAGE_HEADER_RUNS_OFFSET_BYTE_OFFSET 48u
 #define CLOD_PART_PAGE_HEADER_LINK_COUNT_BYTE_OFFSET 50u
 #define CLOD_PART_PAGE_HEADER_LINKS_OFFSET_BYTE_OFFSET 52u
-#define CLOD_PART_PAGE_HEADER_RESERVED_BYTE_OFFSET 54u
+#define CLOD_PART_PAGE_HEADER_REFERENCE_COUNT_BYTE_OFFSET 54u
+#define CLOD_PART_PAGE_HEADER_REFERENCES_OFFSET_BYTE_OFFSET 56u
+#define CLOD_PART_PAGE_HEADER_RESERVED_BYTE_OFFSET 58u
 struct CLodPartPageHeader
 {
     uint owner; // written when loaded: the part's number
@@ -148,7 +157,9 @@ struct CLodPartPageHeader
     uint runsOffset;
     uint linkCount;
     uint linksOffset;
-    uint reserved[5];
+    uint referenceCount;
+    uint referencesOffset;
+    uint reserved[3];
 };
 CLodPartPageHeader CLodPartPageHeader_Load(ByteAddressBuffer slab, uint address)
 {
@@ -181,11 +192,29 @@ CLodPartPageHeader CLodPartPageHeader_Load(ByteAddressBuffer slab, uint address)
     record.runsOffset = d3.x & 0xFFFFu;
     record.linkCount = d3.x >> 16u;
     record.linksOffset = d3.y & 0xFFFFu;
-    record.reserved[0] = d3.y >> 16u;
-    record.reserved[1] = d3.z & 0xFFFFu;
-    record.reserved[2] = d3.z >> 16u;
-    record.reserved[3] = d3.w & 0xFFFFu;
-    record.reserved[4] = d3.w >> 16u;
+    record.referenceCount = d3.y >> 16u;
+    record.referencesOffset = d3.z & 0xFFFFu;
+    record.reserved[0] = d3.z >> 16u;
+    record.reserved[1] = d3.w & 0xFFFFu;
+    record.reserved[2] = d3.w >> 16u;
+    return record;
+}
+
+// Another part that this one names, written when loaded. In the root page, right in front of the directory and counted back from it: reference 1 is the last row. Rows of no reference are 0.
+#define CLOD_PART_REFERENCE_PART_BYTE_OFFSET 0u
+#define CLOD_PART_REFERENCE_ROOT_SLOT_BYTE_OFFSET 4u
+static const uint CLOD_PART_REFERENCE_STRIDE = 8u;
+struct CLodPartReference
+{
+    uint part; // its number, which it has whether it is loaded or not
+    uint rootSlot; // CLodMeshMetadata::rootPageSlot of that part
+};
+CLodPartReference CLodPartReference_Load(ByteAddressBuffer slab, uint address)
+{
+    const uint2 d0 = slab.Load2(address + 0u);
+    CLodPartReference record;
+    record.part = d0.x;
+    record.rootSlot = d0.y;
     return record;
 }
 
@@ -199,11 +228,11 @@ CLodPartPageHeader CLodPartPageHeader_Load(ByteAddressBuffer slab, uint address)
 #define CLOD_PAGE_NODE_QUADRIC_ERROR_BYTE_OFFSET 48u
 #define CLOD_PAGE_NODE_MEASURED_ERROR_BYTE_OFFSET 52u
 #define CLOD_PAGE_NODE_APPEARANCE_ERROR_BYTE_OFFSET 56u
-#define CLOD_PAGE_NODE_MEMBER_LINK_BYTE_OFFSET 60u
+#define CLOD_PAGE_NODE_LINKS_BYTE_OFFSET 60u
 static const uint CLOD_PAGE_NODE_STRIDE = 64u;
 struct CLodPageNode
 {
-    uint kindAndFlags; // branches: the leaf's or portal's group's, 1 triangle, 2 voxel; 0 for an internal node. childCount: of an internal node. voxelBoundary: 1 + the page's voxel boundary that replaces errors in the voxel branch, 0 for none
+    uint kindAndFlags; // branches: the leaf's or portal's group's, 1 triangle, 2 voxel; 0 for an internal node. childCount: of an internal node. flags: CLOD_PAGE_NODE_FLAG_*, 0 for an internal node. level: the group's, 0 the finest; 0 for an internal node. voxelBoundary: 1 + the page's voxel boundary that replaces errors in the voxel branch, 0 for none
     uint target; // internal: its first child (CLodPackNodeAddress). Leaf: its clusters' first run (CLodPackRunAddress). Portal: the page's portal
     uint clusters; // a leaf's, in the page of its run. They go on at the first cluster of the next entry when the page has fewer: a voxel leaf of a group on several pages
     uint group; // a leaf's or portal's group, for diagnosis
@@ -212,7 +241,7 @@ struct CLodPageNode
     float quadricError;
     float measuredError;
     float appearanceError;
-    uint memberLink; // a leaf whose group replaces clusters only together with other groups or portals: the page's link to all of them (CLodPackLinkName), without which it must not draw. 0 for every other node
+    uint links; // names of links of the node's own page (CLodPackLinkName), 0 for none. member: of a leaf whose group replaces clusters only together with other groups or portals: all of them, without which it must not draw. refined: of a leaf whose clusters all refine into the same: that, so that a leaf whose clusters all hide is known without its page. Every voxel leaf that refines has one
 };
 CLodPageNode CLodPageNode_Load(ByteAddressBuffer slab, uint address)
 {
@@ -230,16 +259,20 @@ CLodPageNode CLodPageNode_Load(ByteAddressBuffer slab, uint address)
     record.quadricError = asfloat(d3.x);
     record.measuredError = asfloat(d3.y);
     record.appearanceError = asfloat(d3.z);
-    record.memberLink = d3.w;
+    record.links = d3.w;
     return record;
 }
 uint CLodPageNodeKind(CLodPageNode record) { return record.kindAndFlags & 0x3u; }
 uint CLodPageNodeBranches(CLodPageNode record) { return (record.kindAndFlags >> 2u) & 0x3u; }
 uint CLodPageNodeHasChannels(CLodPageNode record) { return (record.kindAndFlags >> 4u) & 0x1u; }
-uint CLodPageNodeChildCount(CLodPageNode record) { return (record.kindAndFlags >> 8u) & 0xFFu; }
-uint CLodPageNodeVoxelBoundary(CLodPageNode record) { return record.kindAndFlags >> 16u; }
+uint CLodPageNodeChildCount(CLodPageNode record) { return (record.kindAndFlags >> 5u) & 0xFu; }
+uint CLodPageNodeFlags(CLodPageNode record) { return (record.kindAndFlags >> 9u) & 0x7Fu; }
+uint CLodPageNodeLevel(CLodPageNode record) { return (record.kindAndFlags >> 16u) & 0x3Fu; }
+uint CLodPageNodeVoxelBoundary(CLodPageNode record) { return record.kindAndFlags >> 22u; }
 uint CLodPageNodeFirstCluster(CLodPageNode record) { return record.clusters & 0xFFFFu; }
 uint CLodPageNodeClusterCount(CLodPageNode record) { return record.clusters >> 16u; }
+uint CLodPageNodeMemberLink(CLodPageNode record) { return record.links & 0xFFFFu; }
+uint CLodPageNodeRefinedLink(CLodPageNode record) { return record.links >> 16u; }
 
 // A node's bones, in the page's node bones. One a node, for parts with skinning.
 #define CLOD_PAGE_NODE_SKINNING_FIRST_BONE_BYTE_OFFSET 0u
@@ -305,7 +338,7 @@ struct CLodPartInstanceRecord
     float4 row0; // the transform's rows act on column vectors
     float4 row1;
     float4 row2;
-    uint partName; // part: in the file 0 for a part within this one, else 1 + the part reference; written when loaded: the part's number. flags: CLOD_INSTANCE_NAME_FLAG_*
+    uint partName; // part: 0 for a part within this one, else 1 + the part reference (CLodPartReference). flags: CLOD_INSTANCE_NAME_FLAG_*
     uint materialBase; // added to the part's material slots
     uint firstBoneRemap; // in the page's bone remaps
     uint boneRemapCount; // 0: the part's bones are this part's
@@ -336,7 +369,7 @@ uint CLodPartInstanceFlags(CLodPartInstanceRecord record) { return record.partNa
 #define CLOD_PORTAL_RECORD_LINK_BYTE_OFFSET 2u
 #define CLOD_PORTAL_RECORD_NODE_BYTE_OFFSET 4u
 #define CLOD_PORTAL_RECORD_SOURCE_ENTRY_BYTE_OFFSET 8u
-#define CLOD_PORTAL_RECORD_DEPTH_BYTE_OFFSET 10u
+#define CLOD_PORTAL_RECORD_VOXEL_SOURCE_ENTRY_BYTE_OFFSET 10u
 #define CLOD_PORTAL_RECORD_ENTRY_ERROR_BYTE_OFFSET 12u
 static const uint CLOD_PORTAL_STRIDE = 16u;
 struct CLodPortalRecord
@@ -344,8 +377,8 @@ struct CLodPortalRecord
     uint instance; // the page's part instance
     uint link; // what it refines into (CLodPackLinkName): it opens under the link's rule, while its source entry is in
     uint node; // where traversal goes on in the instance's part. flags: CLOD_INSTANCE_FLAG_*, for all that is below
-    uint sourceEntry; // the page with the clusters that stand for it; CLOD_PORTAL_SLOT_NONE when nothing does
-    uint depth; // of portals within portals, at least 1
+    uint sourceEntry; // the page with the clusters that stand for it in the triangle branch (in its own, if it has one only); CLOD_PORTAL_SLOT_NONE when nothing does
+    uint voxelSourceEntry; // the same in the voxel branch
     float entryError; // in the part's space: the error of the part's cut that is as good as what stands for it
 };
 CLodPortalRecord CLodPortalRecord_Load(ByteAddressBuffer slab, uint address)
@@ -356,7 +389,7 @@ CLodPortalRecord CLodPortalRecord_Load(ByteAddressBuffer slab, uint address)
     record.link = d0.x >> 16u;
     record.node = d0.y;
     record.sourceEntry = d0.z & 0xFFFFu;
-    record.depth = d0.z >> 16u;
+    record.voxelSourceEntry = d0.z >> 16u;
     record.entryError = asfloat(d0.w);
     return record;
 }
@@ -426,7 +459,7 @@ struct CLodLink
     float quadricError;
     float measuredError;
     float appearanceError;
-    uint target; // the first page; the same word as a request. part: as in CLodPartInstanceRecord
+    uint target; // the first page. part: as in CLodPartInstanceRecord. With the part's number there it is a request's word
 };
 CLodLink CLodLink_Load(ByteAddressBuffer slab, uint address)
 {

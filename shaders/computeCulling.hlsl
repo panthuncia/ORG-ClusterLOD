@@ -8,6 +8,9 @@
 #define CLOD_VOXEL_CLUSTER_LIVE_BOUNDS CLOD_PC_VOXEL_LEAF_ONLY
 #include "CLodShaders/include/clodClusterCull.hlsli"
 #include "CLodShaders/include/clodVoxelRasterWork.hlsli"
+#if CLOD_PAGE_WALK
+#include "CLodShaders/include/clodPageWalk.hlsli"
+#endif
 #include "ORGModuleServices/Modules/orgDispatch.hlsli"
 
 // Pure-compute frontiers are internal scratch data and do not have the work
@@ -38,11 +41,26 @@ static const uint CLOD_PC_RT_ONLY_GROUP_BIT = 1u << 30u;
 // A node id's bit 27 marks a record that only asks for groups (g_clodRequestOnly), in the same way.
 static const uint CLOD_PC_REQUEST_ONLY_NODE_BIT = 1u << 27u;
 
+#if CLOD_PAGE_WALK
+// The walk over pages has its marks in the node's and the page's word from the start (CLOD_WALK_*).
+void CLodTakeWalkMarks(uint word)
+{
+    g_clodRtOnly = (word & CLOD_WALK_RASTER_DONE) != 0u;
+    g_clodRaysDone = (word & CLOD_WALK_RAYS_DONE) != 0u;
+}
+
+uint CLodWalkMarks()
+{
+    return (g_clodRtOnly ? CLOD_WALK_RASTER_DONE : 0u) | (g_clodRaysDone ? CLOD_WALK_RAYS_DONE : 0u);
+}
+#endif
+
 PureComputeTraverseNodeRecord PackPureComputeTraverseNodeRecord(TraverseNodeRecord record)
 {
     PureComputeTraverseNodeRecord packed;
     packed.instanceAndView = (record.drawRecordIndex & 0x003fffffu) | ((record.viewId & 0x3ffu) << 22u);
     packed.nodeIdPacked = record.nodeIdPacked;
+#if !CLOD_PAGE_WALK
 #if CLOD_UNIFIED_RT
     if (g_clodRtOnly) {
         packed.nodeIdPacked |= CLOD_PC_RT_ONLY_NODE_BIT;
@@ -51,6 +69,7 @@ PureComputeTraverseNodeRecord PackPureComputeTraverseNodeRecord(TraverseNodeReco
     if (g_clodRequestOnly) {
         packed.nodeIdPacked |= CLOD_PC_REQUEST_ONLY_NODE_BIT;
     }
+#endif
     packed.assemblyTransformIndex = record.assemblyTransformIndex;
     return packed;
 }
@@ -70,7 +89,7 @@ PureComputeClusterRunRecord PackPureComputeClusterRunRecord(CLodClusterRunRecord
     PureComputeClusterRunRecord packed;
     packed.instanceAndView = (record.drawRecordIndex & 0x003fffffu) | ((record.viewId & 0x3ffu) << 22u);
     packed.groupIdPacked = record.groupIdPacked;
-#if CLOD_UNIFIED_RT
+#if CLOD_UNIFIED_RT && !CLOD_PAGE_WALK
     if (g_clodRtOnly) {
         packed.groupIdPacked |= CLOD_PC_RT_ONLY_GROUP_BIT;
     }
@@ -210,6 +229,13 @@ void SeedPureComputeReplayNodesCS(const uint3 dispatchThreadID : SV_DispatchThre
         {
             return;
         }
+#if CLOD_PAGE_WALK
+        if ((record.nodeIdPacked & CLOD_PAGE_ADDRESS_MASK) == CLOD_PAGE_NONE)
+        {
+            CLodAskForPart(clodMeshMetadataIndex, clodMeshMetadata, record.drawRecordIndex, record.viewId);
+            return;
+        }
+#endif
     }
 
     uint outputIndex = 0u;
@@ -437,8 +463,12 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
     bool unifiedInFrustum = true;
     // Voxel-root classification only feeds debug telemetry. Avoid fetching the
     // first group for every object when telemetry is disabled.
+#if CLOD_PAGE_WALK
+    const bool voxelTopNodeCandidate = false;
+#else
     const bool voxelTopNodeCandidate =
         CLodWorkGraphTelemetryEnabled() && CLodPartHasVoxelBase(clodMeshMetadata);
+#endif
     if (voxelTopNodeCandidate)
     {
         WGTelemetryAdd(WG_COUNTER_VOXEL_OBJECT_CANDIDATES, 1);
@@ -517,9 +547,18 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
     }
 #endif
 
+#if CLOD_PAGE_WALK
+    // Page 0 when the part is not in: whether to ask for it is decided by the same tests.
+    const uint topNodeId =
+        CLodNodeName(CLodEnterPart(clodMeshMetadataIndex, clodMeshMetadata.rootPageSlot), CLOD_PAGE_FIRST_NODE_BLOCK);
+    const bool partIsIn = (topNodeId & CLOD_PAGE_ADDRESS_MASK) != CLOD_PAGE_NONE;
+    const bool testOcclusion = !unifiedRt || (!partIsIn && unifiedInFrustum);
+#else
     const uint topNodeId = CLodResolveTopNode(clodMeshMetadata);
+    const bool testOcclusion = !unifiedRt;
+#endif
     bool occlusionCulled = false;
-    if (!unifiedRt && CLodWorkGraphOcclusionEnabled() && !camera.isOrtho) {
+    if (testOcclusion && CLodWorkGraphOcclusionEnabled() && !camera.isOrtho) {
         StructuredBuffer<CLodViewDepthSRVIndex> viewDepthSRVIndices =
             ResourceDescriptorHeap[CLOD_WG_VIEW_DEPTH_SRV_INDICES_DESCRIPTOR_INDEX];
         const uint depthMapDescriptorIndex =
@@ -539,6 +578,15 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
                 camera.prevUnjitteredProjection);
         }
     }
+#if CLOD_PAGE_WALK
+    if (!partIsIn && (unifiedRt || !occlusionCulled)) {
+        if (!occlusionCulled) {
+            g_clodMayStream = unifiedInFrustum;
+            CLodAskForPart(clodMeshMetadataIndex, clodMeshMetadata, drawRecordIndex, CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX);
+        }
+        return;
+    }
+#endif
     if (occlusionCulled) {
         WGTelemetryAdd(WG_COUNTER_OBJECT_CULL_REJECTED_OCCLUSION, 1u);
         ReplayTryAppendNode(
@@ -550,12 +598,12 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
     }
 
 #if CLOD_RT_VIEW
-    if (CLodRtTakeCoarseCutWithoutTraversal(clodMeshMetadata, clodMeshMetadataIndex, drawRecordIndex, objectModelMatrix, CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX)) {
+    if ((CLOD_WG_FLAGS & CLOD_WG_FLAG_NO_COARSE_CUT) == 0u && CLodRtTakeCoarseCutWithoutTraversal(clodMeshMetadata, clodMeshMetadataIndex, drawRecordIndex, objectModelMatrix, CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX)) {
         return;
     }
 #elif CLOD_UNIFIED_RT
     // Only off screen, or ray tracing only: raster needs the clusters of what it sees.
-    if (unifiedRt && (!unifiedInFrustum || g_clodRtOnly)
+    if (unifiedRt && (!unifiedInFrustum || g_clodRtOnly) && (CLOD_WG_FLAGS & CLOD_WG_FLAG_NO_COARSE_CUT) == 0u
         && CLodRtTakeCoarseCutWithoutTraversal(clodMeshMetadata, clodMeshMetadataIndex, drawRecordIndex, objectModelMatrix, CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX)) {
         return;
     }
@@ -564,6 +612,27 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
     RWStructuredBuffer<PureComputeTraverseNodeRecord> outFrontier = ResourceDescriptorHeap[CLOD_PC_FRONTIER_OUTPUT_DESCRIPTOR_INDEX];
     RWStructuredBuffer<uint> outCounter = ResourceDescriptorHeap[CLOD_PC_FRONTIER_OUTPUT_COUNT_DESCRIPTOR_INDEX];
 
+#if CLOD_PAGE_WALK && CLOD_UNIFIED_RT
+    uint topMarks = CLodWalkMarks();
+    // The debug walk that takes rays and raster apart from the top.
+    if (unifiedRt && !g_clodRtOnly && (CLOD_WG_FLAGS & CLOD_WG_FLAG_SPLIT_RAYS_AND_RASTER) != 0u) {
+        topMarks = CLOD_WALK_RASTER_DONE;
+        if (unifiedInFrustum) {
+            uint rasterIndex = 0u;
+            InterlockedAdd(outCounter[0], 1u, rasterIndex);
+            if (rasterIndex < CLOD_WG_VISIBLE_CLUSTERS_CAPACITY) {
+                TraverseNodeRecord rasterRecord = (TraverseNodeRecord)0;
+                rasterRecord.viewId = CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX;
+                rasterRecord.drawRecordIndex = drawRecordIndex;
+                rasterRecord.nodeIdPacked = topNodeId | CLOD_WALK_RAYS_DONE;
+                rasterRecord.assemblyTransformIndex = CLOD_ASSEMBLY_TRANSFORM_SENTINEL;
+                outFrontier[rasterIndex] = PackPureComputeTraverseNodeRecord(rasterRecord);
+            }
+        }
+    }
+#elif CLOD_PAGE_WALK
+    const uint topMarks = 0u;
+#endif
     uint outputIndex = 0u;
     InterlockedAdd(outCounter[0], 1u, outputIndex);
     if (outputIndex >= CLOD_WG_VISIBLE_CLUSTERS_CAPACITY) {
@@ -574,7 +643,11 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
     TraverseNodeRecord rootRecord = (TraverseNodeRecord)0;
     rootRecord.viewId = CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX;
     rootRecord.drawRecordIndex = drawRecordIndex;
+#if CLOD_PAGE_WALK
+    rootRecord.nodeIdPacked = topNodeId | topMarks;
+#else
     rootRecord.nodeIdPacked = PackTraverseNodeId(topNodeId, CLOD_RECORD_SOURCE_PASS1, 1u, 0u);
+#endif
     rootRecord.assemblyTransformIndex = CLOD_ASSEMBLY_TRANSFORM_SENTINEL;
     outFrontier[outputIndex] = PackPureComputeTraverseNodeRecord(rootRecord);
 
@@ -615,6 +688,12 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     }
 
     PureComputeTraverseNodeRecord packedRec = inputFrontier[index];
+#if CLOD_PAGE_WALK
+    CLodTakeWalkMarks(packedRec.nodeIdPacked);
+    const TraverseNodeRecord rec = UnpackPureComputeTraverseNodeRecord(packedRec);
+    const bool replaySource = CLodWorkGraphIsPhase2();
+    const bool nodeBoundsTested = (rec.nodeIdPacked & CLOD_WALK_BOUNDS_TESTED) != 0u;
+#else
 #if CLOD_UNIFIED_RT
     g_clodRtOnly = (packedRec.nodeIdPacked & CLOD_PC_RT_ONLY_NODE_BIT) != 0u;
     packedRec.nodeIdPacked &= ~CLOD_PC_RT_ONLY_NODE_BIT;
@@ -627,6 +706,8 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         WGTelemetryAdd(WG_COUNTER_PHASE2_REPLAY_TRAVERSE_RECORDS_CONSUMED, 1);
     }
     const bool replaySource = (UnpackSourceTag(rec.nodeIdPacked) == CLOD_RECORD_SOURCE_REPLAY);
+    const bool nodeBoundsTested = UnpackBoundsTested(rec.nodeIdPacked) != 0u;
+#endif
 
     const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(rec.drawRecordIndex);
     const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndex(drawRecord);
@@ -660,23 +741,46 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     const ClodCullingCamera lodCam = ClodLoadCullingCamera(lodViewId);
     const bool lodCameraIsOrtho = lodCam.isOrtho != 0u;
 
+#if CLOD_PAGE_WALK
+    const uint nodeLocalId = rec.nodeIdPacked & CLOD_WALK_NODE_MASK;
+    const CLodPageNode node = CLodLoadPageNode(nodeLocalId);
+    const CLodPartPageHeader nodePageHeader =
+        CLodLoadPartPageHeader(CLodPageDescriptorIndex(nodeLocalId), CLodPageByteOffset(nodeLocalId));
+    const bool nodeIsInternal = CLodPageNodeKind(node) == CLOD_PAGE_NODE_INTERNAL;
+    const bool nodeIsPortal = CLodPageNodeKind(node) == CLOD_PAGE_NODE_PORTAL;
+    const float4 nodeBindSphere = node.cullingSphere;
+    const float4 nodeLodSphere = node.lodSphere;
+    g_clodUnifiedRt = !g_clodRaysDone && CLodUnifiedRtCovered(instanceData, clodMeshMetadata);
+    CLodWalkView walkView;
+    walkView.model = objectModelMatrix;
+    walkView.scale = MaxAxisScale_RowVector(objectModelMatrix);
+    walkView.lodCam = lodCam;
+    walkView.drawRecordIndex = rec.drawRecordIndex;
+    walkView.viewId = rec.viewId;
+#else
     const uint nodeLocalId = UnpackNodeId(rec.nodeIdPacked);
     const ClusterLODNode node = CLodLoadNode(nodeLocalId);
+    const bool nodeIsInternal = node.range.kind == CLOD_NODE_INTERNAL;
+    const bool nodeIsPortal = node.range.kind == CLOD_NODE_PORTAL;
+    const float4 nodeBindSphere = node.metric.cullCenterAndRadius;
+    const float4 nodeLodSphere = node.metric.lodCenterAndRadius;
     g_clodUnifiedRt = CLodUnifiedRtCovered(instanceData, clodMeshMetadata);
-    CLodTelemetryTraverseWaveClassification(
-        node.range.kind == CLOD_NODE_INTERNAL,
-        isSkinned);
+#endif
+    CLodTelemetryTraverseWaveClassification(nodeIsInternal, isSkinned);
 #if !CLOD_PC_LEAF_ONLY
-    const bool skinnedAssemblyPortal =
-        node.range.kind == CLOD_NODE_PORTAL &&
-        deformForTraversal &&
-        clodMeshMetadata.assemblyInstanceCount != 0u;
+    // A portal of a part with bones: only placed parts have both.
+    const bool skinnedAssemblyPortal = nodeIsPortal && deformForTraversal
+#if !CLOD_PAGE_WALK
+        && clodMeshMetadata.assemblyInstanceCount != 0u
+#endif
+        ;
 #endif
     const bool assemblyPortalTraversal = rec.assemblyTransformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL;
     if (assemblyPortalTraversal)
     {
         WGTelemetryAdd(WG_COUNTER_ASSEMBLY_PART_TRAVERSAL_RECORDS, 1);
     }
+#if !CLOD_PAGE_WALK
     // Voxel-root classification exists only for debug telemetry. Avoid the
     // group-buffer read on every traversal record in normal rendering.
     if (CLodWorkGraphTelemetryEnabled() &&
@@ -684,16 +788,17 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         nodeLocalId == CLodResolveTopNode(clodMeshMetadata))
     {
         WGTelemetryAdd(
-            node.range.kind == CLOD_NODE_INTERNAL
+            nodeIsInternal
                 ? WG_COUNTER_VOXEL_ROOT_INTERNAL_RECORDS
                 : WG_COUNTER_VOXEL_ROOT_LEAF_RECORDS,
             1);
     }
+#endif
 
 #if CLOD_PC_LEAF_ONLY
     WGTelemetryAdd(WG_COUNTER_TRAVERSE_LEAF_NODE_RECORDS, 1);
 #else
-    if (node.range.kind == CLOD_NODE_INTERNAL) {
+    if (nodeIsInternal) {
         WGTelemetryAdd(WG_COUNTER_TRAVERSE_INTERNAL_NODE_RECORDS, 1);
     }
     else {
@@ -704,27 +809,27 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     const float objectUniformScale = MaxAxisScale_RowVector(objectModelMatrix);
     const float cullUniformScale = objectUniformScale;
     const float lodUniformScale = objectUniformScale;
-    ClodBoundingSphere nodeCullBounds = { node.metric.cullCenterAndRadius };
+    ClodBoundingSphere nodeCullBounds = { nodeBindSphere };
     const uint nodeCullClassification = deformForTraversal
         ? CLodResolveAnimatedNodeCullSphere(
-            nodeLocalId, node.metric.cullCenterAndRadius, clodMeshMetadata,
+            nodeLocalId, nodeBindSphere, clodMeshMetadata,
             rec.drawRecordIndex, instanceData.skinningInstanceSlot,
             rec.assemblyTransformIndex, nodeCullBounds)
         : CLOD_NODE_CULL_STATIC_BIND_POSE;
     CLodTelemetryNodeCullClassification(nodeCullClassification);
     const float3 nodeCullCenterObjectSpace = nodeCullBounds.sphere.xyz;
     const float nodeCullRadiusObjectSpace = nodeCullBounds.sphere.w;
-    const float3 nodeLodCenterObjectSpace = node.metric.lodCenterAndRadius.xyz;
-    const float nodeLodRadiusObjectSpace = node.metric.lodCenterAndRadius.w;
+    const float3 nodeLodCenterObjectSpace = nodeLodSphere.xyz;
+    const float nodeLodRadiusObjectSpace = nodeLodSphere.w;
     const float3 nodeCenterViewSpace = ToViewSpace(nodeCullCenterObjectSpace, objectModelMatrix, cullCamera.view);
     const float nodeRadiusWorld = nodeCullRadiusObjectSpace * cullUniformScale;
     bool nodeCulled =
         CLodWorkGraphFrustumCullingEnabled() &&
         !replaySource &&
-        UnpackBoundsTested(rec.nodeIdPacked) == 0u &&
+        !nodeBoundsTested &&
         CLodNodeBoundsOutsideFrustum(
             nodeCullClassification,
-            node.metric.cullCenterAndRadius,
+            nodeBindSphere,
             nodeCullBounds,
             objectModelMatrix,
             cullUniformScale,
@@ -772,7 +877,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     }
 
 #if !CLOD_PC_LEAF_ONLY
-    if (node.range.kind == CLOD_NODE_PORTAL) {
+    if (nodeIsPortal) {
         WGTelemetryAdd(WG_COUNTER_PORTAL_RECORDS, 1);
         if (rec.assemblyTransformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
         {
@@ -781,6 +886,28 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         // Animated part portals use bind-pose proxy bounds, so their LOD test can
         // hide currently visible deformed geometry. They are always wanted: defer the
         // precise visibility decision to animated meshlet bounds.
+#if CLOD_PAGE_WALK
+        const CLodWalkPortal portal = CLodWalkOpenPortal(node, nodeLocalId, nodePageHeader,
+            CLodWalkPageOf(nodeLocalId, nodePageHeader, CLodEnterPageOwner(nodeLocalId, nodePageHeader)),
+            skinnedAssemblyPortal || forceLodDecision, walkView);
+        if (!portal.open) {
+            WGTelemetryAdd(WG_COUNTER_TRAVERSE_REJECTED_BY_ERROR_RECORDS, 1);
+            return;
+        }
+        uint portalIndex = 0u;
+        InterlockedAdd(nextCounter[0], 1u, portalIndex);
+        if (portalIndex >= CLOD_WG_VISIBLE_CLUSTERS_CAPACITY) {
+            CLodNoteVirtualShadowWorkDropped(1u);
+            return;
+        }
+        TraverseNodeRecord partRecord = (TraverseNodeRecord)0;
+        partRecord.drawRecordIndex = rec.drawRecordIndex;
+        partRecord.viewId = rec.viewId;
+        partRecord.nodeIdPacked = portal.nodeName | CLodWalkMarks();
+        partRecord.assemblyTransformIndex = portal.instanceName;
+        nextFrontier[portalIndex] = PackPureComputeTraverseNodeRecord(partRecord);
+        WGTelemetryAdd(WG_COUNTER_TRAVERSE_TRAVERSE_RECORDS, 1);
+#else
         bool portalUsable;
         const bool portalWanted = CLodPortalWanted(
             node,
@@ -827,12 +954,13 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
                 }
             }
         }
+#endif
         return;
     }
 #endif
 
 #if !CLOD_PC_LEAF_ONLY
-    if (node.range.kind != CLOD_NODE_INTERNAL) {
+    if (!nodeIsInternal) {
 #endif
         bool nodeTouchesDirtyPages = true;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
@@ -843,6 +971,15 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         }
 #endif
 
+#if CLOD_PAGE_WALK
+        const uint leafDirectory = CLodEnterPageOwner(nodeLocalId, nodePageHeader);
+        const CLodWalkLeaf leaf = CLodWalkPrepareLeaf(node, nodeLocalId, nodePageHeader,
+            CLodWalkPageOf(nodeLocalId, nodePageHeader, leafDirectory), nodeTouchesDirtyPages, forceLodDecision, walkView);
+        if (!leaf.draws)
+        {
+            return;
+        }
+#else
         CLodRenderableLeaf leaf;
         if (!CLodPrepareRenderableLeaf(
             clodMeshMetadata,
@@ -860,6 +997,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         {
             return;
         }
+#endif
         const bool assemblyPartVoxelLeaf =
             assemblyPortalTraversal &&
             leaf.isVoxel;
@@ -868,6 +1006,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             WGTelemetryAdd(WG_COUNTER_ASSEMBLY_PART_VOXEL_LEAF_RECORDS, 1);
         }
 
+#if !CLOD_PAGE_WALK
         if (!forceLodDecision && CLodRefinedChildSuppressesLeaf(
             node,
             objectModelMatrix,
@@ -890,6 +1029,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         {
             return;
         }
+#endif
 
         if (leaf.isVoxel)
         {
@@ -928,7 +1068,11 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
                 rec.assemblyTransformIndex,
                 rec.viewId,
                 node,
+#if CLOD_PAGE_WALK
+                leafDirectory,
+#else
                 leaf.group,
+#endif
                 objectModelMatrix,
                 lodUniformScale,
                 cullCamera,
@@ -937,10 +1081,17 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             return;
         }
 
-        const uint segGlobalIndex = node.range.indexOrOffset;
+#if CLOD_PAGE_WALK
+        const uint leafPage = leaf.page | CLodWalkMarks();
+        const uint leafFirstCluster = CLodPageNodeFirstCluster(node);
+        const uint leafClusterCount = CLodPageNodeClusterCount(node);
+#else
         const ClusterLODGroupSegment seg = CLodLoadNodeSegment(node);
+        const uint leafFirstCluster = seg.firstMeshletInPage;
+        const uint leafClusterCount = seg.meshletCount;
+#endif
 
-        if (seg.meshletCount == 0u) {
+        if (leafClusterCount == 0u) {
             return;
         }
 
@@ -949,19 +1100,21 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         {
             WGTelemetryAdd(WG_COUNTER_ASSEMBLY_PART_TRIANGLE_BUCKET_RECORDS, 1);
         }
-        const GroupPageMapEntry pageEntry = CLodLoadPageMapEntry(seg.pageIndex);
-        if (pageEntry.pageAddress == CLOD_PAGE_NONE)
+#if !CLOD_PAGE_WALK
+        const uint leafPage = CLodLoadPageMapEntry(seg.pageIndex).pageAddress;
+        if (leafPage == CLOD_PAGE_NONE)
         {
             WGTelemetryAdd(WG_COUNTER_RASTER_MESH_SHADER_INIT_FAILED_ZERO_PAGE_SLAB, 1);
             CLodNoteVirtualShadowWorkDropped(1u);
             return;
         }
         const uint sourceTag = UnpackSourceTag(rec.nodeIdPacked);
+#endif
 
         const uint phase2ExpansionFactor =
             PureComputeNormalizePhase2ExpansionFactor(CLOD_PC_PHASE2_EXPANSION_FACTOR);
-        uint meshletBase = seg.firstMeshletInPage;
-        uint remainingMeshlets = seg.meshletCount;
+        uint meshletBase = leafFirstCluster;
+        uint remainingMeshlets = leafClusterCount;
         const uint outputRecordCount =
             (remainingMeshlets + phase2ExpansionFactor - 1u) / phase2ExpansionFactor;
         const uint waveOutputOffset = WavePrefixSum(outputRecordCount);
@@ -980,9 +1133,13 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
                 CLodClusterRunRecord outRecord = (CLodClusterRunRecord)0;
                 outRecord.drawRecordIndex = rec.drawRecordIndex;
                 outRecord.viewId = rec.viewId;
+#if CLOD_PAGE_WALK
+                outRecord.groupIdPacked = leafDirectory;
+#else
                 outRecord.groupIdPacked = PackGroupId(node.range.ownerGroupId, sourceTag);
+#endif
                 outRecord.clusterIndexAndCount = PackClusterIndexAndCount(meshletBase, chunkCount);
-                outRecord.pageAddress = pageEntry.pageAddress;
+                outRecord.pageAddress = leafPage;
                 outRecord.assemblyTransformIndex = rec.assemblyTransformIndex;
                 clusterFrontier[outputIndex] = PackPureComputeClusterRunRecord(outRecord);
             }
@@ -1002,14 +1159,22 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     const float nodeErrorOverDistance = ProjectedGeometricError(
         lodCheckWorldCenter,
         lodCheckWorldRadius,
+#if CLOD_PAGE_WALK
+        CLodSelectionError(node.quadricError, node.measuredError, node.appearanceError, lodCam),
+#else
         CLodNodeSelectionError(node.metric, lodCam),
+#endif
         lodUniformScale,
         lodCam.viewZ,
         lodCam.zNear,
         lodCameraIsOrtho);
     const bool nodeWantsTraversal =
         forceLodDecision ||
-        (parentAllowsRefine && (nodeErrorOverDistance > lodCam.errorOverDistanceThreshold));
+        (
+#if !CLOD_PAGE_WALK
+            parentAllowsRefine &&
+#endif
+            nodeErrorOverDistance > lodCam.errorOverDistanceThreshold);
 
     if (!nodeWantsTraversal) {
         WGTelemetryAdd(WG_COUNTER_TRAVERSE_REJECTED_BY_ERROR_RECORDS, 1);
@@ -1061,30 +1226,65 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
 
     if (occlusionCulled) {
         if (!replaySource && !g_clodRequestOnly) {
+#if CLOD_PAGE_WALK
+            ReplayTryAppendNode(rec.drawRecordIndex, rec.viewId, nodeLocalId | CLodWalkMarks(), rec.assemblyTransformIndex);
+#else
             ReplayTryAppendNode(rec.drawRecordIndex, rec.viewId, UnpackNodeId(rec.nodeIdPacked), rec.assemblyTransformIndex);
+#endif
         }
         return;
     }
 
+#if CLOD_PAGE_WALK
+    const uint childCount = min(CLodPageNodeChildCount(node), BVH_MAX_CHILDREN);
+    const CLodNodeAddress firstChild = { node.target };
+    uint childPage = nodeLocalId & CLOD_PAGE_ADDRESS_MASK;
+    if (CLodNodeAddressEntry(firstChild) != nodePageHeader.entry) {
+        // Not in: what is behind it is not either, and the clusters that refine into that draw.
+        CLodWalkMissing missingHierarchy = (CLodWalkMissing)0;
+        const uint directory = CLodEnterPageOwner(nodeLocalId, nodePageHeader);
+        if (!CLodEntryUsable(directory, nodePageHeader.owner, CLodNodeAddressEntry(firstChild), walkView, nodeErrorOverDistance, false,
+                missingHierarchy)) {
+            return;
+        }
+        childPage = CLodPageInPart(directory, CLodNodeAddressEntry(firstChild));
+    }
+#else
     const uint childCount = min(node.range.countMinusOne + 1u, BVH_MAX_CHILDREN);
     const uint sourceTag = UnpackSourceTag(rec.nodeIdPacked);
+#endif
     WGTelemetryAdd(WG_COUNTER_TRAVERSE_CHILD_LOOP_NODES, 1u);
     WGTelemetryAdd(WG_COUNTER_TRAVERSE_CHILD_LOOP_SLOTS, childCount);
     uint emittedChildCount = 0u;
 
     [loop]
     for (uint childIndex = 0; childIndex < childCount; ++childIndex) {
+#if CLOD_PAGE_WALK
+        const uint childNodeId = CLodNodeName(childPage, CLodNodeAddressBlock(firstChild) + childIndex);
+        const CLodPageNode child = CLodLoadPageNode(childNodeId);
+        const bool childIsInternal = CLodPageNodeKind(child) == CLOD_PAGE_NODE_INTERNAL;
+        const bool childIsPortal = CLodPageNodeKind(child) == CLOD_PAGE_NODE_PORTAL;
+        const float4 childBindSphere = child.cullingSphere;
+        const float4 childLodSphere = child.lodSphere;
+        const float childSelectionError = CLodSelectionError(child.quadricError, child.measuredError, child.appearanceError, lodCam);
+#else
         const uint childNodeId = CLodNodeChild(node, childIndex);
         const ClusterLODNode child = CLodLoadNode(childNodeId);
+        const bool childIsInternal = child.range.kind == CLOD_NODE_INTERNAL;
+        const bool childIsPortal = child.range.kind == CLOD_NODE_PORTAL;
+        const float4 childBindSphere = child.metric.cullCenterAndRadius;
+        const float4 childLodSphere = child.metric.lodCenterAndRadius;
+        const float childSelectionError = CLodNodeSelectionError(child.metric, lodCam);
+#endif
 
         // Reject internal children by their cheap hierarchy LOD bound before
         // doing any visibility-bound work.
-        if (!forceLodDecision && child.range.kind == CLOD_NODE_INTERNAL) {
-            const float3 childWorldCenter = mul(float4(child.metric.lodCenterAndRadius.xyz, 1.0f), objectModelMatrix).xyz;
-            const float childLodRadiusWorld = child.metric.lodCenterAndRadius.w * lodUniformScale;
+        if (!forceLodDecision && childIsInternal) {
+            const float3 childWorldCenter = mul(float4(childLodSphere.xyz, 1.0f), objectModelMatrix).xyz;
+            const float childLodRadiusWorld = childLodSphere.w * lodUniformScale;
             const float childEOD = ProjectedGeometricError(
                 childWorldCenter, childLodRadiusWorld,
-                CLodNodeSelectionError(child.metric, lodCam), lodUniformScale,
+                childSelectionError, lodUniformScale,
                 lodCam.viewZ, lodCam.zNear,
                 lodCameraIsOrtho);
             if (childEOD <= lodCam.errorOverDistanceThreshold) {
@@ -1098,7 +1298,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         // than evaluating every animated child twice. Static bind bounds remain
         // cheap enough to prefilter here.
         if (!deformForTraversal) {
-            ClodBoundingSphere childCullBounds = { child.metric.cullCenterAndRadius };
+            ClodBoundingSphere childCullBounds = { childBindSphere };
             const uint childCullClassification = CLOD_NODE_CULL_STATIC_BIND_POSE;
             CLodTelemetryNodeCullClassification(childCullClassification);
             const float3 childCullCenterOS = childCullBounds.sphere.xyz;
@@ -1109,7 +1309,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
                 !replaySource &&
                 CLodNodeBoundsOutsideFrustum(
                     childCullClassification,
-                    child.metric.cullCenterAndRadius,
+                    childBindSphere,
                     childCullBounds,
                     objectModelMatrix,
                     cullUniformScale,
@@ -1131,9 +1331,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
 #endif
         }
 
-        const bool childIsLeaf =
-            child.range.kind != CLOD_NODE_INTERNAL &&
-            child.range.kind != CLOD_NODE_PORTAL;
+        const bool childIsLeaf = !childIsInternal && !childIsPortal;
         uint outputIndex = 0u;
         if (childIsLeaf) {
             InterlockedAdd(nextLeafCounter[0], 1u, outputIndex);
@@ -1149,8 +1347,12 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         TraverseNodeRecord childRecord = (TraverseNodeRecord)0;
         childRecord.drawRecordIndex = rec.drawRecordIndex;
         childRecord.viewId = rec.viewId;
+#if CLOD_PAGE_WALK
+        childRecord.nodeIdPacked = childNodeId | CLodWalkMarks() | (deformForTraversal ? 0u : CLOD_WALK_BOUNDS_TESTED);
+#else
         childRecord.nodeIdPacked =
             PackTraverseNodeId(childNodeId, sourceTag, 1u, deformForTraversal ? 0u : 1u);
+#endif
         childRecord.assemblyTransformIndex = rec.assemblyTransformIndex;
         if (childIsLeaf) {
             nextLeafFrontier[outputIndex] = PackPureComputeTraverseNodeRecord(childRecord);
@@ -1185,8 +1387,15 @@ void PureComputeSkinnedVoxelLeavesCS(const uint3 dispatchThreadID : SV_DispatchT
         ClodComposeAssemblyModel(drawRecord.instanceTransformIndex, rec.assemblyTransformIndex);
     StructuredBuffer<ClodCamera> cameras = ClodHostCameras();
     const ClodCamera cullCamera = cameras[rec.viewId];
+#if CLOD_PAGE_WALK
+    const uint nodeName = rec.nodeIdPacked & CLOD_WALK_NODE_MASK;
+    const CLodPageNode node = CLodLoadPageNode(nodeName);
+    const uint leafDirectory = CLodEnterPageOwner(nodeName,
+        CLodLoadPartPageHeader(CLodPageDescriptorIndex(nodeName), CLodPageByteOffset(nodeName)));
+#else
     const ClusterLODNode node = CLodLoadNode(UnpackNodeId(rec.nodeIdPacked));
     const CLodGpuGroup voxelGroup = CLodViewGroup(CLodLoadNodeGroup(node));
+#endif
 
     bool dirtyPageCullingEnabled = false;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
@@ -1201,7 +1410,11 @@ void PureComputeSkinnedVoxelLeavesCS(const uint3 dispatchThreadID : SV_DispatchT
         rec.assemblyTransformIndex,
         rec.viewId,
         node,
+#if CLOD_PAGE_WALK
+        leafDirectory,
+#else
         voxelGroup,
+#endif
         objectModelMatrix,
         MaxAxisScale_RowVector(objectModelMatrix),
         cullCamera,
@@ -1264,7 +1477,7 @@ void PureComputeDenseClusterWorkCS(
     if (laneInRecord == 0u && meshletCount > 0u) {
         WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_DENSE_EXPANSION_BUCKETS, 1u);
         WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_DENSE_CLUSTERS_DISPATCHED, meshletCount);
-        if (UnpackGroupSourceTag(inputBucket.groupIdPacked) == CLOD_RECORD_SOURCE_REPLAY) {
+        if (CLodRunIsReplayed(inputBucket)) {
             WGTelemetryAdd(WG_COUNTER_PHASE2_REPLAY_CLUSTER_BUCKET_RECORDS_CONSUMED, 1u);
         }
     }
@@ -1274,7 +1487,10 @@ void PureComputeDenseClusterWorkCS(
     }
 
     CLodClusterRunRecord bucket = inputBucket;
-#if CLOD_UNIFIED_RT
+#if CLOD_PAGE_WALK
+    CLodTakeWalkMarks(bucket.pageAddress);
+    bucket.pageAddress &= CLOD_PAGE_ADDRESS_MASK;
+#elif CLOD_UNIFIED_RT
     g_clodRtOnly = (bucket.groupIdPacked & CLOD_PC_RT_ONLY_GROUP_BIT) != 0u;
     bucket.groupIdPacked &= ~CLOD_PC_RT_ONLY_GROUP_BIT;
 #endif

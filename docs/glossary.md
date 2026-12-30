@@ -27,6 +27,10 @@ Names go as the code they belong to is replaced (BasicRenderer `docs/clod-unifie
 | **Run** | One group's clusters within one page | `ClusterLODGroupSegment` |
 | **Cluster** | The unit of culling and raster | meshlet |
 | **Entry** | What says whether a page or group is in memory, and where | `GroupPageMapEntry`, the non-resident bits |
+| **Page entry** | A page's place in its part's directory; entry 0 is the root page. A page's name is its entry and its part | `CLodPackEntryName`, `CLodPageName` |
+| **Root page**, **directory** | The page that says where a part's other pages are, one word each, and which other parts it names. `CLod::RootPages` has its address, in the row `rootPageSlot` of the part's record | `CLodEnterPart`, `CLodPageInPart` |
+| **Link** | The bounds, error and target pages of what clusters refine into, in the page of the clusters | `CLodLink`, `CLodWalkLinkHides` |
+| **Page walk**, **table walk** | The GPU's walk down the hierarchy, reading nodes, links and runs from the pages, or from the tables. Both exist until stage 7b | `CLOD_PAGE_WALK`, `ORGCLOD_WALK` |
 | **Part record** | A part's row on the GPU | `CLodMeshMetadata`, named by `partIndex` |
 | **Template**, **draw** | Host rows: a root with its materials; one placed object | `meshTemplateIndex`, `drawRecordIndex` |
 
@@ -42,6 +46,8 @@ the readers:
 
 - Shaders: `shaders/include/clodPartAccess.hlsli`. `CLodPartAccessAudit` fails on a shader that names a table itself; a host runs the
   same script (`cmake/CLodPartAccessAudit.cmake`) on its own shaders.
+- Shaders that walk over pages: `shaders/include/clodPartPages.hlsli` finds pages, nodes and other parts, and `clodPageWalk.hlsli` decides what
+  is drawn, opened and asked for.
 - C++: `CLodPartView` (`ORGClusterLOD/CLodPartView.h`), from a `CLodMeshAsset` (`Part()`) or a `ClusterLODPrebuiltData`. Its tables give
   elements by value. The builder, the cache's reader and writer, and the geometry store that uploads the tables work on the tables
   themselves.

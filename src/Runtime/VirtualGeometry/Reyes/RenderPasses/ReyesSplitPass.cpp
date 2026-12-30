@@ -2,6 +2,7 @@
 #include "Render/PassBuilders.h"
 
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
+#include <ORGModuleServices/Modules/ResourceGroupResolver.h>
 #include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGClusterLOD/Runtime/CLodFrame.h>
 #include <ORGClusterLOD/Runtime/CLodResourceNames.h>
@@ -38,7 +39,8 @@ ReyesSplitPass::ReyesSplitPass(
     bool enableViewDepthOcclusion,
     std::shared_ptr<org::Buffer> replaySplitQueueBuffer,
     std::shared_ptr<org::Buffer> replaySplitQueueCounterBuffer,
-    std::shared_ptr<org::Buffer> replaySplitQueueOverflowBuffer)
+    std::shared_ptr<org::Buffer> replaySplitQueueOverflowBuffer,
+    std::shared_ptr<org::ResourceGroup> slabs)
     : m_visibleClustersBuffer(std::move(visibleClustersBuffer))
     , m_visibleClusterTransformIndicesBuffer(std::move(visibleClusterTransformIndicesBuffer))
     , m_inputSplitQueueBuffer(std::move(inputSplitQueueBuffer))
@@ -60,6 +62,7 @@ ReyesSplitPass::ReyesSplitPass(
     , m_replaySplitQueueBuffer(std::move(replaySplitQueueBuffer))
     , m_replaySplitQueueCounterBuffer(std::move(replaySplitQueueCounterBuffer))
     , m_replaySplitQueueOverflowBuffer(std::move(replaySplitQueueOverflowBuffer))
+    , m_slabs(std::move(slabs))
     , m_maxSplitQueueEntries(maxSplitQueueEntries)
     , m_splitPassIndex(splitPassIndex)
     , m_maxSplitPassCount(maxSplitPassCount)
@@ -79,6 +82,7 @@ ReyesSplitBindings ReyesSplitPass::Declare(org::PassBuilder& declaration)
         org::clod::res::AssemblyTransforms,
         org::clod::res::AssemblyBoneRemapIndices,
         org::clod::in::view::Cameras);
+    if (m_slabs) builder->ShaderResource(org::modules::ResourceGroupResolver(m_slabs)); // Assembly transforms are in the parts' pages.
     org::clod::DeclareCLodSceneImports(*builder);
     org::clod::DeclareCLodDeformationImports(*builder);
     // The displacement material, and the host's material reads.

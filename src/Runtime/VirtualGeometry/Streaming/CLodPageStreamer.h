@@ -79,7 +79,8 @@ public:
 	// These parts and no others, and all stand-ins: for a snapshot instead of events.
 	void SetParts(std::span<const CLodStreamedPart> parts, std::span<const CLodStreamingDomainSnapshot::Part> standIns);
 	void NamePart(uint32_t standInPart) { m_standIns.try_emplace(standInPart); }
-	void PartLoaded(uint32_t standInPart, uint32_t part, uint32_t priority);
+	// It may have been added before.
+	void PartLoaded(uint32_t part, uint32_t priority);
 	void PartFailed(uint32_t standInPart) { m_standIns[standInPart].failed = true; }
 	void SetBranches(uint32_t branches);
 	uint32_t Branches() const { return m_branches; }
@@ -109,8 +110,6 @@ public:
 	const CLodPageResidency& Residency() const { return m_residency; }
 	// The first page, of those that are only used together, for a page's name; kNone when its part is not there.
 	Slot Find(uint32_t page) const;
-	// Of a stand-in for a part that was loaded: its root page. Otherwise the page itself.
-	uint32_t Resolve(uint32_t page) const;
 	bool IsPublished(uint32_t page) const;
 	// What the page waits for that is not published, each after its own, and it itself, by name.
 	void AppendUnpublished(uint32_t page, std::vector<uint32_t>& out);
@@ -176,7 +175,6 @@ private:
 	struct StandIn {
 		bool loaded = false;
 		bool failed = false;
-		uint32_t part = 0;
 	};
 	struct Uploading {
 		Slot slot = kNone;
@@ -200,6 +198,7 @@ private:
 	void FinishLeaving(uint32_t part);
 	void KeepBase(uint32_t part, bool keep);
 	uint32_t RequestBase(uint32_t part, uint32_t priority, uint64_t decodedNs);
+	uint32_t RequestPage(uint32_t page, uint32_t priority, uint64_t decodedNs);
 	bool Load(Slot slot, uint32_t priority, uint64_t decodedNs);
 	void GiveUp(Slot slot);
 	void Failed(Slot slot);

@@ -167,7 +167,8 @@ CLodGeometryStore::CLodGeometryStore() {
 	m_clusterLODAssemblyInstances = org::DynamicBuffer::CreateShared(sizeof(ClusterLODAssemblyInstance), 10000, "clusterLODAssemblyInstances");
 	m_clusterLODAssemblyBoneRemapIndices = org::DynamicBuffer::CreateShared(sizeof(uint32_t), 10000, "clusterLODAssemblyBoneRemapIndices");
 	m_clodGroupPageMap = org::DynamicBuffer::CreateShared(sizeof(GroupPageMapEntry), 10000, "clodGroupPageMap");
-	m_clodRootPages = org::DynamicBuffer::CreateShared(sizeof(uint32_t), 10000, "clodRootPages");
+	// Written in place, so it never grows: a row can be written before a larger buffer is published.
+	m_clodRootPages = org::DynamicBuffer::CreateShared(sizeof(uint32_t), kMaxCLodParts, "clodRootPages");
 	m_clodAssemblyPlacements = org::DynamicBuffer::CreateShared(sizeof(CLodAssemblyPlacement), 10000, "clodAssemblyPlacements");
 	m_clodLinkTargets = org::DynamicBuffer::CreateShared(sizeof(uint32_t), 10000, "clodLinkTargets");
 
@@ -663,14 +664,20 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 	if (!registration.asset) {
 		return false;
 	}
-	CLodMeshAsset& asset = *registration.asset;
 	if (AdoptLoadedPart(registration)) {
 		return true;
 	}
+	const auto named = m_portalParts.find(CLodEntryKey(registration.asset->CacheSource()));
+	return RegisterMeshAs(registration, named != m_portalParts.end() ? named->second.get() : nullptr);
+}
+
+bool CLodGeometryStore::RegisterMeshAs(const CLodMeshRegistration& registration, PortalPart* named) {
+	CLodMeshAsset& asset = *registration.asset;
 	const auto& assemblyInstances = asset.AssemblyInstances();
 	const bool opensParts = !registration.portalParts.empty() || std::ranges::any_of(assemblyInstances, [](const ClusterLODAssemblyInstance& instance) {
 		return (instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u;
 	});
+	if (opensParts || (named != nullptr && named->standInPartView == nullptr)) named = nullptr; // no part of others, or its number is taken
 	const uint32_t totalPageMapEntries = TotalPageMapEntries(asset);
 	const auto& nodeSkinningInfos = asset.NodeSkinningInfos();
 	const auto& nodeBoneIndices = asset.NodeBoneIndices();
@@ -854,8 +861,8 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 				totalPageMapEntries * sizeof(GroupPageMapEntry),
 				sizeof(GroupPageMapEntry));
 			constexpr uint32_t kNotIn = 0u;
-			rootPageView = allocations.Add(*m_clodRootPages, &kNotIn, sizeof(kNotIn), sizeof(kNotIn));
-			if (!pageMapView || !rootPageView) {
+			if (named == nullptr) rootPageView = allocations.Add(*m_clodRootPages, &kNotIn, sizeof(kNotIn), sizeof(kNotIn));
+			if (!pageMapView || (named == nullptr && !rootPageView)) {
 				spdlog::error("CLodGeometryStore::RegisterMesh: failed to allocate logical page-map view for mesh globalID={}", registration.meshIdentity);
 				return false;
 			}
@@ -1027,7 +1034,8 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		clodMeshMetadata.groupChunkTableBase = 0u;  // Unused: the group chunks stay on the CPU.
 		clodMeshMetadata.groupChunkTableCount = groupCount;
 		clodMeshMetadata.pageMapBase = pageMapGlobalBase;
-		clodMeshMetadata.rootPageSlot = rootPageView != nullptr ? static_cast<uint32_t>(rootPageView->GetOffset() / sizeof(uint32_t)) + 1u : 0u;
+		const auto* rootPage = named != nullptr && totalPageMapEntries > 0 ? named->standInRootPageView.get() : rootPageView.get();
+		clodMeshMetadata.rootPageSlot = rootPage != nullptr ? static_cast<uint32_t>(rootPage->GetOffset() / sizeof(uint32_t)) + 1u : 0u;
 		clodMeshMetadata.lodLevelInfoBase = hierarchyLevelInfoBase;
 		clodMeshMetadata.lodLevelCount = static_cast<uint32_t>(lodLevelRoots.size());
 		clodMeshMetadata.maxDepth = asset.MaxDepth();
@@ -1053,8 +1061,10 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		clodMeshMetadata.meshIdentityHi = static_cast<uint32_t>(meshIdentity >> 32u);
 		clodMeshMetadata.materialSlotCount = asset.MaterialSlotCount();
 		sharedState->metadata = clodMeshMetadata;
-		sharedState->ownedMeshMetadataView = allocations.Add(*m_clodMeshMetadata, &clodMeshMetadata, sizeof(CLodMeshMetadata), sizeof(CLodMeshMetadata));
-		if (!sharedState->ownedMeshMetadataView) {
+		if (named != nullptr) {
+			sharedState->clodMeshMetadataIndex = named->standInPart;
+		} else if (sharedState->ownedMeshMetadataView = allocations.Add(*m_clodMeshMetadata, &clodMeshMetadata, sizeof(CLodMeshMetadata), sizeof(CLodMeshMetadata));
+				   !sharedState->ownedMeshMetadataView) {
 			spdlog::error("CLodGeometryStore::RegisterMesh: failed to allocate logical mesh metadata view for mesh globalID={}", registration.meshIdentity);
 			return false;
 		}
@@ -1126,6 +1136,12 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		sharedState->groupCount = groupCount;
 		sharedState->ownedPageMapView = std::move(pageMapView);
 		sharedState->ownedRootPageView = std::move(rootPageView);
+		if (named != nullptr) {
+			// Nothing can fail from here on.
+			sharedState->ownedMeshMetadataView = std::move(named->standInPartView);
+			if (totalPageMapEntries > 0) sharedState->ownedRootPageView = std::move(named->standInRootPageView);
+			m_clodMeshMetadata->StageWriteRange(&clodMeshMetadata, sizeof(clodMeshMetadata), size_t{ named->standInPart } * sizeof(clodMeshMetadata));
+		}
 		sharedState->pageMapGlobalBase = pageMapGlobalBase;
 		sharedState->totalPageMapEntries = totalPageMapEntries;
 
@@ -1337,6 +1353,7 @@ CLodStreamedPart CLodGeometryStore::StreamedPart(const CLodSharedStreamingState&
 	part.groupCount = state.groupCount;
 	part.keepBase = state.basePinned;
 	if (state.basePinned && part.pages != nullptr) AppendEarlyPages(part.earlyPages, state);
+	part.references = state.references;
 	return part;
 }
 
@@ -1496,7 +1513,6 @@ void CLodGeometryStore::GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingD
 		listed.standInPart = part->standInPart;
 		listed.loaded = part->state != nullptr;
 		listed.failed = part->failed;
-		if (part->state) listed.loadedPart = part->state->clodMeshMetadataIndex;
 		outSnapshot.maxGroupIndex = std::max(outSnapshot.maxGroupIndex, part->standInGroup + 1u);
 	}
 }

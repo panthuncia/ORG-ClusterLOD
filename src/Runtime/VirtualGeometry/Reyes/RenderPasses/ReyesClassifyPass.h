@@ -47,7 +47,8 @@ public:
         std::shared_ptr<org::Buffer> indirectArgsBuffer,
         std::shared_ptr<org::Buffer> telemetryBuffer,
         uint32_t phaseIndex,
-        ReyesClassifyMode classifyMode = ReyesClassifyMode::Default);
+        ReyesClassifyMode classifyMode,
+        std::shared_ptr<org::ResourceGroup> slabs);
 
     ReyesClassifyBindings Declare(org::PassBuilder& builder);
     static void Record(const ReyesClassifyBindings& bindings, org::PassRecordContext& recording);
@@ -71,6 +72,7 @@ private:
     std::shared_ptr<org::Buffer> m_telemetryBuffer;
     uint32_t m_phaseIndex = 0u;
     ReyesClassifyMode m_classifyMode = ReyesClassifyMode::Default;
+    std::shared_ptr<org::ResourceGroup> m_slabs;
 };
 
 } // namespace org::clod

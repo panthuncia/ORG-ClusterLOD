@@ -68,7 +68,8 @@ public:
         bool enableViewDepthOcclusion = false,
         std::shared_ptr<org::Buffer> replaySplitQueueBuffer = nullptr,
         std::shared_ptr<org::Buffer> replaySplitQueueCounterBuffer = nullptr,
-        std::shared_ptr<org::Buffer> replaySplitQueueOverflowBuffer = nullptr);
+        std::shared_ptr<org::Buffer> replaySplitQueueOverflowBuffer = nullptr,
+        std::shared_ptr<org::ResourceGroup> slabs = nullptr);
 
     ReyesSplitBindings Declare(org::PassBuilder& builder);
     void Update(const org::UpdateExecutionContext& executionContext) override;
@@ -113,6 +114,7 @@ private:
     std::shared_ptr<org::Buffer> m_replaySplitQueueBuffer;
     std::shared_ptr<org::Buffer> m_replaySplitQueueCounterBuffer;
     std::shared_ptr<org::Buffer> m_replaySplitQueueOverflowBuffer;
+    std::shared_ptr<org::ResourceGroup> m_slabs;
     uint32_t m_maxSplitQueueEntries = 0u;
     uint32_t m_splitPassIndex = 0u;
     uint32_t m_maxSplitPassCount = 0u;

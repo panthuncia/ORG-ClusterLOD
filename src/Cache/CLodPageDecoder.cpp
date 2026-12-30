@@ -93,7 +93,7 @@ bool PartSections::Parse(std::span<const std::byte> page, PartSections& out, std
 	const CLodPartPageHeader& header = out.m_header;
 	out.m_counts = { .directoryEntries = header.directoryEntries, .nodes = header.nodeCount, .skinnedNodes = header.nodeSkinningOffset != 0u ? header.nodeCount : 0u,
 		.nodeBones = header.nodeBoneCount, .voxelBoundaries = header.voxelBoundaryCount, .instances = header.instanceCount, .portals = header.portalCount,
-		.boneRemaps = header.boneRemapCount, .runs = header.runCount, .links = header.linkCount };
+		.boneRemaps = header.boneRemapCount, .runs = header.runCount, .links = header.linkCount, .references = header.referenceCount };
 	out.m_plan = CLodPlanPartSections(out.m_counts);
 	if (out.m_plan.endBytes > page.size()) {
 		return Fail(outError, std::format("the part sections take {} bytes of a page of {}", out.m_plan.endBytes, page.size()));

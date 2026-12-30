@@ -227,7 +227,8 @@ void InstallHost(rhi::Device device) {
 
 constexpr uint64_t kPageMark = 0x21454741502D4350ull; // follows the key, at every step of a page
 constexpr uint32_t kMarkStep = 4096u;                 // every page starts on a multiple of this
-constexpr uint32_t kDirectoryOffset = 128u;           // in a root page
+constexpr uint32_t kDirectoryOffset = 192u;           // in a root page
+constexpr uint32_t kReferences = 3u;                  // in front of it, the first one last
 
 uint64_t PageKey(uint32_t part, uint32_t entry) { return uint64_t{ part } << 32u | entry; }
 
@@ -245,12 +246,13 @@ struct FakeMesh {
 	};
 	std::map<uint32_t, std::vector<Portal>> portals; // by local group: the link groups, which have no pages and no children
 	uint32_t standIn = 0;    // of a part that is loaded by name (PartNamed): the group that stands for it. 0: it was there from the start
-	uint32_t standInPart = 0; // and the part number of that group
+	uint32_t standInPart = 0; // its number, before it is loaded and after
 	enum class Load : uint8_t { No, Asked, Done, Failed } load = Load::Done;
 	uint32_t loadTicks = 0;  // until the load that was asked for ends
 	uint32_t loadPriority = 0;
 	bool failureTold = false; // the system has taken the event of the failure
 	const clod::CLodPartPages& Pages() const { return *tree.pages; }
+	clod::CLodPartReference Reference(uint32_t place) const { return { part * 7u + place + 1u, part * 5u + place + 1u }; }
 	uint32_t Count() const { return static_cast<uint32_t>(tree.groups.size()); }
 	uint32_t EntryOf(uint32_t local) const { return Pages().entryOfGroup[local]; }
 	const std::vector<uint32_t>& Parents(uint32_t local, uint32_t branches) const { return tree.ParentsOf(local, branches); }
@@ -312,7 +314,6 @@ public:
 		event.groupCount = 1u;
 		event.standInPart = part.standInPart;
 		event.priority = part.loadPriority;
-		if (kind == clod::CLodStreamingDomainEventKind::PartLoaded) event.loadedPart = part.part;
 		m_events.push_back(std::move(event));
 	}
 	void RequestCLodPart(uint32_t standInPart, uint32_t priority) override {
@@ -378,6 +379,7 @@ public:
 		event.groupCount = mesh.Count();
 		event.maxTraversalDepth = 8;
 		event.streamed = { .part = mesh.part, .pages = mesh.tree.pages, .groupsBase = mesh.base, .groupCount = mesh.Count(), .keepBase = mesh.placed };
+		event.streamed.references = std::make_shared<const std::vector<clod::CLodPartReference>>(std::vector{ mesh.Reference(0u), mesh.Reference(1u), mesh.Reference(2u) });
 		if (mesh.placed) {
 			// Never a link group: those have nothing to read.
 			for (uint32_t local = 1u; local < mesh.Count(); ++local) {
@@ -653,9 +655,9 @@ private:
 		if (offset + 4u <= memory.size()) std::memcpy(&word, memory.data() + offset, 4u);
 		return word;
 	}
-	// A word of a root page's directory is written in place, whether or not frames read it.
+	// A word of a root page's directory, or a reference in front of it, is written in place, whether or not frames read it.
 	static bool InDirectory(const Seen& page, uint64_t at, uint64_t begin, uint64_t end) {
-		return page.directoryEntries != 0u && begin >= at + kDirectoryOffset && end <= at + kDirectoryOffset + page.directoryEntries * 4u;
+		return page.directoryEntries != 0u && begin >= at + kDirectoryOffset - kReferences * sizeof(clod::CLodPartReference) && end <= at + kDirectoryOffset + page.directoryEntries * 4u;
 	}
 	static std::string Name(uint64_t key) { return "page " + std::to_string(key & 0xFFFFFFFFu) + " of part " + std::to_string(key >> 32u); }
 
@@ -777,6 +779,13 @@ private:
 	// The old bits and page map against the directory.
 	std::string LookAtTables(const FakeMesh& mesh) const {
 		const clod::CLodPartPages& pages = mesh.Pages();
+		if (const uint32_t root = FindPage(mesh.part, 0u); root != 0u) {
+			for (uint32_t place = 0; place < kReferences; ++place) {
+				const uint64_t at = Offset(root) + kDirectoryOffset - (place + 1u) * sizeof(clod::CLodPartReference);
+				const clod::CLodPartReference wanted = mesh.Reference(place), got{ Load(m_buffers[Buffer(root)], at, 0u), Load(m_buffers[Buffer(root)], at + 4u, 0u) };
+				if (got.part != wanted.part || got.rootSlot != wanted.rootSlot) return "reference " + std::to_string(place) + " of part " + std::to_string(mesh.part) + " with its root page";
+			}
+		}
 		for (uint32_t entry = 0; entry < pages.EntryCount(); entry += pages.pages[entry].setCount) {
 			const std::string name = Name(PageKey(mesh.part, entry));
 			bool unloadable = false;
@@ -998,7 +1007,7 @@ Scene MakeScene(uint64_t seed, const SceneKind& kind) {
 		for (FakeMesh& mesh : scene.meshes) {
 			if (mesh.placed || !random.Chance(80)) continue;
 			mesh.standIn = next++;
-			mesh.standInPart = part++;
+			mesh.standInPart = mesh.part;
 			mesh.load = FakeMesh::Load::No;
 			++named;
 		}
@@ -1217,6 +1226,8 @@ private:
 #if CLOD_WITH_VIRTUAL_SHADOWS
 		const auto drawShadow = [&](uint32_t waitsFor, uint32_t names) {
 			if (!m_shadowPages.emplace(waitsFor, m_nextShadowPage).second) return;
+			if (CLodEntryNameEntry(waitsFor) == 0u && !m_partsKnown.contains(CLodEntryNamePart(waitsFor)) && std::ranges::any_of(storage.Meshes(), [&](const FakeMesh& mesh) { return mesh.standIn != 0u && mesh.part == CLodEntryNamePart(waitsFor); }))
+				m_shadowsWithoutPart.insert(waitsFor);
 			org::vsm::VsmPredictedPage page;
 			page.dependencyKey = names;
 			page.physicalClipmapVirtualLow = m_nextShadowPage++ & 0x3FFFu;
@@ -1257,7 +1268,7 @@ private:
 			if (m_calm || part.standIn == 0u || part.load != FakeMesh::Load::Done || !m_random.Chance(3)) continue;
 			const uint32_t standIn = CLodPackEntryName(0u, part.standInPart);
 #if CLOD_WITH_VIRTUAL_SHADOWS
-			if (m_partsKnown.contains(part.standInPart)) drawShadow(Streamer().Resolve(standIn), standIn);
+			if (m_partsKnown.contains(part.standInPart)) drawShadow(standIn, standIn);
 #endif
 			ask(standIn);
 		}
@@ -1367,15 +1378,15 @@ private:
 	std::string CheckSystem() {
 #if CLOD_WITH_VIRTUAL_SHADOWS
 		for (auto it = m_shadowPages.begin(); it != m_shadowPages.end();) {
-			const auto part = std::ranges::find_if(storage.Meshes(), [&](const FakeMesh& mesh) { return mesh.standIn != 0u && mesh.standInPart == CLodEntryNamePart(it->first); });
 			// Drawn without a part: again as soon as the system knows that the part is there.
-			if (part != storage.Meshes().end() ? !m_partsKnown.contains(part->standInPart) : !Streamer().IsPublished(it->first)) {
+			if (m_shadowsWithoutPart.contains(it->first) ? !m_partsKnown.contains(CLodEntryNamePart(it->first)) : !Streamer().IsPublished(it->first)) {
 				++it;
 				continue;
 			}
 			const auto& ready = system.*Get(PclodReadyShadows{});
 			const uint32_t page = it->second & 0x3FFFu;
 			if (page >= ready.size() || ready[page] == 0u) return "the shadow page drawn without a page to be redrawn once it is in, got no redraw: " + Streamer().Describe(it->first);
+			m_shadowsWithoutPart.erase(it->first);
 			it = m_shadowPages.erase(it);
 		}
 #endif
@@ -1417,6 +1428,7 @@ private:
 	std::map<uint32_t, std::vector<uint32_t>> m_views;
 	ModelUse m_use;
 	std::deque<std::vector<uint32_t>> m_reports; // on their way back
+	std::set<uint32_t> m_shadowsWithoutPart; // of those, by the name of a part that was not loaded
 	std::map<uint32_t, uint32_t> m_shadowPages; // by the name of the page that is missing: the page a shadow view drew without it
 	uint32_t m_nextShadowPage = 0;
 	std::set<uint32_t> m_partsKnown;     // the stand-ins of the parts whose load the system has heard of
@@ -1516,7 +1528,12 @@ int ControlResidency() {
 		clod::CLodUploadStream stream(64u * 1024u);
 		pool.SetUploadFunction([&](const void* data, size_t size, org::runtime::UploadTarget target, size_t offset, const uint32_t* part) { stream.UploadPageData(data, size, std::move(target), offset, part); });
 		for (const auto& [entry, whose] : batch.contents) pool.UploadPage(pages[entry], mesh.Content(whose), batch.owner);
-		if (!batch.words.empty()) pool.UploadPageWords(pages[0], kDirectoryOffset, batch.words);
+		if (!batch.words.empty()) {
+			pool.UploadPageWords(pages[0], kDirectoryOffset, batch.words);
+			std::vector<uint32_t> references;
+			for (uint32_t place = kReferences; place-- != 0u;) references.append_range(std::array{ mesh.Reference(place).part, mesh.Reference(place).rootSlot });
+			pool.UploadPageWords(pages[0], kDirectoryOffset - kReferences * sizeof(clod::CLodPartReference), references);
+		}
 		stream.UploadData(batch.map.data(), batch.map.size() * 4u, org::runtime::UploadTarget::FromShared(storage.pageMap), 0u);
 		stream.UploadData(&batch.root, 4u, org::runtime::UploadTarget::FromShared(storage.roots), size_t{ mesh.part } * 4u);
 		const uint32_t words[3] = { ~0u, ~0u, ~batch.groups };

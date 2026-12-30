@@ -379,21 +379,39 @@ public:
 				break;
 			case CLodStreamingDomainEventKind::PartLoaded:
 				Expect(standIns.contains(group) && !failed.contains(group) && loaded.insert(group).second && event.standInPart == partNumbers[group] && event.priority != 0u &&
-						Rows<CLodGpuGroup>(res::Groups).at(Rows<CLodMeshMetadata>(res::MeshMetadata).at(event.loadedPart).groupsBase).partIndex == event.loadedPart,
-					"a named part loaded once, with groups of its own and a priority");
+						Rows<CLodGpuGroup>(res::Groups).at(Rows<CLodMeshMetadata>(res::MeshMetadata).at(event.standInPart).groupsBase).partIndex == event.standInPart,
+					"a named part loaded once, under the number it was named by, with groups of its own and a priority");
 				break;
 			case CLodStreamingDomainEventKind::PartFailed:
 				Expect(standIns.contains(group) && !loaded.contains(group) && failed.insert(group).second && event.standInPart == partNumbers[group], "a named part to fail once");
 				break;
-			case CLodStreamingDomainEventKind::ActiveRangeAdded: Expect(active.insert(group).second, "a range added while it was not active"); break;
+			case CLodStreamingDomainEventKind::ActiveRangeAdded:
+				Expect(active.insert(group).second, "a range added while it was not active");
+				if (event.streamed.references != nullptr) m_references[event.streamed.part] = event.streamed.references;
+				break;
 			case CLodStreamingDomainEventKind::ActiveRangeRemoved: Expect(active.erase(group) == 1u, "a range removed while it was active"); break;
 			default: break;
 			}
 		}
 	}
 
+	// What roots were given for their parts when they were registered holds however and whenever the part is loaded.
+	void CheckReferences() {
+		const auto metadata = Rows<CLodMeshMetadata>(res::MeshMetadata);
+		for (const auto& [root, references] : m_references) {
+			for (const CLodPartReference& reference : *references) {
+				if (reference.rootSlot == 0u) continue;
+				const CLodMeshMetadata& part = metadata.at(reference.part);
+				const bool loaded = part.meshIdentityLo != 0u || part.meshIdentityHi != 0u;
+				Expect(loaded ? part.rootPageSlot == reference.rootSlot : part.rootPageSlot == 0u, "a root's reference to name the part and its root page");
+				Expect(std::ranges::none_of(partNumbers, [&](const auto& named) { return named.second == reference.part && this->loaded.contains(named.first) && !loaded; }), "a loaded part under the number it was named by");
+			}
+		}
+	}
+
 	// The portals and link groups of a root. Also checks what holds at any time.
 	std::vector<std::string> Describe(uint32_t root) {
+		CheckReferences();
 		const auto metadata = Rows<CLodMeshMetadata>(res::MeshMetadata);
 		const auto groups = Rows<CLodGpuGroup>(res::Groups);
 		const auto nodes = Rows<ClusterLODNode>(res::Nodes);
@@ -461,6 +479,7 @@ public:
 	}
 
 private:
+	std::map<uint32_t, std::shared_ptr<const std::vector<CLodPartReference>>> m_references; // by root
 	template <class T>
 	std::vector<T> Rows(std::string_view name) const {
 		const auto buffer = std::dynamic_pointer_cast<org::DynamicBuffer>(store.Resources().at(name));

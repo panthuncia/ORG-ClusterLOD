@@ -198,7 +198,8 @@ void CLodAlphaVariant::AppendSinglePassPasses(
             m_deepVisibilityOverflowCounterBuffer,
             m_deepVisibilityStatsBuffer,
             CLodReyesPatchVisibilityIndexBase(m_pipeline.Resources().m_visibleClusterCapacity),
-            m_pipeline.Options().shadeWithVirtualShadowMap));
+            m_pipeline.Options().shadeWithVirtualShadowMap,
+            slabGroup));
     resolveDeepVisibilityPassDesc.At(m_pipeline.Options().transparentCompositeInsertPoint);
     outPasses.push_back(std::move(resolveDeepVisibilityPassDesc));
 }

@@ -183,7 +183,7 @@ void CLodStreamingBeginFramePass::Record(const CLodStreamingBeginFrameBindings& 
         context.Commands().Dispatch((count + 63u) / 64u, 1, 1);
     };
     clear(bindings.loadCounter, 0u, 1u);
-    clear(bindings.usedGroupsBits, 0u, CLodTouchedGroupBitsWordCount);
+    clear(bindings.usedGroupsBits, 0u, CLodUsedBitsWordCount);
     if (bindings.hasSourceMismatchCounter) clear(bindings.sourceMismatchCounter, 0u, 2u);
     clear(bindings.loadRequestKeys, 0xffffffffu, CLodStreamingRequestCapacity);
 }

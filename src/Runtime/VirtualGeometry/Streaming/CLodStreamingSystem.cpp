@@ -723,7 +723,7 @@ std::shared_ptr<CLodStreamingGraphBinding> CLodStreamingGraphBinding::Create() {
 
     // A bit per group, cleared each frame: the groups that this frame's cuts want. The clear is its first use, so it can share memory.
     binding->usedGroupsBits = CreateAliasedUnmaterializedStructuredBuffer(
-        CLodTouchedGroupBitsWordCount, sizeof(uint32_t), true, false, false, true);
+        CLodUsedBitsWordCount, sizeof(uint32_t), true, false, false, true);
     binding->usedGroupsBits->SetName("CLod Used Groups Bits");
     tagBufferUsage(binding->usedGroupsBits, "Cluster LOD streaming");
 
@@ -1377,7 +1377,7 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
             m_streamer.NamePart(event.standInPart);
             break;
         case Kind::PartLoaded:
-            m_streamer.PartLoaded(event.standInPart, event.loadedPart, event.priority);
+            m_streamer.PartLoaded(event.standInPart, event.priority);
             // Shadow pages drawn without the part are drawn again, and then wait for its pages.
             QueueVirtualShadowUpgradeForPromotion(CLodPackEntryName(0u, event.standInPart));
             break;

@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <spdlog/spdlog.h>
@@ -14,6 +15,7 @@
 #include <ORGModuleServices/Modules/PassRevision.h>
 
 #include <ORGClusterLOD/RootConstants/clodPureComputeCullingRootConstants.h>
+#include <ORGClusterLOD/RootConstants/clodWalkCompareRootConstants.h>
 #include <ORGClusterLOD/Runtime/CLodTelemetry.h>
 #include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include <ORGClusterLOD/Runtime/CLodShaderInterfaces.h>
@@ -56,6 +58,8 @@ ComputeCullingPass::ComputeCullingPass(CullingPassConfig config, CullingPassReso
 {
     CreateWindCache();
     CreateFrontiers();
+    if (m_walkMode == CLodWalkMode::Compare || (m_walkMode == CLodWalkMode::Split && m_config.rtVisibleClusters))
+        m_comparison = std::make_unique<CLodWalkComparison>(m_config.stablePassIdentifier);
 }
 
 ComputeCullingPass::~ComputeCullingPass() = default;
@@ -116,7 +120,7 @@ void ComputeCullingPass::CreateFrontiers()
     }
 }
 
-ComputeCullingPrograms ComputeCullingPass::DeclarePrograms(org::PassBuilder& builder) const
+ComputeCullingPrograms ComputeCullingPass::DeclarePrograms(CLodWalk walk) const
 {
     const std::wstring voxelTableDefine = m_voxelQueueTable.ShaderDefine();
     std::vector<org::modules::PipelineShaderDefine> defines = {
@@ -132,6 +136,7 @@ ComputeCullingPrograms ComputeCullingPass::DeclarePrograms(org::PassBuilder& bui
         { L"CLOD_RT_VIEW_PATH_TRACED", m_config.rayTracingViewPathTraced ? L"1" : L"0" },
         { L"CLOD_SKIP_RT_COVERED", m_config.skipRayTracingCoveredDraws ? L"1" : L"0" },
         { L"CLOD_UNIFIED_RT", m_config.unifiedRayTracing ? L"1" : L"0" },
+        { L"CLOD_PAGE_WALK", walk == CLodWalk::Pages ? L"1" : L"0" },
         { L"CLOD_FORCE_VIEW_BRANCH", GetClusterLODForcedViewBranch() == 1u ? L"1" : GetClusterLODForcedViewBranch() == 2u ? L"2" : L"0" },
     };
     auto leafDefines = defines;
@@ -161,15 +166,17 @@ ComputeCullingPrograms ComputeCullingPass::DeclarePrograms(org::PassBuilder& bui
         p.skinnedVoxelLeaves = culling(L"PureComputeSkinnedVoxelLeavesCS", voxelLeafDefines, "CLod.PureCompute.SkinnedVoxelLeaf");
     }
     p.cullClusters = culling(L"PureComputeDenseClusterWorkCS", defines, "CLod.PureCompute.DenseClusterCull");
+    p.dispatchSignature = service.DeclareCommandSignature(org::modules::RawDispatchCommandSignature());
     return p;
 }
 
 // Traversal emits voxel work; nothing else may read the voxel table. Checked against each device's build once: builds land
 // before the pass is first prepared on a device, and a rebuild may not change a shader's resource interface.
-void ComputeCullingPass::ValidatePrograms(const ComputeCullingPrograms& p, org::BackendInstanceId device) const
+void ComputeCullingPass::ValidatePrograms(CLodWalk walk, const ComputeCullingPrograms& p, org::BackendInstanceId device) const
 {
+    auto& validated = m_validatedPrograms[static_cast<size_t>(walk)];
     const auto* identity = p.objectCull.PayloadFor(device).get();
-    if (m_validatedPrograms.load(std::memory_order_acquire) == identity) return;
+    if (validated.load(std::memory_order_acquire) == identity) return;
     const auto slots = [&](const org::modules::ModulePipeline& pipeline) -> const org::PipelineResources& {
         const auto payload = pipeline.PayloadFor(device);
         if (!payload || !payload->pso) throw std::logic_error("Compute culling prepared before its pipelines were built");
@@ -181,7 +188,7 @@ void ComputeCullingPass::ValidatePrograms(const ComputeCullingPrograms& p, org::
     m_voxelQueueTable.ValidateInterface(slots(p.traverseLeaves), voxels, "leaf");
     if (voxels) m_voxelQueueTable.ValidateInterface(slots(p.skinnedVoxelLeaves), true, "skinned-voxel-leaf");
     m_voxelQueueTable.ValidateInterface(slots(p.cullClusters), false, "dense-cluster");
-    m_validatedPrograms.store(identity, std::memory_order_release);
+    validated.store(identity, std::memory_order_release);
 }
 
 org::clod::CullingUploader ComputeCullingPass::Uploader() const
@@ -241,9 +248,10 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
     const auto& f = m_frontiers;
 
     ComputeCullingBindings bindings{};
-    bindings.programs = DeclarePrograms(builder);
-    bindings.programs.dispatchSignature =
-        org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature());
+    if (m_walkMode != CLodWalkMode::Tables)
+        bindings.programs[static_cast<size_t>(CLodWalk::Pages)] = DeclarePrograms(CLodWalk::Pages);
+    if (m_walkMode != CLodWalkMode::Pages && m_walkMode != CLodWalkMode::Split)
+        bindings.programs[static_cast<size_t>(CLodWalk::Tables)] = DeclarePrograms(CLodWalk::Tables);
     m_programs = bindings.programs;
     bindings.maxVisibleClusters = m_config.maxVisibleClusters;
     bindings.isFirstPass = m_config.isFirstPass;
@@ -264,6 +272,22 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
     bindings.telemetry = uav(m_resources.telemetry);
     bindings.replay = uav(replay.replay);
     bindings.replayState = uav(replay.state);
+    if (m_comparison) {
+        const auto program = [](const wchar_t* entry, const char* name) {
+            return org::clod::CLodPipelineService().DeclarePipeline(
+                org::modules::ComputePipeline(L"CLodShaders/clodWalkCompare.hlsl", entry, name));
+        };
+        bindings.comparison = ComputeCullingComparison{
+            .hash = program(L"HashCSMain", "CLod.WalkCompare.Hash"),
+            .diff = program(L"DiffCSMain", "CLod.WalkCompare.Diff"),
+            .finish = program(L"FinishCSMain", "CLod.WalkCompare.Finish"),
+            .replay = uav(m_resources.comparedReplay.replay),
+            .replayState = uav(m_resources.comparedReplay.state),
+            .table = uav(m_comparison->Table()),
+            .samples = uav(m_comparison->Samples()),
+            .result = uav(m_comparison->Result()),
+        };
+    }
     auto& fv = bindings.frontiers;
     fv.currentNodes = uav(f.currentNodes);
     fv.nextNodes = uav(f.nextNodes);
@@ -299,6 +323,7 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
         org::clod::res::AssemblyBoneRemapIndices,
         org::clod::res::StreamingNonResidentBits,
         org::clod::res::MeshMetadata,
+        org::clod::res::RootPages,
         org::clod::res::LevelInfos,
         org::clod::res::GroupPageMap,
         org::clod::res::StreamingRuntimeState,
@@ -378,7 +403,8 @@ ComputeCullingFrame ComputeCullingPass::Prepare(
 {
     const auto hostFrame = org::clod::ReadCLodFrame(preparation.preparationData);
     if (!hostFrame || !preparation.bindings) return {};
-    ValidatePrograms(declared.programs, preparation.backendInstance);
+    for (const CLodWalk walk : {CLodWalk::Pages, CLodWalk::Tables})
+        if (const auto& programs = declared.programs[static_cast<size_t>(walk)]) ValidatePrograms(walk, *programs, preparation.backendInstance);
 
     if (declared.voxelQueues) {
         const auto& queues = *declared.voxelQueues;
@@ -404,6 +430,12 @@ ComputeCullingFrame ComputeCullingPass::Prepare(
     if (m_config.UsesPerViewDepthOcclusion())
         frame.viewDepthTable =
             m_viewDepthLayout.Publish(preparation, m_viewDepthTable, declared.viewDepthLayout);
+    frame.walk = m_taken.walk;
+    frame.nameWalk = m_walkMode == CLodWalkMode::Alternate;
+    if (declared.comparison) {
+        frame.splitRaysAndRaster = m_walkMode == CLodWalkMode::Split;
+        frame.comparedWalk = frame.splitRaysAndRaster ? CLodWalk::Pages : CLodWalk::Tables;
+    }
     frame.windEntryCount = m_windCache.entryCount;
     frame.windGeneration = m_windCache.generation;
     if (m_windCache.bounds && m_windCache.generation == 1u) {
@@ -447,6 +479,10 @@ void ComputeCullingPass::TakeFrameValues(const org::UpdateExecutionContext& exec
     m_taken.cullingFlags = org::clod::BuildCullingFlags(m_config, m_taken.settings);
     m_taken.expansionFactor = CLodNormalizePureComputePhase2ExpansionFactor(static_cast<uint32_t>(m_getExpansionFactor()));
     m_taken.rasterBucketCount = frame->rasterBucketCount;
+    // Both phases of a frame, and everything that replays the first one's records, take the same walk.
+    if (m_walkMode == CLodWalkMode::Tables ||
+        (m_walkMode == CLodWalkMode::Alternate && (frame->scalars.frameNumber / kCLodWalkAlternateFrames) % 2u != 0u))
+        m_taken.walk = CLodWalk::Tables;
     if (!m_config.isFirstPass) return;
     // PrepareCLodCullingWorkloads reads the published indirect workloads for the views it admits (each view's id, slot and kind).
     m_taken.indirectWorkloads = frame->drawListIdentity;
@@ -465,12 +501,16 @@ void ComputeCullingPass::Revision(std::vector<uint64_t>& out) const
 {
     out.push_back(m_taken.hasContext ? 1u : 0u);
     if (!m_taken.hasContext) return;
-    for (const auto* pipeline : {&m_programs.clearCounter, &m_programs.createRasterBucketCommand, &m_programs.buildDispatchArgs,
-             &m_programs.buildDualDispatchArgs, &m_programs.buildReplayDispatchArgs, &m_programs.clearTraversalCounters,
-             &m_programs.objectCull, &m_programs.seedReplayNodes, &m_programs.seedReplayClusters, &m_programs.traverseNodes,
-             &m_programs.traverseLeaves, &m_programs.cullClusters})
-        org::modules::AppendPipelineRevision(out, *pipeline);
-    if (m_voxelQueueTable.Enabled()) org::modules::AppendPipelineRevision(out, m_programs.skinnedVoxelLeaves);
+    for (const auto& programs : m_programs) {
+        if (!programs) continue;
+        for (const auto* pipeline : {&programs->clearCounter, &programs->createRasterBucketCommand, &programs->buildDispatchArgs,
+                 &programs->buildDualDispatchArgs, &programs->buildReplayDispatchArgs, &programs->clearTraversalCounters,
+                 &programs->objectCull, &programs->seedReplayNodes, &programs->seedReplayClusters, &programs->traverseNodes,
+                 &programs->traverseLeaves, &programs->cullClusters})
+            org::modules::AppendPipelineRevision(out, *pipeline);
+        if (m_voxelQueueTable.Enabled()) org::modules::AppendPipelineRevision(out, programs->skinnedVoxelLeaves);
+    }
+    out.push_back(static_cast<uint64_t>(m_taken.walk));
     const auto& s = m_taken.settings;
     out.push_back((s.telemetry ? 1u : 0u) |(s.predictiveInvalidation ? 4u : 0u)
         | (s.frustumCulling ? 8u : 0u) | (uint64_t{s.softwareRasterThreshold} << 32));
@@ -524,6 +564,13 @@ void ComputeCullingPass::Update(const org::UpdateExecutionContext& executionCont
     }
 
     m_declaredResourcesChanged = UpdateViewTables(*frame);
+    if (m_comparison) {
+        if (!std::exchange(m_comparisonCleared, true)) {
+            const std::vector<uint32_t> zeros(CLOD_WALK_COMPARE_RESULT_WORDS, 0u);
+            upload(zeros.data(), zeros.size() * sizeof(uint32_t), m_comparison->Result());
+        }
+        m_comparison->Update();
+    }
 
     org::clod::ResetCullingCounter(m_resources.outputs.visibleClustersCounter, upload);
     if (m_config.rtVisibleClustersCounter) {

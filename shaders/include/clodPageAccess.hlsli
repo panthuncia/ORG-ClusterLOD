@@ -62,7 +62,7 @@ float3 CLodLoadMeshletPosition(ByteAddressBuffer slab, uint pageByteOffset, CLod
     return CLodLoadPagePosition(slab, hdr.positionFormat, pageByteOffset + hdr.positionArrayOffset, desc.positionByteOffset, meshletLocalVertex);
 }
 
-// Rigid culling needs only the sphere and packed refined-group word.
+// Rigid culling needs only the sphere and the words that say what the cluster refines into.
 CLodClusterCullHeader LoadMeshletCullHeader(
     uint slabDescriptorIndex,
     uint pageByteOffset,
@@ -72,14 +72,14 @@ CLodClusterCullHeader LoadMeshletCullHeader(
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(slabDescriptorIndex)];
     const uint addr = pageByteOffset + descriptorOffset + meshletIndex * CLOD_MESHLET_DESCRIPTOR_STRIDE;
     const uint4 d0 = slab.Load4(addr + CLOD_CLUSTER_CULL_HEADER_BOUNDS_BYTE_OFFSET);
-    const uint triangleCountAndRefinedGroup = slab.Load(addr + CLOD_CLUSTER_CULL_HEADER_PRIMITIVE_COUNT_AND_REFINED_GROUP_BYTE_OFFSET);
+    const uint3 words = slab.Load3(addr + CLOD_CLUSTER_CULL_HEADER_PRIMITIVE_COUNT_AND_REFINED_GROUP_BYTE_OFFSET);
 
     CLodClusterCullHeader header;
     header.bounds = asfloat(d0);
     header.payloadBase = 0u;
-    header.primitiveCountAndRefinedGroup = triangleCountAndRefinedGroup;
-    header.boneListOffset = 0u;
-    header.kindFlagsAndBoneCount = 0u;
+    header.primitiveCountAndRefinedGroup = words.x;
+    header.boneListOffset = words.y;
+    header.kindFlagsAndBoneCount = words.z;
     return header;
 }
 

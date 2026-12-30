@@ -281,7 +281,11 @@ namespace {
 					const CLodPageNode from = part.Node(n);
 					const uint32_t number = NodeNumber(e, n + CLOD_PAGE_FIRST_NODE_BLOCK, 1u), kind = CLodPageNodeKind(from);
 					ClusterLODNode& node = out.nodes[number];
-					node.traversalMetric = { from.cullingSphere, from.lodSphere, from.quadricError, from.measuredError, from.appearanceError, CLodPageNodeHasChannels(from) != 0u ? CLOD_NODE_CHANNELS_PRESENT : 0u };
+					node.traversalMetric = { from.cullingSphere, from.lodSphere, from.quadricError, 0.0f, 0.0f, 0u };
+					if (CLodPageNodeHasChannels(from) != 0u) {
+						node.traversalMetric.maxMeasuredGeometricError = from.measuredError, node.traversalMetric.maxAppearanceError = from.appearanceError;
+						node.traversalMetric.channelFlags = CLOD_NODE_CHANNELS_PRESENT;
+					}
 					if (skinned) {
 						const CLodPageNodeSkinning skinning = part.NodeSkinning(n);
 						Require(uint64_t{ skinning.firstBone } + skinning.boneCount <= part.Counts().nodeBones, "page {}: node {}'s bones", e, n);
@@ -351,7 +355,7 @@ namespace {
 				ClusterLODAssemblyInstance& portal = out.assemblyInstances[number];
 				portal.transformIndex = transform->second;
 				portal.flags = CLodPortalFlags(from) | (reference != 0u ? CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL : 0u);
-				portal.stackDepth = reference != 0u ? reference - 1u : from.depth;
+				portal.stackDepth = reference != 0u ? reference - 1u : entry.assemblyInstances[number].stackDepth;
 				if (reference == 0u) portal.targetNode = NodeNumber(CLodPortalNodeEntry(from), CLodPortalNodeBlock(from), 1u);
 				out.portalEntryErrors[number] = from.entryError;
 			}

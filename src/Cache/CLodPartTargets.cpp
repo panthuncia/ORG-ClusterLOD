@@ -57,6 +57,20 @@ std::vector<uint32_t> GroupsUsedTogether(std::span<const ClusterLODGroup> groups
 	return set;
 }
 
+bool GroupIsTraced(const ClusterLODPrebuiltData& tables, uint32_t group)
+{
+	const ClusterLODGroup& of = tables.groups[group];
+	uint64_t clusters = 0;
+	for (uint32_t s = of.firstSegment; s < of.firstSegment + of.segmentCount; ++s) clusters += tables.segments[s].meshletCount;
+	return (of.flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u && clusters != 0u && clusters <= CLOD_MAX_CLUSTERS_PER_GROUP;
+}
+
+int32_t CoarserGroup(std::span<const ClusterLODGroup> groups, uint32_t group, uint32_t branch)
+{
+	const ClusterLODGroup& first = groups[GroupsUsedTogether(groups, group).front()];
+	return branch == CLOD_BRANCH_VOXEL && first.branchGroupId >= 0 ? groups[static_cast<size_t>(first.branchGroupId)].parentGroupId : first.parentGroupId;
+}
+
 PartTargets::PartTargets(const ClusterLODPrebuiltData& tables, const PartIndex& index, std::vector<uint32_t> entries)
 	: m_tables(&tables), m_index(&index), m_entries(std::move(entries)), m_parents(CollectClusterLODGroupParents(tables.groups, tables.segments))
 {
@@ -116,7 +130,7 @@ std::vector<uint32_t> PartTargets::Drawn(uint32_t topNode, float entryError, uin
 			continue;
 		}
 		if (m_entries[group] == kNoEntry) continue;
-		out.allTriangles &= (groups[group].flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u;
+		out.allTriangles &= GroupIsTraced(*m_tables, group);
 		needed.push_back(group);
 	}
 	return needed;

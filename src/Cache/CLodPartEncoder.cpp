@@ -23,6 +23,8 @@ namespace org::clod::CLodCache {
 namespace {
 	constexpr uint32_t kNone = 0xFFFFFFFFu;
 	constexpr size_t kPartHeaderAt = sizeof(CLodPageHeader);
+	constexpr uint32_t kMaxLinkRecords = 1023u;                 // of a page: CLodPackLinkName counts them from 1 in 10 bits
+	constexpr uint32_t kUnion = 0x80000000u;                    // PageLinks::names: a link of its own number, not of a group
 
 	[[noreturn]] void Fail(std::string message) { throw std::runtime_error(std::move(message)); }
 
@@ -71,7 +73,7 @@ namespace {
 	struct PageLinks
 	{
 		std::vector<std::pair<const Link*, uint32_t>> links; // and their first records
-		std::unordered_map<uint32_t, uint32_t> names;        // by group
+		std::unordered_map<uint32_t, uint32_t> names;        // by group, or kUnion and the number of a union
 		uint32_t records = 0;
 
 		uint32_t Name(uint32_t group, const Link& link)
@@ -155,6 +157,7 @@ struct PartEncoder::Impl
 	std::vector<Boundary> boundaries;  // by group: its leaves', in the triangle branch where they differ
 	std::vector<uint8_t> hasLeaf, channels;
 	std::unordered_map<uint32_t, Link> links; // by the last group of a set
+	std::map<std::vector<uint32_t>, std::pair<uint32_t, std::unique_ptr<Link>>> unions; // by the last groups of several sets, with their number
 	std::vector<uint32_t> entryOfPage;
 	std::vector<uint32_t> hierarchyEntries; // by hierarchy page
 	bool rootHasClusters = false;
@@ -269,8 +272,13 @@ struct PartEncoder::Impl
 		}
 		if (tops.size() > CLOD_PAGE_MAX_NODES) Fail(std::format("{} parts within the part: their top nodes do not fit its root page", tops.size() - 1u));
 
+		const auto linkRecords = [&](uint32_t first, uint32_t count) {
+			uint32_t records = 0;
+			for (uint32_t n = first; n < first + count; ++n) records += LinkRecordsOf(nodes[n]);
+			return records;
+		};
 		const bool all = std::ranges::all_of(seen, [](uint8_t s) { return s != 0u; });
-		if (all && part.TopNode() == 0u && nodes.size() <= CLOD_PAGE_MAX_NODES) {
+		if (all && part.TopNode() == 0u && nodes.size() <= CLOD_PAGE_MAX_NODES && linkRecords(0u, static_cast<uint32_t>(nodes.size())) <= kMaxLinkRecords) {
 			hierarchy.resize(1u);
 			hierarchy[0].nodes.resize(nodes.size());
 			std::iota(hierarchy[0].nodes.begin(), hierarchy[0].nodes.end(), 0u);
@@ -283,7 +291,12 @@ struct PartEncoder::Impl
 			const uint32_t p = static_cast<uint32_t>(hierarchy.size());
 			HierarchyPage& page = hierarchy.emplace_back();
 			std::vector<std::pair<Block, uint32_t>> later;
+			uint32_t records = 0;
+			const auto fits = [&](const Block& block) {
+				return page.nodes.size() + block.second <= CLOD_PAGE_MAX_NODES && records + linkRecords(block.first, block.second) <= kMaxLinkRecords;
+			};
 			const auto place = [&](const Block& block) {
+				records += linkRecords(block.first, block.second);
 				for (uint32_t n = block.first; n < block.first + block.second; ++n) {
 					nodePlaces[n] = { p, static_cast<uint32_t>(page.nodes.size()) };
 					page.nodes.push_back(n);
@@ -295,7 +308,7 @@ struct PartEncoder::Impl
 					const ClusterLODNode& node = nodes[page.nodes[expanded]];
 					if (node.range.kind != CLOD_NODE_INTERNAL) continue;
 					const Block children{ node.range.indexOrOffset, node.range.countMinusOne + 1u };
-					if (page.nodes.size() + children.second <= CLOD_PAGE_MAX_NODES) place(children);
+					if (fits(children)) place(children);
 					else later.push_back({ children, p });
 				}
 			};
@@ -304,7 +317,7 @@ struct PartEncoder::Impl
 				expand();
 			} else {
 				if (waiting[next].first.second > CLOD_PAGE_MAX_NODES) Fail("a node has more children than a page holds");
-				while (next < waiting.size() && page.nodes.size() + waiting[next].first.second <= CLOD_PAGE_MAX_NODES) {
+				while (next < waiting.size() && fits(waiting[next].first)) {
 					place(waiting[next].first);
 					page.parentPages.push_back(waiting[next].second);
 					++next;
@@ -315,6 +328,33 @@ struct PartEncoder::Impl
 			}
 			waiting.insert(waiting.end(), later.begin(), later.end());
 		}
+	}
+
+	// The most link records that a node can need: two for a target, and six for what can have several.
+	uint32_t LinkRecordsOf(const ClusterLODNode& node) const
+	{
+		if (node.range.kind == CLOD_NODE_INTERNAL) return 0u;
+		if (node.range.kind == CLOD_NODE_PORTAL) return 6u;
+		const uint32_t g = node.range.ownerGroupId;
+		uint32_t records = SetOf(g).size() > 1u ? 6u : 0u;
+		if (const auto [first, last] = LeafSegments(node); last - first > 1u && node.range.kind == CLOD_NODE_SEGMENT_LEAF) records += 6u;
+		else if (const int32_t refined = tables.segments[first].refinedGroup; refined >= 0) records += IsLink(static_cast<uint32_t>(refined)) || SetOf(static_cast<uint32_t>(refined)).size() > 1u ? 6u : 2u;
+		return records;
+	}
+
+	// A leaf's segments: the joined ones, or for voxels all in a row that refine into the same group.
+	std::pair<uint32_t, uint32_t> LeafSegments(const ClusterLODNode& node) const
+	{
+		const uint32_t g = node.range.ownerGroupId;
+		const ClusterLODGroup& group = tables.groups[g];
+		const bool voxel = node.range.kind == CLOD_NODE_VOXEL_LEAF;
+		const uint32_t first = voxel ? group.firstSegment + node.range.indexOrOffset : node.range.indexOrOffset, end = group.firstSegment + group.segmentCount;
+		if (first < group.firstSegment || first >= end) Fail(std::format("a leaf of group {} names another's clusters", g));
+		uint32_t last = first + 1u;
+		if (voxel) while (last < end && tables.segments[last].refinedGroup == tables.segments[first].refinedGroup) ++last;
+		else last = first + ClusterLODLeafSegmentCount(node.range);
+		if (last > end) Fail(std::format("a leaf of group {} has more segments than the group", g));
+		return { first, last };
 	}
 
 	void ReadBoundaries()
@@ -331,6 +371,7 @@ struct PartEncoder::Impl
 				Boundary boundary{ metric.lodBoundingSphere, metric.maxQuadricError, metric.maxMeasuredGeometricError, metric.maxAppearanceError };
 				// A leaf of a group that both branches share has the larger of its two errors.
 				if (tables.groups[g].branchGroupId >= 0) boundary.quadric = LeafErrorOfGroupError(tables.groups[g].bounds.error);
+				if ((metric.channelFlags & CLOD_NODE_CHANNELS_PRESENT) == 0u) boundary.measured = boundary.quadric, boundary.appearance = 0.0f;
 				if (hasLeaf[g] != 0u && std::memcmp(&boundary, &boundaries[g], sizeof(boundary)) != 0) Fail(std::format("the leaves of group {} differ in their bounds or errors", g));
 				boundaries[g] = boundary;
 				hasLeaf[g] = 1u;
@@ -349,6 +390,7 @@ struct PartEncoder::Impl
 			const clodBounds& bounds = tables.groups[static_cast<size_t>(shadow)].bounds;
 			boundary.sphere = { bounds.center[0], bounds.center[1], bounds.center[2], bounds.radius };
 			boundary.quadric = LeafErrorOfGroupError(bounds.error);
+			if (channels[group] == 0u) boundary.measured = boundary.quadric;
 		}
 		return boundary;
 	}
@@ -388,11 +430,14 @@ struct PartEncoder::Impl
 				page.setCount = Narrow(of.size(), "a group's page count");
 			}
 		}
-		// The way to the base's leaves is part of the base, whatever branch it is of.
+		// The way to the base's leaves is part of the base, whatever branch it is of. So is the way to a portal: its part's pages, whose being
+		// in is what hides the clusters above, wait for no page of this part.
 		std::vector<uint32_t> baseWay(hierarchy.size(), 0u);
 		for (size_t h = hierarchy.size(); h-- > 1u;) {
 			for (const uint32_t n : hierarchy[h].nodes) {
-				if (tables.nodes[n].range.kind != CLOD_NODE_INTERNAL) baseWay[h] |= baseBranches[tables.nodes[n].range.ownerGroupId];
+				const ClusterLODNodeRange& range = tables.nodes[n].range;
+				if (range.kind != CLOD_NODE_INTERNAL) baseWay[h] |= baseBranches[range.ownerGroupId];
+				if (range.kind == CLOD_NODE_PORTAL) baseWay[h] |= ClusterLODGroupBranches(tables.groups[range.ownerGroupId].flags);
 			}
 			for (const uint32_t parent : hierarchy[h].parentPages) baseWay[parent] |= baseWay[h]; // earlier pages: still to come
 			index.pages[hierarchyEntries[h]].flags = BaseFlags(baseWay[h]);
@@ -418,14 +463,15 @@ struct PartEncoder::Impl
 	// Whether a page of clusters can hold the root page's sections too. An upper bound, since links are not known yet.
 	bool RootFits(uint32_t page, size_t entries) const
 	{
-		uint64_t bytes = pages[page].size() + entries * 4u + size_t{ 8u } * CLOD_PAGE_SECTION_UNIT;
+		uint64_t bytes = pages[page].size() + entries * 4u + size_t{ 8u } * CLOD_PAGE_SECTION_UNIT + ReferenceRows() * sizeof(CLodPartReference);
+		uint32_t linkRecords = 0;
 		for (const uint32_t n : hierarchy[0].nodes) {
 			const ClusterLODNode& node = tables.nodes[n];
 			bytes += sizeof(CLodPageNode);
 			if (!tables.nodeSkinningInfos.empty()) bytes += sizeof(CLodPageNodeSkinning) + size_t{ tables.nodeSkinningInfos[n].boneCount } * 4u;
 			if (node.range.kind == CLOD_NODE_INTERNAL) continue;
 			if (tables.groups[node.range.ownerGroupId].branchGroupId >= 0) bytes += sizeof(CLodVoxelBoundary);
-			if (SetOf(node.range.ownerGroupId).size() > 1u || node.range.kind == CLOD_NODE_PORTAL) bytes += 6u * sizeof(CLodLink);
+			linkRecords += LinkRecordsOf(node);
 			if (node.range.kind != CLOD_NODE_PORTAL) continue;
 			bytes += sizeof(CLodPortalRecord) + sizeof(CLodPartInstanceRecord);
 			const uint32_t transform = tables.assemblyInstances[node.range.indexOrOffset].transformIndex;
@@ -433,9 +479,18 @@ struct PartEncoder::Impl
 		}
 		// Its clusters' runs and links: the builders leave room for them in a page (PageUnit::partBytes), which is what is compared here.
 		size_t slots = 0;
-		for (const uint32_t group : clusterPages[page].groups) slots += tables.groups[group].segmentCount * 7u + 1u;
-		bytes += slots * sizeof(CLodPageRun);
-		return bytes <= CLOD_PAGE_SIZE;
+		std::unordered_map<uint32_t, uint32_t> refined; // sets, by their last group, and their most link records
+		for (const uint32_t group : clusterPages[page].groups) {
+			slots += tables.groups[group].segmentCount * 7u + 1u;
+			for (uint32_t s = tables.groups[group].firstSegment; s < tables.groups[group].firstSegment + tables.groups[group].segmentCount; ++s) {
+				if (tables.segments[s].refinedGroup < 0) continue;
+				const std::vector<uint32_t> set = SetOf(static_cast<uint32_t>(tables.segments[s].refinedGroup));
+				refined.emplace(set.back(), set.size() > 1u || IsLink(set.back()) ? 6u : 2u);
+			}
+		}
+		bytes += slots * sizeof(CLodPageRun) + linkRecords * sizeof(CLodLink);
+		for (const auto& [group, records] : refined) linkRecords += records;
+		return bytes <= CLOD_PAGE_SIZE && linkRecords <= kMaxLinkRecords;
 	}
 
 	void CollectDependencies()
@@ -516,7 +571,7 @@ struct PartEncoder::Impl
 				if (firstPageOf[group] == kNone) Fail(std::format("clusters refine into group {}, which has none", group));
 				const uint32_t entry = entryOfPage[firstPageOf[group]];
 				add(0u, (PartPageBaseBranches(index.pages[entry]) & branch) != 0u ? 0u : entry);
-				allTriangles &= (tables.groups[group].flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u;
+				allTriangles &= GroupIsTraced(tables, group);
 				continue;
 			}
 			for (const uint32_t p : portalsOf[group]) {
@@ -562,11 +617,67 @@ struct PartEncoder::Impl
 		return links.emplace(last, std::move(link)).first->second;
 	}
 
+	// What a leaf's segments refine into, as a link of the page, or 0: nothing, or not the same things under the same condition, so that
+	// each cluster has to be asked.
+	uint32_t NameRefined(PageLinks& page, uint32_t first, uint32_t last)
+	{
+		std::vector<uint32_t> sets;
+		for (uint32_t s = first; s < last; ++s) {
+			if (tables.segments[s].meshletCount == 0u) continue;
+			if (tables.segments[s].refinedGroup < 0) return 0u;
+			const uint32_t set = SetOf(static_cast<uint32_t>(tables.segments[s].refinedGroup)).back();
+			if (!std::ranges::contains(sets, set)) sets.push_back(set);
+		}
+		if (sets.empty()) return 0u;
+		if (sets.size() == 1u) return page.Name(sets.front(), LinkTo(sets.front()));
+		std::ranges::sort(sets);
+		auto& [number, link] = unions[sets];
+		if (!link) {
+			number = static_cast<uint32_t>(unions.size()) - 1u;
+			link = std::make_unique<Link>(LinkTo(sets.front()));
+			for (const uint32_t set : sets) {
+				const Link& of = LinkTo(set);
+				if (ClusterLODGroupBranches(tables.groups[set].flags) != ClusterLODGroupBranches(tables.groups[sets.front()].flags) || std::memcmp(&of.triangle, &link->triangle, sizeof(Boundary)) != 0 ||
+					std::memcmp(&of.voxel, &link->voxel, sizeof(Boundary)) != 0) {
+					link->triangleTargets.assign(CLOD_LINK_MAX_TARGETS + 1u, 0u); // no link
+					break;
+				}
+				const auto add = [](std::vector<uint32_t>& to, const std::vector<uint32_t>& from) {
+					for (const uint32_t word : from) if (!std::ranges::contains(to, word)) to.push_back(word);
+				};
+				add(link->triangleTargets, of.triangleTargets);
+				add(link->voxelTargets, of.voxelTargets);
+				link->hasVoxelLink |= of.hasVoxelLink;
+				link->allTriangles &= of.allTriangles;
+			}
+			link->moreTargets = static_cast<uint32_t>(std::max(link->triangleTargets.size(), link->hasVoxelLink ? link->voxelTargets.size() : 0u)) - 1u;
+		}
+		return link->moreTargets < CLOD_LINK_MAX_TARGETS ? page.Name(kUnion | number, *link) : 0u;
+	}
+
+	// CLOD_PAGE_NODE_FLAG_* of a leaf's or portal's group.
+	uint32_t NodeFlags(uint32_t group, bool portal) const
+	{
+		const uint32_t branches = parents.forked ? ClusterLODGroupBranches(tables.groups[group].flags) : CLOD_BRANCH_ALL;
+		const int32_t above = CoarserGroup(tables.groups, group, CLOD_BRANCH_TRIANGLE);
+		uint32_t flags = (tables.groups[group].flags & CLOD_GROUP_FLAG_NO_STAND_IN) != 0u ? CLOD_PAGE_NODE_FLAG_NO_STAND_IN : 0u;
+		if ((branches & CLOD_BRANCH_TRIANGLE) != 0u) {
+			if (above < 0) flags |= CLOD_PAGE_NODE_FLAG_TOP_TRIANGLE;
+			else if (portal && (tables.groups[static_cast<size_t>(above)].flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) flags |= CLOD_PAGE_NODE_FLAG_VOXEL_STAND_IN;
+		}
+		if ((branches & CLOD_BRANCH_VOXEL) != 0u && CoarserGroup(tables.groups, group, CLOD_BRANCH_VOXEL) < 0) flags |= CLOD_PAGE_NODE_FLAG_TOP_VOXEL;
+		// Nothing stands for a coarsest portal, or something that has no pages itself: there is nothing that rays could not draw.
+		if (portal ? above < 0 || firstPageOf[static_cast<size_t>(above)] == kNone || GroupIsTraced(tables, static_cast<uint32_t>(above)) : GroupIsTraced(tables, group)) flags |= CLOD_PAGE_NODE_FLAG_TRACED;
+		return flags;
+	}
+
+	uint32_t Level(uint32_t group) const { return static_cast<uint32_t>(std::max(tables.groups[group].depth, 0)); }
+
 	uint32_t RunFlags(uint32_t group) const
 	{
 		const uint32_t branches = parents.forked ? ClusterLODGroupBranches(tables.groups[group].flags) : CLOD_BRANCH_ALL;
 		return ((branches & CLOD_BRANCH_TRIANGLE) != 0u ? CLOD_RUN_FLAG_BRANCH_TRIANGLE : 0u) | ((branches & CLOD_BRANCH_VOXEL) != 0u ? CLOD_RUN_FLAG_BRANCH_VOXEL : 0u) |
-			(channels[group] != 0u ? CLOD_RUN_FLAG_CHANNELS : 0u);
+			(channels[group] != 0u ? CLOD_RUN_FLAG_CHANNELS : 0u) | (GroupIsTraced(tables, group) ? CLOD_RUN_FLAG_TRACED : 0u);
 	}
 
 	// 1 + the boundary's place among the page's, or 0 for a group that has none of its own in the voxel branch.
@@ -640,7 +751,8 @@ struct PartEncoder::Impl
 				}
 				if (node.range.kind == CLOD_NODE_INTERNAL) {
 					const Place child = nodePlaces[node.range.indexOrOffset];
-					record.kindAndFlags = CLodPackNodeKind(CLOD_PAGE_NODE_INTERNAL, 0u, hasChannels, node.range.countMinusOne + 1u, 0u);
+					if (hasChannels == 0u) record.measuredError = record.quadricError, record.appearanceError = 0.0f;
+					record.kindAndFlags = CLodPackNodeKind(CLOD_PAGE_NODE_INTERNAL, 0u, hasChannels, node.range.countMinusOne + 1u, 0u, 0u, 0u);
 					record.target = CLodPackNodeAddress(child.index + CLOD_PAGE_FIRST_NODE_BLOCK, hierarchyEntries[child.page]);
 					out.nodes.push_back(record);
 					continue;
@@ -648,11 +760,11 @@ struct PartEncoder::Impl
 				const uint32_t g = node.range.ownerGroupId;
 				const uint32_t branches = parents.forked ? ClusterLODGroupBranches(tables.groups[g].flags) : CLOD_BRANCH_ALL;
 				record.group = g;
-				record.quadricError = boundaries[g].quadric;
+				record.quadricError = boundaries[g].quadric, record.measuredError = boundaries[g].measured, record.appearanceError = boundaries[g].appearance;
 				const uint32_t boundary = NameVoxelBoundary(g, out.boundaries);
 				const std::vector<uint32_t> set = SetOf(g);
 				if (node.range.kind == CLOD_NODE_PORTAL) {
-					record.kindAndFlags = CLodPackNodeKind(CLOD_PAGE_NODE_PORTAL, branches, hasChannels, 0u, boundary);
+					record.kindAndFlags = CLodPackNodeKind(CLOD_PAGE_NODE_PORTAL, branches, hasChannels, 0u, NodeFlags(g, true), Level(g), boundary);
 					record.target = static_cast<uint32_t>(out.portals.size());
 					out.portalNumbers.push_back(node.range.indexOrOffset);
 					sameNumbers &= node.range.indexOrOffset == number++;
@@ -660,17 +772,10 @@ struct PartEncoder::Impl
 					out.nodes.push_back(record);
 					continue;
 				}
-				if (set.size() > 1u) record.memberLink = out.links.Name(set.back(), LinkTo(g));
-				// The leaf's clusters: of its joined segments, or for voxels of all segments in a row that refine into the same group.
-				const ClusterLODGroup& group = tables.groups[g];
 				const bool voxel = node.range.kind == CLOD_NODE_VOXEL_LEAF;
-				const uint32_t first = voxel ? group.firstSegment + node.range.indexOrOffset : node.range.indexOrOffset;
-				const uint32_t end = group.firstSegment + group.segmentCount;
-				if (first < group.firstSegment || first >= end) Fail(std::format("a leaf of group {} names another's clusters", g));
-				uint32_t last = first + 1u;
-				if (voxel) while (last < end && tables.segments[last].refinedGroup == tables.segments[first].refinedGroup) ++last;
-				else last = first + ClusterLODLeafSegmentCount(node.range);
-				if (last > end) Fail(std::format("a leaf of group {} has more segments than the group", g));
+				const auto [first, last] = LeafSegments(node);
+				const uint32_t member = set.size() > 1u ? out.links.Name(set.back(), LinkTo(g)) : 0u;
+				record.links = CLodPackNodeLinks(member, NameRefined(out.links, first, last));
 				uint32_t count = 0, firstPage = kNone, firstCluster = 0, atPage = 0, atCluster = 0;
 				for (uint32_t s = first; s < last; ++s) {
 					const ClusterLODGroupSegment& segment = tables.segments[s];
@@ -689,7 +794,7 @@ struct PartEncoder::Impl
 					count += segment.meshletCount;
 				}
 				if (firstPage == kNone) Fail(std::format("a leaf of group {} has no clusters", g));
-				record.kindAndFlags = CLodPackNodeKind(voxel ? CLOD_PAGE_NODE_VOXELS : CLOD_PAGE_NODE_TRIANGLES, branches, hasChannels, 0u, boundary);
+				record.kindAndFlags = CLodPackNodeKind(voxel ? CLOD_PAGE_NODE_VOXELS : CLOD_PAGE_NODE_TRIANGLES, branches, hasChannels, 0u, NodeFlags(g, false), Level(g), boundary);
 				record.target = CLodPackRunAddress(clusterPages[firstPage].runOfCluster[firstCluster], entryOfPage[firstPage]);
 				record.clusters = CLodPackClusterRange(firstCluster, count);
 				out.nodes.push_back(record);
@@ -722,21 +827,29 @@ struct PartEncoder::Impl
 			out.instances.push_back(record);
 		}
 		const Place target = other ? Place{ 0u, 0u } : nodePlaces[portal.targetNode];
-		uint32_t sourceGroup = kNone;
-		if (const int32_t above = tables.groups[set.front()].parentGroupId; above >= 0) sourceGroup = static_cast<uint32_t>(above);
+		const uint32_t branches = parents.forked ? ClusterLODGroupBranches(tables.groups[set.front()].flags) : CLOD_BRANCH_ALL;
+		const auto sourceEntry = [&](uint32_t branch) {
+			const int32_t above = CoarserGroup(tables.groups, set.front(), (branches & branch) != 0u ? branch : branches);
+			return above >= 0 && firstPageOf[static_cast<size_t>(above)] != kNone ? static_cast<uint16_t>(entryOfPage[firstPageOf[static_cast<size_t>(above)]]) : uint16_t{ CLOD_PORTAL_SLOT_NONE };
+		};
 		out.portals.push_back({
 			.instance = Narrow(instance->second, "a page's part instance"),
 			.link = Narrow(out.links.Name(set.back(), LinkTo(set.back())), "a link's name"),
 			.node = CLodPackPortalNode(target.index + CLOD_PAGE_FIRST_NODE_BLOCK, other ? 0u : hierarchyEntries[target.page], portal.flags & ~CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL),
-			.sourceEntry = sourceGroup != kNone && firstPageOf[sourceGroup] != kNone ? static_cast<uint16_t>(entryOfPage[firstPageOf[sourceGroup]]) : uint16_t{ CLOD_PORTAL_SLOT_NONE },
-			.depth = other ? uint16_t{ 1u } : Narrow(portal.stackDepth, "a portal's depth"),
+			.sourceEntry = sourceEntry(CLOD_BRANCH_TRIANGLE),
+			.voxelSourceEntry = sourceEntry(CLOD_BRANCH_VOXEL),
 			.entryError = tables.portalEntryErrors[number] });
 	}
+
+	uint32_t ReferenceRows() const { return static_cast<uint32_t>((tables.externalParts.size() + CLOD_PART_REFERENCE_ROWS - 1u) / CLOD_PART_REFERENCE_ROWS) * CLOD_PART_REFERENCE_ROWS; }
 
 	CLodPartSectionsCounts CountsOf(uint32_t entry) const
 	{
 		CLodPartSectionsCounts counts;
-		if (entry == 0u) counts.directoryEntries = static_cast<uint32_t>(index.pages.size());
+		if (entry == 0u) {
+			counts.directoryEntries = static_cast<uint32_t>(index.pages.size());
+			counts.references = ReferenceRows();
+		}
 		size_t boundariesOfPage = 0;
 		if (const HierarchySections* of = SectionsOf(entry)) {
 			counts.nodes = static_cast<uint32_t>(of->nodes.size());

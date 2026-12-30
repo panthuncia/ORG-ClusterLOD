@@ -6,6 +6,19 @@
 #include "CLodShaders/include/clodTraversal.hlsli"
 #include "CLodShaders/include/clodPartAccess.hlsli"
 
+#if CLOD_PAGE_WALK
+#include "CLodShaders/include/clodPageWalk.hlsli"
+#endif
+
+bool CLodRunIsReplayed(CLodClusterRunRecord run)
+{
+#if CLOD_PAGE_WALK
+    return CLodWorkGraphIsPhase2();
+#else
+    return UnpackGroupSourceTag(run.groupIdPacked) == CLOD_RECORD_SOURCE_REPLAY;
+#endif
+}
+
 #define CLUSTER_CULL_BUCKETS_THREADS_PER_GROUP 32
 
 // SW raster batch accumulator (groupshared, per ClusterCull variant)
@@ -113,7 +126,7 @@ void ClusterCullBody(
         if (countReplayBucketRecord) {
             WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_BUCKET_RECORDS_DISPATCHED, 1);
         }
-        if (countReplayBucketRecord && UnpackGroupSourceTag(b.groupIdPacked) == CLOD_RECORD_SOURCE_REPLAY) {
+        if (countReplayBucketRecord && CLodRunIsReplayed(b)) {
             WGTelemetryAdd(WG_COUNTER_PHASE2_REPLAY_CLUSTER_BUCKET_RECORDS_CONSUMED, 1);
         }
     }
@@ -150,6 +163,10 @@ void ClusterCullBody(
     ClodCullingCamera lodCam = (ClodCullingCamera)0;
     bool cullCameraIsOrtho = false;
     bool lodCameraIsOrtho = false;
+#if CLOD_PAGE_WALK
+    CLodWalkPage walkPage = (CLodWalkPage)0;
+    CLodWalkView walkView = (CLodWalkView)0;
+#endif
     uint groupsBase = 0;
     uint meshVertexFlags = 0u;
     bool templateHasPalette = false;
@@ -184,7 +201,7 @@ void ClusterCullBody(
 
     if (hasBucket && b.pageAddress != CLOD_PAGE_NONE) {
         pageValid = true;
-        replaySource = (UnpackGroupSourceTag(b.groupIdPacked) == CLOD_RECORD_SOURCE_REPLAY);
+        replaySource = CLodRunIsReplayed(b);
         pageSlabDesc = CLodPageDescriptorIndex(b.pageAddress);
         pageSlabOff = CLodPageByteOffset(b.pageAddress);
 
@@ -279,9 +296,20 @@ void ClusterCullBody(
         cullCam = ClodLoadCullingCamera(b.viewId);
         lodCam = ClodLoadCullingCamera(lodViewId);
 
-        groupsBase = clodMeshMetadata.groupsBase;
         forceLodDecision = CLodForcedLevelEnabled(clodMeshMetadata);
-        g_clodUnifiedRt = CLodUnifiedRtCovered(instanceData, clodMeshMetadata);
+        g_clodUnifiedRt = !g_clodRaysDone && CLodUnifiedRtCovered(instanceData, clodMeshMetadata);
+
+#if CLOD_PAGE_WALK
+        const CLodPartPageHeader partHeader = CLodLoadPartPageHeader(pageSlabDesc, pageSlabOff);
+        partHasMaterialSlots = partHeader.materialSlotCount > 1u;
+        walkPage = CLodWalkPageOf(b.pageAddress, partHeader, b.groupIdPacked);
+        walkView.model = objectModelMatrix;
+        walkView.scale = lodUniformScale;
+        walkView.lodCam = lodCam;
+        walkView.drawRecordIndex = b.drawRecordIndex;
+        walkView.viewId = b.viewId;
+#else
+        groupsBase = clodMeshMetadata.groupsBase;
 
         // Own group EOD for streaming request priority
         {
@@ -299,6 +327,7 @@ void ClusterCullBody(
         }
 
         activeGroupScanCount = CLodStreamedGroupCount();
+#endif
     }
 
     // Meshlet loop - fixed iteration count eliminates WaveActiveMax divergence.
@@ -598,6 +627,13 @@ void ClusterCullBody(
                 // automatically; non-terminal meshlets are suppressed when
                 // the refined child boundary is still above the threshold and
                 // the refined child is resident.
+#if CLOD_PAGE_WALK
+                if (survives && !forceLodDecision &&
+                    CLodWalkLinkHides(walkPage, CLodClusterCullLink(clusterCullHeader), walkView, meshletCenterWorld, meshletRadiusWorld)) {
+                    survives = false;
+                    WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_CONDITION2, 1);
+                }
+#else
                 if (survives && !forceLodDecision) {
                     const int refinedGroupId =
                         (int)(clusterCullHeader.primitiveCountAndRefinedGroup >> 16u) - 1;
@@ -620,6 +656,7 @@ void ClusterCullBody(
                         WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_CONDITION2, 1);
                     }
                 }
+#endif
 #if CLOD_UNIFIED_RT
                 g_clodMayStream = true;
                 if (g_clodUnifiedRt && !replaySource) {
@@ -685,9 +722,15 @@ void ClusterCullBody(
                             ReplayTryAppendMeshlet(
                                 b.drawRecordIndex,
                                 b.viewId,
+#if CLOD_PAGE_WALK
+                                b.groupIdPacked,
+                                localMeshlet,
+                                b.pageAddress | (g_clodRaysDone ? CLOD_WALK_RAYS_DONE : 0u),
+#else
                                 UnpackGroupId(b.groupIdPacked),
                                 localMeshlet,
                                 b.pageAddress,
+#endif
                                 b.assemblyTransformIndex);
                         }
                         survives = false;
@@ -703,7 +746,11 @@ void ClusterCullBody(
         }
 
         const bool contributes = active && survives;
+#if CLOD_PAGE_WALK
+        const uint visibleGroupId = 0u; // the group is in the cluster's run
+#else
         const uint visibleGroupId = UnpackGroupId(b.groupIdPacked);
+#endif
 #if CLOD_UNIFIED_RT
         CLodUnifiedAppendRayTracingCluster(active && unifiedRtEmit, b, localMeshletIndex, visibleGroupId, clusterPaletteIndex);
 #endif

@@ -97,8 +97,33 @@ bool CLodTryLoadPortal(CLodMeshMetadata metadata, ClusterLODNode node, out Clust
     return true;
 }
 
+// An instance has two kinds of name. The table's index, and what the walk over pages makes (CLodInstanceName): bit 31, then the
+// record's 64-byte block in its page above the page's address. The sentinel has bit 31 too, so callers test for it first.
+static const uint CLOD_INSTANCE_NAME_IN_PAGE = 0x80000000u;
+
+uint CLodInstanceName(uint pageAddress, uint instancesOffset, uint instance)
+{
+    return CLOD_INSTANCE_NAME_IN_PAGE | ((((instancesOffset * CLOD_PAGE_SECTION_UNIT) >> 6u) + instance) << CLOD_PAGE_ADDRESS_BITS) |
+        (pageAddress & CLOD_PAGE_ADDRESS_MASK);
+}
+
+uint CLodInstanceByteOffset(uint instanceName)
+{
+    return CLodPageByteOffset(instanceName) + (((instanceName >> CLOD_PAGE_ADDRESS_BITS) & 0x3FFu) << 6u);
+}
+
 ClusterLODAssemblyTransform CLodLoadAssemblyTransform(uint assemblyTransformIndex)
 {
+    if ((assemblyTransformIndex & CLOD_INSTANCE_NAME_IN_PAGE) != 0u)
+    {
+        ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(CLodPageDescriptorIndex(assemblyTransformIndex))];
+        const uint address = CLodInstanceByteOffset(assemblyTransformIndex);
+        ClusterLODAssemblyTransform transform;
+        transform.row0 = asfloat(slab.Load4(address + CLOD_PART_INSTANCE_RECORD_ROW0_BYTE_OFFSET));
+        transform.row1 = asfloat(slab.Load4(address + CLOD_PART_INSTANCE_RECORD_ROW1_BYTE_OFFSET));
+        transform.row2 = asfloat(slab.Load4(address + CLOD_PART_INSTANCE_RECORD_ROW2_BYTE_OFFSET));
+        return transform;
+    }
     StructuredBuffer<ClusterLODAssemblyTransform> transforms = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyTransforms)];
     return transforms[assemblyTransformIndex];
 }
@@ -110,6 +135,23 @@ CLodAssemblyPlacement CLodLoadAssemblyPlacement(uint assemblyTransformIndex)
     {
         return (CLodAssemblyPlacement)0;
     }
+    if ((assemblyTransformIndex & CLOD_INSTANCE_NAME_IN_PAGE) != 0u)
+    {
+        ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(CLodPageDescriptorIndex(assemblyTransformIndex))];
+        const uint3 words = slab.Load3(CLodInstanceByteOffset(assemblyTransformIndex) + CLOD_PART_INSTANCE_RECORD_MATERIAL_BASE_BYTE_OFFSET);
+        CLodAssemblyPlacement placement = (CLodAssemblyPlacement)0;
+        placement.materialBase = words.x;
+        placement.boneRemapCount = words.z & 0xFFFFu;
+        if (placement.boneRemapCount != 0u)
+        {
+            const uint page = CLodPageByteOffset(assemblyTransformIndex);
+            const uint section = slab.Load(page + CLOD_PART_PAGE_HEADER_OFFSET + CLOD_PART_PAGE_HEADER_BONE_REMAPS_OFFSET_BYTE_OFFSET) & 0xFFFFu;
+            // For CLodLoadAssemblyBoneRemapIndex: the pool's buffer, and the first index's place there in words.
+            placement.boneRemapBase = CLOD_INSTANCE_NAME_IN_PAGE | (CLodPageBufferIndex(assemblyTransformIndex) << 29u) |
+                (((page + section * CLOD_PAGE_SECTION_UNIT) >> 2u) + words.y);
+        }
+        return placement;
+    }
     StructuredBuffer<CLodAssemblyPlacement> placements = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyPlacements)];
     return placements[assemblyTransformIndex];
 }
@@ -117,6 +159,12 @@ CLodAssemblyPlacement CLodLoadAssemblyPlacement(uint assemblyTransformIndex)
 // The draw's joint for a part's joint, by index from the placement's boneRemapBase.
 uint CLodLoadAssemblyBoneRemapIndex(uint remapIndex)
 {
+    if ((remapIndex & CLOD_INSTANCE_NAME_IN_PAGE) != 0u)
+    {
+        ConstantBuffer<ClodFrameConstants> frame = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::Frame)];
+        ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(frame.pagePoolDescriptorBase + ((remapIndex >> 29u) & 3u))];
+        return slab.Load((remapIndex & 0x1FFFFFFFu) << 2u);
+    }
     StructuredBuffer<uint> remapIndices = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::AssemblyBoneRemapIndices)];
     return remapIndices[remapIndex];
 }

@@ -98,6 +98,7 @@ namespace {
 		std::vector<Page> pages;
 		std::vector<Leaf> leaves;           // by group
 		std::vector<uint32_t> firstEntryOf; // by group, kNone without clusters
+		std::vector<uint32_t> clustersOf;   // by group: how many, on all its pages
 		std::vector<uint32_t> hierarchyParents; // pairs of a node page and a page that leads to it
 		std::vector<std::pair<uint32_t, uint32_t>> leafPages; // a group, and a node page with its leaf
 		ClusterLODGroupParents parents;
@@ -201,6 +202,18 @@ namespace {
 					break;
 				}
 			}
+			// Rows of references are counted back from the directory, which is named in blocks of 64 bytes.
+			const uint32_t references = page.part.Counts().references;
+			if (references % CLOD_PART_REFERENCE_ROWS != 0u || (entry == 0u ? references < tables.externalParts.size() || references >= tables.externalParts.size() + CLOD_PART_REFERENCE_ROWS : references != 0u)) {
+				note("entry {}: rows for {} part references, of {}", entry, references, tables.externalParts.size());
+			}
+			if (page.part.Plan().directory % 64u != 0u || page.part.Plan().instances % 64u != 0u) note("entry {}: its directory or its instances are not on 64 bytes", entry);
+			for (uint32_t i = 0; i < references; ++i) {
+				if (const CLodPartReference row = page.part.Reference(i); row.part != 0u || row.rootSlot != 0u) {
+					note("entry {}: its part references are not empty", entry);
+					break;
+				}
+			}
 			if (page.part.Counts().nodes > CLOD_PAGE_MAX_NODES) note("entry {}: {} nodes", entry, page.part.Counts().nodes);
 			if (page.kind == PageKind::Hierarchy && (page.part.Counts().runs != 0u || page.part.Counts().nodes == 0u)) note("entry {}: a hierarchy page has nodes and no runs", entry);
 			page.nodeSeen.assign(page.part.Counts().nodes, 0u);
@@ -226,6 +239,7 @@ namespace {
 		void CheckRuns()
 		{
 			firstEntryOf.assign(tables.groups.size(), kNone);
+			clustersOf.assign(tables.groups.size(), 0u);
 			for (uint32_t entry = 0; entry < pages.size(); ++entry) {
 				Page& page = pages[entry];
 				if (page.kind == PageKind::Hierarchy) continue;
@@ -249,6 +263,7 @@ namespace {
 					}
 					const uint32_t slot = CLodRunMaterialSlot(run);
 					if (slot >= std::max(tables.materialSlotCount, 1u)) Report("entry {}: run {} has material slot {}", entry, r, slot);
+					clustersOf[run.group] += count;
 					for (uint32_t c = first; c < first + count; ++c) {
 						Cluster& cluster = page.clusters[c];
 						cluster.group = run.group;
@@ -332,10 +347,29 @@ namespace {
 					if (!ReadVoxelBoundary(page, run.voxelBoundary, run.group, voxel)) Report("entry {}: run {}'s voxel boundary is not its group's", entry, r);
 					if (!SameBits(BoundaryOf(run), leaf.own) || !SameBits(voxel, leaf.voxel)) Report("entry {}: run {}'s bounds or errors are not its leaf's", entry, r);
 					const uint32_t flags = (leaf.branches & CLOD_BRANCH_TRIANGLE ? CLOD_RUN_FLAG_BRANCH_TRIANGLE : 0u) | (leaf.branches & CLOD_BRANCH_VOXEL ? CLOD_RUN_FLAG_BRANCH_VOXEL : 0u) |
-						(leaf.channels ? CLOD_RUN_FLAG_CHANNELS : 0u);
+						(leaf.channels ? CLOD_RUN_FLAG_CHANNELS : 0u) | (Traced(run.group) ? CLOD_RUN_FLAG_TRACED : 0u);
 					if (CLodRunFlags(run) != flags) Report("entry {}: run {}'s flags are not its group's", entry, r);
 				}
 			}
+		}
+
+		// Whether the RT view's culling takes a group (what CLodRtGroupBuildable asks): of the pages' clusters, not of a flag.
+		bool Traced(uint32_t group) const
+		{
+			return firstEntryOf[group] != kNone && pages[firstEntryOf[group]].kind == PageKind::Triangle && clustersOf[group] <= CLOD_MAX_CLUSTERS_PER_GROUP;
+		}
+
+		// CLOD_PAGE_NODE_FLAG_* of a leaf or portal, by the tables.
+		uint32_t NodeFlags(const CLodPageNode& node) const
+		{
+			const bool portal = CLodPageNodeKind(node) == CLOD_PAGE_NODE_PORTAL;
+			const int32_t above = CoarserGroup(tables.groups, node.group, CLOD_BRANCH_TRIANGLE), voxelAbove = CoarserGroup(tables.groups, node.group, CLOD_BRANCH_VOXEL);
+			const bool triangle = (CLodPageNodeBranches(node) & CLOD_BRANCH_TRIANGLE) != 0u, voxel = (CLodPageNodeBranches(node) & CLOD_BRANCH_VOXEL) != 0u;
+			const uint32_t source = above >= 0 ? firstEntryOf[static_cast<size_t>(above)] : kNone;
+			return ((portal ? source == kNone || Traced(static_cast<uint32_t>(above)) : Traced(node.group)) ? CLOD_PAGE_NODE_FLAG_TRACED : 0u) |
+				(portal && triangle && source != kNone && pages[source].kind == PageKind::Voxel ? CLOD_PAGE_NODE_FLAG_VOXEL_STAND_IN : 0u) |
+				((tables.groups[node.group].flags & CLOD_GROUP_FLAG_NO_STAND_IN) != 0u ? CLOD_PAGE_NODE_FLAG_NO_STAND_IN : 0u) |
+				(triangle && above < 0 ? CLOD_PAGE_NODE_FLAG_TOP_TRIANGLE : 0u) | (voxel && voxelAbove < 0 ? CLOD_PAGE_NODE_FLAG_TOP_VOXEL : 0u);
 		}
 
 		void CheckPortal(uint32_t entry, uint32_t n, const CLodPageNode& node, std::vector<uint8_t>& seen, std::vector<std::pair<uint32_t, uint32_t>>& stack)
@@ -490,10 +524,12 @@ namespace {
 			// The tables have one error for both branches of a shared group: the larger.
 			if (kind != CLOD_PAGE_NODE_INTERNAL) quadric = std::max(quadric, leaves[node.group].voxel.quadric);
 			if (!SameBits(node.cullingSphere, metric.cullingSphere) || !SameBits(node.lodSphere, metric.lodBoundingSphere) || !SameBits(quadric, metric.maxQuadricError) ||
-				!SameBits(node.measuredError, metric.maxMeasuredGeometricError) || !SameBits(node.appearanceError, metric.maxAppearanceError) ||
 				(CLodPageNodeHasChannels(node) != 0u) != ((metric.channelFlags & CLOD_NODE_CHANNELS_PRESENT) != 0u)) {
 				return false;
 			}
+			// Without channels the pages say what shaders take then: the quadric error, and no appearance error.
+			const bool channels = CLodPageNodeHasChannels(node) != 0u;
+			if (!SameBits(node.measuredError, channels ? metric.maxMeasuredGeometricError : node.quadricError) || !SameBits(node.appearanceError, channels ? metric.maxAppearanceError : 0.0f)) return false;
 			if (tables.nodeSkinningInfos.empty() != (part.Counts().skinnedNodes == 0u)) return false;
 			if (!tables.nodeSkinningInfos.empty()) {
 				const CLodPageNodeSkinning skinning = part.NodeSkinning(n);
@@ -537,7 +573,7 @@ namespace {
 			if (!SameBits(instance.row0, transform.row0) || !SameBits(instance.row1, transform.row1) || !SameBits(instance.row2, transform.row2) || !SameBits(portal.entryError, tables.portalEntryErrors[number])) return false;
 			if (CLodPortalFlags(portal) != (table.flags & ~CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL)) return false;
 			if (CLodPartInstancePart(instance) != (other ? table.stackDepth + 1u : 0u)) return false;
-			if (!other && (portal.depth != table.stackDepth || nodeNumber(CLodPortalNodeEntry(portal), CLodPortalNodeBlock(portal) - CLOD_PAGE_FIRST_NODE_BLOCK) != table.targetNode)) return false;
+			if (!other && nodeNumber(CLodPortalNodeEntry(portal), CLodPortalNodeBlock(portal) - CLOD_PAGE_FIRST_NODE_BLOCK) != table.targetNode) return false;
 			if (instance.materialBase != (table.transformIndex < tables.assemblyTransformMaterialBases.size() ? tables.assemblyTransformMaterialBases[table.transformIndex] : 0u)) return false;
 			if (table.transformIndex >= tables.assemblyBoneRemaps.size()) return instance.boneRemapCount == 0u && instance.boneRemapFlags == 0u;
 			const ClusterLODAssemblyBoneRemap& remap = tables.assemblyBoneRemaps[table.transformIndex];
@@ -665,35 +701,80 @@ namespace {
 			for (const auto& [group, portal] : CLodPartView(tables).GroupPortals()) portalsOf[group].push_back(portal);
 			for (uint32_t entry = 0; entry < pages.size(); ++entry) {
 				const Page& page = pages[entry];
-				std::map<uint32_t, uint32_t> names; // to the group
-				const auto check = [&](uint32_t name, int64_t refined, std::string_view what, uint32_t at) {
-					if ((name == 0u) != (refined < 0)) return Report("entry {}: {} {} has {}", entry, what, at, name == 0u ? "no link" : "a link to nothing");
+				std::map<uint32_t, std::vector<uint32_t>> names; // to the last groups of the sets
+				const auto checkSets = [&](uint32_t name, const std::vector<uint32_t>& sets, std::string_view what, uint32_t at) {
+					if ((name == 0u) != sets.empty()) return Report("entry {}: {} {} has {}", entry, what, at, name == 0u ? "no link" : "a link to nothing");
 					if (name == 0u) return;
-					const uint32_t last = GroupsUsedTogether(tables.groups, static_cast<uint32_t>(refined)).back();
-					if (const auto [known, added] = names.try_emplace(name, last); !added) {
-						if (known->second != last) Report("entry {}: {} {} has another's link", entry, what, at);
+					if (const auto [known, added] = names.try_emplace(name, sets); !added) {
+						if (known->second != sets) Report("entry {}: {} {} has another's link", entry, what, at);
 						return;
 					}
-					CheckLink(entry, page, name, last);
+					CheckLink(entry, page, name, sets);
+				};
+				const auto check = [&](uint32_t name, int64_t refined, std::string_view what, uint32_t at) {
+					std::vector<uint32_t> sets;
+					if (refined >= 0) sets.push_back(GroupsUsedTogether(tables.groups, static_cast<uint32_t>(refined)).back());
+					checkSets(name, sets, what, at);
 				};
 				for (uint32_t c = 0; c < page.clusters.size(); ++c) check(page.clusters[c].link, page.clusters[c].refined, "cluster", c);
 				for (uint32_t n = 0; n < page.part.Counts().nodes; ++n) {
 					const CLodPageNode node = page.part.Node(n);
 					const uint32_t kind = CLodPageNodeKind(node);
 					const bool member = kind != CLOD_PAGE_NODE_INTERNAL && kind != CLOD_PAGE_NODE_PORTAL && GroupsUsedTogether(tables.groups, node.group).size() > 1u;
-					check(node.memberLink, member ? int64_t{ node.group } : -1, "node", n);
-					if (kind != CLOD_PAGE_NODE_PORTAL) continue;
+					check(CLodPageNodeMemberLink(node), member ? int64_t{ node.group } : -1, "node", n);
+					const uint32_t refined = CLodPageNodeRefinedLink(node);
+					if (kind == CLOD_PAGE_NODE_INTERNAL) {
+						if (refined != 0u || CLodPageNodeFlags(node) != 0u || CLodPageNodeLevel(node) != 0u) Report("entry {}: internal node {} has what is a leaf's", entry, n);
+						continue;
+					}
+					if (CLodPageNodeFlags(node) != NodeFlags(node)) Report("entry {}: node {} has flags {:#x}, not {:#x}", entry, n, CLodPageNodeFlags(node), NodeFlags(node));
+					if (CLodPageNodeLevel(node) != static_cast<uint32_t>(std::max(tables.groups[node.group].depth, 0))) Report("entry {}: node {} is of level {}", entry, n, CLodPageNodeLevel(node));
+					if (kind != CLOD_PAGE_NODE_PORTAL) {
+						bool each = false;
+						const std::vector<uint32_t> sets = RefinedSets(node, each);
+						// A leaf without a link leaves it to its clusters, which only triangles are asked for.
+						if (refined != 0u || (sets.size() == 1u && !each) || (kind == CLOD_PAGE_NODE_VOXELS && !sets.empty())) checkSets(refined, each ? std::vector<uint32_t>{} : sets, "refining node", n);
+						continue;
+					}
+					if (refined != 0u) Report("entry {}: portal node {} refines by its portal's link only", entry, n);
+					if ((CLodPageNodeBranches(node) & ~BaseOf(entry)) != 0u) Report("entry {}: holds portal node {} and is not of the base, so what is above can hide without it", entry, n);
 					const CLodPortalRecord portal = page.part.Portal(node.target);
 					check(portal.link, node.group, "portal", node.target);
-					const int32_t above = tables.groups[GroupsUsedTogether(tables.groups, node.group).front()].parentGroupId;
-					const uint32_t source = above >= 0 ? firstEntryOf[static_cast<size_t>(above)] : kNone;
-					if (portal.sourceEntry != (source == kNone ? CLOD_PORTAL_SLOT_NONE : source)) Report("entry {}: portal {}'s source is entry {}", entry, node.target, portal.sourceEntry);
+					const auto source = [&](uint32_t branch) -> uint32_t {
+						const uint32_t branches = CLodPageNodeBranches(node);
+						const int32_t above = CoarserGroup(tables.groups, node.group, (branches & branch) != 0u ? branch : branches);
+						return above >= 0 && firstEntryOf[static_cast<size_t>(above)] != kNone ? firstEntryOf[static_cast<size_t>(above)] : CLOD_PORTAL_SLOT_NONE;
+					};
+					if (portal.sourceEntry != source(CLOD_BRANCH_TRIANGLE)) Report("entry {}: portal {}'s source is entry {}", entry, node.target, portal.sourceEntry);
+					if (portal.voxelSourceEntry != source(CLOD_BRANCH_VOXEL)) Report("entry {}: portal {}'s source is entry {} in the voxel branch", entry, node.target, portal.voxelSourceEntry);
 				}
 			}
 		}
 
-		void CheckLink(uint32_t entry, const Page& page, uint32_t name, uint32_t last)
+		// The sets that a leaf's clusters refine into, by their last groups. each: some refine into nothing.
+		std::vector<uint32_t> RefinedSets(const CLodPageNode& node, bool& each) const
 		{
+			std::vector<uint32_t> sets;
+			uint32_t to = CLodRunAddressEntry({ node.target }), at = CLodPageNodeFirstCluster(node);
+			for (uint32_t c = 0; c < CLodPageNodeClusterCount(node); ++c, ++at) {
+				if (at == pages[to].clusters.size()) ++to, at = 0u; // CheckLeaf went the same way
+				const int32_t refined = pages[to].clusters[at].refined;
+				if (refined < 0) each = true;
+				else if (const uint32_t set = GroupsUsedTogether(tables.groups, static_cast<uint32_t>(refined)).back(); !std::ranges::contains(sets, set)) sets.push_back(set);
+			}
+			std::ranges::sort(sets);
+			return sets;
+		}
+
+		// sets: what the link stands for, by their last groups. Several have one condition.
+		void CheckLink(uint32_t entry, const Page& page, uint32_t name, const std::vector<uint32_t>& sets)
+		{
+			const uint32_t last = sets.front();
+			for (const uint32_t set : sets) {
+				if (!SameBits(leaves[set].own, leaves[last].own) || !SameBits(leaves[set].voxel, leaves[last].voxel) || leaves[set].branches != leaves[last].branches) {
+					return Report("entry {}: a link is for groups {} and {}, which differ", entry, last, set);
+				}
+			}
 			const uint32_t targets = CLodLinkNameMoreTargets({ name }) + 1u, records = 1u + (targets - 1u + 7u) / 8u;
 			const bool both = CLodLinkNameHasVoxelLink({ name }) != 0u;
 			const uint32_t first = CLodLinkNameIndex({ name });
@@ -715,19 +796,19 @@ namespace {
 				}
 				std::ranges::sort(words);
 				words.erase(std::ranges::unique(words).begin(), words.end());
-				return Covered(entry, at + 1u, last, voxelOnly || at >= first - 1u + records ? CLOD_BRANCH_VOXEL : both || branches == CLOD_BRANCH_TRIANGLE ? CLOD_BRANCH_TRIANGLE : CLOD_BRANCH_ALL, words);
+				for (const uint32_t set : sets) Covered(entry, at + 1u, set, voxelOnly || at >= first - 1u + records ? CLOD_BRANCH_VOXEL : both || branches == CLOD_BRANCH_TRIANGLE ? CLOD_BRANCH_TRIANGLE : CLOD_BRANCH_ALL, words);
 			};
 			one(first - 1u, voxelOnly ? leaf.voxel : leaf.own);
 			if (both) one(first - 1u + records, leaf.voxel);
 			else if (branches == CLOD_BRANCH_ALL && !SameBits(leaf.own, leaf.voxel)) Report("entry {}: link {} has none for the voxel branch", entry, first);
-			if (CLodLinkNameAllTriangles({ name }) != ((branches & CLOD_BRANCH_TRIANGLE) != 0u && AllTriangles(last) ? 1u : 0u)) Report("entry {}: link {} is wrong about its targets' kind", entry, first);
+			if (CLodLinkNameAllTriangles({ name }) != ((branches & CLOD_BRANCH_TRIANGLE) != 0u && std::ranges::all_of(sets, [&](uint32_t set) { return AllTriangles(set); }) ? 1u : 0u)) Report("entry {}: link {} is wrong about its targets' kind", entry, first);
 		}
 
 		bool AllTriangles(uint32_t last)
 		{
 			return std::ranges::all_of(GroupsUsedTogether(tables.groups, last), [&](uint32_t group) {
 				if (parents.forked && (ClusterLODGroupBranches(tables.groups[group].flags) & CLOD_BRANCH_TRIANGLE) == 0u) return true;
-				if (firstEntryOf[group] != kNone) return (tables.groups[group].flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u;
+				if (firstEntryOf[group] != kNone) return Traced(group);
 				return std::ranges::all_of(portalsOf[group], [&](uint32_t p) {
 					const PartTargets::Entered entered = EnterPortal(p, CLOD_BRANCH_TRIANGLE);
 					return entered.allTriangles && std::ranges::all_of(entered.linkGroups, [&](uint32_t behind) { return AllTriangles(behind); });

@@ -64,6 +64,7 @@ public:
 	CLodPartInstanceRecord Instance(uint32_t index) const { return Load<CLodPartInstanceRecord>(m_plan.instances, index); }
 	CLodPortalRecord Portal(uint32_t index) const { return Load<CLodPortalRecord>(m_plan.portals, index); }
 	uint32_t BoneRemap(uint32_t index) const { return Load<uint32_t>(m_plan.boneRemaps, index); }
+	CLodPartReference Reference(uint32_t index) const { return Load<CLodPartReference>(m_plan.references, index); }
 	uint32_t DirectoryWord(uint32_t index) const { return Load<uint32_t>(m_plan.directory, index); }
 	CLodPageRun Run(uint32_t index) const { return Load<CLodPageRun>(m_plan.runs, index); }
 	CLodLink Link(uint32_t index) const { return Load<CLodLink>(m_plan.links, index); }

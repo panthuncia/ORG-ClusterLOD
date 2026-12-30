@@ -80,8 +80,19 @@ struct ComputeCullingShadowViews {
     org::DeclaredViewToken activeBlockMetadata, receiverSubpageMask, dynamicActiveBlockMetadata;
 };
 
+// The walk over pages, and the one over tables (CLodWalkMode). A mode that runs one of them only has that one's programs.
+enum class CLodWalk : uint8_t { Pages, Tables };
+
+// CLodWalkMode::Compare and Split: two walks in one frame, and their lists compared.
+struct ComputeCullingComparison {
+    org::modules::ModulePipeline hash, diff, finish;
+    org::DeclaredViewToken replay, replayState; // the first walk's
+    org::DeclaredViewToken table, samples, result;
+};
+
 struct ComputeCullingBindings {
-    ComputeCullingPrograms programs;
+    std::array<std::optional<ComputeCullingPrograms>, 2> programs; // by CLodWalk
+    std::optional<ComputeCullingComparison> comparison;
     org::DeclaredViewToken visibleClusters, visibleClusterTransformIndices, visibleClustersCounter;
     org::DeclaredViewToken swVisibleClustersCounter;  // Software classification only.
     // The unified main view's phase 1: the ray tracing view's cluster list.
@@ -117,6 +128,10 @@ struct ComputeCullingFrame {
     uint32_t viewDepthTable = 0u;
     uint32_t windEntryCount = 0u;
     uint32_t windGeneration = 1u;
+    CLodWalk walk = CLodWalk::Pages;
+    std::optional<CLodWalk> comparedWalk; // runs first
+    bool splitRaysAndRaster = false;      // the second of two compared walks takes them apart
+    bool nameWalk = false;                // the stages say whose they are
     // False when the frame has no render snapshot: nothing is recorded.
     bool active = false;
     // The revision audit's comparison: everything Record reads. `publication` only keeps the workloads' published tables
@@ -126,7 +141,8 @@ struct ComputeCullingFrame {
             && traversalDepth == other.traversalDepth && expansionFactor == other.expansionFactor
             && rasterBucketCount == other.rasterBucketCount && viewRasterInfoTable == other.viewRasterInfoTable
             && viewDepthTable == other.viewDepthTable && windEntryCount == other.windEntryCount
-            && windGeneration == other.windGeneration && active == other.active;
+            && windGeneration == other.windGeneration && walk == other.walk && comparedWalk == other.comparedWalk
+            && splitRaysAndRaster == other.splitRaysAndRaster && nameWalk == other.nameWalk && active == other.active;
     }
 };
 

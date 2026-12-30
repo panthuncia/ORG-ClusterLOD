@@ -248,8 +248,12 @@ namespace org::clod {
 			ClusterLODExternalPart name;
 			uint32_t standInGroup = UINT32_MAX;              // global; it stays a group that is never resident once the part is loaded
 			std::unique_ptr<org::BufferView> standInGroupView;
-			uint32_t standInPart = UINT32_MAX;               // the part number of that group
+			// Its number and root page slot. The mesh that is registered for it takes them over, so that whoever named it before it was
+			// loaded (a root page's references) finds it.
+			uint32_t standInPart = UINT32_MAX;
+			uint32_t rootPageSlot = 0; // CLodMeshMetadata::rootPageSlot
 			std::unique_ptr<org::BufferView> standInPartView;
+			std::unique_ptr<org::BufferView> standInRootPageView;
 			std::shared_ptr<CLodSharedStreamingState> state; // once registered
 			std::optional<LinkEntries> entries;              // of state, once a root needed them
 			// The groups that a portal needs, by how many of the entries its error reaches and the branches. Thousands of roots
@@ -338,6 +342,7 @@ namespace org::clod {
 			// GroupPageMap buffer view for this mesh's page map entries.
 			std::unique_ptr<org::BufferView> ownedPageMapView;
 			std::unique_ptr<org::BufferView> ownedRootPageView; // CLodMeshMetadata::rootPageSlot; null without pages
+			std::shared_ptr<const std::vector<CLodPartReference>> references; // CLodStreamedPart
 			uint32_t pageMapGlobalBase = 0; // global offset into GroupPageMap buffer
 			uint32_t totalPageMapEntries = 0;
 		};
@@ -432,6 +437,8 @@ namespace org::clod {
 		bool AttachParts(std::span<const std::shared_ptr<PortalPart>> parts, CLodSharedStreamingState& root);
 		// The registration of a part that the store loaded, for a host's mesh of the same entry. False when there is none, or it differs.
 		bool AdoptLoadedPart(const CLodMeshRegistration& registration);
+		// named: the part by name that the mesh is, whose number it takes unless another mesh has it already.
+		bool RegisterMeshAs(const CLodMeshRegistration& registration, PortalPart* named);
 		// False when a table has to grow first.
 		bool RegisterReadPart(ReadPart& read, std::vector<CLodAttachedPart>& outAttached);
 		void FailPart(PortalPart& part, std::string_view reason);

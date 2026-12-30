@@ -24,6 +24,7 @@ inline constexpr uint32_t CLOD_PAGE_MAX_NODES = 510u; // so that every block is 
 inline constexpr uint32_t CLOD_PAGE_SECTION_UNIT = 16u; // the part header's offsets count these bytes
 inline constexpr uint32_t CLOD_LINK_MAX_TARGETS = 16u;
 inline constexpr uint32_t CLOD_PORTAL_SLOT_NONE = 65535u;
+inline constexpr uint32_t CLOD_PART_REFERENCE_ROWS = 8u; // a part's references are padded to a multiple of these, so that the directory behind them starts on 64 bytes: a page and 12 bits name it
 inline constexpr uint32_t CLOD_PAGE_FLAG_ROOT = 1u << 0; // CLodPartPageHeader.flags: entry 0
 inline constexpr uint32_t CLOD_PAGE_FLAG_BASE_TRIANGLE = 1u << 1; // of the part's base, for the triangle branch (and for a part without a voxel branch): all pages of the base load and go together
 inline constexpr uint32_t CLOD_PAGE_FLAG_BASE_VOXEL = 1u << 2; // the same for the voxel branch
@@ -31,9 +32,15 @@ inline constexpr uint32_t CLOD_PAGE_NODE_INTERNAL = 0u; // CLodPageNode's kind
 inline constexpr uint32_t CLOD_PAGE_NODE_TRIANGLES = 1u;
 inline constexpr uint32_t CLOD_PAGE_NODE_VOXELS = 2u;
 inline constexpr uint32_t CLOD_PAGE_NODE_PORTAL = 3u;
+inline constexpr uint32_t CLOD_PAGE_NODE_FLAG_TRACED = 1u << 0; // CLodPageNode's flags. Leaf: a CLAS can be built of its clusters. Portal: rays draw what stands for it in the triangle branch
+inline constexpr uint32_t CLOD_PAGE_NODE_FLAG_VOXEL_STAND_IN = 1u << 1; // portal: voxels stand for it in the triangle branch, so rays go through it at any distance
+inline constexpr uint32_t CLOD_PAGE_NODE_FLAG_NO_STAND_IN = 1u << 2; // the builder left it without anything coarser that covers it
+inline constexpr uint32_t CLOD_PAGE_NODE_FLAG_TOP_TRIANGLE = 1u << 3; // its group is of the coarsest in the triangle branch
+inline constexpr uint32_t CLOD_PAGE_NODE_FLAG_TOP_VOXEL = 1u << 4; // the same in the voxel branch
 inline constexpr uint32_t CLOD_RUN_FLAG_BRANCH_TRIANGLE = 1u << 0; // CLodPageRun's flags: drawn in the triangle branch
 inline constexpr uint32_t CLOD_RUN_FLAG_BRANCH_VOXEL = 1u << 1; // drawn in the voxel branch; a part without forks has both
-inline constexpr uint32_t CLOD_RUN_FLAG_CHANNELS = 1u << 2; // its measured and appearance errors are meant
+inline constexpr uint32_t CLOD_RUN_FLAG_CHANNELS = 1u << 2; // its measured and appearance errors are channels of their own. Without them the measured error is the quadric one and the appearance error is 0, here and in nodes and links
+inline constexpr uint32_t CLOD_RUN_FLAG_TRACED = 1u << 3; // a CLAS can be built of its clusters: triangles, and no more of them in its group than one takes
 inline constexpr uint32_t CLOD_INSTANCE_NAME_FLAG_COMPOSED = 1u << 0; // CLodPartInstanceName's flags: the transform is composed at run time, for a part inside a part (stage 9; no builder sets it yet)
 inline constexpr uint32_t CLOD_PAGE_ATTRIBUTE_NORMAL = 1u << 0; // attributeMask: which optional sections a triangle page has
 inline constexpr uint32_t CLOD_PAGE_ATTRIBUTE_JOINTS = 1u << 1;
@@ -131,7 +138,9 @@ struct CLodPartPageHeader
 	uint16_t runsOffset = 0; // [12]
 	uint16_t linkCount = 0; // [12 high]
 	uint16_t linksOffset = 0; // [13]
-	uint16_t reserved[5] = {}; // [13 high]
+	uint16_t referenceCount = 0; // [13 high]
+	uint16_t referencesOffset = 0; // [14]
+	uint16_t reserved[3] = {}; // [14 high]
 };
 static_assert(sizeof(CLodPartPageHeader) == 64u);
 static_assert(offsetof(CLodPartPageHeader, owner) == 0u);
@@ -158,12 +167,24 @@ static_assert(offsetof(CLodPartPageHeader, runCount) == 46u);
 static_assert(offsetof(CLodPartPageHeader, runsOffset) == 48u);
 static_assert(offsetof(CLodPartPageHeader, linkCount) == 50u);
 static_assert(offsetof(CLodPartPageHeader, linksOffset) == 52u);
-static_assert(offsetof(CLodPartPageHeader, reserved) == 54u);
+static_assert(offsetof(CLodPartPageHeader, referenceCount) == 54u);
+static_assert(offsetof(CLodPartPageHeader, referencesOffset) == 56u);
+static_assert(offsetof(CLodPartPageHeader, reserved) == 58u);
+
+// Another part that this one names, written when loaded. In the root page, right in front of the directory and counted back from it: reference 1 is the last row. Rows of no reference are 0.
+struct CLodPartReference
+{
+	uint32_t part = 0; // [0] its number, which it has whether it is loaded or not
+	uint32_t rootSlot = 0; // [1] CLodMeshMetadata::rootPageSlot of that part
+};
+static_assert(sizeof(CLodPartReference) == 8u);
+static_assert(offsetof(CLodPartReference, part) == 0u);
+static_assert(offsetof(CLodPartReference, rootSlot) == 4u);
 
 // A node of the hierarchy. Siblings follow each other. The part's top node is the first of its root page.
 struct CLodPageNode
 {
-	uint32_t kindAndFlags = 0; // [0] branches: the leaf's or portal's group's, 1 triangle, 2 voxel; 0 for an internal node. childCount: of an internal node. voxelBoundary: 1 + the page's voxel boundary that replaces errors in the voxel branch, 0 for none
+	uint32_t kindAndFlags = 0; // [0] branches: the leaf's or portal's group's, 1 triangle, 2 voxel; 0 for an internal node. childCount: of an internal node. flags: CLOD_PAGE_NODE_FLAG_*, 0 for an internal node. level: the group's, 0 the finest; 0 for an internal node. voxelBoundary: 1 + the page's voxel boundary that replaces errors in the voxel branch, 0 for none
 	uint32_t target = 0; // [1] internal: its first child (CLodPackNodeAddress). Leaf: its clusters' first run (CLodPackRunAddress). Portal: the page's portal
 	uint32_t clusters = 0; // [2] a leaf's, in the page of its run. They go on at the first cluster of the next entry when the page has fewer: a voxel leaf of a group on several pages
 	uint32_t group = 0; // [3] a leaf's or portal's group, for diagnosis
@@ -172,7 +193,7 @@ struct CLodPageNode
 	float quadricError = 0.0f; // [12]
 	float measuredError = 0.0f; // [13]
 	float appearanceError = 0.0f; // [14]
-	uint32_t memberLink = 0; // [15] a leaf whose group replaces clusters only together with other groups or portals: the page's link to all of them (CLodPackLinkName), without which it must not draw. 0 for every other node
+	uint32_t links = 0; // [15] names of links of the node's own page (CLodPackLinkName), 0 for none. member: of a leaf whose group replaces clusters only together with other groups or portals: all of them, without which it must not draw. refined: of a leaf whose clusters all refine into the same: that, so that a leaf whose clusters all hide is known without its page. Every voxel leaf that refines has one
 };
 static_assert(sizeof(CLodPageNode) == 64u);
 static_assert(offsetof(CLodPageNode, kindAndFlags) == 0u);
@@ -184,20 +205,24 @@ static_assert(offsetof(CLodPageNode, lodSphere) == 32u);
 static_assert(offsetof(CLodPageNode, quadricError) == 48u);
 static_assert(offsetof(CLodPageNode, measuredError) == 52u);
 static_assert(offsetof(CLodPageNode, appearanceError) == 56u);
-static_assert(offsetof(CLodPageNode, memberLink) == 60u);
+static_assert(offsetof(CLodPageNode, links) == 60u);
 constexpr uint32_t CLodPageNodeKind(const CLodPageNode& record) { return record.kindAndFlags & 0x3u; }
 constexpr uint32_t CLodPageNodeBranches(const CLodPageNode& record) { return (record.kindAndFlags >> 2u) & 0x3u; }
 constexpr uint32_t CLodPageNodeHasChannels(const CLodPageNode& record) { return (record.kindAndFlags >> 4u) & 0x1u; }
-constexpr uint32_t CLodPageNodeChildCount(const CLodPageNode& record) { return (record.kindAndFlags >> 8u) & 0xFFu; }
-constexpr uint32_t CLodPageNodeVoxelBoundary(const CLodPageNode& record) { return record.kindAndFlags >> 16u; }
+constexpr uint32_t CLodPageNodeChildCount(const CLodPageNode& record) { return (record.kindAndFlags >> 5u) & 0xFu; }
+constexpr uint32_t CLodPageNodeFlags(const CLodPageNode& record) { return (record.kindAndFlags >> 9u) & 0x7Fu; }
+constexpr uint32_t CLodPageNodeLevel(const CLodPageNode& record) { return (record.kindAndFlags >> 16u) & 0x3Fu; }
+constexpr uint32_t CLodPageNodeVoxelBoundary(const CLodPageNode& record) { return record.kindAndFlags >> 22u; }
 // kindAndFlags's word; throws std::out_of_range when a part does not fit.
-constexpr uint32_t CLodPackNodeKind(uint32_t kind, uint32_t branches, uint32_t channels, uint32_t childCount, uint32_t voxelBoundary)
+constexpr uint32_t CLodPackNodeKind(uint32_t kind, uint32_t branches, uint32_t channels, uint32_t childCount, uint32_t flags, uint32_t level, uint32_t voxelBoundary)
 {
 	return clod_format_detail::Pack(kind, 0u, 2u, "CLod page format: CLodPageNode.kind does not fit in 2 bits") |
 		clod_format_detail::Pack(branches, 2u, 2u, "CLod page format: CLodPageNode.branches does not fit in 2 bits") |
 		clod_format_detail::Pack(channels, 4u, 1u, "CLod page format: CLodPageNode.channels does not fit in 1 bits") |
-		clod_format_detail::Pack(childCount, 8u, 8u, "CLod page format: CLodPageNode.childCount does not fit in 8 bits") |
-		clod_format_detail::Pack(voxelBoundary, 16u, 16u, "CLod page format: CLodPageNode.voxelBoundary does not fit in 16 bits");
+		clod_format_detail::Pack(childCount, 5u, 4u, "CLod page format: CLodPageNode.childCount does not fit in 4 bits") |
+		clod_format_detail::Pack(flags, 9u, 7u, "CLod page format: CLodPageNode.flags does not fit in 7 bits") |
+		clod_format_detail::Pack(level, 16u, 6u, "CLod page format: CLodPageNode.level does not fit in 6 bits") |
+		clod_format_detail::Pack(voxelBoundary, 22u, 10u, "CLod page format: CLodPageNode.voxelBoundary does not fit in 10 bits");
 }
 constexpr uint32_t CLodPageNodeFirstCluster(const CLodPageNode& record) { return record.clusters & 0xFFFFu; }
 constexpr uint32_t CLodPageNodeClusterCount(const CLodPageNode& record) { return record.clusters >> 16u; }
@@ -206,6 +231,14 @@ constexpr uint32_t CLodPackClusterRange(uint32_t first, uint32_t count)
 {
 	return clod_format_detail::Pack(first, 0u, 16u, "CLod page format: CLodPageNode.first does not fit in 16 bits") |
 		clod_format_detail::Pack(count, 16u, 16u, "CLod page format: CLodPageNode.count does not fit in 16 bits");
+}
+constexpr uint32_t CLodPageNodeMemberLink(const CLodPageNode& record) { return record.links & 0xFFFFu; }
+constexpr uint32_t CLodPageNodeRefinedLink(const CLodPageNode& record) { return record.links >> 16u; }
+// links's word; throws std::out_of_range when a part does not fit.
+constexpr uint32_t CLodPackNodeLinks(uint32_t member, uint32_t refined)
+{
+	return clod_format_detail::Pack(member, 0u, 16u, "CLod page format: CLodPageNode.member does not fit in 16 bits") |
+		clod_format_detail::Pack(refined, 16u, 16u, "CLod page format: CLodPageNode.refined does not fit in 16 bits");
 }
 
 // A node's bones, in the page's node bones. One a node, for parts with skinning.
@@ -242,7 +275,7 @@ struct CLodPartInstanceRecord
 	DirectX::XMFLOAT4 row0 = {}; // [0] the transform's rows act on column vectors
 	DirectX::XMFLOAT4 row1 = {}; // [4]
 	DirectX::XMFLOAT4 row2 = {}; // [8]
-	uint32_t partName = 0; // [12] part: in the file 0 for a part within this one, else 1 + the part reference; written when loaded: the part's number. flags: CLOD_INSTANCE_NAME_FLAG_*
+	uint32_t partName = 0; // [12] part: 0 for a part within this one, else 1 + the part reference (CLodPartReference). flags: CLOD_INSTANCE_NAME_FLAG_*
 	uint32_t materialBase = 0; // [13] added to the part's material slots
 	uint32_t firstBoneRemap = 0; // [14] in the page's bone remaps
 	uint16_t boneRemapCount = 0; // [15] 0: the part's bones are this part's
@@ -272,8 +305,8 @@ struct CLodPortalRecord
 	uint16_t instance = 0; // [0] the page's part instance
 	uint16_t link = 0; // [0 high] what it refines into (CLodPackLinkName): it opens under the link's rule, while its source entry is in
 	uint32_t node = 0; // [1] where traversal goes on in the instance's part. flags: CLOD_INSTANCE_FLAG_*, for all that is below
-	uint16_t sourceEntry = 0; // [2] the page with the clusters that stand for it; CLOD_PORTAL_SLOT_NONE when nothing does
-	uint16_t depth = 0; // [2 high] of portals within portals, at least 1
+	uint16_t sourceEntry = 0; // [2] the page with the clusters that stand for it in the triangle branch (in its own, if it has one only); CLOD_PORTAL_SLOT_NONE when nothing does
+	uint16_t voxelSourceEntry = 0; // [2 high] the same in the voxel branch
 	float entryError = 0.0f; // [3] in the part's space: the error of the part's cut that is as good as what stands for it
 };
 static_assert(sizeof(CLodPortalRecord) == 16u);
@@ -281,7 +314,7 @@ static_assert(offsetof(CLodPortalRecord, instance) == 0u);
 static_assert(offsetof(CLodPortalRecord, link) == 2u);
 static_assert(offsetof(CLodPortalRecord, node) == 4u);
 static_assert(offsetof(CLodPortalRecord, sourceEntry) == 8u);
-static_assert(offsetof(CLodPortalRecord, depth) == 10u);
+static_assert(offsetof(CLodPortalRecord, voxelSourceEntry) == 10u);
 static_assert(offsetof(CLodPortalRecord, entryError) == 12u);
 constexpr uint32_t CLodPortalNodeBlock(const CLodPortalRecord& record) { return record.node & 0x1FFu; }
 constexpr uint32_t CLodPortalNodeEntry(const CLodPortalRecord& record) { return (record.node >> 9u) & 0x7FFFu; }
@@ -339,7 +372,7 @@ struct CLodLink
 	float quadricError = 0.0f; // [4]
 	float measuredError = 0.0f; // [5]
 	float appearanceError = 0.0f; // [6]
-	uint32_t target = 0; // [7] the first page; the same word as a request. part: as in CLodPartInstanceRecord
+	uint32_t target = 0; // [7] the first page. part: as in CLodPartInstanceRecord. With the part's number there it is a request's word
 };
 static_assert(sizeof(CLodLink) == 32u);
 static_assert(offsetof(CLodLink, sphere) == 0u);
@@ -656,19 +689,21 @@ struct CLodPartSectionsCounts
 	uint32_t boneRemaps = 0;
 	uint32_t runs = 0;
 	uint32_t links = 0;
+	uint32_t references = 0; // a multiple of CLOD_PART_REFERENCE_ROWS
 };
 
 // Where the sections are, from the page's start. 0: the page does not have the section.
 struct CLodPartSectionsPlan
 {
 	uint32_t nodes = 0; // at CLOD_PAGE_FIRST_NODE_BLOCK
+	uint32_t instances = 0; // behind the nodes, so on 64 bytes: a page and 10 bits name one
+	uint32_t references = 0; // written when loaded, 0 in the file. The root page only
+	uint32_t directory = 0; // written when loaded: a word for each entry of the part, 0 in the file. The root page only. On 64 bytes
 	uint32_t nodeSkinning = 0;
 	uint32_t nodeBones = 0; // bone indices
 	uint32_t voxelBoundaries = 0;
-	uint32_t instances = 0;
 	uint32_t portals = 0;
 	uint32_t boneRemaps = 0; // by the instance's part's bone, this part's bone
-	uint32_t directory = 0; // written when loaded: a word for each entry of the part, 0 in the file. The root page only
 	uint32_t runs = 0; // in the clusters' order
 	uint32_t links = 0; // links, each with its further targets and its voxel link behind it
 	uint64_t endBytes = 0; // where the page's other sections start
@@ -684,6 +719,18 @@ inline CLodPartSectionsPlan CLodPlanPartSections(const CLodPartSectionsCounts& c
 		plan.nodes = static_cast<uint32_t>(cursor);
 		cursor = aligned(cursor + uint64_t{ 64 } * counts.nodes);
 	}
+	if (counts.instances != 0u) {
+		plan.instances = static_cast<uint32_t>(cursor);
+		cursor = aligned(cursor + uint64_t{ 64 } * counts.instances);
+	}
+	if (counts.references != 0u) {
+		plan.references = static_cast<uint32_t>(cursor);
+		cursor = aligned(cursor + uint64_t{ 8 } * counts.references);
+	}
+	if (counts.directoryEntries != 0u) {
+		plan.directory = static_cast<uint32_t>(cursor);
+		cursor = aligned(cursor + uint64_t{ 4 } * counts.directoryEntries);
+	}
 	if (counts.skinnedNodes != 0u) {
 		plan.nodeSkinning = static_cast<uint32_t>(cursor);
 		cursor = aligned(cursor + uint64_t{ 8 } * counts.skinnedNodes);
@@ -696,10 +743,6 @@ inline CLodPartSectionsPlan CLodPlanPartSections(const CLodPartSectionsCounts& c
 		plan.voxelBoundaries = static_cast<uint32_t>(cursor);
 		cursor = aligned(cursor + uint64_t{ 32 } * counts.voxelBoundaries);
 	}
-	if (counts.instances != 0u) {
-		plan.instances = static_cast<uint32_t>(cursor);
-		cursor = aligned(cursor + uint64_t{ 64 } * counts.instances);
-	}
 	if (counts.portals != 0u) {
 		plan.portals = static_cast<uint32_t>(cursor);
 		cursor = aligned(cursor + uint64_t{ 16 } * counts.portals);
@@ -707,10 +750,6 @@ inline CLodPartSectionsPlan CLodPlanPartSections(const CLodPartSectionsCounts& c
 	if (counts.boneRemaps != 0u) {
 		plan.boneRemaps = static_cast<uint32_t>(cursor);
 		cursor = aligned(cursor + uint64_t{ 4 } * counts.boneRemaps);
-	}
-	if (counts.directoryEntries != 0u) {
-		plan.directory = static_cast<uint32_t>(cursor);
-		cursor = aligned(cursor + uint64_t{ 4 } * counts.directoryEntries);
 	}
 	if (counts.runs != 0u) {
 		plan.runs = static_cast<uint32_t>(cursor);
@@ -746,6 +785,8 @@ inline CLodPartPageHeader CLodMakePartSectionsHeader(const CLodPartSectionsCount
 	header.runsOffset = static_cast<uint16_t>(clod_format_detail::Pack(plan.runs / CLOD_PAGE_SECTION_UNIT, 0u, 16u, "CLod page format: CLodPartPageHeader.runsOffset does not fit in 16 bits"));
 	header.linkCount = static_cast<uint16_t>(clod_format_detail::Pack(counts.links, 0u, 16u, "CLod page format: CLodPartPageHeader.linkCount does not fit in 16 bits"));
 	header.linksOffset = static_cast<uint16_t>(clod_format_detail::Pack(plan.links / CLOD_PAGE_SECTION_UNIT, 0u, 16u, "CLod page format: CLodPartPageHeader.linksOffset does not fit in 16 bits"));
+	header.referenceCount = static_cast<uint16_t>(clod_format_detail::Pack(counts.references, 0u, 16u, "CLod page format: CLodPartPageHeader.referenceCount does not fit in 16 bits"));
+	header.referencesOffset = static_cast<uint16_t>(clod_format_detail::Pack(plan.references / CLOD_PAGE_SECTION_UNIT, 0u, 16u, "CLod page format: CLodPartPageHeader.referencesOffset does not fit in 16 bits"));
 	return header;
 }
 

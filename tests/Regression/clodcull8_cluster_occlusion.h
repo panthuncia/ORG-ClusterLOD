@@ -25,6 +25,9 @@ struct TestDescriptor { float4 bounds; uint boneCount; };
 struct TestDrawRecord { uint instanceTransformIndex; };
 #define ClodHostCameras() ResourceDescriptorHeap[0]
 #define WGTelemetryAdd(counter, value)
+#define CLOD_PAGE_WALK 1
+#define CLOD_WALK_RAYS_DONE 0x80000000u
+static const bool g_clodRaysDone = false;
 )";
 
 // `kBoundsSphere`, `kPosedRadius` and `kDisplacementBound` are the test's. Kinds: 0 rigid, 1 skinned with posed bounds, 2 skinned over the
@@ -69,6 +72,20 @@ uint Survives(uint kind, bool replaySource)
     bool survives = true;
 )";
 
+// The text from `first` up to the end of the conditional block that it is in, with the blocks inside it.
+inline std::string RestOfBlock(const std::string& source, const std::string& first) {
+	const size_t begin = source.find(first);
+	Require(begin != std::string::npos, "the shader has no \"" + first + "\"");
+	int depth = 0;
+	for (size_t at = begin; at < source.size(); at = source.find('\n', at) + 1) {
+		const size_t text = source.find_first_not_of(" \t", at);
+		if (text != std::string::npos && source.compare(text, 3, "#if") == 0) ++depth;
+		if (text != std::string::npos && source.compare(text, 6, "#endif") == 0 && depth-- == 0) return source.substr(begin, at - begin);
+		if (source.find('\n', at) == std::string::npos) break;
+	}
+	throw std::runtime_error("the block of \"" + first + "\" does not end");
+}
+
 // The classes, the types, `before` (the test's constants and depth test) and the kernel up to its results.
 inline std::string ClusterOcclusion(const std::string& culling, const std::string& before) {
 	std::string text;
@@ -84,7 +101,7 @@ inline std::string ClusterOcclusion(const std::string& culling, const std::strin
 	if (culling.find(reach) != std::string::npos) {
 		text += "    const float displacementBound = ClodLoadMeshTemplateForDraw(kind).displacementBound;\n    " + vsm_review::Line(culling, reach);
 	}
-	text += Between(culling, "if (survives && CLodWorkGraphOcclusionEnabled()", "#endif");
+	text += RestOfBlock(culling, "if (survives && CLodWorkGraphOcclusionEnabled()");
 	return text + "\n    return survives ? 1u : 0u;\n}\n";
 }
 
