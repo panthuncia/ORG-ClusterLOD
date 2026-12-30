@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <ORGClusterLOD/Runtime/CLodCommon.h>
+#include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include "Resources/ResourceIdentifier.h"
 #include "VirtualGeometry/Culling/RenderPasses/CullingPassResources.h"
 
@@ -54,6 +55,11 @@ uint32_t BuildCullingFlags(const CullingPassConfig& config, const CullingSetting
 // generations that object culling reads. They are resolvers, so a change in the
 // draw lists rebinds them without redeclaring the pass.
 void DeclareCullingWorkloadInputs(org::RenderPassBuilder& builder, const CullingPassConfig& config);
+
+// The routes' defines (CullingPassConfig::materialRoutes, WritesLateList), for both backends' programs.
+void AppendMaterialRouteDefines(std::vector<org::modules::PipelineShaderDefine>& defines, const CullingPassConfig& config);
+// The late list, which the walk finds by name.
+void DeclareLateList(org::RenderPassBuilder& builder, const CullingPassConfig& config);
 
 void ResetCullingCounter(const std::shared_ptr<org::Buffer>& counter, const CullingUploader& upload);
 void ResetOcclusionReplayState(const std::shared_ptr<org::Buffer>& state, const CullingUploader& upload);

@@ -435,18 +435,20 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
     if (!CLodDrawIsRayTracingCovered(instanceData, clodMeshMetadata)) {
         return;
     }
+#if CLOD_ROUTES
+    // Raster draws the blended clusters (ClusterCullBody). A mesh with only one material has no others.
+    const bool raysLeaveClusters = CLodDrawHasLateRoute(instanceData);
+    if (raysLeaveClusters && !CLodTemplateHasPalette(instanceData)) {
+        return;
+    }
+#endif
 #elif CLOD_SKIP_RT_COVERED
     if (CLodDrawIsRayTracingCovered(instanceData, clodMeshMetadata) && !CLodDrawMixesRayTracingCoverage(instanceData)) {
         return;
     }
 #endif
 #if CLOD_UNIFIED_RT
-    // A ray-tracing-only workload (the transparent phase's lists) has a raster pass of its own.
-    g_clodRasterDone = CLOD_PC_OBJECT_CULL_RAY_TRACING_ONLY != 0u;
     g_clodRaysDone = !CLodDrawIsRayTracingCovered(instanceData, clodMeshMetadata);
-    if (g_clodRasterDone && g_clodRaysDone) {
-        return;
-    }
 #endif
     StructuredBuffer<ClodCamera> cameras =
         ClodHostCameras();
@@ -555,6 +557,9 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
 
 #if CLOD_RT_VIEW || CLOD_UNIFIED_RT
     if (CLodWalkPurposes().rays &&
+#if CLOD_ROUTES && CLOD_RT_VIEW && !CLOD_RT_VIEW_PATH_TRACED
+        !raysLeaveClusters && // its cut lacks clusters that another draw of the mesh may have
+#endif
         CLodRtTakeCoarseCutWithoutTraversal(clodMeshMetadata, clodMeshMetadataIndex, drawRecordIndex, objectModelMatrix, CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX)) {
         g_clodRaysDone = true;
         if (CLOD_RT_VIEW || g_clodRasterDone) {

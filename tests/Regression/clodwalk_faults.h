@@ -46,6 +46,10 @@ inline constexpr Fault kFaults[] = {
 	{ "a leaf's page is kept for raster alone", "include/clodPageWalk.hlsli", "CLodWalkAsks(draws), CLodWalkKeeps(draws), missing);",
 		"CLodWalkAsks(draws), draws.raster, missing);" },
 	{ "a portal's page is kept for raster alone", "include/clodPageWalk.hlsli", "    if (CLodWalkKeeps(portal.openFor))", "    if (portal.openFor.raster)" },
+	{ "clusters that do not write depth stay in raster's list", "include/clodClusterCull.hlsli", "                if (lateCluster) {", "                if (false) {" },
+	{ "clusters that do not write depth are in both lists", "include/clodClusterCull.hlsli", "                    lateEmit = survives;\n#endif\n                    survives = false;",
+		"                    lateEmit = survives;\n#endif" },
+	{ "every cluster of a mesh is late", "include/clodClusterCull.hlsli", "                if (lateCluster) {", "                if (g_world->draws[b.drawRecordIndex].late != 0u) {" },
 	{ "levels that are missing are not reported", "computeCulling.hlsl", "    CLodNoteTraversalDropped(nodeCounter[0]);\n", "" },
 };
 

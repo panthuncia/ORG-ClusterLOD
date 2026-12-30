@@ -152,7 +152,7 @@ namespace org::clod {
 
 	// A palette row as the host stored it (CLodMaterialPaletteEntry): the host's words, which the host names.
 	struct CLodPaletteEntryDescription {
-		std::uint32_t hostWords[2] = {};
+		std::uint32_t hostWords[3] = {};
 	};
 
 	// The palette row the resolve picks: a palette only when it has more than one row, the side band's index clamped to it;

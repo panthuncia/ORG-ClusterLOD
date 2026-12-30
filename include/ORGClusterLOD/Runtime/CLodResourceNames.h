@@ -35,6 +35,12 @@ namespace org::clod::res {
 	inline constexpr std::string_view StreamingLoadRequests = "CLod::StreamingLoadRequests";
 	inline constexpr std::string_view StreamingUsedPageBits = "CLod::StreamingUsedPageBits";
 	inline constexpr std::string_view StreamingRuntimeState = "CLod::StreamingRuntimeState";
+	// The clusters that do not write depth, from the visibility buffer's walk (CLodExtensionOptions::lateClusterCapacity): a packed
+	// visible cluster and its side band for each, and their count, which also counts those that did not fit. The walk may be in
+	// another graph than the passes that draw them, so the host owns the three and registers them in every graph.
+	inline constexpr std::string_view LateClusters = "CLod::LateClusters";
+	inline constexpr std::string_view LateClusterSideBand = "CLod::LateClusterSideBand";
+	inline constexpr std::string_view LateClustersCounter = "CLod::LateClustersCounter";
 	// The opaque variant's visible-cluster list, its side band (transform index per entry) and its Reyes dice queue. They are
 	// remade with every graph build (aliased transients), so a tool that reads them across a rebuild (a readback capture
 	// requested by identifier) finds each build's own buffer here rather than holding a retired build's object.

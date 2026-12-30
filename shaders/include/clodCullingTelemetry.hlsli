@@ -104,6 +104,9 @@ static const uint WG_COUNTER_RECEIVER_SUBPAGE_MESHLET_REJECTS = 247u;
 static const uint WG_COUNTER_VISIBLE_CLUSTERS_WANTED = 260u;
 // What the culling walks list, to compare two of them (CLOD_CULLING_LIST_COUNTERS): per phase the counts below, phase 2's after phase 1's.
 static const uint WG_COUNTER_CULLING_LISTS = 261u;
+// Clusters that asked for a place in the late list, and those of them that it had no room for.
+static const uint WG_COUNTER_LATE_CLUSTERS_WANTED = 283u;
+static const uint WG_COUNTER_LATE_CLUSTERS_DROPPED = 284u;
 static const uint CLOD_LISTED_RASTER_CLUSTERS = 0u; // Each kind of cluster is followed by the sum of its clusters' hashes.
 static const uint CLOD_LISTED_VOXEL_CLUSTERS = 2u;
 static const uint CLOD_LISTED_RAY_CLUSTERS = 4u;

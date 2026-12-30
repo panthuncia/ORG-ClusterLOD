@@ -34,10 +34,22 @@ bool CLodDrawIsRayTracingCovered(ClodMeshTemplate meshTemplate, CLodMeshMetadata
         !ClodHostHasMeaningfulDisplacement(CLodTemplateDisplacementMaterial(meshTemplate));
 }
 
-// Whether a covered draw may still have clusters raster keeps: a hierarchy root with a displaced palette row. Its clusters are told
-// apart one by one, by whether their own material displaces (ClusterCullBody in clodClusterCull.hlsli).
+// Whether a draw has a material that does not write depth.
+bool CLodDrawHasLateRoute(ClodMeshTemplate meshTemplate)
+{
+    return (CLodTemplateRoutes(meshTemplate) & CLOD_ROUTE_LATE_MASK) != 0u;
+}
+
+// Whether a covered draw may still have clusters raster keeps: a hierarchy root with a displaced palette row, or (CLOD_ROUTES) a draw
+// with a late route. Its clusters are told apart one by one, by what their own material does (ClusterCullBody in clodClusterCull.hlsli).
 bool CLodDrawMixesRayTracingCoverage(ClodMeshTemplate meshTemplate)
 {
+#if CLOD_ROUTES
+    if (CLodDrawHasLateRoute(meshTemplate))
+    {
+        return true;
+    }
+#endif
     return CLodTemplateHasPalette(meshTemplate) &&
         ClodHostHasMeaningfulDisplacement(CLodTemplateDisplacementMaterial(meshTemplate));
 }

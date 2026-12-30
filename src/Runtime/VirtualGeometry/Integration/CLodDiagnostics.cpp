@@ -150,7 +150,7 @@ namespace org::clod {
 				if (!Row(tables.materialRecords, paletteBase + slot, entry)) {
 					break;
 				}
-				description.palette.push_back({ { entry.hostWords[0], entry.hostWords[1] } });
+				description.palette.push_back({ { entry.hostWords[0], entry.hostWords[1], entry.hostWords[2] } });
 			}
 			const std::uint32_t requested = key.hasSideBand ? key.sideBandPaletteIndex : 0u;
 			description.paletteIndexUsed = (std::min)(requested, paletteCount - 1u);

@@ -209,6 +209,7 @@ org::modules::WorkGraphPipelineDesc WorkGraphCullingPass::WorkGraphDesc(const or
         { L"CLOD_WG_VOXEL_RASTER_QUEUE_DESCRIPTOR_BUFFER_ID", m_voxelQueueTable.ShaderDefine() },
         { L"CLOD_FORCE_VIEW_BRANCH", GetClusterLODForcedViewBranch() == 1u ? L"1" : GetClusterLODForcedViewBranch() == 2u ? L"2" : L"0" },
     };
+    org::clod::AppendMaterialRouteDefines(desc.defines, m_config);
     // The patch raster node displaces through the host's variant; without Reyes nothing displaces, and no variant applies.
     if (reyes) desc.defines = org::clod::CLodWithDisplacementVariant(std::move(desc.defines), variant);
     desc.exports = { "WG_ObjectCull", "WG_TraverseNodes", "WG_LeafNodes", "WG_ClusterCull1", "WG_ClusterCull2", "WG_ClusterCull4",
@@ -282,6 +283,7 @@ org::ResourceBindingToken WorkGraphCullingPass::DeclareSceneInputs(org::PassBuil
         org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialRaster });
     }
     org::clod::DeclareCullingWorkloadInputs(builder, m_config);
+    org::clod::DeclareLateList(builder, m_config);
 
     if (m_voxelQueueTable.Enabled()) {
         builder.ShaderResource(m_voxelQueueTable.Id().c_str());
@@ -528,7 +530,7 @@ WorkGraphCullingFrame WorkGraphCullingPass::Prepare(
         const auto workloads = org::clod::PrepareCLodCullingWorkloads(
             admitted, hostFrame->scene.get(), m_config.renderPhase,
             m_config.clodOnlyWorkloads, m_config.useShadowCascadeViews, m_config.rasterOutputKind, 64u,
-            "WorkGraphCullingPass");
+            "WorkGraphCullingPass", m_config.latePhase.Empty() ? nullptr : &m_config.latePhase);
         std::vector<ObjectCullRecord> records;
         records.reserve(workloads.size());
         for (const auto& workload : workloads) records.push_back({
@@ -686,6 +688,7 @@ void WorkGraphCullingPass::Update(const org::UpdateExecutionContext& executionCo
         return;
     }
     org::clod::ResetOcclusionReplayState(m_resources.occlusionReplay.state, upload);
+    if (m_config.WritesLateList()) org::clod::ResetCullingCounter(m_config.lateClustersCounter, upload);
     if (IsCLodWorkGraphTelemetryEnabled()) {
         org::clod::ResetCullingTelemetry(m_resources.telemetry, m_zeroTelemetryScratch, upload);
     }

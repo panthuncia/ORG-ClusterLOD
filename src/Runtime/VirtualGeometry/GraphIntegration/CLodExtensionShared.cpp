@@ -141,5 +141,29 @@ std::shared_ptr<org::PixelBuffer> CreateCLodVisibilityBuffer(uint32_t width, uin
     return visibilityBuffer;
 }
 
+std::shared_ptr<org::Buffer> CreateCLodLateClusters(uint32_t capacity)
+{
+    auto buffer = CreateAliasedUnmaterializedRawBuffer(static_cast<uint64_t>(capacity) * PackedVisibleClusterStrideBytes, true, false, true);
+    buffer->SetName("CLod Late Clusters");
+    org::memory::SetResourceUsageHint(*buffer, "Cluster LOD visibility");
+    return buffer;
+}
+
+std::shared_ptr<org::Buffer> CreateCLodLateClusterSideBand(uint32_t capacity)
+{
+    auto buffer = CreateAliasedUnmaterializedStructuredBuffer(capacity, CLodVisibleClusterSideBandStride, true, false, false, true);
+    buffer->SetName("CLod Late Cluster Side Band");
+    org::memory::SetResourceUsageHint(*buffer, "Cluster LOD visibility");
+    return buffer;
+}
+
+std::shared_ptr<org::Buffer> CreateCLodLateClustersCounter()
+{
+    auto buffer = CreateAliasedUnmaterializedStructuredBuffer(1u, sizeof(uint32_t), true, false, false, false);
+    buffer->SetName("CLod Late Clusters Counter");
+    buffer->Materialize();
+    return buffer;
+}
+
 } // namespace org::clod
 

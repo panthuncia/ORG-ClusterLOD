@@ -108,8 +108,8 @@ int main(int argc, char** argv)
 	// Of the cluster kernel, what decides for whom a cluster is drawn. The rest of it writes lists for the rasterizers.
 	const std::string cluster = load("include/clodClusterCull.hlsli");
 	const size_t begin = Once(cluster, "#if CLOD_RT_VIEW\n                CLodWalkFor asked = ");
-	const std::string_view last = "                unifiedRtEmit = asked.rays;\n#endif\n";
-	const size_t end = Once(cluster, last) + last.size();
+	const std::string_view last = "                }\n#endif\n";
+	const size_t end = cluster.find(last, Once(cluster, "                    lateEmit = survives;\n#endif\n")) + last.size();
 	if (end <= begin) Fail("the cluster kernel's text has another order");
 	out += "#define CLODWALK_CLUSTER_DECISION_FOLLOWS 1\n#include \"clodwalk_cluster_stub.h\"\n";
 	out += Translate(cluster.substr(begin, end - begin));

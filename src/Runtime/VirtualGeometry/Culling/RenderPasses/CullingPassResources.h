@@ -28,10 +28,15 @@ struct CullingPassConfig {
     CLodSoftwareRasterMode softwareRaster = CLodSoftwareRasterMode::WorkGraph;
     CLodRasterOutputKind rasterOutputKind = CLodRasterOutputKind::VisibilityBuffer;
     org::clod::CLodPhase renderPhase;
-    // A phase whose draw lists the first pass also culls, for the ray tracing selection only (CLodCullingWorkload::rayTracingOnly):
-    // the transparent phase's, on the ray tracing view and the unified main view, so blended content is in the BVH. Empty: none.
-    // Pure compute only.
-    org::clod::CLodPhase rayTracingOnlyPhase;
+    // A phase whose draw lists the first pass also culls: the transparent phase's, whose draws have materials that do not write
+    // depth, or have only such. Empty: none.
+    org::clod::CLodPhase latePhase;
+    // The draws' materials have routes (CLOD_ROUTES): raster's walk keeps the clusters that do not write depth out of its lists, a
+    // shadow's leaves out those that cast none, and the view of ray traced primary visibility leaves them to raster.
+    bool materialRoutes = false;
+    // With materialRoutes, on the visibility buffer's walk: the counter of the late list (res::LateClusters), which both phases add
+    // to and the first clears. Null: there is no late list, and nothing draws its clusters.
+    std::shared_ptr<org::Buffer> lateClustersCounter;
     bool clodOnlyWorkloads = false;
     bool useShadowCascadeViews = false;
     // The BVH's view: no frustum or occlusion culling, and only draws the BVH can represent.
@@ -57,6 +62,7 @@ struct CullingPassConfig {
 
     // Clusters are classified into hardware and software raster lists.
     bool UsesSWClassification() const { return CLodSoftwareRasterEnabled(softwareRaster); }
+    bool WritesLateList() const { return materialRoutes && lateClustersCounter; }
     bool UsesVisibilityBufferOutput() const { return rasterOutputKind == CLodRasterOutputKind::VisibilityBuffer; }
     bool UsesVirtualShadowOutput() const { return rasterOutputKind == CLodRasterOutputKind::VirtualShadow; }
     // Every output except virtual shadows occludes against a per-view depth pyramid.

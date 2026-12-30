@@ -82,6 +82,42 @@ void CLodUnifiedAppendRayTracingCluster(bool emit, CLodClusterRunRecord b, uint 
 }
 #endif
 
+#if CLOD_LATE_LIST
+// The list of clusters that do not write depth: a packed visible cluster and its side band, from both phases. The counter counts the
+// clusters that did not fit too, so its readers clamp it. LateClusterCullPass tests the list against the finished depth.
+void CLodAppendLateCluster(bool emit, CLodClusterRunRecord b, uint localMeshletIndex, uint paletteIndex)
+{
+    const uint4 mask = WaveActiveBallot(emit);
+    const uint count = countbits(mask.x) + countbits(mask.y) + countbits(mask.z) + countbits(mask.w);
+    if (count == 0u) {
+        return;
+    }
+    globallycoherent RWByteAddressBuffer clusters = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::LateClusters)];
+    RWStructuredBuffer<uint2> sideBand = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::LateClusterSideBand)];
+    RWStructuredBuffer<uint> counter = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::LateClustersCounter)];
+    uint capacity = 0u;
+    uint stride = 0u;
+    sideBand.GetDimensions(capacity, stride);
+    const uint leader = WaveFirstLaneFromMask(mask);
+    uint base = 0u;
+    if (WaveGetLaneIndex() == leader) {
+        InterlockedAdd(counter[0], count, base);
+        WGTelemetryAdd(WG_COUNTER_LATE_CLUSTERS_WANTED, count);
+        if (base + count > capacity) {
+            WGTelemetryAdd(WG_COUNTER_LATE_CLUSTERS_DROPPED, base + count - max(base, capacity));
+        }
+    }
+    base = WaveReadLaneAt(base, leader);
+    const uint index = base + WavePrefixCountBits(emit);
+    if (!emit || index >= capacity) {
+        return;
+    }
+    CLodStoreVisibleClusterForShadowLayer(clusters, index, b.viewId, b.drawRecordIndex, localMeshletIndex,
+        b.pageAddress, CLOD_PACKED_VISIBLE_CLUSTER_INVALID_SHADOW_CLIPMAP_INDEX, false);
+    sideBand[index] = uint2(b.assemblyTransformIndex, paletteIndex);
+}
+#endif
+
 void ClusterCullBody(
     CLodClusterRunRecord b,
     bool hasBucket,
@@ -168,6 +204,9 @@ void ClusterCullBody(
     float displacementBound = 0.0f; // the draw's (ClodMeshTemplate), object units
 #if CLOD_SKIP_RT_COVERED
     bool raysDrawUndisplaced = false; // a hierarchy root rays draw but for its displaced clusters
+#endif
+#if CLOD_ROUTES
+    uint templateRoutes = 0u; // the union of the draw's materials
 #endif
     bool forceLodDecision = false;
     uint skinningInstanceSlot = 0xFFFFFFFFu;
@@ -280,6 +319,9 @@ void ClusterCullBody(
 #if CLOD_SKIP_RT_COVERED
         raysDrawUndisplaced = CLodDrawIsRayTracingCovered(instanceData, clodMeshMetadata);
 #endif
+#if CLOD_ROUTES
+        templateRoutes = CLodTemplateRoutes(instanceData);
+#endif
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
         shadowDisplacementReach = CLodVirtualShadowDisplacementReach(instanceData, b.viewId, cullUniformScale);
 #endif
@@ -358,6 +400,9 @@ void ClusterCullBody(
         float meshletRadiusWorld = 0.0f;
         bool meshletNeedsReyesDisplacement = reyesDisplacementCandidate;
         bool unifiedRtEmit = false; // CLOD_UNIFIED_RT: this cluster goes to the ray tracing view's list.
+#if CLOD_LATE_LIST
+        bool lateEmit = false;
+#endif
         // A local light face's finest mip with active pages under the meshlet; 0 (mip 0's size, the conservative
         // choice for routing) when the query is skipped or this is a sun clip.
         uint meshletFinestLocalMip = 0u;
@@ -393,6 +438,14 @@ void ClusterCullBody(
 #if CLOD_UNIFIED_RT || CLOD_SKIP_RT_COVERED || (CLOD_RT_VIEW && !CLOD_RT_VIEW_PATH_TRACED)
                 // Before the displacement's fade: the cluster is raster's at any distance, as a displaced draw is.
                 const bool clusterDisplaces = meshletNeedsReyesDisplacement;
+#endif
+#if CLOD_ROUTES
+                uint clusterRoutes = templateRoutes;
+                if (templateRoutes != 0u && templateHasPalette) {
+                    clusterRoutes = CLodClusterRoutes(
+                        ClodLoadMeshTemplateForDraw(b.drawRecordIndex), templateRoutes, clusterPaletteIndex);
+                }
+                const bool lateCluster = (clusterRoutes & CLOD_ROUTE_LATE_MASK) != 0u;
 #endif
 
                 CLodClusterCullHeader clusterCullHeader;
@@ -549,10 +602,19 @@ void ClusterCullBody(
                     WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_FRUSTUM, 1);
                 }
 
-#if CLOD_SKIP_RT_COVERED
+#if CLOD_SKIP_RT_COVERED && CLOD_ROUTES
+                survives = survives && (clusterDisplaces || lateCluster || !raysDrawUndisplaced);
+#elif CLOD_SKIP_RT_COVERED
                 survives = survives && (clusterDisplaces || !raysDrawUndisplaced);
 #elif CLOD_RT_VIEW && !CLOD_RT_VIEW_PATH_TRACED
                 survives = survives && !clusterDisplaces;
+#if CLOD_ROUTES
+                // Rays replace raster's primary visibility: blended surfaces are drawn over what they find.
+                survives = survives && !lateCluster;
+#endif
+#endif
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW && CLOD_ROUTES
+                survives = survives && (clusterRoutes & CLOD_ROUTE_NO_SHADOW_MAP) == 0u;
 #endif
 
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
@@ -609,6 +671,16 @@ void ClusterCullBody(
 #endif
 #if CLOD_UNIFIED_RT
                 unifiedRtEmit = asked.rays;
+#endif
+
+#if CLOD_ROUTES && !CLOD_RT_VIEW && !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+                // Out of raster's lists, and not tested for occlusion here: the depth is not finished.
+                if (lateCluster) {
+#if CLOD_LATE_LIST
+                    lateEmit = survives;
+#endif
+                    survives = false;
+                }
 #endif
 
  #if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
@@ -696,6 +768,9 @@ void ClusterCullBody(
         const bool contributes = active && survives;
 #if CLOD_UNIFIED_RT
         CLodUnifiedAppendRayTracingCluster(active && unifiedRtEmit, b, localMeshletIndex, clusterPaletteIndex);
+#endif
+#if CLOD_LATE_LIST
+        CLodAppendLateCluster(active && lateEmit, b, localMeshletIndex, clusterPaletteIndex);
 #endif
         uint shadowClipmapIndex = CLOD_PACKED_VISIBLE_CLUSTER_INVALID_SHADOW_CLIPMAP_INDEX;
         VsmClipmapInfo shadowClipmapInfo = (VsmClipmapInfo)0;

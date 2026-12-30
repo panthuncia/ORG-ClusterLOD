@@ -30,6 +30,13 @@ static const uint CLOD_RASTER_FLAG_DOUBLE_SIDED = 1u << 1u; // Back faces draw.
 // both faces, and each hit asks the host what it lets through (ClodHostRayThrough, CLodRtTranslucency below).
 static const uint CLOD_RASTER_FLAG_RAY_TRANSLUCENT = 1u << 2u;
 
+// A slot's routes (ClodHostMaterialRoutes): where its clusters go, by what the material does. 0: it writes depth. The culling walk sends a
+// cluster with a late bit to that late list, which is tested once against the finished depth (lateClusterCull.hlsl), instead of the
+// visibility buffer's. CLodGpuTypes.h has the same bits.
+static const uint CLOD_ROUTE_LATE_TRANSPARENT = 1u << 0u; // The late list of blended surfaces.
+static const uint CLOD_ROUTE_LATE_MASK = 0xFFu;           // One bit for each late list.
+static const uint CLOD_ROUTE_NO_SHADOW_MAP = 1u << 8u;    // Casts no shadow map shadow.
+
 // What a ray hit on a CLOD_RASTER_FLAG_RAY_TRANSLUCENT material lets through (ClodHostRayThrough).
 struct CLodRtTranslucency
 {

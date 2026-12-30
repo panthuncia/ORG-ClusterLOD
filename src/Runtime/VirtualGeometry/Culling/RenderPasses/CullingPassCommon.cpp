@@ -8,6 +8,7 @@
 
 #include <ORGClusterLOD/Runtime/CLodTelemetry.h>
 #include <ORGClusterLOD/Runtime/CLodPublishedState.h>
+#include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include "Render/MemoryIntrospectionAPI.h"
 #include "Resources/Buffers/Buffer.h"
 #include <ORGClusterLOD/Runtime/CLodHost.h>
@@ -79,8 +80,21 @@ uint32_t BuildCullingFlags(const CullingPassConfig& config, const CullingSetting
 void DeclareCullingWorkloadInputs(org::RenderPassBuilder& builder, const CullingPassConfig& config)
 {
     org::clod::CLodPublishedState().DeclareCullingInputs(builder, config.renderPhase, config.clodOnlyWorkloads);
-    if (!config.rayTracingOnlyPhase.Empty())
-        org::clod::CLodPublishedState().DeclareCullingInputs(builder, config.rayTracingOnlyPhase, config.clodOnlyWorkloads);
+    if (!config.latePhase.Empty())
+        org::clod::CLodPublishedState().DeclareCullingInputs(builder, config.latePhase, config.clodOnlyWorkloads);
+}
+
+void AppendMaterialRouteDefines(std::vector<org::modules::PipelineShaderDefine>& defines, const CullingPassConfig& config)
+{
+    // Named only when compiled in, so that a scene without such materials keeps the programs that it has.
+    if (config.materialRoutes) defines.push_back({ L"CLOD_ROUTES", L"1" });
+    if (config.WritesLateList()) defines.push_back({ L"CLOD_LATE_LIST", L"1" });
+}
+
+void DeclareLateList(org::RenderPassBuilder& builder, const CullingPassConfig& config)
+{
+    if (config.WritesLateList())
+        builder.UnorderedAccess(org::clod::res::LateClusters, org::clod::res::LateClusterSideBand, org::clod::res::LateClustersCounter);
 }
 
 void ResetCullingCounter(const std::shared_ptr<org::Buffer>& counter, const CullingUploader& upload)

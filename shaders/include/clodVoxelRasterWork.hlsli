@@ -43,6 +43,18 @@ void CLodAppendVoxelRasterClusterWork(
     {
         return;
     }
+#if CLOD_ROUTES
+    const uint voxelRoutes = CLodClusterRoutes(voxelTemplate, CLodTemplateRoutes(voxelTemplate), voxelPaletteIndex);
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+    if ((voxelRoutes & CLOD_ROUTE_NO_SHADOW_MAP) != 0u)
+#else
+    // No pass draws the voxels of a surface that does not write depth.
+    if ((voxelRoutes & CLOD_ROUTE_LATE_MASK) != 0u)
+#endif
+    {
+        return;
+    }
+#endif
 #if CLOD_SKIP_RT_COVERED
     // Rays draw this part of the root; only its displaced materials are raster's.
     if (CLodDrawIsRayTracingCovered(voxelTemplate, clodMeshMetadata) &&
