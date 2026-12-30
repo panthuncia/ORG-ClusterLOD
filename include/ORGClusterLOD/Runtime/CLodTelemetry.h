@@ -475,6 +475,11 @@ inline void RecordCLodMeshSource(uint64_t meshIdentity, std::string_view modelPa
     }
 }
 
+inline void ForgetCLodMeshSource(uint64_t meshIdentity) {
+    std::lock_guard lock(g_clodMeshSources.mutex);
+    g_clodMeshSources.meshes.erase(meshIdentity);
+}
+
 inline std::atomic<uint64_t> g_clodDirectionalShadowDebugSequence = 0;
 inline CLodDirectionalShadowDebugSnapshot g_clodDirectionalShadowDebugSnapshot{};
 

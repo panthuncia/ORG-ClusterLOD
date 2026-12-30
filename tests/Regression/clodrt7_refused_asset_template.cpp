@@ -126,6 +126,7 @@ void InstallHost(rhi::Device device) {
 	services.taskRunner = std::make_shared<NoTasks>();
 	services.device = [device] { return device; };
 	services.publishedState = std::make_shared<NoPublishedState>();
+	services.frameProgress = [] { return clod::CLodFrameProgress{}; };
 	services.rasterBucketTraits = [](uint32_t) { return 0u; };
 	clod::InstallCLodHostServices(std::move(services));
 }

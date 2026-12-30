@@ -67,33 +67,6 @@ bool HasPages(const CLodMeshAsset& asset) {
 	return std::ranges::any_of(asset.Part().Groups(), [](const ClusterLODGroup& group) { return group.pageCount != 0u; });
 }
 
-// A registration's table ranges. They go back to their tables unless the registration completes, so a refused mesh keeps
-// nothing and trying it again costs no space.
-class RegistrationAllocations {
-public:
-	RegistrationAllocations() = default;
-	RegistrationAllocations(const RegistrationAllocations&) = delete;
-	RegistrationAllocations& operator=(const RegistrationAllocations&) = delete;
-	~RegistrationAllocations() {
-		for (const Range& range : m_ranges) range.buffer->DeallocateRange(range.offset, range.size);
-	}
-
-	std::unique_ptr<org::BufferView> Add(org::DynamicBuffer& buffer, const void* data, size_t size, size_t elementSize) {
-		auto view = buffer.AddData(data, size, elementSize);
-		if (view) m_ranges.push_back({ &buffer, static_cast<size_t>(view->GetOffset()), static_cast<size_t>(view->GetSize()) });
-		return view;
-	}
-	void Commit() { m_ranges.clear(); }
-
-private:
-	struct Range {
-		org::DynamicBuffer* buffer;
-		size_t offset;
-		size_t size;
-	};
-	std::vector<Range> m_ranges;
-};
-
 }
 
 void CLodMeshTableBytes::AddMesh() {
@@ -183,9 +156,8 @@ uint64_t CLodGeometryStore::DiskStreamingGeneration() const {
 }
 
 CLodMeshCheck CLodGeometryStore::CheckMesh(const CLodMeshAsset& asset, bool skinned, bool hasHostGeometry, uint64_t meshIdentity) const {
-	// An asset is uploaded once: the upload releases the CPU hierarchy it is built from, so another would publish its
-	// groups empty, and leak the first's buffer ranges and global indices.
-	if (IsMeshRegistered(&asset)) {
+	// The upload releases the CPU hierarchy it is built from: without it the groups would be published empty.
+	if (IsMeshRegistered(&asset) || (asset.IsCLodMesh() && asset.Groups().empty())) {
 		return CLodMeshCheck::AlreadyUploaded;
 	}
 	const auto& pageDiskLocators = asset.PageDiskLocators();
@@ -235,21 +207,100 @@ bool CLodGeometryStore::IsMeshRegistered(const CLodMeshAsset* asset) const {
 	return FindSharedState(asset) != nullptr;
 }
 
-const CLodGeometryStore::RegisteredMesh* CLodGeometryStore::FindRegisteredMesh(const CLodMeshAsset* asset) const {
+std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::FindSharedState(const CLodMeshAsset* asset) const {
 	if (asset == nullptr) {
 		return nullptr;
 	}
 	const auto it = m_registeredMeshes.find(asset->Id());
-	return it != m_registeredMeshes.end() ? &it->second : nullptr;
-}
-
-std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::FindSharedState(const CLodMeshAsset* asset) const {
-	const RegisteredMesh* registered = FindRegisteredMesh(asset);
-	return registered != nullptr ? registered->streaming : nullptr;
+	return it != m_registeredMeshes.end() ? it->second : nullptr;
 }
 
 bool CLodGeometryStore::CanAllocate(const CLodMeshTableBytes& bytes) const {
-	return m_clodMeshMetadata->CanAllocateBytes(bytes.meshMetadata) && m_clodRootPages->CanAllocateBytes(bytes.rootPages);
+	CollectGoneParts();
+	const size_t rows = bytes.meshes - std::min(bytes.meshes, m_freePartNumbers.size());
+	return rows == 0u || (m_clodMeshMetadata->CanAllocateBytes(rows * sizeof(CLodMeshMetadata)) && m_clodRootPages->CanAllocateBytes(rows * sizeof(uint32_t)));
+}
+
+// ---- Part numbers
+
+void CLodGeometryStore::CollectGoneParts() const {
+	std::vector<uint32_t> gone;
+	{
+		std::lock_guard lock(m_gonePartsMutex);
+		gone.swap(m_goneParts);
+	}
+	m_freePartNumbers.append_range(gone);
+}
+
+std::optional<uint32_t> CLodGeometryStore::TakePartNumber() {
+	CollectGoneParts();
+	if (!m_freePartNumbers.empty()) {
+		const uint32_t part = m_freePartNumbers.front();
+		m_freePartNumbers.pop_front();
+		return part;
+	}
+	const auto row = m_clodMeshMetadata->AddData(nullptr, sizeof(CLodMeshMetadata), sizeof(CLodMeshMetadata));
+	if (row == nullptr) return std::nullopt;
+	const uint64_t part = row->GetOffset() / sizeof(CLodMeshMetadata);
+	constexpr uint32_t kNotIn = 0u;
+	const auto word = part < kMaxCLodParts ? m_clodRootPages->AddData(&kNotIn, sizeof(kNotIn), sizeof(kNotIn)) : nullptr; // CLodPackEntryName
+	if (word == nullptr || word->GetOffset() / sizeof(uint32_t) != part) {
+		if (word != nullptr) {
+			spdlog::error("CLodGeometryStore: part {} has the root page word of part {}", part, word->GetOffset() / sizeof(uint32_t));
+			m_clodRootPages->Deallocate(word.get());
+		}
+		m_clodMeshMetadata->Deallocate(row.get());
+		return std::nullopt;
+	}
+	++m_partNumbers;
+	return static_cast<uint32_t>(part);
+}
+
+void CLodGeometryStore::ReleasePartNumber(uint32_t part, std::shared_ptr<const CLodPartPages> pages) {
+	CLodStreamingDomainEvent event;
+	event.kind = CLodStreamingDomainEventKind::PartForgotten;
+	event.streamed.part = part;
+	event.streamed.pages = std::move(pages);
+	PublishCLodStreamingDomainEvent(std::move(event));
+}
+
+void CLodGeometryStore::SetCLodPartGone(uint32_t part) {
+	if (part >= kMaxCLodParts) return;
+	m_partStates[part].store(nullptr, std::memory_order_release);
+	std::lock_guard lock(m_gonePartsMutex);
+	m_goneParts.push_back(part);
+}
+
+void CLodGeometryStore::WritePartRow(uint32_t part, const CLodMeshMetadata& row) {
+	m_clodMeshMetadata->StageWriteRange(&row, sizeof(row), size_t{ part } * sizeof(row));
+}
+
+CLodGeometryStore::Counts CLodGeometryStore::GetCounts() const {
+	std::lock_guard lock(m_authoringMutex);
+	CollectGoneParts();
+	return { .registered = static_cast<uint32_t>(m_parts.size()), .named = static_cast<uint32_t>(m_portalParts.size()),
+		.numbersInUse = m_partNumbers - static_cast<uint32_t>(m_freePartNumbers.size()), .numbers = m_partNumbers };
+}
+
+bool CLodGeometryStore::ForgetMesh(uint64_t asset) {
+	const auto found = m_registeredMeshes.find(asset);
+	if (found == m_registeredMeshes.end() || found->second->templates != 0u) return false;
+	const auto mesh = std::move(found->second);
+	m_registeredMeshes.erase(found);
+	mesh->hasHostMesh = false;
+	UnregisterUnused(mesh);
+	return true;
+}
+
+void CLodGeometryStore::UnregisterUnused(const std::shared_ptr<CLodSharedStreamingState>& mesh) {
+	if (mesh->hasHostMesh || mesh->namedParts != 0u || mesh->openingRoots != 0u || mesh->IsActive()) return;
+	const auto found = m_parts.find(mesh->clodMeshMetadataIndex);
+	if (found == m_parts.end() || found->second != mesh) return;
+	m_parts.erase(found);
+	if (const auto entry = m_statesByEntry.find(CLodEntryKey(mesh->cacheSource)); entry != m_statesByEntry.end() && entry->second == mesh) m_statesByEntry.erase(entry);
+	ForgetPartSource(mesh->metadata);
+	UnlinkPortalParts(mesh);
+	ReleasePartNumber(mesh->clodMeshMetadataIndex, mesh->partPages);
 }
 
 void CLodGeometryStore::RequestReserve(const CLodMeshTableBytes& bytes) {
@@ -329,33 +380,71 @@ void CLodGeometryStore::PrepareContainers(std::span<const std::shared_ptr<CLodMe
 		static_cast<int64_t>(preparedContainers.size()));
 }
 
-void CLodGeometryStore::RaiseActiveMaxTraversalDepth(uint32_t meshTraversalDepth) {
-	uint32_t cachedDepth = m_clodActiveMaxTraversalDepth.load(std::memory_order_acquire);
-	while (meshTraversalDepth > cachedDepth
-		&& !m_clodActiveMaxTraversalDepth.compare_exchange_weak(
-			cachedDepth,
-			meshTraversalDepth,
-			std::memory_order_release,
-			std::memory_order_acquire)) {
+void CLodGeometryStore::PublishUses(const std::shared_ptr<CLodSharedStreamingState>& mesh, bool wasActive, bool keptBase) {
+	if (!mesh->IsActive()) {
+		mesh->keepsBase = false;
+		if (wasActive) PublishCLodStreamingDomainEventForSharedState(CLodStreamingDomainEventKind::PartDeactivated, mesh);
+	} else if (!wasActive || mesh->keepsBase != keptBase) {
+		++mesh->activation;
+		PublishCLodStreamingDomainEventForSharedState(CLodStreamingDomainEventKind::PartActivated, mesh);
 	}
 }
 
-void CLodGeometryStore::ActivatePortalParts(CLodSharedStreamingState& mesh) {
-	++mesh.portalActivations;
-	for (const auto& part : mesh.portalParts) {
-		if (part->activeInstanceCount++ == 0u && part->groupCount > 0u) {
-			PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::PartActivated, part);
-		}
+void CLodGeometryStore::AddTemplate(uint32_t meshTemplateIndex, const std::shared_ptr<CLodSharedStreamingState>& mesh) {
+	m_meshOfTemplate[meshTemplateIndex] = mesh;
+	m_activeMeshletCount += mesh->meshlets;
+	++m_templatesByDepth[mesh->maxTraversalDepth];
+	PublishMaxTraversalDepth();
+	const bool wasActive = mesh->IsActive(), keptBase = mesh->keepsBase;
+	++mesh->templates;
+	mesh->keepsBase = true;
+	PublishUses(mesh, wasActive, keptBase);
+	for (const auto& part : mesh->portalParts) {
+		const bool partWasActive = part->IsActive();
+		++part->portalUses;
+		PublishUses(part, partWasActive, part->keepsBase);
 	}
 }
 
-void CLodGeometryStore::DeactivatePortalParts(CLodSharedStreamingState& mesh) {
-	if (mesh.portalActivations != 0u) --mesh.portalActivations;
-	for (const auto& part : mesh.portalParts) {
-		if (part->activeInstanceCount == 0u || --part->activeInstanceCount != 0u) continue;
-		if (part->groupCount > 0u) PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::PartDeactivated, part);
-		part->basePinned = false;
+void CLodGeometryStore::RemoveTemplate(uint32_t meshTemplateIndex) {
+	const auto found = m_meshOfTemplate.find(meshTemplateIndex);
+	if (found == m_meshOfTemplate.end()) return;
+	const std::shared_ptr<CLodSharedStreamingState> mesh = std::move(found->second);
+	m_meshOfTemplate.erase(found);
+	m_activeMeshletCount -= mesh->meshlets;
+	if (const auto depth = m_templatesByDepth.find(mesh->maxTraversalDepth); --depth->second == 0u) m_templatesByDepth.erase(depth);
+	PublishMaxTraversalDepth();
+	for (const auto& part : mesh->portalParts) {
+		--part->portalUses;
+		PublishUses(part, true, part->keepsBase);
 	}
+	--mesh->templates;
+	PublishUses(mesh, true, true);
+}
+
+bool CLodGeometryStore::IsTemplateReady(uint32_t meshTemplateIndex) {
+	const auto found = m_meshOfTemplate.find(meshTemplateIndex);
+	if (found == m_meshOfTemplate.end()) return true;
+	const auto baseIn = [](const CLodSharedStreamingState& mesh) { return StreamedPages(mesh) == nullptr || mesh.IsBaseIn(); };
+	bool ready = baseIn(*found->second);
+	for (const auto& part : found->second->withoutStandIn) {
+		if (part->failed || (part->state != nullptr && baseIn(*part->state))) continue;
+		ready = false;
+		if (part->state == nullptr) continue; // asked for when it was named
+		CLodStreamingDomainEvent event;
+		event.kind = CLodStreamingDomainEventKind::PartWanted;
+		event.streamed.part = part->state->clodMeshMetadataIndex;
+		PublishCLodStreamingDomainEvent(std::move(event));
+	}
+	return ready;
+}
+
+void CLodGeometryStore::SetCLodPartBaseIn(uint32_t part, uint32_t activation, bool in) {
+	if (const auto state = FindPart(part)) state->baseInOf.store(in ? activation : 0u, std::memory_order_release);
+}
+
+void CLodGeometryStore::PublishMaxTraversalDepth() {
+	m_clodActiveMaxTraversalDepth.store(m_templatesByDepth.empty() ? 0u : m_templatesByDepth.rbegin()->first, std::memory_order_release);
 }
 
 std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(std::span<const CLodStaticTemplateDesc> descs) {
@@ -400,49 +489,35 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 		}
 	}
 
-	std::pair<size_t, size_t> templateRange;
-	{
-		ZoneScopedN("MeshManager::AddStaticMeshTemplatesBulk::UploadInstanceRows");
-		templateRange = m_meshTemplates->AddDataRange(
-			templateRows.data(),
-			templateRows.size(),
-			sizeof(CLodMeshTemplate));
-	}
-
 	{
 		ZoneScopedN("MeshManager::AddStaticMeshTemplatesBulk::BuildRegistrations");
 		for (size_t rowIndex = 0; rowIndex < templateRows.size(); ++rowIndex) {
-			const auto meshTemplateIndex = static_cast<uint32_t>(
-				(templateRange.first + rowIndex * sizeof(CLodMeshTemplate)) / sizeof(CLodMeshTemplate));
 			const size_t descIndex = rowDescs[rowIndex];
-
+			// A block for each, so that it can be given back alone.
+			const auto view = AddTemplateRow(templateRows[rowIndex]);
+			if (view == nullptr) {
+				registrations[descIndex].pendingResources = true;
+				continue;
+			}
+			const auto meshTemplateIndex = static_cast<uint32_t>(view->GetOffset() / sizeof(CLodMeshTemplate));
 			registrations[descIndex].meshTemplateIndex = meshTemplateIndex;
 			registrations[descIndex].clodMeshMetadataIndex = templateRows[rowIndex].clodMeshMetadataIndex;
 			registrations[descIndex].valid = true;
 
-			const auto& sharedState = sharedStates[rowIndex];
-			const bool wasInactive = sharedState->activeInstanceCount == 0u;
-			const bool pinsBase = !sharedState->basePinned;
-			sharedState->activeInstanceCount++;
-			sharedState->basePinned = true;
-			if (wasInactive) {
-				RaiseActiveMaxTraversalDepth(sharedState->maxTraversalDepth);
-			}
-
-			if (sharedState->groupCount > 0u) {
-				CLodStreamingInstanceState state{};
-				state.meshTemplateIndex = meshTemplateIndex;
-				state.sharedMeshState = sharedState;
-				m_clodStreamingStateByTemplate[state.meshTemplateIndex] = std::move(state);
-				if (wasInactive || pinsBase) {
-					PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::PartActivated, sharedState);
-				}
-			}
-			ActivatePortalParts(*sharedState);
+			AddTemplate(meshTemplateIndex, sharedStates[rowIndex]);
 		}
 	}
 
 	return registrations;
+}
+
+void CLodGeometryStore::ReleaseStaticTemplates(std::span<const uint32_t> meshTemplateIndices) {
+	std::lock_guard lock(m_authoringMutex);
+	for (const uint32_t index : meshTemplateIndices) {
+		if (!m_meshOfTemplate.contains(index)) continue;
+		RemoveTemplate(index);
+		m_meshTemplates->DeallocateRange(size_t{ index } * sizeof(CLodMeshTemplate), sizeof(CLodMeshTemplate));
+	}
 }
 
 std::unique_ptr<org::BufferView> CLodGeometryStore::AddTemplateRow(const CLodMeshTemplate& row) {
@@ -459,61 +534,21 @@ void CLodGeometryStore::ReleaseTemplateRow(const org::BufferView* view) {
 	}
 }
 
-CLodMeshActivation CLodGeometryStore::ActivateMesh(const CLodMeshAsset* asset) {
-	CLodMeshActivation activation{};
-	const auto sharedState = FindSharedState(asset);
-	if (!sharedState) {
-		return activation;
-	}
-	activation.registered = true;
-	activation.wasInactive = sharedState->activeInstanceCount == 0u;
-	sharedState->activeInstanceCount++;
-	if (activation.wasInactive) {
-		RaiseActiveMaxTraversalDepth(sharedState->maxTraversalDepth);
-	}
-	activation.clodMeshMetadataIndex = sharedState->clodMeshMetadataIndex;
-	return activation;
+std::optional<uint32_t> CLodGeometryStore::PartOf(const CLodMeshAsset* asset) const {
+	const auto mesh = FindSharedState(asset);
+	return mesh != nullptr ? std::optional(mesh->clodMeshMetadataIndex) : std::nullopt;
 }
 
-bool CLodGeometryStore::TrackInstance(uint32_t meshTemplateIndex, const CLodMeshAsset* asset, bool wasInactive) {
-	const auto sharedState = FindSharedState(asset);
-	if (sharedState == nullptr || sharedState->groupCount == 0u) {
-		return false;
-	}
-	CLodStreamingInstanceState state{};
-	state.meshTemplateIndex = meshTemplateIndex;
-	state.sharedMeshState = sharedState;
-
-	m_clodStreamingStateByTemplate[state.meshTemplateIndex] = std::move(state);
-	const bool pinsBase = !sharedState->basePinned;
-	sharedState->basePinned = true;
-	if (wasInactive || pinsBase) {
-		PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::PartActivated, sharedState);
-	}
-	ActivatePortalParts(*sharedState);
+bool CLodGeometryStore::TrackInstance(uint32_t meshTemplateIndex, const CLodMeshAsset* asset) {
+	const auto mesh = FindSharedState(asset);
+	if (mesh == nullptr) return false;
+	AddTemplate(meshTemplateIndex, mesh);
 	return true;
 }
 
+// The mesh stays registered: the streaming system takes its pages back later, and finds them by its number.
 void CLodGeometryStore::UntrackInstance(uint32_t meshTemplateIndex) {
-	auto itState = m_clodStreamingStateByTemplate.find(meshTemplateIndex);
-	if (itState == m_clodStreamingStateByTemplate.end()) {
-		return;
-	}
-	auto sharedMeshState = itState->second.sharedMeshState;
-	if (sharedMeshState != nullptr) DeactivatePortalParts(*sharedMeshState);
-	if (sharedMeshState != nullptr && sharedMeshState->activeInstanceCount > 0u) {
-		sharedMeshState->activeInstanceCount--;
-		if (sharedMeshState->activeInstanceCount == 0u) {
-			const uint32_t removedTraversalDepth = sharedMeshState->maxTraversalDepth;
-			// The part stays registered: the streaming system takes its pages back later, and finds them by its number.
-			PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::PartDeactivated, sharedMeshState);
-			sharedMeshState->basePinned = false;
-			if (removedTraversalDepth >= m_clodActiveMaxTraversalDepth.load(std::memory_order_acquire)) {
-				RecomputeCLodActiveMaxTraversalDepth();
-			}
-		}
-	}
-	m_clodStreamingStateByTemplate.erase(itState);
+	RemoveTemplate(meshTemplateIndex);
 }
 
 void CLodGeometryStore::UpdateTemplateRow(std::unique_ptr<org::BufferView>& view, CLodMeshTemplate& row) {
@@ -531,25 +566,28 @@ bool CLodGeometryStore::RegisterMesh(const CLodMeshRegistration& registration) {
 		return true;
 	}
 	const auto named = m_portalParts.find(CLodEntryKey(registration.asset->CacheSource()));
-	return RegisterMeshAs(registration, named != m_portalParts.end() ? named->second.get() : nullptr);
+	const auto mesh = RegisterMeshAs(registration, named != m_portalParts.end() ? named->second.get() : nullptr);
+	if (mesh == nullptr) return false;
+	mesh->hasHostMesh = true;
+	m_registeredMeshes[registration.asset->Id()] = mesh;
+	return true;
 }
 
-bool CLodGeometryStore::RegisterMeshAs(const CLodMeshRegistration& registration, PortalPart* named) {
+std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::RegisterMeshAs(const CLodMeshRegistration& registration, PortalPart* named) {
 	CLodMeshAsset& asset = *registration.asset;
 	const auto& assemblyInstances = asset.AssemblyInstances();
 	const bool opensParts = !registration.portalParts.empty() || std::ranges::any_of(assemblyInstances, [](const ClusterLODAssemblyInstance& instance) {
 		return (instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u;
 	});
-	if (opensParts || (named != nullptr && named->standInPartView == nullptr)) named = nullptr; // no part of others, or its number is taken
+	if (opensParts || (named != nullptr && named->mesh != nullptr)) named = nullptr; // no part of others, or its number is taken
 	const bool hasPages = HasPages(asset);
-	RegistrationAllocations allocations;
-	std::vector<std::shared_ptr<PortalPart>> missingParts;
+	const auto sharedState = std::make_shared<CLodSharedStreamingState>();
 
 	// Create shared streaming state (once per mesh, before hierarchy CPU data is released)
 	{
 		ZoneScopedN("CLodGeometryStore::RegisterMesh::BuildSharedStreamingState");
 		const uint32_t groupCount = static_cast<uint32_t>(asset.GroupChunkHints().size());
-		auto sharedState = std::make_shared<CLodSharedStreamingState>();
+		sharedState->opensParts = opensParts;
 		sharedState->maxTraversalDepth = asset.MaxTraversalDepth();
 		sharedState->vertexByteSize = registration.vertexByteSize;
 		sharedState->vertexFlags = registration.vertexFlags;
@@ -593,20 +631,12 @@ bool CLodGeometryStore::RegisterMeshAs(const CLodMeshRegistration& registration,
 			ZoneScopedN("CLodGeometryStore::RegisterMesh::CopyStreamingHierarchy");
 			sharedState->groups = asset.Groups();
 			sharedState->segments = asset.Segments();
+			for (const ClusterLODGroup& group : sharedState->groups) sharedState->meshlets += group.meshletCount;
 		}
 
-		if (!LinkPortalParts(registration, *sharedState, missingParts)) {
-			return false;
-		}
-
-		std::unique_ptr<org::BufferView> rootPageView = nullptr;
-		if (hasPages && named == nullptr) {
-			constexpr uint32_t kNotIn = 0u;
-			rootPageView = allocations.Add(*m_clodRootPages, &kNotIn, sizeof(kNotIn), sizeof(kNotIn));
-			if (!rootPageView) {
-				spdlog::error("CLodGeometryStore::RegisterMesh: no root page slot is left for mesh globalID={}", registration.meshIdentity);
-				return false;
-			}
+		if (!LinkPortalParts(registration, sharedState)) {
+			UnlinkPortalParts(sharedState);
+			return nullptr;
 		}
 
 		CLodMeshMetadata clodMeshMetadata{};
@@ -652,29 +682,23 @@ bool CLodGeometryStore::RegisterMeshAs(const CLodMeshRegistration& registration,
 			clodMeshMetadata.coarseCutRefineError = refineError;
 			clodMeshMetadata.coarseCutMinError = coarsestMinError;
 		}
-		const auto* rootPage = named != nullptr && hasPages ? named->standInRootPageView.get() : rootPageView.get();
-		clodMeshMetadata.rootPageSlot = rootPage != nullptr ? static_cast<uint32_t>(rootPage->GetOffset() / sizeof(uint32_t)) + 1u : 0u;
 		clodMeshMetadata.lodLevelCount = static_cast<uint32_t>(asset.LodLevelRoots().size());
 		clodMeshMetadata.maxDepth = asset.MaxDepth();
 		const uint64_t meshIdentity = registration.meshIdentity;
 		clodMeshMetadata.meshIdentityLo = static_cast<uint32_t>(meshIdentity);
 		clodMeshMetadata.meshIdentityHi = static_cast<uint32_t>(meshIdentity >> 32u);
 		clodMeshMetadata.materialSlotCount = asset.MaterialSlotCount();
-		sharedState->metadata = clodMeshMetadata;
-		if (named != nullptr) {
-			sharedState->clodMeshMetadataIndex = named->standInPart;
-		} else if (sharedState->ownedMeshMetadataView = allocations.Add(*m_clodMeshMetadata, &clodMeshMetadata, sizeof(CLodMeshMetadata), sizeof(CLodMeshMetadata));
-				   !sharedState->ownedMeshMetadataView) {
-			spdlog::error("CLodGeometryStore::RegisterMesh: failed to allocate logical mesh metadata view for mesh globalID={}", registration.meshIdentity);
-			return false;
-		}
-		if (sharedState->ownedMeshMetadataView != nullptr) {
-			sharedState->clodMeshMetadataIndex = static_cast<uint32_t>(sharedState->ownedMeshMetadataView->GetOffset() / sizeof(CLodMeshMetadata));
-		}
-		if (sharedState->clodMeshMetadataIndex >= kMaxCLodParts) { // CLodPackEntryName
+		const std::optional<uint32_t> number = named != nullptr ? std::optional(named->standInPart) : TakePartNumber();
+		if (!number) {
 			spdlog::error("CLodGeometryStore::RegisterMesh: no part number is left for mesh globalID={}", registration.meshIdentity);
-			return false;
+			UnlinkPortalParts(sharedState);
+			return nullptr;
 		}
+		// Nothing can fail from here on.
+		clodMeshMetadata.rootPageSlot = hasPages ? RootPageSlot(*number) : 0u;
+		sharedState->metadata = clodMeshMetadata;
+		sharedState->clodMeshMetadataIndex = *number;
+		WritePartRow(*number, clodMeshMetadata);
 		for (CLodStreamedPart::EarlyPage& early : sharedState->earlyPages) early.page = CLodPackEntryName(early.page, sharedState->clodMeshMetadataIndex);
 		{
 			const auto& nodes = asset.Nodes();
@@ -717,36 +741,22 @@ bool CLodGeometryStore::RegisterMeshAs(const CLodMeshRegistration& registration,
 			}
 		}
 		sharedState->groupCount = groupCount;
-		sharedState->ownedRootPageView = std::move(rootPageView);
 		if (named != nullptr) {
-			// Nothing can fail from here on.
-			sharedState->ownedMeshMetadataView = std::move(named->standInPartView);
-			if (hasPages) sharedState->ownedRootPageView = std::move(named->standInRootPageView);
-			m_clodMeshMetadata->StageWriteRange(&clodMeshMetadata, sizeof(clodMeshMetadata), size_t{ named->standInPart } * sizeof(clodMeshMetadata));
+			named->mesh = sharedState;
+			++sharedState->namedParts;
 		}
 
 		{
 			ZoneScopedN("CLodGeometryStore::RegisterMesh::PublishSharedStreamingState");
-			auto& registered = m_registeredMeshes[asset.Id()].streaming;
-			if (registered != nullptr && registered != sharedState) {
-				// Unreachable while CheckMesh refuses assets uploaded before; kept so a state is never left in the index.
-				m_partStates[registered->clodMeshMetadataIndex].store(nullptr, std::memory_order_release);
-			}
-			registered = sharedState;
+			m_parts[sharedState->clodMeshMetadataIndex] = sharedState;
 			if (sharedState->groupCount != 0u) m_partStates[sharedState->clodMeshMetadataIndex].store(sharedState, std::memory_order_release);
 			PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::SharedMeshAdded, sharedState);
 		}
 	}
 
-	{
-		RegisteredMesh& registered = m_registeredMeshes[asset.Id()];
-		registered.hasPortalParts = opensParts;
-		for (const auto& part : missingParts) part->waitingRoots.push_back(registered.streaming);
-		if (const std::string entry = CLodEntryKey(asset.CacheSource()); !entry.empty() && !opensParts) {
-			m_statesByEntry.try_emplace(entry, registered.streaming);
-		}
+	if (const std::string entry = CLodEntryKey(asset.CacheSource()); !entry.empty() && !opensParts) {
+		m_statesByEntry.try_emplace(entry, sharedState);
 	}
-	allocations.Commit();
 	{
 		ZoneScopedN("MeshManager::AddMesh::ReleaseCpuData");
 		asset.ReleaseChunkUploadData();
@@ -754,7 +764,7 @@ bool CLodGeometryStore::RegisterMeshAs(const CLodMeshRegistration& registration,
 		asset.ReleaseGroupChunkMetadataCpuData();
 	}
 
-	return true;
+	return sharedState;
 }
 
 void CLodGeometryStore::InvalidateCLodDiskStreamingPipeline() {
@@ -762,21 +772,6 @@ void CLodGeometryStore::InvalidateCLodDiskStreamingPipeline() {
 	m_clodDiskStreaming->Invalidate();
 }
 
-void CLodGeometryStore::RecomputeCLodActiveMaxTraversalDepth()
-{
-	std::lock_guard publicationLock(m_authoringMutex);
-	uint32_t maxTraversalDepth = 0u;
-	for (const auto& [_, registered] : m_registeredMeshes) {
-		const auto& sharedState = registered.streaming;
-		if (sharedState == nullptr || sharedState->activeInstanceCount == 0u) {
-			continue;
-		}
-
-		maxTraversalDepth = std::max(maxTraversalDepth, sharedState->maxTraversalDepth);
-	}
-
-	m_clodActiveMaxTraversalDepth.store(maxTraversalDepth, std::memory_order_release);
-}
 
 void CLodGeometryStore::ProcessCLodDiskStreamingIO() {
 	m_clodDiskStreaming->ProcessIO();
@@ -795,12 +790,17 @@ void CLodGeometryStore::PublishCLodStreamingDomainEvent(org::clod::CLodStreaming
 	}
 }
 
+std::shared_ptr<const CLodPartPages> CLodGeometryStore::StreamedPages(const CLodSharedStreamingState& state) {
+	return state.groupCount == 0u || state.cacheSource.containerFileName.empty() ? nullptr : state.partPages;
+}
+
 CLodStreamedPart CLodGeometryStore::StreamedPart(const CLodSharedStreamingState& state) const {
 	CLodStreamedPart part;
 	part.part = state.clodMeshMetadataIndex;
-	part.pages = state.cacheSource.containerFileName.empty() ? nullptr : state.partPages;
-	part.keepBase = state.basePinned;
-	if (state.basePinned && part.pages != nullptr) part.earlyPages = state.earlyPages;
+	part.pages = StreamedPages(state);
+	part.keepBase = state.keepsBase;
+	part.activation = state.activation;
+	if (part.keepBase && part.pages != nullptr) part.earlyPages = state.earlyPages;
 	part.references = state.references;
 	return part;
 }
@@ -910,9 +910,7 @@ std::shared_ptr<const CLodClusterPlaces> CLodGeometryStore::ClusterPlaces() cons
 }
 
 void CLodGeometryStore::SetCLodRootPageAddress(uint32_t part, uint32_t address) {
-	const auto state = FindPart(part);
-	if (state == nullptr || state->ownedRootPageView == nullptr) return;
-	UploadInPlace(m_clodRootPages, &address, sizeof(address), state->ownedRootPageView->GetOffset());
+	if (part < kMaxCLodParts) UploadInPlace(m_clodRootPages, &address, sizeof(address), size_t{ part } * sizeof(address));
 }
 
 void CLodGeometryStore::SetCLodPageAddresses(uint32_t part, uint32_t entry, std::span<const uint32_t> addresses) {
@@ -966,9 +964,8 @@ void CLodGeometryStore::GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingD
 	outSnapshot.streamedParts.clear();
 
 	// From the shared states, as the domain events: a portal part is active without a tracked instance of its own.
-	for (const auto& [_, registered] : m_registeredMeshes) {
-		const auto& state = registered.streaming;
-		if (state == nullptr || registered.adopted || state->activeInstanceCount == 0u || state->groupCount == 0u) {
+	for (const auto& [_, state] : m_parts) {
+		if (!state->IsActive() || state->groupCount == 0u) {
 			continue;
 		}
 

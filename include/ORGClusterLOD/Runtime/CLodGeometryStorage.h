@@ -38,6 +38,12 @@ public:
 	// registers what was read, in the background and a bounded amount each time.
 	virtual void RequestCLodPart(uint32_t, uint32_t /*priority*/) {}
 	virtual void ServiceCLodParts() {}
+	// Whether the GPU finds the root page and the base of the part, or knows that they cannot be loaded: in every frame that is submitted from now
+	// on. Said when it changes, and anew for each CLodStreamedPart::activation, which is false until then.
+	virtual void SetCLodPartBaseIn(uint32_t /*part*/, uint32_t /*activation*/, bool) {}
+	// Answers a PartForgotten event: the part has no page and no read left, its root page's word is 0 on the GPU, and as much time has passed
+	// since then as for a page of the pool. Its number may be another part's now.
+	virtual void SetCLodPartGone(uint32_t) {}
 	// Whether reads with pages of the pool go straight there (the storage's GPU reads).
 	virtual bool IsCLodGpuDirectReadEnabled() const = 0;
 	// GPU reads prepared but not launched, and launched but not finished.

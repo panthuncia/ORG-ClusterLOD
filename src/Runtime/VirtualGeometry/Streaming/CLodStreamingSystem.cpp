@@ -1202,12 +1202,17 @@ void CLodStreamingSystem::BeginServiceTick() {
     const CLodPageStreamer::Figures loads = m_streamer.GetFigures();
     const uint32_t underWay = loads.queued + loads.reading + loads.ready + loads.uploading;
     const auto* const shares = HostMemoryShares();
+    // In this order: a frame submitted before the batch arrived must be among those counted.
+    const uint64_t arrivedBatch = ArrivedUploadBatch();
+    const CLodFrameProgress frames = CLodHostFrameProgress();
     m_streamer.BeginTick({
         .number = m_streamingTick,
         .uploadBatch = m_nextUploadBatchId.load(std::memory_order_relaxed) + 1u,
-        .arrivedBatch = ArrivedUploadBatch(),
+        .arrivedBatch = arrivedBatch,
+        .framesSubmitted = frames.submitted,
+        .framesFinished = frames.finished,
         // As long as a readback can take, and two more.
-        .quietTicks = m_streamingReadbackRingSize + 2u,
+        .requestFrames = m_streamingReadbackRingSize + 2u,
         .mostEvictions = std::max({ 32u, std::clamp(m_streamingCpuUploadBudgetRequests / 8u, 16u, 512u), std::clamp(underWay / 16u, 16u, 512u) }),
         .idleMs = shares ? std::min(m_idlePageMs, shares->IdleMs()) : m_idlePageMs,
         // A loading burst's worth when others wait for the memory.
@@ -1266,6 +1271,16 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
         case Kind::PartFailed:
             m_streamer.PartFailed(event.standInPart);
             break;
+        case Kind::PartWanted:
+            m_streamer.WantBase(event.streamed.part);
+            break;
+        case Kind::PartForgotten: {
+            m_streamer.ForgetPart(event.streamed.part);
+            // What waits for a page that never came would wait for a page of the number's next part.
+            const uint32_t entries = event.streamed.pages != nullptr ? event.streamed.pages->EntryCount() : 1u;
+            for (uint32_t entry = 0u; entry < entries; ++entry) DropVirtualShadowDependencies(CLodPackEntryName(entry, event.streamed.part));
+            break;
+        }
         default:
             break;
         }

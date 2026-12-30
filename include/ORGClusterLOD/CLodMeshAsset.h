@@ -92,6 +92,13 @@ namespace org::clod {
 		// Takes data's disk locators, cache source and part records (a disk-backed rebuild of the same hierarchy).
 		void AdoptDiskStreamingMetadata(const ClusterLODPrebuiltData& data);
 
+		// Host memory in the asset's vectors, for diagnostics: what it uses, and how much of that is the kept copy of the prebuilt data.
+		struct HostBytes {
+			uint64_t total = 0;
+			uint64_t prebuiltCopy = 0;
+		};
+		HostBytes CountHostBytes() const;
+
 		// Called by the geometry store once the data is on the GPU.
 		void ReleaseChunkUploadData();
 		void ReleaseHierarchyCpuData();

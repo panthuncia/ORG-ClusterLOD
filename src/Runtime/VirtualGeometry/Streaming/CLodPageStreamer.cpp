@@ -52,6 +52,15 @@ void CLodPageStreamer::Clear() {
 		if (m_residency.IsPage(slot) && m_pages[slot].published != Published::Nothing) PublishSlot(slot, Published::Nothing);
 	}
 	if (m_pool != nullptr) m_pool->Reset();
+	if (m_storage != nullptr) {
+		for (const Retiring& retiring : m_retiring) {
+			if (retiring.poolPage == PagePool::kNoPage) m_storage->SetCLodPartGone(retiring.part);
+		}
+		for (const auto& [number, part] : m_parts) {
+			if (part.baseTold) m_storage->SetCLodPartBaseIn(number, part.info.activation, false);
+			if (part.forgotten) m_storage->SetCLodPartGone(number);
+		}
+	}
 	auto change = std::move(onChange);
 	CLodStreamingTrace* const traceTo = trace;
 	const bool sum = sumPriorities;
@@ -71,16 +80,23 @@ void CLodPageStreamer::BeginTick(const Tick& tick) {
 	m_missedPages = {};
 	m_pool->SetUploadBatch(tick.uploadBatch);
 	for (Retiring& retiring : m_retiring) {
-		if (retiring.freeTick != 0u) continue;
+		if (retiring.lastFrame) continue;
 		if (retiring.batch > tick.arrivedBatch) break;
-		retiring.freeTick = tick.number + tick.quietTicks;
+		retiring.lastFrame = tick.framesSubmitted + 1u;
 	}
-	while (!m_retiring.empty() && m_retiring.front().freeTick != 0u && tick.number >= m_retiring.front().freeTick) {
-		FreePage(m_retiring.front().poolPage);
+	while (!m_retiring.empty() && m_retiring.front().lastFrame && *m_retiring.front().lastFrame <= tick.framesFinished) {
+		const Retiring free = m_retiring.front();
 		m_retiring.pop_front();
+		if (free.poolPage != PagePool::kNoPage) {
+			FreePage(free.poolPage);
+		} else {
+			--m_retiringNumbers;
+			m_storage->SetCLodPartGone(free.part);
+		}
 	}
 	Arrived();
 	m_residency.AdvanceCold(NowMs());
+	TellBases();
 }
 
 // ---- Parts
@@ -97,10 +113,11 @@ void CLodPageStreamer::AddPart(const CLodStreamedPart& part) {
 		Leave(part.part);
 		AddPart(part);
 	} else {
-		if (part.keepBase) {
-			found->second.info.keepBase = true;
-			KeepBase(part.part, true);
-		}
+		if (part.keepBase || found->second.info.keepBase) KeepBase(part.part, part.keepBase);
+		found->second.info.keepBase = part.keepBase;
+		found->second.info.activation = part.activation;
+		found->second.baseTold = false;
+		NoteBase(part.part);
 		m_earlyPages.append_range(part.earlyPages);
 	}
 }
@@ -112,6 +129,7 @@ void CLodPageStreamer::Enter(const CLodStreamedPart& part) {
 	const Slot first = m_residency.Find(part.part, 0u);
 	for (Slot slot = first; slot < first + part.pages->EntryCount(); ++slot) m_pages[slot] = { .load = m_pages[slot].load + 1u };
 	if (part.keepBase) KeepBase(part.part, true);
+	NoteBase(part.part);
 	m_earlyPages.append_range(part.earlyPages);
 }
 
@@ -162,8 +180,34 @@ void CLodPageStreamer::FinishLeaving(uint32_t part) {
 	}
 	m_residency.RemovePart(part);
 	const std::optional<CLodStreamedPart> next = std::move(m_parts.at(part).next);
+	const bool forgotten = m_parts.at(part).forgotten;
 	m_parts.erase(part);
-	if (next) Enter(*next);
+	if (forgotten) RetireNumber(part);
+	else if (next) Enter(*next);
+}
+
+void CLodPageStreamer::PartFailed(uint32_t standInPart) {
+	m_standIns[standInPart].failed = true;
+	// Unless a mesh of the host has the number by now.
+	if (!m_parts.contains(standInPart)) m_storage->SetCLodRootPageAddress(standInPart, CLOD_DIRECTORY_UNLOADABLE);
+}
+
+void CLodPageStreamer::ForgetPart(uint32_t part) {
+	m_standIns.erase(part);
+	const auto found = m_parts.find(part);
+	if (found == m_parts.end()) {
+		RetireNumber(part);
+		return;
+	}
+	found->second.forgotten = true;
+	RemovePart(part);
+}
+
+// As a page's word: free once the batch has arrived that takes the root page back, and no frame before it is left.
+void CLodPageStreamer::RetireNumber(uint32_t part) {
+	m_storage->SetCLodRootPageAddress(part, 0u);
+	m_retiring.push_back({ .batch = m_tick.uploadBatch, .part = part });
+	++m_retiringNumbers;
 }
 
 void CLodPageStreamer::KeepBase(uint32_t part, bool keep) {
@@ -183,8 +227,40 @@ void CLodPageStreamer::SetBranches(uint32_t branches) {
 	if (std::exchange(m_branches, branches) == branches) return;
 	for (const auto& [number, part] : m_parts) {
 		m_residency.SetBranches(number, branches, NowMs());
-		if (!part.leaving) KeepBase(number, part.info.keepBase);
+		if (part.leaving) continue;
+		KeepBase(number, part.info.keepBase);
+		NoteBase(number);
 	}
+}
+
+void CLodPageStreamer::NoteBase(uint32_t part) {
+	if (!std::exchange(m_parts.at(part).baseNoted, true)) m_basesNoted.push_back(part);
+}
+
+// What cannot be loaded counts: what is coarser stays in its place, and no wait ends it.
+bool CLodPageStreamer::IsBasePublished(uint32_t part) const {
+	const CLodPartPages& pages = *m_residency.PagesOf(part);
+	const Slot root = m_residency.Find(part, 0u);
+	return m_pages[root].published != Published::Nothing && std::ranges::none_of(pages.baseEntries, [&](uint32_t entry) {
+		return (pages.pages[entry].baseBranches & m_branches) != 0u && m_pages[root + entry].published == Published::Nothing;
+	});
+}
+
+void CLodPageStreamer::TellBases() {
+	std::vector<uint32_t> waiting;
+	for (const uint32_t number : std::exchange(m_basesNoted, {})) {
+		const auto found = m_parts.find(number);
+		if (found == m_parts.end() || !found->second.baseNoted) continue;
+		Part& part = found->second;
+		const bool in = !part.leaving && IsBasePublished(number);
+		if (in && part.baseBatch > m_tick.arrivedBatch) {
+			waiting.push_back(number);
+			continue;
+		}
+		part.baseNoted = false;
+		if (std::exchange(part.baseTold, in) != in) m_storage->SetCLodPartBaseIn(number, part.info.activation, in);
+	}
+	m_basesNoted.append_range(waiting);
 }
 
 void CLodPageStreamer::PartLoaded(uint32_t part, uint32_t priority) {
@@ -223,7 +299,9 @@ void CLodPageStreamer::AppendUnpublished(uint32_t page, std::vector<uint32_t>& o
 }
 
 bool CLodPageStreamer::IsUnloadable(uint32_t page) {
-	if (const auto standIn = m_standIns.find(CLodEntryNamePart(page)); standIn != m_standIns.end() && standIn->second.failed) return true;
+	const uint32_t part = CLodEntryNamePart(page);
+	// Unless a mesh of the host has the number by now: its pages are read as any other's.
+	if (const auto standIn = m_standIns.find(part); standIn != m_standIns.end() && standIn->second.failed && !m_parts.contains(part)) return true;
 	const Slot slot = Find(page);
 	return slot != kNone && m_residency.IsUnloadable(slot);
 }
@@ -278,6 +356,7 @@ bool CLodPageStreamer::Load(Slot slot, uint32_t priority, uint64_t decodedNs) {
 	Page& page = m_pages[slot];
 	page.lastPriority = page.lastRequest == m_tick.number ? std::max(page.lastPriority, priority) : priority;
 	page.lastRequest = m_tick.number;
+	page.lastRequestFrame = m_tick.framesSubmitted;
 	if (m_residency.IsIn(slot)) return false;
 	if (trace != nullptr) trace->Requested(slot, NameOf(slot), priority, decodedNs);
 	if (m_residency.StateOf(slot) == CLodPageResidency::State::Absent) {
@@ -418,7 +497,7 @@ void CLodPageStreamer::TakeReads() {
 	for (const auto& [_, slot] : order) (void)Place(slot);
 	// What no view has asked for since does not wait for room.
 	for (const auto& [_, slot] : order) {
-		if (m_pages[slot].step == Step::Ready && !m_residency.IsKept(slot) && m_tick.number > m_pages[slot].lastRequest + m_tick.quietTicks) GiveUp(slot);
+		if (m_pages[slot].step == Step::Ready && !m_residency.IsKept(slot) && m_tick.framesSubmitted > m_pages[slot].lastRequestFrame + m_tick.requestFrames) GiveUp(slot);
 	}
 }
 
@@ -442,9 +521,10 @@ bool CLodPageStreamer::Place(Slot slot) {
 		}
 		// Went, or could not be read, since the request.
 		for (const Slot on : absent) {
-			const uint64_t lastRequest = m_pages[slot].lastRequest;
+			const uint64_t lastRequest = m_pages[slot].lastRequest, lastRequestFrame = m_pages[slot].lastRequestFrame;
 			(void)Load(on, OneHigher(m_pages[slot].priority), 0u);
 			m_pages[on].lastRequest = lastRequest;
+			m_pages[on].lastRequestFrame = lastRequestFrame;
 		}
 	}
 	if (waits) {
@@ -655,7 +735,7 @@ void CLodPageStreamer::Retire(Slot slot, uint64_t batch) {
 		m_slotOfPoolPage[poolPage] = kNone;
 		m_slotOfAddress[m_pool->GetPageAddress(poolPage)] = kNone;
 		if (!m_pool->IsPinned(poolPage)) ++m_retiringPages[m_pool->GetPageSizeClassIndex(poolPage)];
-		m_retiring.push_back({ poolPage, batch, 0u });
+		m_retiring.push_back({ .poolPage = poolPage, .batch = batch });
 	}
 }
 
@@ -763,6 +843,10 @@ void CLodPageStreamer::PublishSlot(Slot slot, Published now) {
 	const uint32_t part = m_residency.PartOf(slot), entry = m_residency.EntryOf(slot), count = SetCount(slot);
 	const CLodPartPages& pages = m_residency.PagesOfSlot(slot);
 	const Published before = std::exchange(m_pages[slot].published, now);
+	if (entry == 0u || pages.pages[entry].baseBranches != 0u) {
+		m_parts.at(part).baseBatch = m_tick.uploadBatch;
+		NoteBase(part);
+	}
 	std::vector<uint32_t>& addresses = m_pagesScratch;
 	addresses.clear();
 	for (Slot page = slot; now == Published::Usable && page < slot + count; ++page) addresses.push_back(m_pool->GetPageAddress(m_pages[page].poolPage));
@@ -770,7 +854,9 @@ void CLodPageStreamer::PublishSlot(Slot slot, Published now) {
 		if (std::exchange(m_pages[page].word, value) != value) m_words.push_back({ part, page - (slot - entry), value, page });
 	};
 	if (entry == 0u) {
-		m_storage->SetCLodRootPageAddress(part, now == Published::Usable ? addresses[0] : now == Published::Unloadable ? CLOD_DIRECTORY_UNLOADABLE : 0u);
+		const auto standIn = m_standIns.find(part);
+		const bool never = now == Published::Unloadable || (standIn != m_standIns.end() && standIn->second.failed);
+		m_storage->SetCLodRootPageAddress(part, now == Published::Usable ? addresses[0] : never ? CLOD_DIRECTORY_UNLOADABLE : 0u);
 		// Its directory comes empty from the file. The other pages of its own set are written with it, and what can never load is said again; nothing else can be usable yet.
 		for (Slot page = slot + 1u; page < slot + pages.EntryCount(); ++page) {
 			m_pages[page].word = 0u;
@@ -815,7 +901,7 @@ void CLodPageStreamer::WriteWords() {
 
 CLodPageStreamer::Figures CLodPageStreamer::GetFigures() const {
 	return { .queued = static_cast<uint32_t>(m_queue.size()), .reading = m_reading, .ready = static_cast<uint32_t>(m_ready.size()), .uploading = m_uploads,
-		.usablePages = m_residency.UsablePages(), .retiringPages = static_cast<uint32_t>(m_retiring.size()), .readyBytes = m_readyBytes, .usedPages = m_usedCount };
+		.usablePages = m_residency.UsablePages(), .retiringPages = static_cast<uint32_t>(m_retiring.size()) - m_retiringNumbers, .readyBytes = m_readyBytes, .usedPages = m_usedCount };
 }
 
 uint32_t CLodPageStreamer::CountPagesIn(std::span<const std::pair<uint32_t, uint32_t>> addresses) const {
@@ -891,6 +977,10 @@ std::string CLodPageStreamer::FindError() const {
 			for (Slot each = slot; each < slot + SetCount(slot); ++each) uses += m_usedAddress[m_pool->GetPageAddress(m_pages[each].poolPage)] ? 1u : 0u;
 			if ((uses != 0u) != m_residency.IsUsed(slot)) return "used otherwise than the GPU says: " + name();
 		}
+	}
+	for (const auto& [number, part] : m_parts) {
+		if (!part.leaving && !part.baseNoted && part.baseTold != IsBasePublished(number)) return std::format("the base of part {} is {}, and the storage was told otherwise", number, part.baseTold ? "out" : "in");
+		if (part.baseNoted != std::ranges::contains(m_basesNoted, number)) return std::format("the base of part {} is to be told of, or not", number);
 	}
 	if (m_pool->GetWantedBytes() > missed) return std::format("the pool is asked for {} bytes and the loads miss {}", m_pool->GetWantedBytes(), missed);
 	if (queued != m_queue.size() || reading != m_reading || ready != m_ready.size() || uploading != m_uploads) {

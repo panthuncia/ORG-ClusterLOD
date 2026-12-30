@@ -125,6 +125,8 @@ public:
 	modules::ModuleCommandSignature DeclareCommandSignature(const modules::CommandSignatureDesc&) override { return {}; }
 };
 
+std::atomic<uint64_t> g_framesSubmitted = 0; // one with every tick; three are in flight
+
 class NoFrames final : public clod::ICLodFrameSource {
 public:
 	std::shared_ptr<const clod::CLodFrame> ReadBuildSeed() const override { return nullptr; }
@@ -161,6 +163,7 @@ void InstallHost(rhi::Device device) {
 	services.taskRunner = std::make_shared<NoTasks>();
 	services.device = [device] { return device; };
 	services.publishedState = std::make_shared<NoPublishedState>();
+	services.frameProgress = [] { return clod::CLodFrameProgress{ g_framesSubmitted, g_framesSubmitted - std::min<uint64_t>(g_framesSubmitted, 3u) }; };
 	services.rasterBucketTraits = [](uint32_t) { return 0u; };
 	clod::InstallCLodHostServices(std::move(services));
 }
@@ -268,6 +271,7 @@ public:
 	// A pass of the service. What it uploads is on the GPU once FinishUploads says so.
 	void Tick() {
 		system.*Get(ClodrtSeconds{}) = [ticks = ++m_ticks] { return ticks / 120.0; };
+		++g_framesSubmitted;
 		(system.*Get(ClodrtServiceWork{}))();
 		fakeslabs::Settle(*storage.GetCLodPagePool());
 	}
@@ -464,7 +468,7 @@ int TestPortalPartSnapshot() {
 	}
 
 	// A mesh drawn by an instance of its own instead of a template: the same parts, for as long as something draws it.
-	const auto draw = [&](uint32_t row) { return store.TrackInstance(row, root.get(), store.ActivateMesh(root.get()).wasInactive); };
+	const auto draw = [&](uint32_t row) { return store.TrackInstance(row, root.get()); };
 	if (!draw(1u)) return kBroken;
 	store.UntrackInstance(templates[0].meshTemplateIndex);
 	store.GetCLodStreamingDomainSnapshot(snapshot);

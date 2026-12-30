@@ -57,13 +57,16 @@ public:
 	// Forgets everything, and tells the storage and onChange that no page is there. The pool is reset: nothing on the GPU may read it any more.
 	void Clear();
 
-	// uploadBatch: the one that uploads go with from now on. arrivedBatch: it and all before it have. quietTicks: how long after a batch arrived a
-	// frame may still use what it took away.
+	// uploadBatch: the one that uploads go with from now on. arrivedBatch: it and all before it have, on the GPU. The frames' counts are the
+	// host's (CLodFrameProgress), read after arrivedBatch: what a batch took away may be used by the frames submitted until it arrived and by the
+	// one after them, which may be recorded already. Ticks say nothing of that: any number of them can fall into one frame.
 	struct Tick {
 		uint64_t number = 0;
 		uint64_t uploadBatch = 1;
 		uint64_t arrivedBatch = 0;
-		uint32_t quietTicks = 5;
+		uint64_t framesSubmitted = 0;
+		uint64_t framesFinished = 0;
+		uint32_t requestFrames = 10; // how many frames a page that is ready waits for room without a request
 		uint32_t mostEvictions = 64; // that make room for requests
 		// How long a page stays that nothing needs, and how fast such pages go then. Less and faster when memory is short.
 		uint64_t idleMs = 60000;
@@ -80,7 +83,11 @@ public:
 	void NamePart(uint32_t standInPart) { m_standIns.try_emplace(standInPart); }
 	// It may have been added before.
 	void PartLoaded(uint32_t part, uint32_t priority);
-	void PartFailed(uint32_t standInPart) { m_standIns[standInPart].failed = true; }
+	void PartFailed(uint32_t standInPart);
+	// The part, there or a stand-in or neither, goes for good. Its number is named by no event until ICLodGeometryStorage::SetCLodPartGone.
+	void ForgetPart(uint32_t part);
+	// Loads the root page and the base at the lowest priority, if they are not in.
+	void WantBase(uint32_t part) { RequestBase(part, 1u, 0u); }
 	void SetBranches(uint32_t branches);
 	uint32_t Branches() const { return m_branches; }
 	// Early pages of the parts that were added: once all events of the tick are in.
@@ -143,6 +150,8 @@ public:
 	uint32_t CountPagesIn(std::span<const std::pair<uint32_t, uint32_t>> addresses) const;
 	const std::vector<std::pair<uint32_t, uint32_t>>& GoneSlabs() const { return m_goneSlabs; } // since the last MoveSlabs
 	std::string Describe(uint32_t page) const;
+	// For tests: no part, no number that waits, no load.
+	bool HasNothing() const { return m_parts.empty() && m_standIns.empty() && m_queue.empty() && m_ready.empty() && m_uploading.empty() && m_retiring.empty(); }
 	// Of every page that the GPU can find. For tests: it visits them all.
 	std::set<uint32_t> PublishedAddresses() const;
 
@@ -162,7 +171,8 @@ private:
 		uint32_t priority = 0;
 		uint32_t load = 0;    // counts the loads, so that one that was given up is not taken for the next
 		uint64_t batch = 0;   // that its contents went with
-		uint64_t lastRequest = 0;
+		uint64_t lastRequest = 0;      // the tick
+		uint64_t lastRequestFrame = 0; // the frames submitted then
 		uint32_t lastPriority = 0;    // the highest it was asked for with in that tick, and what it waits for with it
 		uint32_t directoryOffset = 0; // a root page's
 	};
@@ -173,6 +183,11 @@ private:
 		uint32_t reading = 0;
 		bool leaving = false; // goes once its reads have ended: they may still write
 		std::optional<CLodStreamedPart> next; // what comes in its place then
+		bool forgotten = false;               // its number is free then
+		// ICLodGeometryStorage::SetCLodPartBaseIn
+		uint64_t baseBatch = 0; // that a page of the base was last published with
+		bool baseNoted = false; // in m_basesNoted
+		bool baseTold = false;  // that it is in
 	};
 	struct StandIn {
 		bool loaded = false;
@@ -184,9 +199,10 @@ private:
 		uint64_t batch = 0;
 	};
 	struct Retiring {
-		uint32_t poolPage = 0;
+		uint32_t poolPage = PagePool::kNoPage; // none: the number of a part that was forgotten
 		uint64_t batch = 0;
-		uint64_t freeTick = 0; // 0: the batch has not arrived
+		std::optional<uint64_t> lastFrame; // that may use it, known once the batch has arrived
+		uint32_t part = 0;
 	};
 	using QueueKey = std::pair<uint32_t, Slot>; // the highest priority first
 	static QueueKey KeyOf(uint32_t priority, Slot slot) { return { UINT32_MAX - priority, slot }; }
@@ -198,6 +214,10 @@ private:
 	void Enter(const CLodStreamedPart& part);
 	void Leave(uint32_t part);
 	void FinishLeaving(uint32_t part);
+	void RetireNumber(uint32_t part);
+	void NoteBase(uint32_t part);
+	bool IsBasePublished(uint32_t part) const;
+	void TellBases();
 	void KeepBase(uint32_t part, bool keep);
 	uint32_t RequestBase(uint32_t part, uint32_t priority, uint64_t decodedNs);
 	uint32_t RequestPage(uint32_t page, uint32_t priority, uint64_t decodedNs);
@@ -225,6 +245,7 @@ private:
 
 	std::unordered_map<uint32_t, Part> m_parts;
 	std::unordered_map<uint32_t, StandIn> m_standIns;
+	std::vector<uint32_t> m_basesNoted; // parts whose base came, went, or is to be told of anew
 	std::vector<CLodStreamedPart::EarlyPage> m_earlyPages;
 	std::vector<Page> m_pages; // by slot
 	std::set<QueueKey> m_queue;     // loads whose read has not started
@@ -233,6 +254,7 @@ private:
 	uint64_t m_readyBytes = 0;
 	std::deque<Uploading> m_uploading; // by batch
 	std::deque<Retiring> m_retiring;   // by batch
+	uint32_t m_retiringNumbers = 0;    // of m_retiring
 	std::array<uint32_t, PagePool::kPageSizeClassCount> m_retiringPages{}; // streaming pages on their way to being free
 	std::array<uint32_t, PagePool::kPageSizeClassCount> m_missedPages{};   // that this tick's loads did not get
 	uint32_t m_evictions = 0; // of this tick, to make room

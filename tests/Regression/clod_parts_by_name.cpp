@@ -6,6 +6,11 @@
 //                                             change; at the end they are those of a store whose host registered every part first
 //   clod_parts_by_name missing|content|damaged   a part whose entry is gone, is another than the portals were built against, or is cut
 //                                             off: the references to it keep a number without pages, and all others lead to their part
+//   clod_parts_by_name life|lifemissing [seed] [count]   with the page streamer: roots and parts are registered, drawn, let go of, forgotten and
+//                                             brought back in a random order, while reads, uploads, frames and requests of frames that are
+//                                             over are under way, and streaming starts anew now and then. What a frame can find by a number
+//                                             is the part it means by it, and once all are forgotten nothing of them is left. missing: with
+//                                             a part that cannot be loaded
 //
 // The device is WARP and gets no command list: it only backs the store's buffers, whose contents are read from their CPU copies.
 // Exit code: 0 pass, 1 bug, 2 broken control or setup.
@@ -17,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <filesystem>
 #include <format>
@@ -65,11 +71,16 @@
 #include <ORGClusterLOD/DefaultCLodSettings.h>
 #include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include <ORGClusterLOD/Runtime/CLodFrame.h>
+#include <ORGClusterLOD/Runtime/CLodGeometryStorage.h>
 #include <ORGClusterLOD/Runtime/CLodGeometryStore.h>
 #include <ORGClusterLOD/Runtime/CLodGpuTypes.h>
 #include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGClusterLOD/Runtime/CLodPublishedState.h>
 #include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGClusterLOD/Runtime/CLodTelemetry.h>
+
+#include "Managers/Singletons/DeletionManager.h"
+#include "VirtualGeometry/Streaming/CLodPageStreamer.h"
 
 namespace {
 
@@ -188,6 +199,7 @@ void InstallHost(rhi::Device device) {
 	services.taskRunner = g_tasks;
 	services.device = [device] { return device; };
 	services.publishedState = std::make_shared<NoPublishedState>();
+	services.frameProgress = [] { return clod::CLodFrameProgress{}; };
 	services.rasterBucketTraits = [](uint32_t) { return 0u; };
 	clod::InstallCLodHostServices(std::move(services));
 }
@@ -430,8 +442,6 @@ public:
 		if (!holds && error.empty()) error = what;
 	}
 
-private:
-	std::map<uint32_t, std::shared_ptr<const std::vector<CLodPartReference>>> m_references; // by the root's number
 	template <class T>
 	std::vector<T> Rows(std::string_view name) const {
 		const auto buffer = std::dynamic_pointer_cast<org::DynamicBuffer>(store.Resources().at(name));
@@ -445,6 +455,9 @@ private:
 		const auto& sphere = mesh.coarseCutSphere;
 		return std::format("part {} {} {} r{} e{} {}", sphere[0], sphere[1], sphere[2], sphere[3], mesh.coarseCutRefineError, mesh.coarseCutMinError);
 	}
+
+private:
+	std::map<uint32_t, std::shared_ptr<const std::vector<CLodPartReference>>> m_references; // by the root's number
 	uint32_t m_identity = 0;
 	std::map<uint32_t, uint32_t> m_rootIdentity;
 	std::map<uint32_t, uint32_t> m_rootParts; // their numbers
@@ -591,6 +604,650 @@ int RunOrder(uint64_t first, uint32_t count) {
 	return failures == 0 ? kPass : kBug;
 }
 
+// ---- Meshes that come and go.
+
+// What the host adapter does (MeshManagerCLodGeometryStorage).
+class StoreStorage final : public clod::ICLodGeometryStorage {
+public:
+	explicit StoreStorage(clod::CLodGeometryStore& store) : m_store(store) {}
+	void GetCLodStreamingDomainSnapshot(CLodStreamingDomainSnapshot& value) const override { m_store.GetCLodStreamingDomainSnapshot(value); }
+	void DrainCLodStreamingDomainEvents(std::vector<CLodStreamingDomainEvent>& value, uint64_t& generation) override { m_store.DrainCLodStreamingDomainEvents(value, generation); }
+	void SetCLodActiveBranches(uint32_t branches) override { m_store.SetCLodActiveBranches(branches); }
+	CLodStreamingDebugStats GetCLodStreamingDebugStats() const override { return m_store.GetCLodStreamingDebugStats(); }
+	void ProcessCLodDiskStreamingIO() override { m_store.ProcessCLodDiskStreamingIO(); }
+	void QueueCLodPageReads(std::vector<CLodPageReadRequest> requests, std::vector<bool>& accepted) override { m_store.QueueCLodPageReads(std::move(requests), accepted); }
+	void DrainCompletedCLodPageReads(std::vector<CLodPageReadCompletion>& value) override { m_store.DrainCompletedCLodPageReads(value); }
+	void SetCLodRootPageAddress(uint32_t part, uint32_t address) override { m_store.SetCLodRootPageAddress(part, address); }
+	void SetCLodPageAddresses(uint32_t part, uint32_t entry, std::span<const uint32_t> addresses) override { m_store.SetCLodPageAddresses(part, entry, addresses); }
+	bool IsCLodGpuDirectReadEnabled() const override { return false; }
+	std::pair<std::size_t, std::size_t> GetPendingCLodGpuReadCounts() const override { return {}; }
+	bool LaunchPendingCLodGpuReads(modules::FileReadFencePoint) override { return false; }
+	void InvalidateCLodDiskStreamingPipeline() override { m_store.InvalidateCLodDiskStreamingPipeline(); }
+	clod::PagePool* GetCLodPagePool() const override { return m_store.GetCLodPagePool(); }
+	void SetCLodStreamingUploadFunction(clod::PagePool::UploadFn fn) override { m_store.SetCLodStreamingUploadFunction(std::move(fn)); }
+	void SetCLodStreamingWakeFunction(std::function<void()> fn) override { m_store.SetCLodStreamingWakeFunction(std::move(fn)); }
+	void RequestCLodPart(uint32_t standInPart, uint32_t priority) override { m_store.RequestCLodPart(standInPart, priority); }
+	void ServiceCLodParts() override { m_store.ServiceCLodParts(); }
+	void SetCLodPartGone(uint32_t part) override {
+		if (onGone) onGone(part);
+		m_store.SetCLodPartGone(part);
+	}
+	void SetCLodPartBaseIn(uint32_t part, uint32_t activation, bool in) override { m_store.SetCLodPartBaseIn(part, activation, in); }
+	std::function<void(uint32_t)> onGone;
+
+private:
+	clod::CLodGeometryStore& m_store;
+};
+
+// The first page of every mesh by its name, learned as they come and the same in every case.
+std::map<std::string, uint64_t> g_rootPages;
+
+class LifeRun {
+public:
+	LifeRun(uint64_t seed, const std::map<uint32_t, std::vector<std::string>>& reference, bool faulty)
+		: m_random(seed), m_reference(reference), m_faulty(faulty), m_storage(m_run.store), m_idleMs(Below(3u) == 0u ? 200u : 4000u) {
+		{
+			std::lock_guard lock(g_clodMeshSources.mutex);
+			g_clodMeshSources.meshes.clear(); // of a case that did not end
+		}
+		m_rootTable = m_run.store.Resources().at(res::RootPages);
+		m_words.assign(kMaxCLodParts, 0u);
+		m_storage.onGone = [this](uint32_t part) { PartGone(part); };
+		StartStreaming();
+	}
+	uint32_t returns = 0, reused = 0, resets = 0, checks = 0, released = 0, waited = 0, held = 0;
+
+	std::string Play(uint32_t steps, bool toTheEnd) {
+		for (uint32_t step = 0; step < steps && m_run.error.empty(); ++step) {
+			if (step % 64u == 0u) m_pace = static_cast<Pace>(Below(4u));
+			switch (Below(12u)) {
+			case 0: Register(); break;
+			case 1:
+			case 2: Show(); break;
+			case 3: Hide(); break;
+			case 4:
+				if (m_pace != Pace::NoFrames) Submit();
+				break;
+			case 5:
+				if (m_pace != Pace::NoFrames && (m_pace != Pace::LongFrames || Below(8u) == 0u)) EndFrame();
+				break;
+			case 6:
+			case 7: g_tasks->RunOne(m_random); break;
+			case 8:
+				if (Below(25u) == 0u) Reset();
+				break;
+			case 9:
+				if (Below(30u) == 0u) Settle();
+				break;
+			default:
+				for (uint32_t ticks = m_pace == Pace::Even ? 1u : 1u + Below(16u); ticks != 0u; --ticks) Tick();
+				break;
+			}
+		}
+		if (!toTheEnd || !m_run.error.empty()) return m_run.error; // and all goes as it is
+		Settle();
+		while (std::ranges::any_of(m_meshes, [](const Mesh& mesh) { return !mesh.templates.empty(); })) Hide();
+		while (!m_frames.empty()) EndFrame();
+		// What was registered and never drawn, or not since, has no template to be released with.
+		for (Mesh& mesh : m_meshes) {
+			if (mesh.registered) Expect(Forget(mesh), "a mesh without templates forgotten");
+		}
+		Quiet();
+		Nothing();
+		return m_run.error;
+	}
+
+	// A part that a template draws and a portal opens, when the template goes: the view still sees it through the portal.
+	std::string PlayPortalKeepsBase() {
+		m_idleMs = 1000000u; // no one reports what is used
+		const auto take = [&](bool isRoot, uint32_t index) -> size_t {
+			Mesh mesh{ .isRoot = isRoot, .index = index };
+			if (!isRoot) mesh.asset = std::make_shared<CLodMeshAsset>(CLodCacheLoader::TryLoadPrebuilt(PartIdentity(index)));
+			else if (auto cached = CLodCache::TryLoadMergedMesh(RootKey(index))) mesh.asset = std::make_shared<CLodMeshAsset>(std::optional(std::move(cached->prebuiltData)));
+			Expect(mesh.asset != nullptr && m_run.Register(mesh.asset, {}), "a mesh registered");
+			if (!m_run.error.empty()) return 0u;
+			mesh.registered = true;
+			mesh.part = *m_run.store.PartOf(mesh.asset.get());
+			CLodStaticTemplateDesc desc;
+			desc.asset = mesh.asset.get();
+			mesh.templates.push_back(m_run.store.CreateStaticTemplates({ &desc, 1u })[0].meshTemplateIndex);
+			m_meshes.push_back(std::move(mesh));
+			return m_meshes.size() - 1u;
+		};
+		const size_t part = take(false, 0u);
+		take(true, kRoots - 1u); // it opens every part
+		Quiet();
+		if (!m_run.error.empty()) return m_run.error;
+		const uint32_t number = m_meshes[part].part;
+		Expect(Usable(number), "the base of a part that is drawn in");
+		m_run.store.ReleaseStaticTemplates(m_meshes[part].templates);
+		m_meshes[part].templates.clear();
+		Expect(Forget(m_meshes[part]), "a mesh forgotten that a portal still opens");
+		for (uint32_t tick = 0; tick < 40u; ++tick) {
+			Tick();
+			Expect(Usable(number), "the base of a part in while a portal opens it, also when its own template has gone");
+		}
+		// The host's mesh can have the number of a part whose load by name failed before.
+		m_streamer.PartFailed(m_meshes.back().part);
+		Expect(!m_streamer.IsUnloadable(CLodPackEntryName(1u, m_meshes.back().part)), "the pages of a mesh asked for, although a load by name under its number failed");
+		return m_run.error;
+	}
+
+private:
+	// Ticks and frames have nothing to do with each other: the first come with every wake of the service, the others as the GPU is done.
+	enum class Pace : uint32_t { Even, ManyTicks, LongFrames, NoFrames };
+	struct Mesh {
+		bool isRoot = false;
+		uint32_t index = 0;
+		std::shared_ptr<CLodMeshAsset> asset;
+		bool registered = false;
+		uint32_t part = 0;
+		uint32_t identity = 0;
+		std::vector<uint32_t> templates; // that frames draw once they are ready
+		bool ready = false;              // the last of them: from then on its base is in
+		uint32_t leaving = 0;            // templates that wait for frames
+	};
+	struct Drawn {
+		std::string name;
+		uint32_t part = 0, identity = 0;
+		uint32_t root = ~0u;
+		std::shared_ptr<const std::vector<CLodPartReference>> references;
+		bool ready = false;
+	};
+	struct Leaving {
+		size_t mesh = 0;
+		uint32_t row = 0;
+	};
+	// What a frame read from the directory, and may use until it is over.
+	struct Held {
+		std::string name;
+		uint32_t address = 0;
+		std::pair<const void*, uint64_t> place;
+		uint64_t content = 0;
+	};
+	struct Frame {
+		std::vector<Drawn> drawn;
+		std::vector<Held> held;
+		std::vector<CLodMeshMetadata> rows; // as published when it was submitted
+		std::vector<Leaving> releases;      // once it is over
+	};
+	struct Upload {
+		bool rootWord = false;
+		uint32_t part = 0, value = 0;
+		std::pair<const void*, uint64_t> place;
+		uint64_t content = 0;
+	};
+	struct Content {
+		uint32_t part = 0;
+		uint64_t content = 0;
+	};
+
+	uint32_t Below(uint32_t n) { return static_cast<uint32_t>(m_random() % n); }
+	void Expect(bool holds, std::string_view what) { m_run.Expect(holds, what); }
+	static std::string NameOf(const Mesh& mesh) { return std::format("{} {}", mesh.isRoot ? "root" : "/part", mesh.index); }
+
+	// ---- The host
+
+	void Register() {
+		Mesh wanted{ .isRoot = Below(3u) != 0u };
+		wanted.index = Below(wanted.isRoot ? kRoots : kParts);
+		auto known = std::ranges::find_if(m_meshes, [&](const Mesh& mesh) { return mesh.isRoot == wanted.isRoot && mesh.index == wanted.index; });
+		if (known == m_meshes.end()) {
+			m_meshes.push_back(wanted);
+			known = m_meshes.end() - 1;
+		}
+		Mesh& mesh = *known;
+		if (mesh.registered || (m_faulty && !mesh.isRoot && mesh.index == kSpoiledPart)) return;
+		if (mesh.asset != nullptr) ++returns;
+		if (mesh.asset != nullptr && Below(2u) == 0u) mesh.asset->EnsureApplied();
+		else if (!mesh.isRoot) mesh.asset = std::make_shared<CLodMeshAsset>(CLodCacheLoader::TryLoadPrebuilt(PartIdentity(mesh.index)));
+		else if (auto cached = CLodCache::TryLoadMergedMesh(RootKey(mesh.index))) mesh.asset = std::make_shared<CLodMeshAsset>(std::optional(std::move(cached->prebuiltData)));
+		std::vector<const CLodMeshAsset*> given;
+		if (mesh.isRoot && Below(3u) == 0u) {
+			// From a host that has all of them registered.
+			for (const auto& name : mesh.asset->ExternalParts()) {
+				const auto part = std::ranges::find_if(m_meshes, [&](const Mesh& each) { return !each.isRoot && each.registered && std::format("/part{}", each.index) == name.primPath; });
+				if (part != m_meshes.end()) given.push_back(part->asset.get());
+			}
+			if (given.size() != mesh.asset->ExternalParts().size()) given.clear();
+		}
+		{
+			std::lock_guard lock(m_run.store.AuthoringMutex());
+			Expect(m_run.store.CheckMesh(*mesh.asset, false, false, 1u) == CLodMeshCheck::Ok, "a mesh that can be registered, for the first time or again");
+		}
+		Expect(m_run.Register(mesh.asset, given), "a mesh registered");
+		if (!m_run.error.empty()) return;
+		mesh.registered = true;
+		mesh.identity = ++m_registrations;
+		mesh.part = *m_run.store.PartOf(mesh.asset.get());
+		if (m_goneParts.contains(mesh.part)) ++reused;
+	}
+	void Show() {
+		if (m_meshes.empty()) return;
+		Mesh& mesh = m_meshes[Below(static_cast<uint32_t>(m_meshes.size()))];
+		if (!mesh.registered || mesh.templates.size() >= 2u) return;
+		CLodStaticTemplateDesc desc;
+		desc.asset = mesh.asset.get();
+		const auto created = m_run.store.CreateStaticTemplates({ &desc, 1u });
+		if (created[0].pendingResources) return;
+		Expect(created[0].valid && created[0].clodMeshMetadataIndex == mesh.part, "a template of a registered mesh, with its number");
+		mesh.templates.push_back(created[0].meshTemplateIndex);
+		mesh.ready = false;
+	}
+	// As the host asks before it draws a template for the first time.
+	bool Ready(Mesh& mesh) {
+		if (mesh.ready) return true;
+		std::lock_guard lock(m_run.store.AuthoringMutex());
+		mesh.ready = m_run.store.IsTemplateReady(mesh.templates.back());
+		if (!mesh.ready) ++waited;
+		return mesh.ready;
+	}
+	// Its rows go once the frames up to now are over.
+	void Hide() {
+		std::vector<size_t> shown;
+		for (size_t i = 0; i < m_meshes.size(); ++i) if (!m_meshes[i].templates.empty()) shown.push_back(i);
+		if (shown.empty()) return;
+		const size_t index = shown[Below(static_cast<uint32_t>(shown.size()))];
+		const Leaving leaving{ index, m_meshes[index].templates.back() };
+		m_meshes[index].templates.pop_back();
+		++m_meshes[index].leaving;
+		if (m_frames.empty()) Release(leaving);
+		else m_frames.back().releases.push_back(leaving);
+	}
+	void Release(const Leaving& leaving) {
+		Mesh& mesh = m_meshes[leaving.mesh];
+		--mesh.leaving;
+		++released;
+		m_run.store.ReleaseStaticTemplates({ &leaving.row, 1u });
+		const bool unused = mesh.templates.empty() && mesh.leaving == 0u;
+		Expect(Forget(mesh) == unused, "a mesh forgotten with its last template and not before");
+	}
+	bool Forget(Mesh& mesh) {
+		std::lock_guard lock(m_run.store.AuthoringMutex());
+		if (!m_run.store.ForgetMesh(mesh.asset->Id())) return false;
+		mesh.registered = false;
+		Expect(!m_run.store.PartOf(mesh.asset.get()), "no number for a mesh that was forgotten");
+		return true;
+	}
+
+	// ---- Frames
+
+	// The last frame is recorded until the next one begins, or its end is waited for. The host counts it as submitted only then.
+	void CloseFrame() {
+		if (std::exchange(m_recording, false)) ++m_framesSubmitted;
+	}
+	uint64_t LastFrameBegun() const { return m_framesSubmitted + (m_recording ? 1u : 0u); }
+	void Submit() {
+		if (m_frames.size() >= 3u) return;
+		CloseFrame();
+		m_recording = true;
+		Frame frame;
+		frame.rows = m_run.Rows<CLodMeshMetadata>(res::MeshMetadata);
+		CLodStreamingDomainSnapshot snapshot;
+		m_run.store.GetCLodStreamingDomainSnapshot(snapshot);
+		for (Mesh& mesh : m_meshes) {
+			// Some hosts do not wait.
+			if (mesh.templates.empty() || (!Ready(mesh) && Below(4u) != 0u)) continue;
+			const auto streamed = std::ranges::find(snapshot.streamedParts, mesh.part, &CLodStreamedPart::part);
+			Expect(streamed != snapshot.streamedParts.end() && streamed->keepBase, "a mesh with a template streamed, with its base");
+			if (!m_run.error.empty()) return;
+			frame.drawn.push_back({ NameOf(mesh), mesh.part, mesh.isRoot ? mesh.index : ~0u, mesh.isRoot ? mesh.index : ~0u, streamed->references, mesh.ready });
+		}
+		m_frames.push_back(std::move(frame));
+		Hold(m_frames.back());
+	}
+	void Hold(Frame& frame) {
+		const auto hold = [&](uint32_t part, const std::string& name) {
+			const uint32_t word = m_words[part];
+			if (word == 0u || word == CLOD_DIRECTORY_UNLOADABLE || std::ranges::any_of(frame.held, [&](const Held& each) { return each.address == word; })) return;
+			const auto place = Places().find(word);
+			const auto content = place != Places().end() ? m_contents.find(place->second) : m_contents.end();
+			if (content == m_contents.end()) Expect(false, "a page where a root page's word leads");
+			else frame.held.push_back({ name, word, place->second, content->second.content });
+		};
+		for (const Drawn& drawn : frame.drawn) {
+			hold(drawn.part, drawn.name);
+			if (drawn.references == nullptr) continue;
+			for (const CLodPartReference& reference : *drawn.references) hold(reference.part, std::format("part {}", reference.part));
+		}
+	}
+	// The GPU reads at any time until the frame is over.
+	void Look(const Frame& frame) {
+		for (const Held& each : frame.held) {
+			++held;
+			const auto place = Places().find(each.address);
+			Expect(place != Places().end() && place->second == each.place, std::format("the memory of a page of '{}' there while a frame may read it", each.name));
+			const auto content = m_contents.find(each.place);
+			Expect(content != m_contents.end() && content->second.content == each.content, std::format("a page of '{}' as it was while a frame may read it", each.name));
+		}
+		for (const Drawn& drawn : frame.drawn) {
+			++checks;
+			Expect(StoreRun::Loaded(frame.rows.at(drawn.part)), "a row for a mesh that is drawn");
+			Page(drawn.name, drawn.part);
+			if (drawn.ready) Expect(Usable(drawn.part), std::format("the base of '{}' in from the time on that it was said to be: {}", drawn.name, m_streamer.Describe(CLodPackEntryName(0u, drawn.part))));
+			if (drawn.references == nullptr || drawn.root == ~0u) continue;
+			const auto names = m_reference.find(drawn.root); // none with a spoiled part
+			for (size_t i = 0; i < drawn.references->size(); ++i) {
+				const CLodPartReference& reference = drawn.references->at(i);
+				const CLodMeshMetadata& row = frame.rows.at(reference.part);
+				if (StoreRun::Loaded(row) && names != m_reference.end()) Expect(std::format("reference {} {}", i, StoreRun::Name(row)) == names->second.at(i), "a root's reference to name the part it was built with");
+				const std::string& path = PartOfReference(drawn.root, i);
+				Page(std::format("/part {}", path.substr(5u)), reference.part);
+				if (Below(4u) == 0u) m_late.emplace_back(m_tick + Below(12u), CLodPackEntryName(Below(3u) == 0u ? Below(6u) : 0u, reference.part));
+			}
+			if (Below(3u) == 0u) m_late.emplace_back(m_tick + Below(12u), CLodPackEntryName(Below(8u), drawn.part));
+		}
+	}
+	// If the GPU finds a page for the part, it is the first one of the mesh with this name.
+	void Page(const std::string& name, uint32_t part) {
+		const uint32_t word = m_words[part];
+		if (word == 0u || word == CLOD_DIRECTORY_UNLOADABLE) return;
+		const auto place = Places().find(word);
+		const auto content = place != Places().end() ? m_contents.find(place->second) : m_contents.end();
+		if (content == m_contents.end()) {
+			Expect(false, "a page where a root page's word leads");
+			return;
+		}
+		Expect(content->second.part == part, "a page of the part where its root page's word leads");
+		const auto [known, first] = g_rootPages.try_emplace(name, content->second.content);
+		Expect(first || known->second == content->second.content, std::format("the first page of '{}' where a frame looks for it", name));
+	}
+	const std::string& PartOfReference(uint32_t root, size_t index) {
+		auto& names = m_partNames[root];
+		if (names.empty()) {
+			for (const auto& name : CLodCache::TryLoadMergedMesh(RootKey(root))->prebuiltData.externalParts) names.push_back(name.primPath);
+		}
+		return names.at(index);
+	}
+	void EndFrame() {
+		if (m_frames.empty()) return;
+		if (m_frames.size() == 1u) CloseFrame();
+		Look(m_frames.front());
+		const Frame frame = std::move(m_frames.front());
+		m_frames.pop_front();
+		++m_framesFinished;
+		for (const Leaving& leaving : frame.releases) Release(leaving);
+	}
+
+	// ---- Streaming, as CLodStreamingSystem does it
+
+	void StartStreaming() {
+		m_storage.SetCLodStreamingUploadFunction([this](const void* data, size_t, org::runtime::UploadTarget target, size_t offset) {
+			if (target.pinned != m_rootTable) return;
+			Upload upload{ .rootWord = true, .part = static_cast<uint32_t>(offset / sizeof(uint32_t)) };
+			std::memcpy(&upload.value, data, sizeof(upload.value));
+			m_batch.push_back(upload);
+		});
+		m_storage.GetCLodPagePool()->SetUploadFunction([this](const void* data, size_t bytes, org::runtime::UploadTarget target, size_t offset, const uint32_t* part) {
+			if (part == nullptr) {
+				m_batch.push_back({}); // words of a directory
+				return;
+			}
+			uint64_t hash = 1469598103934665603ull;
+			for (size_t i = 0; i < bytes; ++i) hash = (hash ^ static_cast<uint8_t>(static_cast<const std::byte*>(data)[i])) * 1099511628211ull;
+			const std::pair<const void*, uint64_t> place{ target.pinned.get(), offset };
+			for (const Frame& frame : m_frames) {
+				for (const Held& each : frame.held) Expect(each.place != place, std::format("no page given out again that a frame may read: it was one of '{}', and is one of part {} now", each.name, *part));
+			}
+			m_batch.push_back({ .part = *part, .place = place, .content = hash });
+		});
+		m_streamer.Attach(&m_storage);
+		m_fullReset = true;
+	}
+	// A graph is built anew: what was submitted has run, what was not is lost.
+	void Reset() {
+		while (!m_frames.empty()) EndFrame();
+		++resets;
+		m_storage.SetCLodStreamingUploadFunction({});
+		m_storage.InvalidateCLodDiskStreamingPipeline();
+		while (!m_batches.empty()) Arrive();
+		m_batch.clear();
+		m_stopping = true;
+		m_streamer.Clear();
+		m_stopping = false;
+		m_words = m_run.Rows<uint32_t>(res::RootPages);
+		m_words.resize(kMaxCLodParts, 0u);
+		Expect(std::ranges::all_of(m_words, [](uint32_t word) { return word == 0u || word == CLOD_DIRECTORY_UNLOADABLE; }), "no page to be found once streaming has stopped");
+		m_contents.clear();
+		m_wordTaken.clear();
+		m_late.clear();
+		for (Mesh& mesh : m_meshes) {
+			mesh.ready = false;
+			if (!mesh.templates.empty()) Expect(!Ready(mesh), "no template ready while no page is in");
+		}
+		StartStreaming();
+	}
+	void Arrive() {
+		for (const Upload& upload : m_batches.front()) {
+			if (upload.rootWord) {
+				if (upload.value == 0u && m_words.at(upload.part) != 0u) m_wordTaken[upload.part] = LastFrameBegun();
+				m_words.at(upload.part) = upload.value;
+			} else if (upload.place.first != nullptr) m_contents[upload.place] = { upload.part, upload.content };
+		}
+		m_batches.pop_front();
+		++m_arrived;
+	}
+	void TakeEvents() {
+		if (std::exchange(m_fullReset, false)) {
+			CLodStreamingDomainSnapshot snapshot;
+			m_storage.GetCLodStreamingDomainSnapshot(snapshot);
+			m_streamer.SetParts(snapshot.streamedParts, snapshot.parts);
+		}
+		std::vector<CLodStreamingDomainEvent> events;
+		uint64_t generation = 0;
+		m_storage.DrainCLodStreamingDomainEvents(events, generation);
+		for (const auto& event : events) {
+			switch (event.kind) {
+			case CLodStreamingDomainEventKind::PartActivated: m_streamer.AddPart(event.streamed); break;
+			case CLodStreamingDomainEventKind::PartDeactivated: m_streamer.RemovePart(event.streamed.part); break;
+			case CLodStreamingDomainEventKind::PartNamed: m_streamer.NamePart(event.standInPart); break;
+			case CLodStreamingDomainEventKind::PartLoaded: m_streamer.PartLoaded(event.standInPart, event.priority); break;
+			case CLodStreamingDomainEventKind::PartFailed: m_streamer.PartFailed(event.standInPart); break;
+			case CLodStreamingDomainEventKind::PartForgotten:
+				Expect(m_forgotten.insert(event.streamed.part).second, "a number forgotten once until it is gone");
+				m_streamer.ForgetPart(event.streamed.part);
+				continue;
+			default: continue;
+			}
+			const bool ofStandIn = event.kind == CLodStreamingDomainEventKind::PartNamed || event.kind == CLodStreamingDomainEventKind::PartLoaded || event.kind == CLodStreamingDomainEventKind::PartFailed;
+			Expect(!m_forgotten.contains(ofStandIn ? event.standInPart : event.streamed.part), "no event with a number that was forgotten and is not gone");
+		}
+		m_streamer.RequestEarlyPages();
+	}
+	void PartGone(uint32_t part) {
+		// The one forgotten may be so new that its event is not taken yet, when streaming stops.
+		Expect(m_forgotten.erase(part) == 1u, "a number gone after it was forgotten");
+		m_goneParts.insert(part);
+		Expect(m_words.at(part) == 0u || m_stopping, "no page under a number that is gone");
+		if (const auto taken = m_wordTaken.find(part); taken != m_wordTaken.end()) {
+			Expect(m_stopping || taken->second <= m_framesFinished, "no number gone before the frames are over that may have found a page under it");
+			m_wordTaken.erase(taken);
+		}
+		for (const Frame& frame : m_frames) {
+			for (const Drawn& drawn : frame.drawn) {
+				Expect(drawn.part != part && (drawn.references == nullptr || !std::ranges::contains(*drawn.references, part, &CLodPartReference::part)), "no number gone that a frame can name");
+			}
+		}
+	}
+	void Tick(double seconds = 0.016) {
+		m_places.reset();
+		while (!m_batches.empty() && Below(3u) != 0u) Arrive();
+		for (Frame& frame : m_frames) {
+			if (Below(4u) == 0u) Hold(frame);
+		}
+		m_places.reset();
+		m_seconds += seconds;
+		m_streamer.BeginTick({ .number = ++m_tick, .uploadBatch = m_sealed + 1u, .arrivedBatch = m_arrived, .framesSubmitted = m_framesSubmitted, .framesFinished = m_framesFinished,
+			.requestFrames = 4u, .idleMs = m_idleMs, .seconds = m_seconds });
+		TakeEvents();
+		std::erase_if(m_late, [&](const auto& request) {
+			if (request.first > m_tick) return false;
+			if (!m_streamer.IsUnloadable(request.second)) m_streamer.Request(request.second, 1u + Below(1000u));
+			return true;
+		});
+		for (const uint32_t part : m_wanted) m_streamer.Request(CLodPackEntryName(0u, part), 5u);
+		m_storage.ServiceCLodParts();
+		m_streamer.MoveSlabs();
+		m_storage.ProcessCLodDiskStreamingIO();
+		m_streamer.TakeReads();
+		m_streamer.StartReads(1u + Below(16u));
+		m_streamer.LetIdleGo();
+		m_storage.ProcessCLodDiskStreamingIO();
+		m_streamer.Publish();
+		if (!m_batch.empty()) {
+			m_batches.push_back(std::exchange(m_batch, {}));
+			++m_sealed;
+		}
+		if (m_tick % 8u == 0u) {
+			if (const std::string wrong = m_streamer.FindError(); !wrong.empty()) Expect(false, "the streamer to agree with itself: " + wrong);
+		}
+	}
+	// Until nothing is under way.
+	void Quiet() {
+		for (uint32_t round = 0; round < 2000u && m_run.error.empty(); ++round) {
+			if (round > 100u) std::this_thread::sleep_for(std::chrono::milliseconds(1)); // the pool gets its memory from another thread
+			while (g_tasks->RunOne(m_random)) {}
+			if (m_frames.empty()) { // one that draws nothing
+				++m_framesSubmitted;
+				++m_framesFinished;
+			}
+			Tick();
+			const auto figures = m_streamer.GetFigures();
+			if (round > 30u && m_late.empty() && m_batches.empty() && m_forgotten.empty() && figures.queued + figures.reading + figures.ready + figures.uploading + figures.retiringPages == 0u &&
+				m_run.store.GetCLodPartLoadStats().waiting == 0u) return;
+		}
+		const auto figures = m_streamer.GetFigures();
+		Expect(false, std::format("streaming to come to rest, got {} queued, {} being read, {} ready, {} uploading, {} retiring, {} forgotten, {} parts waiting, {} batches, {} late requests",
+			figures.queued, figures.reading, figures.ready, figures.uploading, figures.retiringPages, m_forgotten.size(), m_run.store.GetCLodPartLoadStats().waiting, m_batches.size(), m_late.size()));
+	}
+	// Whatever is drawn is there in the end, and the parts it opens once they were asked for.
+	void Settle() {
+		while (!m_frames.empty()) EndFrame();
+		const uint64_t idleMs = std::exchange(m_idleMs, 1000000u); // no one reports what is used
+		SettleRounds();
+		m_wanted.clear();
+		m_idleMs = idleMs;
+	}
+	void SettleRounds() {
+		for (uint32_t round = 0; round < 3u; ++round) {
+			Quiet();
+			Submit();
+			if (m_frames.empty() || !m_run.error.empty()) return;
+			for (const Mesh& mesh : m_meshes) {
+				if (round == 2u && !mesh.templates.empty()) Expect(mesh.ready, std::format("'{}' ready after some time", NameOf(mesh)));
+			}
+			for (const Drawn& drawn : m_frames.front().drawn) {
+				if (round == 2u) Expect(Usable(drawn.part), std::format("the base of '{}' in while it is drawn", drawn.name));
+				if (drawn.references == nullptr) continue;
+				for (size_t i = 0; i < drawn.references->size(); ++i) {
+					const uint32_t part = drawn.references->at(i).part;
+					const bool spoiled = m_faulty && PartOfReference(drawn.root, i) == std::format("/part{}", kSpoiledPart);
+					if (round < 2u) m_wanted.insert(part);
+					else if (spoiled) Expect(m_words.at(part) == CLOD_DIRECTORY_UNLOADABLE, "a part that cannot be loaded known as such");
+					else Expect(Usable(part), std::format("reference {} of '{}' in after it was asked for; {}, its word {:#x}", i, drawn.name, m_streamer.Describe(CLodPackEntryName(0u, part)), m_words.at(part)));
+				}
+			}
+			EndFrame();
+		}
+	}
+	bool Usable(uint32_t part) const { return m_words.at(part) != 0u && m_words.at(part) != CLOD_DIRECTORY_UNLOADABLE; }
+	// All of it went.
+	void Nothing() {
+		const auto counts = m_run.store.GetCounts();
+		Expect(counts.registered == 0u && counts.named == 0u, std::format("no mesh and no name left, got {} and {}", counts.registered, counts.named));
+		Expect(counts.numbersInUse == 0u, std::format("every number free, got {} of {} in use", counts.numbersInUse, counts.numbers));
+		const auto stats = m_run.store.GetCLodPartLoadStats();
+		Expect(stats.named + stats.loaded + stats.failed + stats.waiting == 0u && stats.tableBytes == 0u, "no part counted");
+		Expect(m_streamer.HasNothing(), "nothing left in the streamer");
+		const clod::PagePool& pool = *m_storage.GetCLodPagePool();
+		Expect(pool.GetGeneralPageBytes() + pool.GetPinnedPageBytes() == 0u, "no page of the pool taken");
+		Expect(std::ranges::all_of(m_words, [](uint32_t word) { return word == 0u; }), "no root page's word left");
+		Expect(m_run.store.GetActiveMeshletCount() == 0u && m_run.store.GetCLodMaxTraversalDepth() == 0u, "nothing to traverse");
+		std::lock_guard lock(g_clodMeshSources.mutex);
+		Expect(g_clodMeshSources.meshes.empty(), "no source of a mesh remembered");
+	}
+	const std::map<uint32_t, std::pair<const void*, uint64_t>>& Places() {
+		if (!m_places) {
+			m_places.emplace();
+			const clod::PagePool& pool = *m_storage.GetCLodPagePool();
+			for (uint32_t page = 0; page < pool.GetTotalPageCount(); ++page) {
+				const uint32_t address = pool.GetPageAddress(page);
+				if (address != 0u) (*m_places)[address] = { pool.GetPageBuffer(page).get(), pool.GetPageByteOffset(page) };
+			}
+		}
+		return *m_places;
+	}
+
+	std::mt19937_64 m_random;
+	const std::map<uint32_t, std::vector<std::string>>& m_reference;
+	const bool m_faulty;
+	StoreRun m_run;
+	StoreStorage m_storage;
+	clod::CLodPageStreamer m_streamer;
+	uint64_t m_idleMs;
+	std::vector<Mesh> m_meshes;
+	std::deque<Frame> m_frames;
+	uint32_t m_registrations = 0;
+	std::vector<std::pair<uint64_t, uint32_t>> m_late; // requests, and the tick they arrive in
+	std::map<uint32_t, std::vector<std::string>> m_partNames;
+	std::set<uint32_t> m_forgotten, m_goneParts;
+	std::set<uint32_t> m_wanted; // parts that every frame asks for
+
+	std::shared_ptr<org::Resource> m_rootTable;
+	std::vector<uint32_t> m_words; // the GPU's CLod::RootPages
+	std::map<std::pair<const void*, uint64_t>, Content> m_contents;
+	std::optional<std::map<uint32_t, std::pair<const void*, uint64_t>>> m_places; // by address, in this tick
+	std::vector<Upload> m_batch;
+	std::deque<std::vector<Upload>> m_batches;
+	std::map<uint32_t, uint64_t> m_wordTaken; // by number: the last frame begun when its root page's word was cleared
+	Pace m_pace = Pace::Even;
+	bool m_recording = false; // the last of m_frames
+	uint64_t m_framesSubmitted = 0, m_framesFinished = 0;
+	uint64_t m_sealed = 0, m_arrived = 0, m_tick = 0;
+	double m_seconds = 1.0;
+	bool m_fullReset = true, m_stopping = false;
+};
+
+int RunLife(uint64_t first, uint32_t count, bool faulty) {
+	std::map<uint32_t, std::vector<std::string>> reference;
+	if (std::string error; !faulty) {
+		reference = Reference(error);
+		if (!error.empty()) {
+			std::printf("CONTROL FAILED: expected %s\n", error.c_str());
+			return kBroken;
+		}
+	}
+	int failures = 0;
+	if (!faulty) {
+		LifeRun run(first, reference, false);
+		if (const std::string error = run.PlayPortalKeepsBase(); !error.empty()) {
+			++failures;
+			std::printf("BUG clod-life: expected %s [portal keeps base]\n", error.c_str());
+		}
+	}
+	uint64_t returns = 0, reused = 0, resets = 0, checks = 0, released = 0, waited = 0, held = 0;
+	const auto begin = std::chrono::steady_clock::now();
+	uint32_t cases = 0;
+	for (uint64_t seed = first; seed < first + count && failures < 3; ++seed, ++cases) {
+		if (std::chrono::steady_clock::now() - begin > std::chrono::seconds(40)) break;
+		org::DeletionManager::GetInstance().DrainAll(); // what the case before left: no queue runs
+		LifeRun run(seed, reference, faulty);
+		const std::string error = run.Play(200u + static_cast<uint32_t>(seed * 7919u % 2500u), seed % 4u != 0u);
+		returns += run.returns, reused += run.reused, resets += run.resets, checks += run.checks, released += run.released, waited += run.waited, held += run.held;
+		if (error.empty()) continue;
+		++failures;
+		std::printf("BUG clod-life: expected %s [seed %llu]\n", error.c_str(), static_cast<unsigned long long>(seed));
+	}
+	std::printf("life: %u cases, %d failures; %llu templates released, %llu meshes came back, %llu under a number that was another's, %llu resets, %llu looks, %llu pages held by frames, %llu times not ready\n", cases, failures,
+		static_cast<unsigned long long>(released), static_cast<unsigned long long>(returns), static_cast<unsigned long long>(reused), static_cast<unsigned long long>(resets),
+		static_cast<unsigned long long>(checks), static_cast<unsigned long long>(held), static_cast<unsigned long long>(waited));
+	if (failures == 0 && cases >= 20u && (returns == 0u || reused == 0u || resets == 0u)) {
+		std::puts("CONTROL FAILED: expected returns, numbers used again, and resets");
+		return kBroken;
+	}
+	return failures == 0 ? kPass : kBug;
+}
+
 int RunBadPart() {
 	constexpr uint32_t kLast = kRoots - 1u; // it opens every part
 	std::mt19937_64 random(3u);
@@ -630,8 +1287,9 @@ int Run(int argc, char** argv) {
 	const std::string mode = argc > 1 ? argv[1] : "";
 	if (mode == "build") return BuildCache(argv[2]) ? kPass : kBroken;
 	if (mode == "spoil") return Spoil(argv[3], argv[2]) ? kPass : kBroken;
-	if (mode != "order" && mode != "missing" && mode != "content" && mode != "damaged") {
-		std::puts("usage: clod_parts_by_name order|missing|content|damaged [seed] [count]");
+	const bool life = mode == "life" || mode == "lifemissing";
+	if (mode != "order" && mode != "missing" && mode != "content" && mode != "damaged" && !life) {
+		std::puts("usage: clod_parts_by_name order|missing|content|damaged|life|lifemissing [seed] [count]");
 		return kBroken;
 	}
 	Microsoft::WRL::ComPtr<IDXGIFactory6> factory;
@@ -656,6 +1314,7 @@ int Run(int argc, char** argv) {
 	policy->Initialize();
 	org::runtime::SetActiveUploadPolicyService(policy.get());
 	struct Reset { ~Reset() { org::runtime::SetActiveUploadPolicyService(nullptr); } } reset;
+	if (life) return RunLife(argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 1u, argc > 3 ? static_cast<uint32_t>(std::strtoul(argv[3], nullptr, 10)) : 60u, mode == "lifemissing");
 	if (mode != "order") return RunBadPart();
 	return RunOrder(argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 1u, argc > 3 ? static_cast<uint32_t>(std::strtoul(argv[3], nullptr, 10)) : 30u);
 }
@@ -681,7 +1340,7 @@ int main(int argc, char** argv) {
 	try {
 		if (!SetCacheRootPath(root)) {
 			std::puts("the cache root was already chosen");
-		} else if (!builds && (!prepare("build") || (mode != "order" && !prepare("spoil")))) {
+		} else if (!builds && (!prepare("build") || (mode != "order" && mode != "life" && !prepare("spoil")))) {
 			std::puts("CONTROL FAILED: the cache could not be built");
 		} else {
 			result = Run(argc, argv);

@@ -47,6 +47,12 @@ namespace org::clod {
 		CLodStreamingHoldReadbacks = 1u << 1,  // No new feedback readbacks start, so sampled frames repeat exactly.
 	};
 
+	// How far the host's frames have come, counted from the host's start and never lower than before.
+	struct CLodFrameProgress {
+		uint64_t submitted = 0; // whose work was all handed to the queues
+		uint64_t finished = 0;  // whose work, and that of all before them, has ended on every queue
+	};
+
 	struct CLodHostServices {
 		// Required. The module host CLod reaches its services through (ORGModuleServices/Modules/):
 		// - IModulePipelineService (required): the pipelines and command signatures CLod's passes declare;
@@ -71,6 +77,9 @@ namespace org::clod {
 		// Required. How streaming's residency bitset reaches frames, and the host's published buffers culling declares
 		// (CLodPublishedState.h).
 		std::shared_ptr<const ICLodPublishedState> publishedState;
+		// Required, from any thread. What streaming takes away is not used again before the frames that may name it have finished. At
+		// most one frame may be in the making that is not counted as submitted.
+		std::function<CLodFrameProgress()> frameProgress;
 		// The defines the host's implementations of CLod's shading interfaces compile with (clod.material.shade in the AVBOIT
 		// shading pass and the deep visibility resolve), for a frame's host pipeline flags (CLodFrame::hostPipelineFlags). They are
 		// part of the pipelines CLod requests, so they must depend on nothing but the flags. Empty: no defines.
@@ -123,6 +132,7 @@ namespace org::clod {
 	// device. InstallCLodHostServices calls it too.
 	void ReleaseCLodPipelines();
 	bool CLodHostServicesInstalled();
+	CLodFrameProgress CLodHostFrameProgress();
 	// The installed services. Throws std::logic_error when none are installed.
 	const CLodHostServices& InstalledCLodHostServices();
 

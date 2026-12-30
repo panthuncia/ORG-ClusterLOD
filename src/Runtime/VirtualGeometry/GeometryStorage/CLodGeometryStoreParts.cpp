@@ -119,6 +119,11 @@ std::string CLodEntryKey(const ClusterLODCacheSource& source) {
 	return EntryKey(source.sourceIdentifier, source.primPath, source.subsetName, source.buildConfigHash, source.contentHash);
 }
 
+void ForgetPartSource(const CLodMeshMetadata& row) {
+	const uint64_t identity = uint64_t{ row.meshIdentityHi } << 32u | row.meshIdentityLo;
+	if ((identity & kStoreMeshIdentity) != 0u) ForgetCLodMeshSource(identity);
+}
+
 struct CLodGeometryStore::ReadPart {
 	std::shared_ptr<PortalPart> part;
 	std::shared_ptr<CLodMeshAsset> asset;
@@ -127,30 +132,21 @@ struct CLodGeometryStore::ReadPart {
 
 std::shared_ptr<CLodGeometryStore::PortalPart> CLodGeometryStore::FindOrNamePart(const ClusterLODExternalPart& name) {
 	const std::string key = EntryKey(name.sourceIdentifier, name.primPath, name.subsetName, name.buildConfigHash, name.content);
-	auto& part = m_portalParts[key];
-	if (part == nullptr) {
-		part = std::make_shared<PortalPart>();
-		part->name = name;
-	}
-	if (part->state != nullptr || part->standInPart != UINT32_MAX) return part;
+	if (const auto known = m_portalParts.find(key); known != m_portalParts.end()) return known->second;
+	const auto part = std::make_shared<PortalPart>();
+	part->key = key;
+	part->name = name;
 	if (const auto registered = m_statesByEntry.find(key); name.content != 0u && registered != m_statesByEntry.end()) {
-		part->state = registered->second;
+		part->mesh = part->state = registered->second;
+		++part->mesh->namedParts;
+		m_portalParts.emplace(key, part);
 		return part;
 	}
-	const CLodMeshMetadata standInRow{};
-	auto rowView = m_clodMeshMetadata->AddData(&standInRow, sizeof(standInRow), sizeof(standInRow));
-	if (rowView == nullptr) return nullptr;
-	const uint64_t number = rowView->GetOffset() / sizeof(CLodMeshMetadata);
-	constexpr uint32_t kNotIn = 0u;
-	auto rootPageView = number < kMaxCLodParts ? m_clodRootPages->AddData(&kNotIn, sizeof(kNotIn), sizeof(kNotIn)) : nullptr;
-	if (rootPageView == nullptr) {
-		m_clodMeshMetadata->Deallocate(rowView.get());
-		return nullptr;
-	}
-	part->standInPart = static_cast<uint32_t>(number);
-	part->standInPartView = std::move(rowView);
-	part->rootPageSlot = static_cast<uint32_t>(rootPageView->GetOffset() / sizeof(uint32_t)) + 1u;
-	part->standInRootPageView = std::move(rootPageView);
+	const std::optional<uint32_t> number = TakePartNumber();
+	if (!number) return nullptr;
+	WritePartRow(*number, {});
+	part->standInPart = *number;
+	m_portalParts.emplace(key, part);
 	{
 		std::lock_guard lock(m_partLoadsMutex);
 		m_partsByStandIn.emplace(part->standInPart, part);
@@ -162,8 +158,39 @@ std::shared_ptr<CLodGeometryStore::PortalPart> CLodGeometryStore::FindOrNamePart
 	return part;
 }
 
-bool CLodGeometryStore::LinkPortalParts(const CLodMeshRegistration& registration, CLodSharedStreamingState& state,
-	std::vector<std::shared_ptr<PortalPart>>& outMissing) {
+void CLodGeometryStore::DropNamedPart(const std::shared_ptr<PortalPart>& part) {
+	m_portalParts.erase(part->key);
+	{
+		std::lock_guard lock(m_partLoadsMutex);
+		if (part->standInPart != UINT32_MAX) m_partsByStandIn.erase(part->standInPart);
+		if (part->stage == PortalPart::Stage::Requested || part->stage == PortalPart::Stage::Reading) --m_partsWaiting;
+		part->stage = PortalPart::Stage::Done;
+	}
+	if (part->failed) --m_failedParts;
+	if (part->loaded) --m_loadedParts;
+	m_loadedPartTableBytes -= part->tableBytes;
+	if (part->mesh == nullptr) {
+		ReleasePartNumber(part->standInPart, nullptr);
+		return;
+	}
+	--part->mesh->namedParts;
+	UnregisterUnused(part->mesh);
+}
+
+void CLodGeometryStore::UnlinkPortalParts(const std::shared_ptr<CLodSharedStreamingState>& root) {
+	root->withoutStandIn.clear();
+	for (const auto& part : std::exchange(root->namedByPortals, {})) {
+		std::erase_if(part->waitingRoots, [&](const auto& waiting) { return waiting.lock() == root; });
+		if (--part->roots == 0u) DropNamedPart(part);
+	}
+	for (const auto& mesh : std::exchange(root->portalParts, {})) {
+		--mesh->openingRoots;
+		UnregisterUnused(mesh);
+	}
+}
+
+bool CLodGeometryStore::LinkPortalParts(const CLodMeshRegistration& registration, const std::shared_ptr<CLodSharedStreamingState>& root) {
+	CLodSharedStreamingState& state = *root;
 	const CLodPartView view = registration.asset->Part();
 	const auto groupPortals = view.GroupPortals();
 	const auto& portals = registration.asset->AssemblyInstances();
@@ -182,13 +209,13 @@ bool CLodGeometryStore::LinkPortalParts(const CLodMeshRegistration& registration
 		for (uint32_t i = 0; i < registration.portalParts.size(); ++i) {
 			std::shared_ptr<PortalPart> part;
 			if (const CLodMeshAsset* asset = registration.portalParts[i]) {
-				const RegisteredMesh* registered = FindRegisteredMesh(asset);
-				if (registered == nullptr || registered->streaming == nullptr) return refuse(i, "which is not registered");
+				const auto registered = FindSharedState(asset);
+				if (registered == nullptr) return refuse(i, "which is not registered");
 				// A portal replaces the traversal's assembly transform instead of composing with it, so a part's own portals would draw in the
 				// wrong place: merging embeds merged meshes instead (ClusterLODMergeHierarchy.h).
-				if (registered->hasPortalParts) return refuse(i, "which has portals of its own");
+				if (registered->opensParts) return refuse(i, "which has portals of its own");
 				part = std::make_shared<PortalPart>();
-				part->state = registered->streaming;
+				part->state = registered;
 			}
 			parts.push_back(std::move(part));
 		}
@@ -201,6 +228,11 @@ bool CLodGeometryStore::LinkPortalParts(const CLodMeshRegistration& registration
 			if ((name.flags & CLOD_EXTERNAL_PART_FLAG_NESTED) != 0u) return refuse(portal.stackDepth, "which has portals of its own");
 			auto part = FindOrNamePart(name);
 			if (part == nullptr) return refuse(portal.stackDepth, "but no part number is left for it");
+			// Two variants of an asset are two parts of the root, and one entry.
+			if (!std::ranges::contains(state.namedByPortals, part)) {
+				++part->roots;
+				state.namedByPortals.push_back(part);
+			}
 			parts[portal.stackDepth] = std::move(part);
 		}
 	}
@@ -211,9 +243,13 @@ bool CLodGeometryStore::LinkPortalParts(const CLodMeshRegistration& registration
 	}
 	for (const auto& part : parts) {
 		if (part == nullptr) continue;
-		if (part->state != nullptr) state.portalParts.push_back(part->state);
-		// Two variants of an asset are two parts of the root, and one entry.
-		else if (!part->failed && !std::ranges::contains(outMissing, part)) outMissing.push_back(part);
+		if (part->state != nullptr && !std::ranges::contains(state.portalParts, part->state)) {
+			++part->state->openingRoots;
+			state.portalParts.push_back(part->state);
+		}
+	}
+	for (const auto& part : state.namedByPortals) {
+		if (part->state == nullptr && !part->failed) part->waitingRoots.push_back(root);
 	}
 
 	if (!registration.asset->ExternalParts().empty()) {
@@ -224,7 +260,7 @@ bool CLodGeometryStore::LinkPortalParts(const CLodMeshRegistration& registration
 			if (part == nullptr) continue;
 			(*references)[i] = part->state != nullptr
 				? CLodPartReference{ part->state->clodMeshMetadataIndex, part->state->metadata.rootPageSlot }
-				: CLodPartReference{ part->standInPart, part->rootPageSlot };
+				: CLodPartReference{ part->standInPart, RootPageSlot(part->standInPart) };
 		}
 		state.references = std::move(references);
 	}
@@ -239,6 +275,7 @@ bool CLodGeometryStore::LinkPortalParts(const CLodMeshRegistration& registration
 			const auto& part = parts[portal.stackDepth];
 			const bool standIn = (state.groups[group].flags & CLOD_GROUP_FLAG_NO_STAND_IN) == 0u && !summary.parents.Of(group).empty();
 			if (!standIn && part->state == nullptr && !part->failed) RequestCLodPart(part->standInPart, UINT32_MAX);
+			if (!standIn && !std::ranges::contains(state.withoutStandIn, part)) state.withoutStandIn.push_back(part);
 			continue;
 		}
 		const float entryError = portalIndex < entryErrors.size() ? entryErrors[portalIndex] : FLT_MAX;
@@ -251,27 +288,24 @@ bool CLodGeometryStore::LinkPortalParts(const CLodMeshRegistration& registration
 
 void CLodGeometryStore::PartRegistered(PortalPart& part) {
 	const auto& state = part.state;
-	const bool wasInactive = state->activeInstanceCount == 0u;
+	const bool wasActive = state->IsActive();
 	for (const auto& waiting : part.waitingRoots) {
 		const auto root = waiting.lock();
 		if (root == nullptr) continue;
 		root->portalParts.push_back(state);
-		state->activeInstanceCount += root->portalActivations;
+		++state->openingRoots;
+		state->portalUses += root->templates;
 	}
-	if (wasInactive && state->activeInstanceCount != 0u) {
-		PublishCLodStreamingDomainEventForSharedState(CLodStreamingDomainEventKind::PartActivated, state);
-	}
+	PublishUses(state, wasActive, state->keepsBase);
 }
 
 bool CLodGeometryStore::AdoptLoadedPart(const CLodMeshRegistration& registration) {
 	const std::string key = CLodEntryKey(registration.asset->CacheSource());
 	if (key.empty() || !registration.portalParts.empty()) return false;
-	const auto found = m_portalParts.find(key);
-	if (found == m_portalParts.end()) return false;
-	PortalPart& part = *found->second;
+	const auto found = m_statesByEntry.find(key);
 	// A second mesh of the entry has materials of its own to be found by, so it gets a registration of its own, as without the part.
-	if (!part.loadedByStore || part.adopted || part.state == nullptr) return false;
-	CLodSharedStreamingState& state = *part.state;
+	if (found == m_statesByEntry.end() || found->second->hasHostMesh) return false;
+	CLodSharedStreamingState& state = *found->second;
 	const auto samePage = [](const ClusterLODGroupDiskLocator& a, const ClusterLODGroupDiskLocator& b) {
 		return a.blobOffset == b.blobOffset && a.blobSizeBytes == b.blobSizeBytes;
 	};
@@ -279,15 +313,14 @@ bool CLodGeometryStore::AdoptLoadedPart(const CLodMeshRegistration& registration
 		!std::ranges::equal(state.pageDiskLocators, registration.asset->PageDiskLocators(), samePage)) {
 		return false;
 	}
-	part.adopted = true;
 	CLodMeshMetadata& row = state.metadata;
+	ForgetPartSource(row);
 	row.meshIdentityLo = static_cast<uint32_t>(registration.meshIdentity);
 	row.meshIdentityHi = static_cast<uint32_t>(registration.meshIdentity >> 32u);
 	row.numVertices = registration.numVertices;
-	m_clodMeshMetadata->StageWriteRange(&row, sizeof(row), size_t{ state.clodMeshMetadataIndex } * sizeof(row));
-	RegisteredMesh& registered = m_registeredMeshes[registration.asset->Id()];
-	registered.streaming = part.state;
-	registered.adopted = true;
+	WritePartRow(state.clodMeshMetadataIndex, row);
+	state.hasHostMesh = true;
+	m_registeredMeshes[registration.asset->Id()] = found->second;
 	registration.asset->ReleaseChunkUploadData();
 	registration.asset->ReleaseHierarchyCpuData();
 	registration.asset->ReleaseGroupChunkMetadataCpuData();
@@ -317,10 +350,6 @@ void CLodGeometryStore::FailPart(PortalPart& part, std::string_view reason) {
 		part.name.subsetName, reason);
 	part.failed = true;
 	++m_failedParts;
-	if (part.standInRootPageView != nullptr) {
-		constexpr uint32_t kNeverIn = CLOD_DIRECTORY_UNLOADABLE;
-		UploadInPlace(m_clodRootPages, &kNeverIn, sizeof(kNeverIn), part.standInRootPageView->GetOffset());
-	}
 	CLodStreamingDomainEvent event;
 	event.kind = CLodStreamingDomainEventKind::PartFailed;
 	FinishPart(part, std::move(event));
@@ -354,9 +383,11 @@ void CLodGeometryStore::ServiceCLodParts() {
 		scope = m_partScope;
 		// What was read and not registered counts, so that reads never run ahead of the registrations.
 		while (!m_partRequests.empty() && m_partReadsInFlight + m_readParts.size() < kMaxPartReads) {
-			const auto& part = m_partsByStandIn.at(m_partRequests.top().second);
+			const auto found = m_partsByStandIn.find(m_partRequests.top().second);
 			m_partRequests.pop();
-			if (part->stage != PortalPart::Stage::Requested) continue; // asked for again with a higher priority
+			// No root names it any more, or it was asked for again with a higher priority.
+			if (found == m_partsByStandIn.end() || found->second->stage != PortalPart::Stage::Requested) continue;
+			const auto& part = found->second;
 			part->stage = PortalPart::Stage::Reading;
 			++m_partReadsInFlight;
 			reads.push_back(part);
@@ -410,6 +441,7 @@ void CLodGeometryStore::StartPartRead(const std::shared_ptr<ICLodTaskScope>& sco
 	if (!CLodTaskRunner().SubmitBlockingIo(scope, CLodTaskKind::GeometryStreaming, "CLodGeometryStore::ReadPart", load, CLodTaskLane::Streaming, queue)) {
 		std::lock_guard lock(m_partLoadsMutex);
 		--m_partReadsInFlight;
+		if (read->part->stage == PortalPart::Stage::Done) return; // no root names it any more
 		read->part->stage = PortalPart::Stage::Requested;
 		m_partRequests.emplace(read->part->priority, read->part->standInPart);
 	}
@@ -417,17 +449,15 @@ void CLodGeometryStore::StartPartRead(const std::shared_ptr<ICLodTaskScope>& sco
 
 bool CLodGeometryStore::RegisterReadPart(ReadPart& read, std::vector<CLodAttachedPart>& outAttached) {
 	PortalPart& part = *read.part;
-	if (read.asset == nullptr) {
+	if (part.roots == 0u) return true;
+	if (part.mesh != nullptr) {
+		part.state = part.mesh; // by the host, since the part was named
+	} else if (read.asset == nullptr) {
 		FailPart(part, read.error);
 		return true;
-	}
-	CLodMeshAsset& asset = *read.asset;
-	const std::string key = CLodEntryKey(asset.CacheSource());
-	const auto registered = m_statesByEntry.find(key);
-	// The number differs when the root did not say what content it was built against: then the entry is registered again, for the root.
-	if (!key.empty() && registered != m_statesByEntry.end() && registered->second->clodMeshMetadataIndex == part.standInPart) {
-		part.state = registered->second; // by the host, since the part was named
 	} else {
+		// The entry can be registered already, when the root did not say what content it was built against: then it is again, for the root.
+		CLodMeshAsset& asset = *read.asset;
 		CLodMeshRegistration registration;
 		registration.asset = read.asset;
 		registration.meshIdentity = kStoreMeshIdentity | asset.Id();
@@ -444,15 +474,16 @@ bool CLodGeometryStore::RegisterReadPart(ReadPart& read, std::vector<CLodAttache
 			RequestReserve(bytes);
 			return false;
 		}
-		RecordCLodMeshSource(registration.meshIdentity, part.name.sourceIdentifier, "part", 0u, part.name.sourceIdentifier, part.name.primPath, part.name.subsetName);
-		if (!RegisterMeshAs(registration, &part)) {
+		part.state = RegisterMeshAs(registration, &part);
+		if (part.state == nullptr) {
 			FailPart(part, "the geometry store refused it");
 			return true;
 		}
-		part.state = FindSharedState(&asset);
-		part.loadedByStore = true;
-		m_loadedPartTableBytes += bytes.Total();
+		RecordCLodMeshSource(registration.meshIdentity, part.name.sourceIdentifier, "part", 0u, part.name.sourceIdentifier, part.name.primPath, part.name.subsetName);
+		part.tableBytes = bytes.Total();
+		m_loadedPartTableBytes += part.tableBytes;
 	}
+	part.loaded = true;
 	outAttached.push_back({ part.name, part.state->hasVoxels });
 	++m_loadedParts;
 	PartRegistered(part);

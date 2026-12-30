@@ -82,7 +82,8 @@ struct CLodPageReadCompletion {
 struct CLodStreamedPart {
 	uint32_t part = 0; // its CLodMeshMetadata row
 	std::shared_ptr<const CLodPartPages> pages; // null for a mesh without a cache file: nothing of it streams
-	bool keepBase = false;                 // something draws the part itself, so its base stays in
+	bool keepBase = false;                 // something draws the part itself, or did since it came into use: its base stays in
+	uint32_t activation = 0;               // another one whenever the part was activated anew (ICLodGeometryStorage::SetCLodPartBaseIn)
 	// Pages to read before a view asks, at the lowest priority: what the portals into meshes embedded in this one need to open.
 	struct EarlyPage {
 		uint32_t page = 0;     // CLodPackEntryName
@@ -106,7 +107,7 @@ struct CLodStreamingDomainSnapshot {
 
 enum class CLodStreamingDomainEventKind : uint8_t {
 	SharedMeshAdded,
-	PartActivated,   // something draws the part, or can reach it: its pages may be asked for
+	PartActivated,   // something draws the part, or can reach it: its pages may be asked for. Again when CLodStreamedPart::keepBase changes
 	PartDeactivated,
 	FullReset,
 	// A part that portals open, but that is not loaded, has its number (standInPart) and no pages: what asks for its root page asks for the
@@ -114,14 +115,19 @@ enum class CLodStreamingDomainEventKind : uint8_t {
 	PartNamed,
 	// The part is registered now. priority: the highest that asked for it (0: nothing did).
 	PartLoaded,
-	// The part cannot be loaded, or is not the one its portals were built against. It is not tried again.
+	// The part cannot be loaded, or is not the one its portals were built against. It is not tried again while a root names it.
 	PartFailed,
+	// Nothing on the CPU names the part's number (streamed.part) any more, loaded or not, and no frame that draws it is left. The storage gives
+	// the number to another part once ICLodGeometryStorage::SetCLodPartGone was called for it: no event names it before.
+	PartForgotten,
+	// A template waits for the base of this part (streamed.part), which nothing else asks for (CLodGeometryStore::IsTemplateReady).
+	PartWanted,
 };
 
 struct CLodStreamingDomainEvent {
 	CLodStreamingDomainEventKind kind = CLodStreamingDomainEventKind::FullReset;
 	uint32_t maxTraversalDepth = 0;
-	CLodStreamedPart streamed;    // PartActivated; of PartDeactivated, its number
+	CLodStreamedPart streamed;    // PartActivated; of PartDeactivated, its number; of PartForgotten, its number and, when it was loaded, its pages
 	uint32_t standInPart = 0;     // of the part events: its number, before and after it is loaded
 	uint32_t priority = 0;        // PartLoaded
 };
