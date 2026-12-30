@@ -66,6 +66,7 @@ namespace clod_detail
 		const std::vector<uint32_t>& indices,
 		float voxelWidth,
 		uint32_t raysPerCell,
+		const std::vector<std::byte>* skinningVertices,
 		MergeVoxelization& out)
 	{
 		ZoneScopedN("ClusterLODUtilities::VoxelizeMergeTriangles");
@@ -99,12 +100,14 @@ namespace clod_detail
 		// One refinement domain; AppendMergeVoxelGroup names the real one.
 		const std::vector<int32_t> refinedGroups(indices.size() / 3u, 0);
 		VoxelSourceTriangleBVH coverage;
-		coverage.Build(&vertices, vertexStrideBytes, &indices, nullptr, 0u, &refinedGroups, true);
+		coverage.Build(&vertices, vertexStrideBytes, &indices, skinningVertices, skinningVertices ? sizeof(MergeSkinVertex) : 0u, &refinedGroups, true);
 		VoxelizeTrianglesInput input{};
 		input.vertices = &vertices;
 		input.vertexStrideBytes = vertexStrideBytes;
 		input.triangleIndices = &indices;
 		input.triangleRefinedGroupIds = &refinedGroups;
+		input.skinningVertices = skinningVertices;
+		input.skinningVertexStrideBytes = skinningVertices ? sizeof(MergeSkinVertex) : 0u;
 		input.doubleSidedTriangles = true;
 		input.coverageSourceTriangles = coverage.IsValid() ? &coverage : nullptr;
 		input.aabbMin = gridMin;
@@ -128,7 +131,7 @@ namespace clod_detail
 		return out.cubes != 0u;
 	}
 
-	MergeGroupOutput AppendMergeVoxelGroup(ClusterLODBuildState& state, const MergeVoxelization& voxels, uint32_t groupIndex, int32_t refinedGroup)
+	MergeGroupOutput AppendMergeVoxelGroup(ClusterLODBuildState& state, const MergeVoxelization& voxels, uint32_t groupIndex, int32_t refinedGroup, uint32_t nodeBoneLimit)
 	{
 		ZoneScopedN("ClusterLODUtilities::AppendMergeVoxelGroup");
 		VoxelGroupMapping& mapping = state.voxelGroupMapping;
@@ -149,10 +152,10 @@ namespace clod_detail
 		for (CLodVoxelClusterRecord& cluster : packed.clusterRecords) cluster.refinedGroup = refinedGroup;
 
 		MergeGroupOutput out{};
-		SplitVoxelClustersIntoPageSegments(packed, out.segments, out.segmentBounds, CLOD_NODE_BONE_LIMIT_DEFAULT);
+		SplitVoxelClustersIntoPageSegments(packed, out.segments, out.segmentBounds, nodeBoneLimit);
 		for (ClusterLODGroupSegment& segment : out.segments) segment.refinedGroup = refinedGroup;
 		out.pageBlobs = BuildVoxelGroupPageBlobs(
-			out.segments, packed.clusterRecords, packed.cubeRecords, packed.attributeSamples, firstAttribute, CLOD_NODE_BONE_LIMIT_DEFAULT);
+			out.segments, packed.clusterRecords, packed.cubeRecords, packed.attributeSamples, firstAttribute, nodeBoneLimit);
 		out.group.flags = CLOD_GROUP_FLAG_IS_VOXEL;
 		out.group.segmentCount = static_cast<uint32_t>(out.segments.size());
 		out.group.pageCount = static_cast<uint32_t>(out.pageBlobs.size());

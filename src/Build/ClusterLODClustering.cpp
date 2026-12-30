@@ -3357,7 +3357,9 @@ namespace clod_detail
 		const std::vector<std::byte>& vertices,
 		unsigned int vertexFlags,
 		size_t vertexStrideBytes,
-		std::optional<uint32_t> positionExponent)
+		std::optional<uint32_t> positionExponent,
+		const std::vector<std::byte>* skinningVertices,
+		uint32_t nodeBoneLimit)
 	{
 		CapturedClusterLODGroup captured{};
 		captured.depth = group.depth;
@@ -3384,11 +3386,11 @@ namespace clod_detail
 			{},
 			vertexFlags,
 			vertexStrideBytes,
-			nullptr,
-			0u,
+			skinningVertices,
+			skinningVertices ? sizeof(MergeSkinVertex) : 0u,
 			static_cast<float>(1u << quantExp),
 			quantExp,
-			CLOD_NODE_BONE_LIMIT_DEFAULT,
+			nodeBoneLimit,
 			false);
 		MergeGroupOutput out{};
 		out.group = built.group;

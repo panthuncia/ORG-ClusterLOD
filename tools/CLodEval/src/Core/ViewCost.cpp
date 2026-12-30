@@ -81,7 +81,7 @@ ViewCostMeasurer::ViewCostMeasurer(const CachedMesh& root)
 	}
 }
 
-ViewCost ViewCostMeasurer::Measure(const XMFLOAT3& eye, float pixelWorld, float threshold, bool checkEdges) const
+ViewCost ViewCostMeasurer::Measure(const XMFLOAT3& eye, float pixelWorld, float threshold, bool checkEdges, uint32_t skippedGroupFlags) const
 {
 	ViewCost cost;
 	std::unordered_map<std::pair<Key, Key>, uint32_t, EdgeHash> edges;
@@ -99,6 +99,7 @@ ViewCost ViewCostMeasurer::Measure(const XMFLOAT3& eye, float pixelWorld, float 
 		std::vector<uint8_t> wanted(view.Groups().size());
 		std::set<uint32_t> pages;
 		for (uint32_t g = 0; g < wanted.size(); ++g) {
+			if ((view.Groups()[g].flags & skippedGroupFlags) != 0u) continue;
 			const clodBounds b = view.Groups()[g].bounds;
 			const XMFLOAT3 c = place(b.center[0], b.center[1], b.center[2]);
 			const float distance = std::max(std::sqrt((c.x - eye.x) * (c.x - eye.x) + (c.y - eye.y) * (c.y - eye.y) + (c.z - eye.z) * (c.z - eye.z)) - b.radius * scale, 1.0f);

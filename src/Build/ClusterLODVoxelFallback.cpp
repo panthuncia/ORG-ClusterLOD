@@ -2143,7 +2143,6 @@ namespace org::clod::clod_detail
 		const VoxelSourceTriangleBVH& coverageSource,
 		size_t vertexStrideBytes,
 		size_t skinningVertexStrideBytes,
-		const VoxelCoverageMaterialSampler* coverageMaterialSampler,
 		const ClusterLODBuilderSettings& settings,
 		std::vector<uint8_t>& seedMask)
 	{
@@ -2193,8 +2192,9 @@ namespace org::clod::clod_detail
 
 		std::map<std::pair<uint32_t, float>, bool> verdicts;
 		std::atomic<uint32_t> traced = 0u, trialled = 0u, emptyProposals = 0u;
-		// Whether a group voxelized at a width keeps its surfaces: a function of the two alone (thread-safe, without a material
-		// sampler), so the verdicts a sweep will ask for can be worked out ahead, side by side.
+		// Whether a group voxelized at a width keeps its surfaces: a function of the two alone, so the verdicts a sweep will ask for
+		// can be worked out ahead, side by side. Both sides are the geometry, without a material sampler: the surface traced here has
+		// no holes, so those of a cut-out would count as lost.
 		const auto evaluate = [&](uint32_t groupIndex, float width) -> bool {
 			bool result = true;
 			const VoxelFallbackGroupAnalysis& analysis = groupInputs[groupIndex].analysis;
@@ -2232,7 +2232,6 @@ namespace org::clod::clod_detail
 					input.triangleRefinedGroupIds = source.voxelTriangleRefinedGroupIds.empty() ? nullptr : &source.voxelTriangleRefinedGroupIds;
 					input.doubleSidedTriangles = settings.doubleSidedVoxelSourceNormals;
 					input.coverageSourceTriangles = &coverageSource;
-					input.coverageMaterialSampler = coverageMaterialSampler;
 					input.terminalCoverageRefinedGroupOverride = static_cast<int32_t>(groupIndex);
 					input.aabbMin = analysis.aabbMin;
 					input.aabbMax = analysis.aabbMax;
@@ -2280,9 +2279,8 @@ namespace org::clod::clod_detail
 		// failure comes before it in depth order, so each such verdict is asked for in some sweep: they are worked out first, at
 		// most kParallelVerdicts at a time as tasks (each voxelizes), together with every seed's own-width verdict, and the sweeps
 		// read them. A group with voxel children grows from them and is asked
-		// only once they pass, so it is asked one by one. A material sampler may not be thread-safe: with one, all are one by one.
+		// only once they pass, so it is asked one by one.
 		constexpr size_t kParallelVerdicts = 8u;
-		const bool parallelVerdicts = coverageMaterialSampler == nullptr;
 
 		const uint32_t seedsBefore = static_cast<uint32_t>(std::count(seedMask.begin(), seedMask.end(), uint8_t{ 1u }));
 		std::vector<uint8_t> wanted(groupCount, 0u);
@@ -2317,7 +2315,7 @@ namespace org::clod::clod_detail
 		};
 		for (bool withdrew = true; withdrew;) {
 			withdrew = false;
-			if (parallelVerdicts) {
+			{
 				std::vector<std::pair<uint32_t, float>> requests, pending;
 				plan(&requests);
 				// Every seed is also asked at its own width once the seeds below it withdraw, which on dense meshes is a chain of
@@ -3417,7 +3415,7 @@ namespace org::clod::clod_detail
 			}
 			buildSharedCoverageSource(reachable);
 			if (sharedVoxelCoverageSourceTriangles != nullptr) {
-				RejectVoxelSeedsThatLoseSurfaces(state, groupInputs, sharedCoverageBuildInput, sharedCoverageSourceTriangles, vertexStrideBytes, skinningVertexStrideBytes, coverageMaterialSampler, settings, seedVoxelGroupMask);
+				RejectVoxelSeedsThatLoseSurfaces(state, groupInputs, sharedCoverageBuildInput, sharedCoverageSourceTriangles, vertexStrideBytes, skinningVertexStrideBytes, settings, seedVoxelGroupMask);
 			}
 		}
 		replaceVoxelGroupMask = seedVoxelGroupMask;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ORGClusterLOD/ClusterLODMergeHierarchy.h>
 #include <ORGClusterLOD/ClusterLODUtilities.h>
 #include <meshoptimizer.h>
 #include <optional>
@@ -157,7 +158,17 @@ namespace org::clod::clod_detail {
 		const std::vector<std::byte>& vertices,
 		unsigned int vertexFlags,
 		size_t vertexStrideBytes,
-		std::optional<uint32_t> positionExponent = std::nullopt); // the mesh's, when these vertices are not all of its
+		std::optional<uint32_t> positionExponent = std::nullopt, // the mesh's, when these vertices are not all of its
+		const std::vector<std::byte>* skinningVertices = nullptr, // MergeSkinVertex by vertex; null: no bone moves the group
+		uint32_t nodeBoneLimit = CLOD_NODE_BONE_LIMIT_DEFAULT);
+	// A vertex as the builder reads bones from it.
+	struct MergeSkinVertex
+	{
+		DirectX::XMFLOAT3 position;
+		DirectX::XMFLOAT3 normal;
+		ClusterLODMergeInfluences influences;
+	};
+	static_assert(sizeof(MergeSkinVertex) == 88u);
 
 	// A merge node's voxel children voxelized together (ClusterLODMergeHierarchy.cpp), before it is accepted.
 	struct MergeVoxelization
@@ -173,11 +184,13 @@ namespace org::clod::clod_detail {
 		const std::vector<uint32_t>& indices,
 		float voxelWidth,
 		uint32_t raysPerCell,
+		const std::vector<std::byte>* skinningVertices, // MergeSkinVertex by vertex, or null
 		MergeVoxelization& out);
 	// An accepted voxelization as group `groupIndex`, every cell refining into refinedGroup: its packed records go into
 	// state's voxel mapping, and the group (CLOD_GROUP_FLAG_IS_VOXEL; bounds, depth and firstSegment are the caller's)
 	// with its segments and pages is returned.
-	MergeGroupOutput AppendMergeVoxelGroup(ClusterLODBuildState& state, const MergeVoxelization& voxels, uint32_t groupIndex, int32_t refinedGroup);
+	MergeGroupOutput AppendMergeVoxelGroup(ClusterLODBuildState& state, const MergeVoxelization& voxels, uint32_t groupIndex, int32_t refinedGroup,
+		uint32_t nodeBoneLimit = CLOD_NODE_BONE_LIMIT_DEFAULT);
 
 	// The highest group index a triangle cluster's descriptor can name as its refined group.
 	inline constexpr uint32_t kMaxTriangleRefinedGroup = 0xFFFEu;

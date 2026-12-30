@@ -1,6 +1,6 @@
 // Review 2026-12-26, round 6, area clodvox: one check per CPU finding (build/handoff_2026-12-26_review/round6/clodvox.md).
 //
-//   clodvox6_findings <F1|F4|F5>
+//   clodvox6_findings <F1|F4|F5|CutOut>
 //
 // Every check runs a control that works today first. Exit code: 0 pass, 1 the bug is there, 2 a control or the setup failed.
 // CPU only, nothing is saved. Without a task runner installed, CLod's loops run on the calling thread.
@@ -256,6 +256,59 @@ int SamplerNormal()
 	}
 	return kPass;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// CutOut: half of each leaf is let through by the material sampler, as a cut-out texture's transparent texels are. The voxels cover
+// half as much, and the leaves fork into voxels where the same leaves without holes do: a hole is not lost surface.
+int CutOutLeaves()
+{
+	const VoxelCoverageMaterialSampler halfOfEach = [](const VoxelCoverageHit& hit) {
+		VoxelCoverageMaterialSample sample{};
+		sample.accepted = hit.uv.x < 0.5f;
+		return sample;
+	};
+	struct Case {
+		const char* what;
+		uint32_t leaves;
+		float size;
+		float lossLimit;
+	};
+	// Leaves under a cell's size are no surface to lose. Those near it are: whole ones lose 0.057 here, and 0.078 with their holes
+	// counted. Their voxels overlap too much for the area to halve.
+	for (const Case& test : { Case{ "small leaves", 6000u, 0.03f, 0.008f }, Case{ "large leaves", 1000u, 0.15f, 0.065f } }) {
+		const Scatter mesh = MakeLeaves(test.leaves, test.size);
+		ClusterLODBuilderSettings settings = GetDefaultBuilderSettings();
+		settings.coveragePreservationMode = ClusterLODCoveragePreservationMode::None;
+		settings.voxelFork = ClusterLODVoxelForkMode::Forced;
+		settings.voxelSurfaceLossLimit = test.lossLimit;
+		settings.doubleSidedVoxelSourceNormals = true;
+		const auto voxelArea = [&](const VoxelCoverageMaterialSampler* sampler, uint32_t& voxelGroups) {
+			const ClusterLODPrebuildArtifacts built = BuildClusterLODArtifactsFromGeometry(
+				mesh.vertices, VertexLayout::VertexSize(kFlags), nullptr, 0u, mesh.indices, {}, kFlags, settings, sampler);
+			double area = 0.0;
+			voxelGroups = 0u;
+			for (uint32_t group = 0; group < built.prebuiltData.groups.size(); ++group) {
+				if ((built.prebuiltData.groups[group].flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u) continue;
+				++voxelGroups;
+				area += OccupiedArea(built, group);
+			}
+			return area;
+		};
+		uint32_t wholeGroups = 0u, cutGroups = 0u;
+		const double whole = voxelArea(nullptr, wholeGroups), cut = voxelArea(&halfOfEach, cutGroups);
+		std::printf("%s: %u voxel groups whole, %u cut out; area %.3f and %.3f\n", test.what, wholeGroups, cutGroups, whole, cut);
+		if (wholeGroups == 0u || !(whole > 0.0)) return Broken("the leaves without holes fork into voxels");
+		if (cutGroups != wholeGroups) {
+			std::printf("BUG: the cut-out leaves have %u voxel groups, whole ones %u\n", cutGroups, wholeGroups);
+			return kBug;
+		}
+		if (test.size < 0.1f && (cut < 0.35 * whole || cut > 0.65 * whole)) {
+			std::printf("BUG: half of each leaf covers %.2f times what whole leaves do\n", cut / whole);
+			return kBug;
+		}
+	}
+	return kPass;
+}
 }
 
 int main(int argc, char** argv)
@@ -268,11 +321,12 @@ int main(int argc, char** argv)
 		{ "F1", &TailCoverage },
 		{ "F4", &OblateAxial },
 		{ "F5", &SamplerNormal },
+		{ "CutOut", &CutOutLeaves },
 	};
 	const std::string name = argc == 2 ? argv[1] : "";
 	const auto finding = std::find_if(std::begin(kFindings), std::end(kFindings), [&](const Finding& f) { return name == f.name; });
 	if (finding == std::end(kFindings)) {
-		std::printf("usage: clodvox6_findings <F1|F4|F5>\n");
+		std::printf("usage: clodvox6_findings <F1|F4|F5|CutOut>\n");
 		return kBroken;
 	}
 

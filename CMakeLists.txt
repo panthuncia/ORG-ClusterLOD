@@ -218,6 +218,7 @@ add_library(CLodBuildCore STATIC
     src/Build/ClusterLODPagePackingTelemetry.h
     src/Build/ClusterLODReplacementVertices.h
     src/Build/ClusterLODSimplifyValidation.h
+    src/Build/ClusterLODMergeSkinning.h
     src/Build/ClusterLODSkinningSidecar.h
     src/Build/ClusterLODTopology.h
     src/Build/ClusterLODUvRemapBuilder.h
@@ -229,6 +230,7 @@ add_library(CLodBuildCore STATIC
     src/Build/CLodMeshIngest.cpp
     src/Build/ClusterLOD.cpp
     src/Build/ClusterLODMergeHierarchy.cpp
+    src/Build/ClusterLODMergeSkinning.cpp
     src/Merge/ClusterLODMergedMesh.cpp
     src/Build/ClusterLODClustering.cpp
     src/Build/ClusterLODErrorChannels.cpp
