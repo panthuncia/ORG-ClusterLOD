@@ -179,6 +179,11 @@ struct ClusterLODMergeStats
 //
 // Throws on invalid input. Needs at least two items. Returns empty artifacts, with stats.nodes 0, when no two items can
 // merge under maxNodeError: the caller should keep them as they are.
+// The meshes side by side as one: mesh i has material slot i, and its clusters, errors and pages' contents stay what they are, so that
+// the joined mesh draws the same. For the materials of one object, which is then one part to place and to cull. A mesh has no
+// material slots, placements or parts of its own. Throws where a mesh cannot be joined, or their groups are too many for one mesh.
+ClusterLODPrebuildArtifacts JoinClusterLODMeshes(std::span<const ClusterLODPrebuildArtifacts* const> meshes);
+
 ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 	std::span<const ClusterLODMergeGeometry> geometries,
 	std::span<const ClusterLODMergeItem> items,

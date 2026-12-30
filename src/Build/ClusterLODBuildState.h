@@ -185,6 +185,8 @@ namespace org::clod::clod_detail {
 	// Pages name the groups their clusters refine into, mesh-locally: a page copied into a mesh where its groups start at groupBase
 	// must be renamed. Throws for an unreadable page and for a triangle cluster's group past kMaxTriangleRefinedGroup.
 	void RebasePageGroups(std::vector<std::byte>& page, uint32_t groupBase);
+	// Gives every cluster of a triangle page the material slot. A voxel page has none: its group's flags hold it.
+	void SetPageMaterialSlot(std::vector<std::byte>& page, uint32_t slot);
 
 	void FinalizeMeshWidePagePacking(
 		ClusterLODBuildState& state,

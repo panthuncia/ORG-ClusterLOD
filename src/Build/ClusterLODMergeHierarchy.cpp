@@ -1042,7 +1042,10 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 		anyLeaf = true;
 	}
 	if (settings.assembly && settings.paletteParts.empty()) {
-		if (settings.materialSlotCount > 1u) throw std::runtime_error("merge hierarchy: an assembly without a palette has one material");
+		// The mesh's host gives the palette (CreateClusterLODMergedMesh in BasicRenderer, for one).
+		for (const ClusterLODMergeItem& item : inputItems) {
+			if (item.materialBase >= (std::max)(settings.materialSlotCount, 1u)) throw std::runtime_error("merge hierarchy: item material out of range of the palette");
+		}
 	} else if (!settings.externalParts.empty() || !settings.paletteParts.empty()) {
 		if (settings.paletteParts.size() != (std::max)(settings.materialSlotCount, 1u)) {
 			throw std::runtime_error("merge hierarchy: the palette's size differs from materialSlotCount");
@@ -1499,6 +1502,118 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 		throw std::runtime_error("merge hierarchy page validation failed: " + representationError);
 	}
 	if (stats) *stats = localStats;
+	return out;
+}
+
+ClusterLODPrebuildArtifacts JoinClusterLODMeshes(std::span<const ClusterLODPrebuildArtifacts* const> meshes)
+{
+	const auto fail = [](std::string_view problem) { throw std::runtime_error(std::format("joined mesh: {}", problem)); };
+	if (meshes.empty()) fail("there is nothing to join");
+	if (meshes.size() > 0xFFFFu) fail("too many material slots");
+	ClusterLODBuildState state{};
+	BuildTables tables;
+	uint32_t nodeBoneLimit = 1u;
+	bool channels = true;
+	for (uint32_t slot = 0; slot < meshes.size(); ++slot) {
+		const ClusterLODPrebuiltData& mesh = meshes[slot]->prebuiltData;
+		const VoxelGroupMapping& voxels = meshes[slot]->cacheBuildData.voxelGroupMapping;
+		if (!mesh.externalParts.empty() || !mesh.assemblyInstances.empty() || !mesh.assemblyTransforms.empty() || mesh.materialSlotCount > 1u) {
+			fail("a mesh has placements, parts or material slots of its own");
+		}
+		const ClusterLODPrebuiltData& first = meshes[0]->prebuiltData;
+		if ((mesh.vertexFlags & kVertexSkinned) != (first.vertexFlags & kVertexSkinned)) fail("some of the meshes are skinned, and some are not");
+		nodeBoneLimit = (std::max)(nodeBoneLimit, mesh.nodeBoneLimit);
+
+		// A forked mesh's shadow records are the tail of its groups. The traversal hierarchy makes them again.
+		uint32_t groupCount = static_cast<uint32_t>(mesh.groups.size());
+		while (groupCount != 0u && (mesh.groups[groupCount - 1u].flags & CLOD_GROUP_FLAG_BRANCH_SHADOW) != 0u) --groupCount;
+		const uint32_t groupBase = static_cast<uint32_t>(state.groups.size());
+		if (static_cast<uint64_t>(groupBase) + groupCount > clod_detail::kMaxTriangleRefinedGroup) fail("the meshes have more groups than a cluster can name");
+		std::vector<std::vector<std::byte>> pages = meshes[slot]->cacheBuildData.meshPageBlobs;
+		for (std::vector<std::byte>& page : pages) {
+			if (slot != 0u && !page.empty()) clod_detail::SetPageMaterialSlot(page, slot);
+		}
+		(void)CopyGroups(state, tables, mesh, pages, groupCount, "a mesh to join");
+
+		state.forkVoxelBounds.resize(state.groups.size());
+		state.forkHasVoxelBounds.resize(state.groups.size(), 0u);
+		const int32_t firstMetadata = static_cast<int32_t>(state.voxelGroupMapping.packedGroupMetadata.size());
+		const uint32_t firstCube = static_cast<uint32_t>(state.voxelGroupMapping.packedCubeRecords.size());
+		for (uint32_t g = 0; g < groupCount; ++g) {
+			ClusterLODGroup& group = state.groups[groupBase + g];
+			if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) group.flags |= slot << CLOD_GROUP_VOXEL_MATERIAL_SLOT_SHIFT;
+			if (group.branchGroupId >= 0) {
+				const clodBounds& voxelBounds = mesh.groups[static_cast<uint32_t>(mesh.groups[g].branchGroupId)].bounds;
+				if (std::memcmp(&voxelBounds, &group.bounds, sizeof(clodBounds)) != 0) {
+					state.forkVoxelBounds[groupBase + g] = voxelBounds;
+					state.forkHasVoxelBounds[groupBase + g] = 1u;
+				}
+				group.branchGroupId = -1;
+			}
+			// The bones of its cubes, for the nodes' bone sets.
+			const int32_t metadata = g < voxels.groupToPackedMetadataIndex.size() ? voxels.groupToPackedMetadataIndex[g] : -1;
+			state.voxelGroupMapping.groupToPackedMetadataIndex.push_back(metadata < 0 ? -1 : metadata + firstMetadata);
+		}
+		for (VoxelGroupPackedMetadata metadata : voxels.packedGroupMetadata) {
+			metadata.firstCube += firstCube;
+			state.voxelGroupMapping.packedGroupMetadata.push_back(metadata);
+		}
+		state.voxelGroupMapping.packedCubeRecords.insert(state.voxelGroupMapping.packedCubeRecords.end(), voxels.packedCubeRecords.begin(), voxels.packedCubeRecords.end());
+
+		// The groups' error channels are only in the nodes.
+		state.errorChannels.resize(state.groups.size());
+		for (const ClusterLODNode& node : mesh.nodes) {
+			if (node.range.kind == CLOD_NODE_INTERNAL || node.range.ownerGroupId >= groupCount) continue;
+			channels = channels && (node.traversalMetric.channelFlags & CLOD_NODE_CHANNELS_PRESENT) != 0u;
+			state.errorChannels[groupBase + node.range.ownerGroupId] = { node.traversalMetric.maxMeasuredGeometricError, node.traversalMetric.maxAppearanceError };
+		}
+	}
+	state.traversalGroupMask.clear(); // every group
+	if (!channels) state.errorChannels.clear();
+	if (std::ranges::none_of(state.forkHasVoxelBounds, [](uint8_t has) { return has != 0u; })) {
+		state.forkVoxelBounds.clear();
+		state.forkHasVoxelBounds.clear();
+	}
+	clod_detail::BuildClusterLODTraversalHierarchy(state, ClusterLODMergeSettings{}.traversalNodeWidth);
+	state.maxTraversalDepth = clod_detail::ComputeCLodTraversalDepth(state.nodes, state.topNode);
+
+	ClusterLODPrebuildArtifacts out{};
+	ClusterLODPrebuiltData& data = out.prebuiltData;
+	clod_detail::BuildNodeSkinningSidecar(state, nodeBoneLimit, data.nodeSkinningInfos, data.nodeBoneIndices);
+	// The copied pages are all that is left to read.
+	state.voxelGroupMapping = {};
+	state.voxelGroupMapping.groupToPayloadIndex.resize(state.groups.size(), -1);
+	state.voxelGroupMapping.groupToPackedMetadataIndex.resize(state.groups.size(), -1);
+	clod_detail::FinalizeMeshWidePagePacking(state, out.cacheBuildData.meshPageBlobs, data.groupPageReferences, data.groupPageReferenceOffsets,
+		data.trianglePageCount, data.voxelPageBase, data.voxelPageCount);
+
+	// Each page has its own streams: a material may need fewer.
+	for (const ClusterLODPrebuildArtifacts* mesh : meshes) {
+		data.vertexFlags |= mesh->prebuiltData.vertexFlags;
+		data.vertexByteSize = (std::max)(data.vertexByteSize, mesh->prebuiltData.vertexByteSize);
+		data.skinningVertexByteSize = (std::max)(data.skinningVertexByteSize, mesh->prebuiltData.skinningVertexByteSize);
+	}
+	data.materialSlotCount = static_cast<uint32_t>(meshes.size());
+	data.nodeBoneLimit = nodeBoneLimit;
+	data.objectBoundingSphere = clod_detail::BuildObjectBoundingSphereFromTopNode(state.nodes, state.topNode);
+	data.groups = std::move(state.groups);
+	data.segments = std::move(state.segments);
+	data.segmentBounds = std::move(state.segmentBounds);
+	data.groupChunks = std::move(state.groupChunks);
+	data.nodes = std::move(state.nodes);
+	data.lodNodeRanges = std::move(state.lodNodeRanges);
+	data.lodLevelRoots = std::move(state.lodLevelRoots);
+	data.maxDepth = state.maxDepth;
+	data.maxTraversalDepth = state.maxTraversalDepth;
+	data.uvRemapClusters = state.uvRemapClustersWritten;
+	data.uvRemapBytes = state.uvRemapBytesWritten;
+	data.normalSpreadClusters = state.normalSpreadClustersWritten;
+	data.normalSpreadBytes = state.normalSpreadBytesWritten;
+	clod_detail::AssignSingleRootPartRecord(data, state.topNode);
+	out.cacheBuildData.groupPageBlobs = std::move(state.groupPageBlobs);
+	out.cacheBuildData.voxelGroupMapping = std::move(state.voxelGroupMapping);
+	std::string reason;
+	if (!ValidateClusterLODPageRepresentations(data, &out.cacheBuildData.meshPageBlobs, &reason)) fail("page validation failed: " + reason);
 	return out;
 }
 

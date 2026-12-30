@@ -399,7 +399,11 @@ static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> p
 		const ClusterLODPrebuiltData& mesh = *parts[spec.partIndex].tables;
 		if (spec.rootNode >= mesh.nodes.size()) throw std::runtime_error("ClusterLOD assembly: instance root node out of range");
 		const Part& part = described[spec.partIndex];
+		if (uint64_t{ spec.materialBase } + (std::max)(mesh.materialSlotCount, 1u) > (std::max)(settings.materialSlotCount, 1u)) {
+			throw std::runtime_error("ClusterLOD assembly: an instance's materials are out of range of the palette");
+		}
 		ClusterLODMergeItem item;
+		item.materialBase = spec.materialBase;
 		item.part = spec.partIndex;
 		item.partTraversalDepth = mesh.maxTraversalDepth;
 		item.partNode = spec.rootNode;

@@ -78,6 +78,7 @@ struct ClusterLODAssemblyInstanceSpec
 	uint32_t rootNode = 0; // of the part, where it is entered
 	ClusterLODAssemblyTransform transform{};
 	uint32_t flags = 0;
+	uint32_t materialBase = 0; // the palette index of the part's material slot 0
 	std::vector<uint32_t> boneRemapIndices; // a skinned part's bones in the assembly's skeleton
 };
 
@@ -90,8 +91,8 @@ struct ClusterLODAssemblyInstanceSpec
 	return settings;
 }
 
-// One mesh of placed parts that draw with one material, the host's for the assembly (a USD assembly): a merge hierarchy
-// (ClusterLODMergeSettings::assembly) whose parts are entries of the CLod cache that it names. Several assemblies can name one part, which
+// One mesh of placed parts (a USD assembly) with a palette of ClusterLODMergeSettings::materialSlotCount materials, which its host gives: the
+// parts' entries know no material. It is a merge hierarchy (ClusterLODMergeSettings::assembly) whose parts are entries of the CLod cache that it names. Several assemblies can name one part, which
 // cannot be an assembly itself. nodeCount and content of the names are filled in from the entries. Throws when an entry cannot be read.
 // Placements whose part cannot merge stay open at every distance: skinned ones, assemblies, and
 // meshes with more than one UV set or without normals, which merged nodes do not hold. So do all when the file would have too many groups
