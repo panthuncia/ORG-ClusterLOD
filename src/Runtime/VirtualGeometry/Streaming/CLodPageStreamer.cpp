@@ -299,7 +299,9 @@ void CLodPageStreamer::AppendUnpublished(uint32_t page, std::vector<uint32_t>& o
 }
 
 bool CLodPageStreamer::IsUnloadable(uint32_t page) {
-	if (const auto standIn = m_standIns.find(CLodEntryNamePart(page)); standIn != m_standIns.end() && standIn->second.failed) return true;
+	const uint32_t part = CLodEntryNamePart(page);
+	// Unless a mesh of the host has the number by now: its pages are read as any other's.
+	if (const auto standIn = m_standIns.find(part); standIn != m_standIns.end() && standIn->second.failed && !m_parts.contains(part)) return true;
 	const Slot slot = Find(page);
 	return slot != kNone && m_residency.IsUnloadable(slot);
 }

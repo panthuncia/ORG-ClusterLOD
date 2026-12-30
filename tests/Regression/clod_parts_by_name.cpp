@@ -727,6 +727,9 @@ public:
 			Tick();
 			Expect(Usable(number), "the base of a part in while a portal opens it, also when its own template has gone");
 		}
+		// The host's mesh can have the number of a part whose load by name failed before.
+		m_streamer.PartFailed(m_meshes.back().part);
+		Expect(!m_streamer.IsUnloadable(CLodPackEntryName(1u, m_meshes.back().part)), "the pages of a mesh asked for, although a load by name under its number failed");
 		return m_run.error;
 	}
 
