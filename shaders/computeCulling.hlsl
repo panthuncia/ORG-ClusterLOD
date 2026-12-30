@@ -1002,18 +1002,26 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         const float4 childLodSphere = child.lodSphere;
         CLodWalkFor childFor = walkedFor;
 
-        // Reject internal children by their cheap hierarchy LOD bound before
-        // doing any visibility-bound work.
-        if (!forceLodDecision && childIsInternal) {
+        // Reject children by their branch and LOD error before doing any visibility-bound work: a leaf rejected here is not listed,
+        // read again and asked the same there (CLodWalkPrepareLeaf). Portals have more to ask. So have leaves that raster has bounds of
+        // its own for, which are in another record.
+        const bool childIsLeaf = !childIsInternal && !childIsPortal;
+        if (childIsLeaf) {
+            childFor = CLodWalkInBranches(child, childFor);
+        }
+        if (!forceLodDecision && !childIsPortal) {
+            const CLodWalkFor judged =
+                CLodWalkForOf(childFor.raster && !(childIsLeaf && CLodWalkBoundariesDiffer(child)), childFor.rays);
             const float3 childWorldCenter = mul(float4(childLodSphere.xyz, 1.0f), objectModelMatrix).xyz;
             const float childLodRadiusWorld = childLodSphere.w * lodUniformScale;
-            const CLodWalkErrors childErrors = CLodWalkErrorsOverDistance(
-                childWorldCenter, childLodRadiusWorld, child.quadricError, child.measuredError, child.appearanceError, walkView, childFor);
-            childFor = CLodWalkAbove(childErrors, walkView, childFor);
-            if (!CLodWalkForAny(childFor)) {
-                WGTelemetryAdd(WG_COUNTER_CHILD_PREFILTER_LOD_REJECTED, 1);
-                continue;
-            }
+            const CLodWalkFor above = CLodWalkAbove(CLodWalkErrorsOverDistance(
+                childWorldCenter, childLodRadiusWorld, child.quadricError, child.measuredError, child.appearanceError, walkView, judged),
+                walkView, judged);
+            childFor = CLodWalkForOf(judged.raster ? above.raster : childFor.raster, above.rays);
+        }
+        if (!CLodWalkForAny(childFor)) {
+            WGTelemetryAdd(WG_COUNTER_CHILD_PREFILTER_LOD_REJECTED, 1);
+            continue;
         }
 
         // A skinned child resolves this same live sphere when it consumes the
@@ -1057,7 +1065,6 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
 #endif
         }
 
-        const bool childIsLeaf = !childIsInternal && !childIsPortal;
         uint outputIndex = 0u;
         if (childIsLeaf) {
             InterlockedAdd(nextLeafCounter[0], 1u, outputIndex);
