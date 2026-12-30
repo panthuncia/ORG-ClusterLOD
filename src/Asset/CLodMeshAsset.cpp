@@ -1,4 +1,5 @@
 #include <ORGClusterLOD/CLodMeshAsset.h>
+#include <ORGClusterLOD/Runtime/CLodPartPages.h>
 
 #include <algorithm>
 #include <array>
@@ -205,6 +206,29 @@ void CLodMeshAsset::ReleaseHierarchyCpuData()
 	m_assemblyBoneRemaps.shrink_to_fit();
 	m_assemblyBoneRemapIndices.clear();
 	m_assemblyBoneRemapIndices.shrink_to_fit();
+}
+
+CLodMeshAsset::HostBytes CLodMeshAsset::CountHostBytes() const
+{
+	const auto bytes = [](const auto&... vectors) {
+		return (uint64_t{ 0 } + ... + uint64_t{ vectors.capacity() * sizeof(typename std::remove_cvref_t<decltype(vectors)>::value_type) });
+	};
+	HostBytes result;
+	if (m_prebuilt) {
+		const ClusterLODPrebuiltData& p = *m_prebuilt;
+		result.prebuiltCopy = bytes(p.groups, p.segments, p.segmentBounds, p.groupChunks, p.groupDiskLocators, p.pageDiskLocators, p.groupPageReferences,
+			p.groupPageReferenceOffsets, p.nodes, p.nodeSkinningInfos, p.nodeBoneIndices, p.lodNodeRanges, p.lodLevelRoots, p.assemblyTransforms,
+			p.assemblyInstances, p.portalEntryErrors, p.assemblyBoneRemaps, p.assemblyBoneRemapIndices, p.partRecords, p.assemblyTransformMaterialBases,
+			p.externalParts, p.paletteParts);
+	}
+	result.total = result.prebuiltCopy + bytes(m_groups, m_segments, m_groupChunks, m_runtimeSummary.groupChunkHints, m_groupDiskLocators,
+		m_pageDiskLocators, m_groupPageReferences, m_groupPageReferenceOffsets, m_nodes, m_nodeSkinningInfos, m_nodeBoneIndices, m_lodNodeRanges,
+		m_lodLevelRoots, m_assemblyTransforms, m_assemblyTransformMaterialBases, m_materialSlotScales, m_externalParts, m_paletteParts,
+		m_assemblyInstances, m_portalEntryErrors, m_assemblyBoneRemaps, m_assemblyBoneRemapIndices, m_partRecords,
+		m_runtimeSummary.parents.offsets, m_runtimeSummary.parents.groups, m_runtimeSummary.voxelParents.offsets, m_runtimeSummary.voxelParents.groups);
+	if (m_partPages) result.total += bytes(m_partPages->pages, m_partPages->dependencyOffsets, m_partPages->dependencies, m_partPages->dependentOffsets,
+		m_partPages->dependents, m_partPages->baseEntries, m_partPages->groupOffsets, m_partPages->groups, m_partPages->entryOfGroup);
+	return result;
 }
 
 void CLodMeshAsset::ReleaseGroupChunkMetadataCpuData()
