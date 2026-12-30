@@ -52,6 +52,14 @@ void CLodPageStreamer::Clear() {
 		if (m_residency.IsPage(slot) && m_pages[slot].published != Published::Nothing) PublishSlot(slot, Published::Nothing);
 	}
 	if (m_pool != nullptr) m_pool->Reset();
+	if (m_storage != nullptr) {
+		for (const Retiring& retiring : m_retiring) {
+			if (retiring.poolPage == PagePool::kNoPage) m_storage->SetCLodPartGone(retiring.part);
+		}
+		for (const auto& [number, part] : m_parts) {
+			if (part.forgotten) m_storage->SetCLodPartGone(number);
+		}
+	}
 	auto change = std::move(onChange);
 	CLodStreamingTrace* const traceTo = trace;
 	const bool sum = sumPriorities;
@@ -76,8 +84,14 @@ void CLodPageStreamer::BeginTick(const Tick& tick) {
 		retiring.freeTick = tick.number + tick.quietTicks;
 	}
 	while (!m_retiring.empty() && m_retiring.front().freeTick != 0u && tick.number >= m_retiring.front().freeTick) {
-		FreePage(m_retiring.front().poolPage);
+		const Retiring free = m_retiring.front();
 		m_retiring.pop_front();
+		if (free.poolPage != PagePool::kNoPage) {
+			FreePage(free.poolPage);
+		} else {
+			--m_retiringNumbers;
+			m_storage->SetCLodPartGone(free.part);
+		}
 	}
 	Arrived();
 	m_residency.AdvanceCold(NowMs());
@@ -160,8 +174,34 @@ void CLodPageStreamer::FinishLeaving(uint32_t part) {
 	}
 	m_residency.RemovePart(part);
 	const std::optional<CLodStreamedPart> next = std::move(m_parts.at(part).next);
+	const bool forgotten = m_parts.at(part).forgotten;
 	m_parts.erase(part);
-	if (next) Enter(*next);
+	if (forgotten) RetireNumber(part);
+	else if (next) Enter(*next);
+}
+
+void CLodPageStreamer::PartFailed(uint32_t standInPart) {
+	m_standIns[standInPart].failed = true;
+	// Unless a mesh of the host has the number by now.
+	if (!m_parts.contains(standInPart)) m_storage->SetCLodRootPageAddress(standInPart, CLOD_DIRECTORY_UNLOADABLE);
+}
+
+void CLodPageStreamer::ForgetPart(uint32_t part) {
+	m_standIns.erase(part);
+	const auto found = m_parts.find(part);
+	if (found == m_parts.end()) {
+		RetireNumber(part);
+		return;
+	}
+	found->second.forgotten = true;
+	RemovePart(part);
+}
+
+// As a page's word: free once the batch has arrived that takes the root page back, and no frame before it is left.
+void CLodPageStreamer::RetireNumber(uint32_t part) {
+	m_storage->SetCLodRootPageAddress(part, 0u);
+	m_retiring.push_back({ .batch = m_tick.uploadBatch, .part = part });
+	++m_retiringNumbers;
 }
 
 void CLodPageStreamer::KeepBase(uint32_t part, bool keep) {
@@ -768,7 +808,9 @@ void CLodPageStreamer::PublishSlot(Slot slot, Published now) {
 		if (std::exchange(m_pages[page].word, value) != value) m_words.push_back({ part, page - (slot - entry), value, page });
 	};
 	if (entry == 0u) {
-		m_storage->SetCLodRootPageAddress(part, now == Published::Usable ? addresses[0] : now == Published::Unloadable ? CLOD_DIRECTORY_UNLOADABLE : 0u);
+		const auto standIn = m_standIns.find(part);
+		const bool never = now == Published::Unloadable || (standIn != m_standIns.end() && standIn->second.failed);
+		m_storage->SetCLodRootPageAddress(part, now == Published::Usable ? addresses[0] : never ? CLOD_DIRECTORY_UNLOADABLE : 0u);
 		// Its directory comes empty from the file. The other pages of its own set are written with it, and what can never load is said again; nothing else can be usable yet.
 		for (Slot page = slot + 1u; page < slot + pages.EntryCount(); ++page) {
 			m_pages[page].word = 0u;
@@ -813,7 +855,7 @@ void CLodPageStreamer::WriteWords() {
 
 CLodPageStreamer::Figures CLodPageStreamer::GetFigures() const {
 	return { .queued = static_cast<uint32_t>(m_queue.size()), .reading = m_reading, .ready = static_cast<uint32_t>(m_ready.size()), .uploading = m_uploads,
-		.usablePages = m_residency.UsablePages(), .retiringPages = static_cast<uint32_t>(m_retiring.size()), .readyBytes = m_readyBytes, .usedPages = m_usedCount };
+		.usablePages = m_residency.UsablePages(), .retiringPages = static_cast<uint32_t>(m_retiring.size()) - m_retiringNumbers, .readyBytes = m_readyBytes, .usedPages = m_usedCount };
 }
 
 uint32_t CLodPageStreamer::CountPagesIn(std::span<const std::pair<uint32_t, uint32_t>> addresses) const {

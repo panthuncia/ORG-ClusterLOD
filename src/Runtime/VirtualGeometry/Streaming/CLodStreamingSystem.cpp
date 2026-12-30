@@ -1266,6 +1266,13 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
         case Kind::PartFailed:
             m_streamer.PartFailed(event.standInPart);
             break;
+        case Kind::PartForgotten: {
+            m_streamer.ForgetPart(event.streamed.part);
+            // What waits for a page that never came would wait for a page of the number's next part.
+            const uint32_t entries = event.streamed.pages != nullptr ? event.streamed.pages->EntryCount() : 1u;
+            for (uint32_t entry = 0u; entry < entries; ++entry) DropVirtualShadowDependencies(CLodPackEntryName(entry, event.streamed.part));
+            break;
+        }
         default:
             break;
         }

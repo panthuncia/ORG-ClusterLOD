@@ -594,7 +594,7 @@ public:
 	// CLodFindPage of clodPartAccess.hlsli.
 	uint32_t FindPage(uint32_t part, uint32_t entry) const {
 		const uint32_t root = Load(m_storage.roots.get(), part * 4u, 0u);
-		if (root == 0u) return 0u;
+		if (root == 0u || root == clod::CLOD_DIRECTORY_UNLOADABLE) return 0u; // the latter of a part that cannot be loaded
 		clod::CLodPartPageHeader header;
 		const std::vector<std::byte>& memory = Memory(m_buffers[Buffer(root)]);
 		const uint64_t at = Offset(root);

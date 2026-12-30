@@ -38,6 +38,9 @@ public:
 	// registers what was read, in the background and a bounded amount each time.
 	virtual void RequestCLodPart(uint32_t, uint32_t /*priority*/) {}
 	virtual void ServiceCLodParts() {}
+	// Answers a PartForgotten event: the part has no page and no read left, its root page's word is 0 on the GPU, and as much time has passed
+	// since then as for a page of the pool. Its number may be another part's now.
+	virtual void SetCLodPartGone(uint32_t) {}
 	// Whether reads with pages of the pool go straight there (the storage's GPU reads).
 	virtual bool IsCLodGpuDirectReadEnabled() const = 0;
 	// GPU reads prepared but not launched, and launched but not finished.

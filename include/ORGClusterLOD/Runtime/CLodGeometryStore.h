@@ -45,6 +45,10 @@ namespace org { class Buffer; class DynamicBuffer; class ResourceGroup; class Bu
 // registered yet gets its number and its root page slot at once, with nothing in it: the coarser geometry in the root stands in, and a request
 // for the part's root page is the request for the part. The part is then read and registered in the background under that number, so nothing
 // that names it is written again.
+//
+// Letting go. A mesh ends when the host forgets it (ForgetMesh) and no root's portals open it; a part that is only named ends with the last
+// root that names it. Its records go at once, and its number once the streaming system says that nothing can name it any more
+// (CLodStreamingDomainEventKind::PartForgotten, SetCLodPartGone): numbers are used again, the longest free first.
 namespace org::clod {
 
 	// What registering an asset takes besides the asset.
@@ -65,7 +69,7 @@ namespace org::clod {
 		Ok,
 		Empty,            // nothing to upload: neither host geometry nor a disk-backed hierarchy
 		Invalid,          // the node skinning header is malformed
-		AlreadyUploaded,  // uploaded before (the upload releases the CPU hierarchy, so it can't be uploaded twice)
+		AlreadyUploaded,  // uploaded before, which released the CPU hierarchy: CLodMeshAsset::EnsureApplied brings it back, if the asset still has the data
 	};
 
 	// Bytes the registration of a set of assets adds to each table (bulk registration reserves them first).
@@ -127,6 +131,17 @@ namespace org::clod {
 		// nothing of it, and the asset keeps its CPU hierarchy.
 		bool RegisterMesh(const CLodMeshRegistration& registration);
 		bool IsMeshRegistered(const CLodMeshAsset* asset) const;
+		// The host lets go of the mesh with this CLodMeshAsset::Id, and may register its asset again as a new one. False, and nothing happens,
+		// while a template draws it, or when it is not registered. No frame that draws it may be left.
+		bool ForgetMesh(uint64_t asset);
+		// What there is, for diagnostics and tests.
+		struct Counts {
+			uint32_t registered = 0;   // meshes
+			uint32_t named = 0;        // parts by name, loaded or not
+			uint32_t numbersInUse = 0; // not free yet: of what is registered or named, or went a moment ago
+			uint32_t numbers = 0;      // there ever were
+		};
+		Counts GetCounts() const;
 		// The asset's CLodMeshMetadata row, for a template row that draws it; none when it is not registered.
 		std::optional<uint32_t> PartOf(const CLodMeshAsset* asset) const;
 
@@ -171,6 +186,7 @@ namespace org::clod {
 		// ICLodGeometryStorage's (Runtime/CLodGeometryStorage.h). Any thread.
 		void RequestCLodPart(uint32_t standInPart, uint32_t priority);
 		void ServiceCLodParts();
+		void SetCLodPartGone(uint32_t part);
 		CLodPartLoadStats GetCLodPartLoadStats() const;
 		void SetDirectStorageEnabled(bool enabled);
 		uint64_t DiskStreamingGeneration() const;
@@ -212,18 +228,18 @@ namespace org::clod {
 
 		// A part that portals of other meshes open.
 		struct PortalPart {
+			std::string key; // in m_portalParts
 			ClusterLODExternalPart name;
-			// Its number and root page slot. The mesh that is registered for it takes them over, so that whoever named it before it was
-			// loaded (a root page's references) finds it.
+			// Its number, unless a mesh was there when it was named. The mesh that is registered for it takes it over, so that whoever named it
+			// before it was loaded (a root page's references) finds it.
 			uint32_t standInPart = UINT32_MAX;
-			uint32_t rootPageSlot = 0; // CLodMeshMetadata::rootPageSlot
-			std::unique_ptr<org::BufferView> standInPartView;
-			std::unique_ptr<org::BufferView> standInRootPageView;
-			std::shared_ptr<CLodSharedStreamingState> state; // once registered
+			std::shared_ptr<CLodSharedStreamingState> mesh;  // the registered one, which has the number
+			std::shared_ptr<CLodSharedStreamingState> state; // the same, once the roots have it
+			uint32_t roots = 0;                              // that name it: it goes with the last one
 			std::vector<std::weak_ptr<CLodSharedStreamingState>> waitingRoots;
 			bool failed = false;
-			bool loadedByStore = false;
-			bool adopted = false;                            // by a host's mesh of the same entry
+			bool loaded = false;    // counted in m_loadedParts
+			size_t tableBytes = 0;  // and in m_loadedPartTableBytes
 			// Under m_partLoadsMutex.
 			enum class Stage : uint8_t { Named, Requested, Reading, Done };
 			Stage stage = Stage::Named;
@@ -235,8 +251,7 @@ namespace org::clod {
 		struct CLodSharedStreamingState : org::clod::CLodMeshDiskSource {
 			uint32_t maxTraversalDepth = 0;
 			uint32_t vertexByteSize = 0;
-			std::unique_ptr<org::BufferView> ownedMeshMetadataView;
-			uint32_t clodMeshMetadataIndex = 0;
+			uint32_t clodMeshMetadataIndex = 0; // the part's number
 			uint32_t groupCount = 0;
 			CLodMeshMetadata metadata{}; // as in the table
 			uint32_t vertexFlags = 0;
@@ -248,8 +263,14 @@ namespace org::clod {
 			uint32_t templates = 0;  // that draw the mesh itself
 			uint32_t portalUses = 0; // templates of the roots whose portals open it
 			bool IsActive() const { return templates + portalUses != 0u; }
+			// Who names it. It is registered as long as someone does.
+			bool hasHostMesh = false;
+			uint32_t namedParts = 0;  // PortalPart::mesh
+			uint32_t openingRoots = 0; // whose portalParts have it
+			bool opensParts = false;
+			std::vector<std::shared_ptr<PortalPart>> namedByPortals; // each part once
 			// The other meshes its portals open. They are only reached through what draws this one, which keeps them active, so that they
-			// can stream.
+			// can stream. Each once.
 			std::vector<std::shared_ptr<CLodSharedStreamingState>> portalParts;
 
 			// Copies of hierarchy data needed at streaming-apply time.
@@ -260,17 +281,8 @@ namespace org::clod {
 			// CLodStreamedPart::earlyPages
 			std::vector<CLodStreamedPart::EarlyPage> earlyPages;
 
-			std::unique_ptr<org::BufferView> ownedRootPageView; // CLodMeshMetadata::rootPageSlot; null without pages
 			std::shared_ptr<const std::vector<CLodPartReference>> references; // CLodStreamedPart
 		};
-
-		// One registered asset, and its streaming state once it has one.
-		struct RegisteredMesh {
-			bool hasPortalParts = false;
-			bool adopted = false; // its streaming state is listed under the asset that CLod loaded
-			std::shared_ptr<CLodSharedStreamingState> streaming;
-		};
-
 
 		struct PreparedCLodContainer {
 			std::weak_ptr<CLodMeshAsset> asset;
@@ -279,8 +291,16 @@ namespace org::clod {
 			uint32_t pageCount = 0;
 		};
 
-		const RegisteredMesh* FindRegisteredMesh(const CLodMeshAsset* asset) const;
 		std::shared_ptr<CLodSharedStreamingState> FindSharedState(const CLodMeshAsset* asset) const;
+		// A row in both tables, which are taken together so that a part has the same in both; the root page's word is 0. None when a table has
+		// to grow first, or is full.
+		std::optional<uint32_t> TakePartNumber();
+		void ReleasePartNumber(uint32_t part, std::shared_ptr<const CLodPartPages> pages);
+		void WritePartRow(uint32_t part, const CLodMeshMetadata& row);
+		void CollectGoneParts() const;
+		static uint32_t RootPageSlot(uint32_t part) { return part + 1u; } // CLodMeshMetadata::rootPageSlot
+		// Its end, if nobody names it any more.
+		void UnregisterUnused(const std::shared_ptr<CLodSharedStreamingState>& mesh);
 		// One more, or one fewer, template that draws the mesh: at meshTemplateIndex.
 		void AddTemplate(uint32_t meshTemplateIndex, const std::shared_ptr<CLodSharedStreamingState>& mesh);
 		void RemoveTemplate(uint32_t meshTemplateIndex);
@@ -289,17 +309,19 @@ namespace org::clod {
 		void PublishMaxTraversalDepth();
 
 		// Parts by name (CLodGeometryStoreParts.cpp). All of these with AuthoringMutex() held, unless they say otherwise.
-		// Finds or names the parts that the root's portals open (outMissing: those to wait for), and what the portals into its embedded
-		// meshes need. False when a part the host gave is not registered.
-		bool LinkPortalParts(const CLodMeshRegistration& registration, CLodSharedStreamingState& state, std::vector<std::shared_ptr<PortalPart>>& outMissing);
+		// Finds or names the parts that the root's portals open, and what the portals into its embedded meshes need. False when a part the
+		// host gave is not registered. UnlinkPortalParts undoes it, also then: parts that nothing else names go.
+		bool LinkPortalParts(const CLodMeshRegistration& registration, const std::shared_ptr<CLodSharedStreamingState>& root);
+		void UnlinkPortalParts(const std::shared_ptr<CLodSharedStreamingState>& root);
 		std::shared_ptr<PortalPart> FindOrNamePart(const ClusterLODExternalPart& name);
+		void DropNamedPart(const std::shared_ptr<PortalPart>& part);
 		// Gives a part to the roots that waited for it, which keep it active.
 		void PartRegistered(PortalPart& part);
 		CLodStreamedPart StreamedPart(const CLodSharedStreamingState& state) const;
-		// The registration of a part that the store loaded, for a host's mesh of the same entry. False when there is none, or it differs.
+		// A registration without a host's mesh, for one of the same entry. False when there is none, or it differs.
 		bool AdoptLoadedPart(const CLodMeshRegistration& registration);
-		// named: the part by name that the mesh is, whose number it takes unless another mesh has it already.
-		bool RegisterMeshAs(const CLodMeshRegistration& registration, PortalPart* named);
+		// named: the part by name that the mesh is, whose number it takes unless another mesh has it already. Null when it is refused.
+		std::shared_ptr<CLodSharedStreamingState> RegisterMeshAs(const CLodMeshRegistration& registration, PortalPart* named);
 		// False when a table has to grow first.
 		bool RegisterReadPart(ReadPart& read, std::vector<CLodAttachedPart>& outAttached);
 		void FailPart(PortalPart& part, std::string_view reason);
@@ -322,12 +344,18 @@ namespace org::clod {
 
 		std::unordered_map<uint32_t, std::shared_ptr<CLodSharedStreamingState>> m_meshOfTemplate; // by template row
 		std::map<uint32_t, uint32_t> m_templatesByDepth; // how many templates draw meshes of each traversal depth
-		// By CLodMeshAsset::Id: an entry stays when its asset is freed, and a new asset may get the freed one's address.
-		std::unordered_map<uint64_t, RegisteredMesh> m_registeredMeshes;
+		// The host's meshes, by CLodMeshAsset::Id: an entry stays when its asset is freed, and a new asset may get the freed one's address.
+		std::unordered_map<uint64_t, std::shared_ptr<CLodSharedStreamingState>> m_registeredMeshes;
+		std::unordered_map<uint32_t, std::shared_ptr<CLodSharedStreamingState>> m_parts; // all that are registered, by number
+		uint32_t m_partNumbers = 0;                          // that there ever were
+		mutable std::deque<uint32_t> m_freePartNumbers;
+		mutable std::mutex m_gonePartsMutex;                 // taken last
+		mutable std::vector<uint32_t> m_goneParts;           // by the streaming system, not in m_freePartNumbers yet
 		// Serializes the mutable authoring registry. Render consumers never acquire
 		// this lock; they consume immutable geometry-buffer versions from a frame snapshot.
 		mutable std::recursive_mutex m_authoringMutex;
-		// By part number. Written under m_authoringMutex, read from any thread without a lock.
+		// By part number. Set under m_authoringMutex, and cleared when the streaming system is done with the part, which is after its
+		// registration ended: reads that are under way still find it. Read from any thread without a lock.
 		std::vector<std::atomic<std::shared_ptr<CLodSharedStreamingState>>> m_partStates{ kMaxCLodParts };
 		class PageOwners;
 		std::shared_ptr<PageOwners> m_pageOwners;

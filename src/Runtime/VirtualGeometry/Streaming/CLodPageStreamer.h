@@ -80,7 +80,9 @@ public:
 	void NamePart(uint32_t standInPart) { m_standIns.try_emplace(standInPart); }
 	// It may have been added before.
 	void PartLoaded(uint32_t part, uint32_t priority);
-	void PartFailed(uint32_t standInPart) { m_standIns[standInPart].failed = true; }
+	void PartFailed(uint32_t standInPart);
+	// The part, there or a stand-in or neither, goes for good. Its number is named by no event until ICLodGeometryStorage::SetCLodPartGone.
+	void ForgetPart(uint32_t part);
 	void SetBranches(uint32_t branches);
 	uint32_t Branches() const { return m_branches; }
 	// Early pages of the parts that were added: once all events of the tick are in.
@@ -143,6 +145,8 @@ public:
 	uint32_t CountPagesIn(std::span<const std::pair<uint32_t, uint32_t>> addresses) const;
 	const std::vector<std::pair<uint32_t, uint32_t>>& GoneSlabs() const { return m_goneSlabs; } // since the last MoveSlabs
 	std::string Describe(uint32_t page) const;
+	// For tests: no part, no number that waits, no load.
+	bool HasNothing() const { return m_parts.empty() && m_standIns.empty() && m_queue.empty() && m_ready.empty() && m_uploading.empty() && m_retiring.empty(); }
 	// Of every page that the GPU can find. For tests: it visits them all.
 	std::set<uint32_t> PublishedAddresses() const;
 
@@ -173,6 +177,7 @@ private:
 		uint32_t reading = 0;
 		bool leaving = false; // goes once its reads have ended: they may still write
 		std::optional<CLodStreamedPart> next; // what comes in its place then
+		bool forgotten = false;               // its number is free then
 	};
 	struct StandIn {
 		bool loaded = false;
@@ -184,9 +189,10 @@ private:
 		uint64_t batch = 0;
 	};
 	struct Retiring {
-		uint32_t poolPage = 0;
+		uint32_t poolPage = PagePool::kNoPage; // none: the number of a part that was forgotten
 		uint64_t batch = 0;
 		uint64_t freeTick = 0; // 0: the batch has not arrived
+		uint32_t part = 0;
 	};
 	using QueueKey = std::pair<uint32_t, Slot>; // the highest priority first
 	static QueueKey KeyOf(uint32_t priority, Slot slot) { return { UINT32_MAX - priority, slot }; }
@@ -198,6 +204,7 @@ private:
 	void Enter(const CLodStreamedPart& part);
 	void Leave(uint32_t part);
 	void FinishLeaving(uint32_t part);
+	void RetireNumber(uint32_t part);
 	void KeepBase(uint32_t part, bool keep);
 	uint32_t RequestBase(uint32_t part, uint32_t priority, uint64_t decodedNs);
 	uint32_t RequestPage(uint32_t page, uint32_t priority, uint64_t decodedNs);
@@ -233,6 +240,7 @@ private:
 	uint64_t m_readyBytes = 0;
 	std::deque<Uploading> m_uploading; // by batch
 	std::deque<Retiring> m_retiring;   // by batch
+	uint32_t m_retiringNumbers = 0;    // of m_retiring
 	std::array<uint32_t, PagePool::kPageSizeClassCount> m_retiringPages{}; // streaming pages on their way to being free
 	std::array<uint32_t, PagePool::kPageSizeClassCount> m_missedPages{};   // that this tick's loads did not get
 	uint32_t m_evictions = 0; // of this tick, to make room

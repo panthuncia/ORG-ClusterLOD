@@ -114,14 +114,17 @@ enum class CLodStreamingDomainEventKind : uint8_t {
 	PartNamed,
 	// The part is registered now. priority: the highest that asked for it (0: nothing did).
 	PartLoaded,
-	// The part cannot be loaded, or is not the one its portals were built against. It is not tried again.
+	// The part cannot be loaded, or is not the one its portals were built against. It is not tried again while a root names it.
 	PartFailed,
+	// Nothing on the CPU names the part's number (streamed.part) any more, loaded or not, and no frame that draws it is left. The storage gives
+	// the number to another part once ICLodGeometryStorage::SetCLodPartGone was called for it: no event names it before.
+	PartForgotten,
 };
 
 struct CLodStreamingDomainEvent {
 	CLodStreamingDomainEventKind kind = CLodStreamingDomainEventKind::FullReset;
 	uint32_t maxTraversalDepth = 0;
-	CLodStreamedPart streamed;    // PartActivated; of PartDeactivated, its number
+	CLodStreamedPart streamed;    // PartActivated; of PartDeactivated, its number; of PartForgotten, its number and, when it was loaded, its pages
 	uint32_t standInPart = 0;     // of the part events: its number, before and after it is loaded
 	uint32_t priority = 0;        // PartLoaded
 };
