@@ -86,7 +86,6 @@ inline constexpr uint32_t CLodPureComputePhase2ExpansionFactorMin = 1u;
 inline constexpr uint32_t CLodPureComputePhase2ExpansionFactorMax = 64u;
 inline constexpr uint32_t CLodForceTraversalDepthRootDisabled = 0xFFFFFFFFu;
 // The hierarchy level infos' graph name (CLodResourceNames.h). Kept for existing callers.
-inline constexpr std::string_view CLodLevelInfosBufferId = org::clod::res::LevelInfos;
 inline constexpr float CLodReyesObjectNormalMapBlendDefault = 0.0f;
 inline constexpr float CLodReyesDiceRatePixelsDefault = 1.0f;
 inline constexpr float CLodReyesDiceRatePixelsMin = 0.125f;
@@ -614,10 +613,6 @@ inline constexpr uint32_t CLodReyesDiceReplayStrideBytes = sizeof(CLodReyesDiceQ
 inline constexpr uint32_t CLodVoxelRasterThreadsPerGroup = 64u;
 inline constexpr uint32_t CLodReplayBufferNumUints = CLodReplayBufferSizeBytes / sizeof(uint32_t);
 inline constexpr uint32_t CLodMaxViewDepthIndices = 512u;
-// Each growth needs a new bitset filled on the GPU before geometry that references the
-// new groups can publish, which holds back every draw of that geometry. Radius-100
-// worlds reach 65536 groups, so start above that rather than doubling up to it.
-inline constexpr uint32_t CLodStreamingInitialGroupCapacity = 1u << 17u;
 inline constexpr uint32_t CLodStreamingRequestCapacity = (1u << 16);
 // The pages that the frame used: a bit for each address in the pool (CLOD_PAGE_ADDRESS_BITS).
 inline constexpr uint32_t CLodUsedPageBitsWordCount = (1u << 20u) / 32u;
@@ -625,15 +620,6 @@ inline constexpr uint32_t CLodUsedPageBitsWordCount = (1u << 20u) / 32u;
 constexpr uint32_t CLodBitsetWordCount(uint32_t bitCount)
 {
     return (bitCount + 31u) / 32u;
-}
-
-inline uint32_t CLodRoundUpCapacity(uint32_t required)
-{
-    uint32_t capacity = CLodStreamingInitialGroupCapacity;
-    while (capacity < required) {
-        capacity *= 2u;
-    }
-    return capacity;
 }
 
 inline uint32_t CLodVoxelRasterWorkCapacity(uint32_t maxVisibleClusters)

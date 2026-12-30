@@ -3,7 +3,6 @@
 //   F1  a mesh removed and added again while its pinned coarsest group loads must still get that group
 //   F2  a mesh removed while a group waits for its upload fence must give the pages back
 //   F4  the streaming domain snapshot must hold every active range, a hierarchy root's portal parts included
-//   F5  the store must name the same parents, whichever branches are drawn, for a mesh without forks
 //   grow  the page pool grows over all its buffers: no page moves, no two pages share bytes, and a full pool says so
 // The argument names the one to run. Returns 0 pass, 1 bug, 2 broken control or setup.
 #include <algorithm>
@@ -74,7 +73,6 @@ struct ClodrtExpose {
 using ClodrtSystem = org::clod::CLodStreamingSystem;
 CLODRT_EXPOSE(ClodrtSeconds, m_seconds, std::function<double()> ClodrtSystem::*);
 CLODRT_EXPOSE(ClodrtServiceWork, RunStreamingServiceWork, void (ClodrtSystem::*)());
-CLODRT_EXPOSE(ClodrtIsResident, IsGroupResident, bool (ClodrtSystem::*)(uint32_t) const);
 CLODRT_EXPOSE(ClodrtUploadStream, m_uploadStream, std::unique_ptr<org::clod::CLodUploadStream> ClodrtSystem::*);
 CLODRT_EXPOSE(ClodrtStreamer, m_streamer, org::clod::CLodPageStreamer ClodrtSystem::*);
 CLODRT_EXPOSE(ClodrtRequests, m_decodedRequests, std::vector<org::clod::CLodDecodedRequest> ClodrtSystem::*);
@@ -150,7 +148,6 @@ public:
 
 class NoPublishedState final : public clod::ICLodPublishedState {
 public:
-	std::shared_ptr<clod::ICLodNonResidentBitsBinding> BindNonResidentBits(std::shared_ptr<org::Buffer>) const override { return nullptr; }
 	void DeclareCullingInputs(org::RenderPassBuilder&, const clod::CLodPhase&, bool) const override {}
 };
 
@@ -205,11 +202,9 @@ public:
 	void SetActive(uint32_t groupsBase, bool active, bool keepBase) {
 		const FakeMesh& mesh = MeshOf(groupsBase);
 		clod::CLodStreamingDomainEvent event;
-		event.kind = active ? clod::CLodStreamingDomainEventKind::ActiveRangeAdded : clod::CLodStreamingDomainEventKind::ActiveRangeRemoved;
-		event.groupsBase = groupsBase;
-		event.groupCount = mesh.groupCount;
+		event.kind = active ? clod::CLodStreamingDomainEventKind::PartActivated : clod::CLodStreamingDomainEventKind::PartDeactivated;
 		event.maxTraversalDepth = 1;
-		event.streamed = { .part = mesh.part, .pages = mesh.tree.pages, .groupsBase = groupsBase, .groupCount = mesh.groupCount, .keepBase = keepBase };
+		event.streamed = { .part = mesh.part, .pages = mesh.tree.pages, .keepBase = keepBase };
 		events.push_back(std::move(event));
 	}
 	void FinishReads() {
@@ -233,7 +228,6 @@ public:
 		out = std::exchange(events, {});
 		generation = ++m_generation;
 	}
-	void GetCLodParentGroups(uint32_t, std::vector<uint32_t>& out) const override { out.clear(); }
 	void SetCLodActiveBranches(uint32_t) override {}
 	clod::CLodStreamingDebugStats GetCLodStreamingDebugStats() const override { return { .ioAdmissionTarget = 64u }; }
 	void ProcessCLodDiskStreamingIO() override {}
@@ -251,7 +245,6 @@ public:
 	clod::PagePool* GetCLodPagePool() const override { return m_pool.get(); }
 	void SetCLodStreamingUploadFunction(clod::PagePool::UploadFn) override {}
 	void SetCLodStreamingWakeFunction(std::function<void()>) override {}
-	std::shared_ptr<clod::ICLodResidencyPublisher> GetCLodResidencyStorages() const override { return nullptr; }
 
 private:
 	const FakeMesh& MeshOf(uint32_t group) const {
@@ -296,7 +289,7 @@ public:
 			FinishUploads();
 		}
 	}
-	bool Resident(uint32_t group) const { return (system.*Get(ClodrtIsResident{}))(group); }
+	bool Resident(uint32_t group) const { return (system.*Get(ClodrtStreamer{})).IsPublished(storage.PageOf(group)); }
 	clod::CLodPageStreamer::Figures Figures() const { return (system.*Get(ClodrtStreamer{})).GetFigures(); }
 	uint32_t PoolPages() const {
 		uint32_t pages = 0;
@@ -422,10 +415,8 @@ std::shared_ptr<clod::CLodMeshAsset> ChainAsset(uint32_t groupCount) {
 
 std::shared_ptr<clod::CLodMeshAsset> OneGroupAsset() { return ChainAsset(1); }
 
-bool Holds(const clod::CLodStreamingDomainSnapshot& snapshot, const clod::CLodStreamingDomainEvent& range) {
-	return std::any_of(snapshot.activeRanges.begin(), snapshot.activeRanges.end(), [&](const clod::CLodActiveGroupRange& active) {
-		return active.groupsBase == range.groupsBase && active.groupCount == range.groupCount;
-	});
+bool Holds(const clod::CLodStreamingDomainSnapshot& snapshot, const clod::CLodStreamingDomainEvent& activated) {
+	return std::ranges::contains(snapshot.streamedParts, activated.streamed.part, &clod::CLodStreamedPart::part);
 }
 
 int TestPortalPartSnapshot() {
@@ -453,26 +444,26 @@ int TestPortalPartSnapshot() {
 	desc.asset = root.get();
 	const auto templates = store.CreateStaticTemplates({ &desc, 1 });
 	store.DrainCLodStreamingDomainEvents(events, generation);
-	// The store's own events say what is active: the root's range first, then its part's, and none was removed.
+	// The store's own events say what is active: the root first, then its part, and nothing was removed.
 	std::vector<clod::CLodStreamingDomainEvent> added;
 	for (const auto& event : events) {
-		if (event.kind == clod::CLodStreamingDomainEventKind::ActiveRangeAdded) added.push_back(event);
+		if (event.kind == clod::CLodStreamingDomainEventKind::PartActivated) added.push_back(event);
 	}
 	clod::CLodStreamingDomainSnapshot snapshot;
 	store.GetCLodStreamingDomainSnapshot(snapshot);
 	if (templates.size() != 1 || !templates[0].valid || added.size() != 2 || !Holds(snapshot, added[0])) {
-		std::printf("CONTROL broken: templates %zu, ranges the store reported active %zu, the root's range is in the snapshot %d\n", templates.size(), added.size(),
+		std::printf("CONTROL broken: templates %zu, parts the store reported active %zu, the root is in the snapshot %d\n", templates.size(), added.size(),
 			!added.empty() && Holds(snapshot, added[0]));
 		return kBroken;
 	}
 	std::puts("CONTROL ok");
 	if (!Holds(snapshot, added[1])) {
-		std::printf("BUG clodrt-F4: expected both ranges the store reported active in its snapshot, got %zu, without the portal part's [%u, +%u)\n",
-			snapshot.activeRanges.size(), added[1].groupsBase, added[1].groupCount);
+		std::printf("BUG clodrt-F4: expected both parts the store reported active in its snapshot, got %zu, without the portal's part %u\n",
+			snapshot.streamedParts.size(), added[1].streamed.part);
 		return kBug;
 	}
 
-	// A mesh drawn by an instance of its own instead of a template: the same ranges, for as long as something draws it.
+	// A mesh drawn by an instance of its own instead of a template: the same parts, for as long as something draws it.
 	const auto draw = [&](uint32_t row) { return store.TrackInstance(row, root.get(), store.ActivateMesh(root.get()).wasInactive); };
 	if (!draw(1u)) return kBroken;
 	store.UntrackInstance(templates[0].meshTemplateIndex);
@@ -484,55 +475,11 @@ int TestPortalPartSnapshot() {
 	const bool again = draw(2u);
 	store.GetCLodStreamingDomainSnapshot(snapshot);
 	if (!held || !released || !again || !Holds(snapshot, added[0]) || !Holds(snapshot, added[1])) {
-		std::printf("BUG clodrt-F4: an instance keeps the root's and its part's ranges active: %d, their end releases both: %d, and another brings them back: %d\n",
+		std::printf("BUG clodrt-F4: an instance keeps the root and its part active: %d, their end releases both: %d, and another brings them back: %d\n",
 			held, released, again && Holds(snapshot, added[1]));
 		return kBug;
 	}
 	std::puts("PASS clodrt-F4");
-	return kPass;
-}
-
-// ---- F5
-
-int TestRelatedGroups() {
-	constexpr uint32_t kGroups = 3;
-	clod::CLodGeometryStore store;
-	const auto asset = ChainAsset(kGroups);
-	{
-		std::lock_guard lock(store.AuthoringMutex());
-		clod::CLodMeshRegistration registration;
-		registration.asset = asset;
-		registration.meshIdentity = 1;
-		if (!store.RegisterMesh(registration)) {
-			std::puts("CONTROL broken: the store refused the mesh");
-			return kBroken;
-		}
-	}
-	clod::CLodStaticTemplateDesc desc;
-	desc.asset = asset.get();
-	store.CreateStaticTemplates({ &desc, 1 });
-	std::vector<clod::CLodStreamingDomainEvent> events;
-	uint64_t generation = 0;
-	store.DrainCLodStreamingDomainEvents(events, generation);
-	const auto range = std::ranges::find(events, clod::CLodStreamingDomainEventKind::ActiveRangeAdded, &clod::CLodStreamingDomainEvent::kind);
-	if (range == events.end() || range->groupCount != kGroups) {
-		std::puts("CONTROL broken: the mesh's groups are not active");
-		return kBroken;
-	}
-	std::puts("CONTROL ok");
-	for (const uint32_t branches : { CLOD_BRANCH_TRIANGLE, CLOD_BRANCH_VOXEL, CLOD_BRANCH_ALL }) {
-		store.SetCLodActiveBranches(branches);
-		for (uint32_t g = 0; g < kGroups; ++g) {
-			std::vector<uint32_t> parents;
-			store.GetCLodParentGroups(range->groupsBase + g, parents);
-			const std::vector<uint32_t> coarser = g + 1u < kGroups ? std::vector{ range->groupsBase + g + 1u } : std::vector<uint32_t>{};
-			if (parents != coarser) {
-				std::printf("BUG clodrt-F5: with branches %u, group %u has %zu parents (expected %zu)\n", branches, g, parents.size(), coarser.size());
-				return kBug;
-			}
-		}
-	}
-	std::puts("PASS clodrt-F5");
 	return kPass;
 }
 
@@ -673,10 +620,9 @@ int Run(std::string_view id) {
 	if (id == "F1") return TestReaddWhileLoading();
 	if (id == "F2") return TestRemoveWhileUploading();
 	if (id == "F4") return TestPortalPartSnapshot();
-	if (id == "F5") return TestRelatedGroups();
 	if (id == "grow") return TestPoolGrowth();
 	if (id == "cost") return TestPoolCost();
-	std::puts("usage: Regression_clodrt_streaming F1|F2|F4|F5|grow|cost");
+	std::puts("usage: Regression_clodrt_streaming F1|F2|F4|grow|cost");
 	return kBroken;
 }
 

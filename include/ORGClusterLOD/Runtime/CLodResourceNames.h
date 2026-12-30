@@ -17,7 +17,7 @@
 //   (its materials, displacement, shading) is not here: CLod's passes declare it through the host's implementations of CLod's
 //   material shader interfaces (CLodShaderInterfaces.h), whose resources depend on the host's material model.
 //
-// Every constant holds its logical name ("CLod::Groups" for res::Groups, "CLodRt::Tlas" for rt::Tlas, "CLodIn::Scene::DrawRecords"
+// Every constant holds its logical name ("CLod::RootPages" for res::RootPages, "CLodRt::Tlas" for rt::Tlas, "CLodIn::Scene::DrawRecords"
 // for in::scene::DrawRecords), which CLod's shaders use for their slots. ORG lets a declared slot answer to either name of a binding
 // (RenderGraph::ShaderSlotAliases), so the host's shader interface implementations may read an import by the host's own name.
 
@@ -28,25 +28,12 @@ namespace org::clod::res {
 	// CLod's per-frame constants (CLodFrameConstants, HLSL ClodFrameConstants): a constant buffer CLod writes each frame
 	// from its frame source.
 	inline constexpr std::string_view Frame = "CLod::Frame";
-	inline constexpr std::string_view Groups = "CLod::Groups";
-	inline constexpr std::string_view GroupPageMap = "CLod::GroupPageMap";
 	inline constexpr std::string_view RootPages = "CLod::RootPages"; // uint: where a part's root page is, whose directory says where the others are; 0: not in
-	inline constexpr std::string_view Segments = "CLod::Segments";
 	inline constexpr std::string_view MeshMetadata = "CLod::MeshMetadata";
-	inline constexpr std::string_view Nodes = "CLod::Nodes";
-	inline constexpr std::string_view NodeSkinningInfos = "CLod::NodeSkinningInfos";
-	inline constexpr std::string_view NodeBoneIndices = "CLod::NodeBoneIndices";
-	inline constexpr std::string_view AssemblyTransforms = "CLod::AssemblyTransforms";
-	inline constexpr std::string_view AssemblyInstances = "CLod::AssemblyInstances";
-	inline constexpr std::string_view AssemblyPlacements = "CLod::AssemblyPlacements";
-	inline constexpr std::string_view LinkTargets = "CLod::LinkTargets";
-	inline constexpr std::string_view AssemblyBoneRemapIndices = "CLod::AssemblyBoneRemapIndices";
-	inline constexpr std::string_view LevelInfos = "CLod::LevelInfos";
 	inline constexpr std::string_view StreamingLoadCounter = "CLod::StreamingLoadCounter";
 	inline constexpr std::string_view StreamingLoadRequestKeys = "CLod::StreamingLoadRequestKeys";
 	inline constexpr std::string_view StreamingLoadRequests = "CLod::StreamingLoadRequests";
 	inline constexpr std::string_view StreamingUsedPageBits = "CLod::StreamingUsedPageBits";
-	inline constexpr std::string_view StreamingNonResidentBits = "CLod::StreamingNonResidentBits";
 	inline constexpr std::string_view StreamingRuntimeState = "CLod::StreamingRuntimeState";
 	// The opaque variant's visible-cluster list, its side band (transform index per entry) and its Reyes dice queue. They are
 	// remade with every graph build (aliased transients), so a tool that reads them across a rebuild (a readback capture

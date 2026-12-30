@@ -481,7 +481,7 @@ int Run(uint64_t seed) {
 	gpu.MakeWords(Reports, kFrames * kReportWords);
 	gpu.MakeWords(Walks, (kFrames + 1u) * kParts * kWalkWords, kWalkWords);
 	gpu.Write(Parts, words(partRows));
-	gpu.Write(Runtime, { groupCount, kRestart, 0u, 0u });
+	gpu.Write(Runtime, { kRestart, 0u, 0u, 0u });
 	const std::string source = Source();
 	const auto find = gpu.Compile("pclod_directory", "FindCSMain", source, {});
 	const std::array walking{ gpu.Compile("pclod_directory", "WalkCSMain", source, {}), gpu.Compile("pclod_directory", "FullWalkCSMain", source, {}) };

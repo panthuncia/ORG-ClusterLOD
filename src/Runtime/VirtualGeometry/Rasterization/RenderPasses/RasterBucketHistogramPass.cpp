@@ -77,7 +77,6 @@ RasterBucketHistogramBindings RasterBucketHistogramPass::Declare(org::PassBuilde
         builder.ShaderResource(m_visibleClustersBuffer), builder.ShaderResource(m_visibleClustersCounterBuffer),
         builder.IndirectArguments(m_histogramIndirectCommand), builder.UnorderedAccess(m_histogramBuffer)};
     builder.ShaderResource(
-        org::clod::res::AssemblyPlacements,
         org::clod::res::MeshTemplates);
     if (m_slabs) builder.ShaderResource(org::modules::ResourceGroupResolver(m_slabs));
     org::clod::DeclareCLodSceneImports(builder);

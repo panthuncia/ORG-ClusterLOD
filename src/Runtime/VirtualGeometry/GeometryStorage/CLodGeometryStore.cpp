@@ -63,12 +63,8 @@ org::modules::IFileReadService* ResolveCLodFileReadService() {
 	return host ? host->GetService<org::modules::IFileReadService>() : nullptr;
 }
 
-uint32_t TotalPageMapEntries(const CLodMeshAsset& asset) {
-	uint32_t totalPageMapEntries = 0;
-	for (const auto& group : asset.Part().Groups()) {
-		totalPageMapEntries = std::max(totalPageMapEntries, group.pageMapBase + group.pageCount);
-	}
-	return totalPageMapEntries;
+bool HasPages(const CLodMeshAsset& asset) {
+	return std::ranges::any_of(asset.Part().Groups(), [](const ClusterLODGroup& group) { return group.pageCount != 0u; });
 }
 
 // A registration's table ranges. They go back to their tables unless the registration completes, so a refused mesh keeps
@@ -98,53 +94,12 @@ private:
 	std::vector<Range> m_ranges;
 };
 
-// The group in global indices, without error channels. RegisterMesh fills those in, and partIndex.
-CLodGpuGroup MakeGpuGroup(const ClusterLODGroup& group, uint32_t entry, uint32_t groupsBase, uint32_t segmentsBase, uint32_t pageMapBase) {
-	CLodGpuGroup gpu{};
-	gpu.bounds = group.bounds;
-	gpu.firstMeshlet = group.firstMeshlet;
-	gpu.meshletCount = group.meshletCount;
-	gpu.entry = static_cast<uint16_t>(entry == CLodPartPages::kNoEntry ? 0u : entry);
-	gpu.depth = static_cast<uint16_t>(std::clamp<int64_t>(group.depth, 0, 0xFFFF));
-	gpu.measuredGeometricError = group.bounds.error;
-	gpu.firstSegment = group.firstSegment + segmentsBase;
-	gpu.segmentCount = group.segmentCount;
-	gpu.flags = group.flags;
-	gpu.pageMapBase = group.pageMapBase + pageMapBase;
-	gpu.pageCount = group.pageCount;
-	gpu.parentGroupId = group.parentGroupId >= 0 ? group.parentGroupId + static_cast<int32_t>(groupsBase) : group.parentGroupId;
-	gpu.maxParentError = group.maxParentError;
-	gpu.representationError = group.representationError;
-	gpu.branchGroupId = group.branchGroupId >= 0 ? group.branchGroupId + static_cast<int32_t>(groupsBase) : group.branchGroupId;
-	return gpu;
 }
 
-}
-
-void CLodMeshTableBytes::Add(const CLodMeshAsset& asset, bool skinned) {
+void CLodMeshTableBytes::AddMesh() {
 	++meshes;
-	groups += asset.Groups().size() * sizeof(CLodGpuGroup);
-	segments += asset.Segments().size() * sizeof(ClusterLODGroupSegment);
-	nodes += asset.Nodes().size() * sizeof(ClusterLODNode);
-	if (skinned) {
-		nodeSkinningInfos += asset.NodeSkinningInfos().size() * sizeof(ClusterLODNodeSkinningInfo);
-		nodeBoneIndices += std::max<size_t>(asset.NodeBoneIndices().size(), 1u) * sizeof(uint32_t);
-	}
-	assemblyTransforms += asset.AssemblyTransforms().size() * sizeof(ClusterLODAssemblyTransform);
-	assemblyPlacements += asset.AssemblyTransforms().size() * sizeof(CLodAssemblyPlacement);
-	linkTargets += asset.AssemblyInstances().size() * sizeof(uint32_t); // nearly always one per portal at most
-	groups += asset.ExternalParts().size() * sizeof(CLodGpuGroup); // the groups that stand for missing parts
-	assemblyInstances += asset.AssemblyInstances().size() * sizeof(ClusterLODAssemblyInstance);
-	assemblyBoneRemapIndices += asset.AssemblyBoneRemapIndices().size() * sizeof(uint32_t);
-	levelInfos += asset.LodLevelRoots().size() * sizeof(CLodHierarchyLevelInfo);
 	meshMetadata += sizeof(CLodMeshMetadata);
 	rootPages += sizeof(uint32_t);
-	pageMap += static_cast<size_t>(TotalPageMapEntries(asset)) * sizeof(GroupPageMapEntry);
-}
-
-size_t CLodMeshTableBytes::Total() const {
-	return groups + segments + nodes + nodeSkinningInfos + nodeBoneIndices + assemblyTransforms + assemblyPlacements + assemblyInstances +
-		assemblyBoneRemapIndices + linkTargets + levelInfos + meshMetadata + rootPages + pageMap;
 }
 
 CLodGeometryStore::CLodGeometryStore() {
@@ -158,56 +113,21 @@ CLodGeometryStore::CLodGeometryStore() {
 
 	// Cluster LOD data
 	m_clodMeshMetadata = org::DynamicBuffer::CreateShared(sizeof(CLodMeshMetadata), 10000, "clodMeshMetadata");
-	m_clodHierarchyLevelInfos = org::DynamicBuffer::CreateShared(sizeof(CLodHierarchyLevelInfo), 10000, "clodHierarchyLevelInfos");
-	m_clusterLODGroups = org::DynamicBuffer::CreateShared(sizeof(CLodGpuGroup), 10000, "clusterLODGroups");
-	m_clusterLODSegments = org::DynamicBuffer::CreateShared(sizeof(ClusterLODGroupSegment), 10000, "clusterLODSegments");
-	m_clusterLODNodes = org::DynamicBuffer::CreateShared(sizeof(ClusterLODNode), 10000, "clusterLODNodes");
-	m_clusterLODNodeSkinningInfos = org::DynamicBuffer::CreateShared(sizeof(ClusterLODNodeSkinningInfo), 10000, "clusterLODNodeSkinningInfos");
-	m_clusterLODNodeBoneIndices = org::DynamicBuffer::CreateShared(sizeof(uint32_t), 10000, "clusterLODNodeBoneIndices");
-	m_clusterLODAssemblyTransforms = org::DynamicBuffer::CreateShared(sizeof(ClusterLODAssemblyTransform), 10000, "clusterLODAssemblyTransforms");
-	m_clusterLODAssemblyInstances = org::DynamicBuffer::CreateShared(sizeof(ClusterLODAssemblyInstance), 10000, "clusterLODAssemblyInstances");
-	m_clusterLODAssemblyBoneRemapIndices = org::DynamicBuffer::CreateShared(sizeof(uint32_t), 10000, "clusterLODAssemblyBoneRemapIndices");
-	m_clodGroupPageMap = org::DynamicBuffer::CreateShared(sizeof(GroupPageMapEntry), 10000, "clodGroupPageMap");
 	// Written in place, so it never grows: a row can be written before a larger buffer is published.
 	m_clodRootPages = org::DynamicBuffer::CreateShared(sizeof(uint32_t), kMaxCLodParts, "clodRootPages");
-	m_clodAssemblyPlacements = org::DynamicBuffer::CreateShared(sizeof(CLodAssemblyPlacement), 10000, "clodAssemblyPlacements");
-	m_clodLinkTargets = org::DynamicBuffer::CreateShared(sizeof(uint32_t), 10000, "clodLinkTargets");
 
-	m_clodGroupPageMap->SetUploadPolicyTag(org::runtime::UploadPolicyTag::Coalesced);
 	m_clodRootPages->SetUploadPolicyTag(org::runtime::UploadPolicyTag::Coalesced);
 
 	// Tag resources for memory statistics
 	org::memory::SetResourceUsageHint(*m_meshTemplates, "PerMesh, PerMeshInstance, PerObject");
 	org::memory::SetResourceUsageHint(*m_clodMeshMetadata, "Cluster LOD data");
-	org::memory::SetResourceUsageHint(*m_clodHierarchyLevelInfos, "Cluster LOD data");
-	org::memory::SetResourceUsageHint(*m_clusterLODGroups, "Cluster LOD data");
-	org::memory::SetResourceUsageHint(*m_clusterLODSegments, "Cluster LOD data");
-	org::memory::SetResourceUsageHint(*m_clusterLODNodes, "Cluster LOD data");
-	org::memory::SetResourceUsageHint(*m_clusterLODNodeSkinningInfos, "Cluster LOD data");
-	org::memory::SetResourceUsageHint(*m_clusterLODNodeBoneIndices, "Cluster LOD data");
-	org::memory::SetResourceUsageHint(*m_clusterLODAssemblyTransforms, "Cluster LOD data");
-	org::memory::SetResourceUsageHint(*m_clusterLODAssemblyInstances, "Cluster LOD data");
-	org::memory::SetResourceUsageHint(*m_clusterLODAssemblyBoneRemapIndices, "Cluster LOD data");
-	org::memory::SetResourceUsageHint(*m_clodGroupPageMap, "Cluster LOD streaming");
 	org::memory::SetResourceUsageHint(*m_clodRootPages, "Cluster LOD streaming");
 
 	m_resources[org::clod::res::MeshTemplates] = m_meshTemplates;
 	m_frameConstants = AcquireCLodFrameConstantsBuffer();
 	m_resources[org::clod::res::Frame] = m_frameConstants;
 	m_resources[org::clod::res::MeshMetadata] = m_clodMeshMetadata;
-	m_resources[org::clod::res::LevelInfos] = m_clodHierarchyLevelInfos;
-	m_resources[org::clod::res::Groups] = m_clusterLODGroups;
-	m_resources[org::clod::res::Segments] = m_clusterLODSegments;
-	m_resources[org::clod::res::Nodes] = m_clusterLODNodes;
-	m_resources[org::clod::res::NodeSkinningInfos] = m_clusterLODNodeSkinningInfos;
-	m_resources[org::clod::res::NodeBoneIndices] = m_clusterLODNodeBoneIndices;
-	m_resources[org::clod::res::AssemblyTransforms] = m_clusterLODAssemblyTransforms;
-	m_resources[org::clod::res::AssemblyInstances] = m_clusterLODAssemblyInstances;
-	m_resources[org::clod::res::AssemblyBoneRemapIndices] = m_clusterLODAssemblyBoneRemapIndices;
-	m_resources[org::clod::res::GroupPageMap] = m_clodGroupPageMap;
 	m_resources[org::clod::res::RootPages] = m_clodRootPages;
-	m_resources[org::clod::res::AssemblyPlacements] = m_clodAssemblyPlacements;
-	m_resources[org::clod::res::LinkTargets] = m_clodLinkTargets;
 
 	// Page pool
 	{
@@ -239,7 +159,7 @@ CLodGeometryStore::~CLodGeometryStore() {
 }
 
 std::vector<CLodStoreTable> CLodGeometryStore::PublishedTables() const {
-	// GroupPageMap and RootPages are mutable CLOD residency state, not immutable
+	// RootPages is mutable CLOD residency state, not immutable
 	// mesh topology. CLodStreamingSystem owns its stable backing and updates it
 	// through ticketed frame snapshots. Publishing alternate geometry backings for
 	// it makes the upload stream write one resource while render passes resolve
@@ -247,17 +167,6 @@ std::vector<CLodStoreTable> CLodGeometryStore::PublishedTables() const {
 	return {
 		{ org::ResourceIdentifier{ org::clod::res::MeshTemplates }, m_meshTemplates, 2ull, uint32_t(sizeof(CLodMeshTemplate)) },
 		{ org::ResourceIdentifier{ org::clod::res::MeshMetadata }, m_clodMeshMetadata, 5ull, uint32_t(sizeof(CLodMeshMetadata)) },
-		{ org::ResourceIdentifier{ org::clod::res::LevelInfos }, m_clodHierarchyLevelInfos, 6ull, uint32_t(sizeof(CLodHierarchyLevelInfo)) },
-		{ org::ResourceIdentifier{ org::clod::res::Groups }, m_clusterLODGroups, 7ull, uint32_t(sizeof(CLodGpuGroup)) },
-		{ org::ResourceIdentifier{ org::clod::res::Segments }, m_clusterLODSegments, 8ull, uint32_t(sizeof(ClusterLODGroupSegment)) },
-		{ org::ResourceIdentifier{ org::clod::res::Nodes }, m_clusterLODNodes, 9ull, uint32_t(sizeof(ClusterLODNode)) },
-		{ org::ResourceIdentifier{ org::clod::res::NodeSkinningInfos }, m_clusterLODNodeSkinningInfos, 10ull, uint32_t(sizeof(ClusterLODNodeSkinningInfo)) },
-		{ org::ResourceIdentifier{ org::clod::res::NodeBoneIndices }, m_clusterLODNodeBoneIndices, 11ull, uint32_t(sizeof(uint32_t)) },
-		{ org::ResourceIdentifier{ org::clod::res::AssemblyTransforms }, m_clusterLODAssemblyTransforms, 12ull, uint32_t(sizeof(ClusterLODAssemblyTransform)) },
-		{ org::ResourceIdentifier{ org::clod::res::AssemblyInstances }, m_clusterLODAssemblyInstances, 13ull, uint32_t(sizeof(ClusterLODAssemblyInstance)) },
-		{ org::ResourceIdentifier{ org::clod::res::AssemblyBoneRemapIndices }, m_clusterLODAssemblyBoneRemapIndices, 15ull, uint32_t(sizeof(uint32_t)) },
-		{ org::ResourceIdentifier{ org::clod::res::AssemblyPlacements }, m_clodAssemblyPlacements, 17ull, uint32_t(sizeof(CLodAssemblyPlacement)) },
-		{ org::ResourceIdentifier{ org::clod::res::LinkTargets }, m_clodLinkTargets, 18ull, uint32_t(sizeof(uint32_t)) },
 	};
 }
 
@@ -340,54 +249,17 @@ std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::
 }
 
 bool CLodGeometryStore::CanAllocate(const CLodMeshTableBytes& bytes) const {
-	return m_clusterLODGroups->CanAllocateBytes(bytes.groups) &&
-		m_clusterLODSegments->CanAllocateBytes(bytes.segments) &&
-		m_clusterLODNodes->CanAllocateBytes(bytes.nodes) &&
-		m_clusterLODNodeSkinningInfos->CanAllocateBytes(bytes.nodeSkinningInfos) &&
-		m_clusterLODNodeBoneIndices->CanAllocateBytes(bytes.nodeBoneIndices) &&
-		m_clusterLODAssemblyTransforms->CanAllocateBytes(bytes.assemblyTransforms) &&
-		m_clodAssemblyPlacements->CanAllocateBytes(bytes.assemblyPlacements) &&
-		m_clodLinkTargets->CanAllocateBytes(bytes.linkTargets) &&
-		m_clusterLODAssemblyInstances->CanAllocateBytes(bytes.assemblyInstances) &&
-		m_clusterLODAssemblyBoneRemapIndices->CanAllocateBytes(bytes.assemblyBoneRemapIndices) &&
-		m_clodHierarchyLevelInfos->CanAllocateBytes(bytes.levelInfos) &&
-		m_clodMeshMetadata->CanAllocateBytes(bytes.meshMetadata) &&
-		m_clodRootPages->CanAllocateBytes(bytes.rootPages) &&
-		m_clodGroupPageMap->CanAllocateBytes(bytes.pageMap);
+	return m_clodMeshMetadata->CanAllocateBytes(bytes.meshMetadata) && m_clodRootPages->CanAllocateBytes(bytes.rootPages);
 }
 
 void CLodGeometryStore::RequestReserve(const CLodMeshTableBytes& bytes) {
-	m_clusterLODGroups->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.groups, 2ull * 1024ull * 1024ull));
-	m_clusterLODSegments->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.segments, 512ull * 1024ull));
-	m_clusterLODNodes->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.nodes, 2ull * 1024ull * 1024ull));
-	m_clusterLODNodeSkinningInfos->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.nodeSkinningInfos, 512ull * 1024ull));
-	m_clusterLODNodeBoneIndices->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.nodeBoneIndices, 512ull * 1024ull));
-	m_clusterLODAssemblyTransforms->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.assemblyTransforms, 512ull * 1024ull));
-	m_clodAssemblyPlacements->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.assemblyPlacements, 128ull * 1024ull));
-	m_clodLinkTargets->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.linkTargets, 128ull * 1024ull));
-	m_clusterLODAssemblyInstances->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.assemblyInstances, 512ull * 1024ull));
-	m_clusterLODAssemblyBoneRemapIndices->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.assemblyBoneRemapIndices, 512ull * 1024ull));
-	m_clodHierarchyLevelInfos->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.levelInfos, 256ull * 1024ull));
 	m_clodMeshMetadata->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.meshMetadata, 256ull * 1024ull));
 	m_clodRootPages->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.rootPages, 16ull * 1024ull));
-	m_clodGroupPageMap->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.pageMap, 512ull * 1024ull));
 }
 
 void CLodGeometryStore::ReserveCpuShadows(const CLodMeshTableBytes& bytes) {
-	m_clusterLODGroups->ReserveCpuShadowAdditionalBytes(bytes.groups);
-	m_clusterLODSegments->ReserveCpuShadowAdditionalBytes(bytes.segments);
-	m_clusterLODNodes->ReserveCpuShadowAdditionalBytes(bytes.nodes);
-	m_clusterLODNodeSkinningInfos->ReserveCpuShadowAdditionalBytes(bytes.nodeSkinningInfos);
-	m_clusterLODNodeBoneIndices->ReserveCpuShadowAdditionalBytes(bytes.nodeBoneIndices);
-	m_clusterLODAssemblyTransforms->ReserveCpuShadowAdditionalBytes(bytes.assemblyTransforms);
-	m_clodAssemblyPlacements->ReserveCpuShadowAdditionalBytes(bytes.assemblyPlacements);
-	m_clodLinkTargets->ReserveCpuShadowAdditionalBytes(bytes.linkTargets);
-	m_clusterLODAssemblyInstances->ReserveCpuShadowAdditionalBytes(bytes.assemblyInstances);
-	m_clusterLODAssemblyBoneRemapIndices->ReserveCpuShadowAdditionalBytes(bytes.assemblyBoneRemapIndices);
-	m_clodHierarchyLevelInfos->ReserveCpuShadowAdditionalBytes(bytes.levelInfos);
 	m_clodMeshMetadata->ReserveCpuShadowAdditionalBytes(bytes.meshMetadata);
 	m_clodRootPages->ReserveCpuShadowAdditionalBytes(bytes.rootPages);
-	m_clodGroupPageMap->ReserveCpuShadowAdditionalBytes(bytes.pageMap);
 }
 
 void CLodGeometryStore::RequestTemplateReserve(size_t templateRows) {
@@ -472,7 +344,7 @@ void CLodGeometryStore::ActivatePortalParts(CLodSharedStreamingState& mesh) {
 	++mesh.portalActivations;
 	for (const auto& part : mesh.portalParts) {
 		if (part->activeInstanceCount++ == 0u && part->groupCount > 0u) {
-			PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeAdded, part);
+			PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::PartActivated, part);
 		}
 	}
 }
@@ -481,7 +353,7 @@ void CLodGeometryStore::DeactivatePortalParts(CLodSharedStreamingState& mesh) {
 	if (mesh.portalActivations != 0u) --mesh.portalActivations;
 	for (const auto& part : mesh.portalParts) {
 		if (part->activeInstanceCount == 0u || --part->activeInstanceCount != 0u) continue;
-		if (part->groupCount > 0u) PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeRemoved, part);
+		if (part->groupCount > 0u) PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::PartDeactivated, part);
 		part->basePinned = false;
 	}
 }
@@ -560,12 +432,10 @@ std::vector<CLodTemplateRegistration> CLodGeometryStore::CreateStaticTemplates(s
 			if (sharedState->groupCount > 0u) {
 				CLodStreamingInstanceState state{};
 				state.meshTemplateIndex = meshTemplateIndex;
-				state.groupsBase = sharedState->groupsBase;
-				state.groupCount = sharedState->groupCount;
 				state.sharedMeshState = sharedState;
 				m_clodStreamingStateByTemplate[state.meshTemplateIndex] = std::move(state);
 				if (wasInactive || pinsBase) {
-					PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeAdded, sharedState);
+					PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::PartActivated, sharedState);
 				}
 			}
 			ActivatePortalParts(*sharedState);
@@ -612,15 +482,13 @@ bool CLodGeometryStore::TrackInstance(uint32_t meshTemplateIndex, const CLodMesh
 	}
 	CLodStreamingInstanceState state{};
 	state.meshTemplateIndex = meshTemplateIndex;
-	state.groupsBase = sharedState->groupsBase;
-	state.groupCount = sharedState->groupCount;
 	state.sharedMeshState = sharedState;
 
 	m_clodStreamingStateByTemplate[state.meshTemplateIndex] = std::move(state);
 	const bool pinsBase = !sharedState->basePinned;
 	sharedState->basePinned = true;
 	if (wasInactive || pinsBase) {
-		PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeAdded, sharedState);
+		PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::PartActivated, sharedState);
 	}
 	ActivatePortalParts(*sharedState);
 	return true;
@@ -637,14 +505,8 @@ void CLodGeometryStore::UntrackInstance(uint32_t meshTemplateIndex) {
 		sharedMeshState->activeInstanceCount--;
 		if (sharedMeshState->activeInstanceCount == 0u) {
 			const uint32_t removedTraversalDepth = sharedMeshState->maxTraversalDepth;
-			// Keep shared CLod template/range state alive after the last
-			// instance leaves. CLodStreamingSystem owns delayed page
-			// residency and page-map clearing for these global group
-			// indices; deleting the range here can strand stale streaming
-			// state until a later allocation reuses the same indices.
-			// TODO: add an explicit streaming-system retire callback if
-			// the asset cache starts evicting shared mesh assets.
-			PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::ActiveRangeRemoved, sharedMeshState);
+			// The part stays registered: the streaming system takes its pages back later, and finds them by its number.
+			PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::PartDeactivated, sharedMeshState);
 			sharedMeshState->basePinned = false;
 			if (removedTraversalDepth >= m_clodActiveMaxTraversalDepth.load(std::memory_order_acquire)) {
 				RecomputeCLodActiveMaxTraversalDepth();
@@ -679,88 +541,13 @@ bool CLodGeometryStore::RegisterMeshAs(const CLodMeshRegistration& registration,
 		return (instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u;
 	});
 	if (opensParts || (named != nullptr && named->standInPartView == nullptr)) named = nullptr; // no part of others, or its number is taken
-	const uint32_t totalPageMapEntries = TotalPageMapEntries(asset);
-	const auto& nodeSkinningInfos = asset.NodeSkinningInfos();
-	const auto& nodeBoneIndices = asset.NodeBoneIndices();
-	const bool requiresNodeSkinningSidecar = registration.skinned;
+	const bool hasPages = HasPages(asset);
 	RegistrationAllocations allocations;
-
-	// Cluster LOD hierarchy data is shared per mesh; per-instance state stores only indirection/instance IDs.
-	std::vector<CLodGpuGroup> gpuGroups(asset.Groups().size()); // filled below, and uploaded once the metadata row (the part) is known
-	auto clusterLODGroupsView = allocations.Add(*m_clusterLODGroups, gpuGroups.data(), gpuGroups.size() * sizeof(CLodGpuGroup), sizeof(CLodGpuGroup));
-	auto clusterLODSegmentsView = allocations.Add(*m_clusterLODSegments, asset.Segments().data(), asset.Segments().size() * sizeof(ClusterLODGroupSegment), sizeof(ClusterLODGroupSegment));
-	
-	auto clusterLODNodesView = allocations.Add(*m_clusterLODNodes, asset.Nodes().data(), asset.Nodes().size() * sizeof(ClusterLODNode), sizeof(ClusterLODNode));
-	std::unique_ptr<org::BufferView> clusterLODNodeSkinningInfosView = nullptr;
-	std::unique_ptr<org::BufferView> clusterLODNodeBoneIndicesView = nullptr;
-	if (requiresNodeSkinningSidecar) {
-		clusterLODNodeSkinningInfosView = allocations.Add(*m_clusterLODNodeSkinningInfos, nodeSkinningInfos.data(),
-			nodeSkinningInfos.size() * sizeof(ClusterLODNodeSkinningInfo),
-			sizeof(ClusterLODNodeSkinningInfo));
-		const uint32_t emptyNodeBoneIndex = 0u;
-		const bool hasNodeBoneIndices = !nodeBoneIndices.empty();
-		clusterLODNodeBoneIndicesView = allocations.Add(*m_clusterLODNodeBoneIndices, hasNodeBoneIndices ? nodeBoneIndices.data() : &emptyNodeBoneIndex,
-			(hasNodeBoneIndices ? nodeBoneIndices.size() : 1u) * sizeof(uint32_t),
-			sizeof(uint32_t));
-	}
-	std::unique_ptr<org::BufferView> clusterLODAssemblyTransformsView = nullptr;
-	if (!asset.AssemblyTransforms().empty()) {
-		clusterLODAssemblyTransformsView = allocations.Add(*m_clusterLODAssemblyTransforms, asset.AssemblyTransforms().data(),
-			asset.AssemblyTransforms().size() * sizeof(ClusterLODAssemblyTransform),
-			sizeof(ClusterLODAssemblyTransform));
-	}
-	std::unique_ptr<org::BufferView> clusterLODAssemblyInstancesView = nullptr;
-	if (!asset.AssemblyInstances().empty()) {
-		clusterLODAssemblyInstancesView = allocations.Add(*m_clusterLODAssemblyInstances, asset.AssemblyInstances().data(),
-			asset.AssemblyInstances().size() * sizeof(ClusterLODAssemblyInstance),
-			sizeof(ClusterLODAssemblyInstance));
-	}
-	std::unique_ptr<org::BufferView> clusterLODAssemblyBoneRemapIndicesView = nullptr;
-	if (!asset.AssemblyBoneRemapIndices().empty()) {
-		clusterLODAssemblyBoneRemapIndicesView = allocations.Add(*m_clusterLODAssemblyBoneRemapIndices, asset.AssemblyBoneRemapIndices().data(),
-			asset.AssemblyBoneRemapIndices().size() * sizeof(uint32_t),
-			sizeof(uint32_t));
-	}
-	std::unique_ptr<org::BufferView> clodAssemblyPlacementsView = nullptr;
-	if (!asset.AssemblyTransforms().empty()) {
-		const auto& materialBases = asset.AssemblyTransformMaterialBases();
-		const auto& boneRemaps = asset.AssemblyBoneRemaps();
-		// The asset's remaps count into its own indices, the rows into the store's.
-		const uint64_t remapIndexBase = clusterLODAssemblyBoneRemapIndicesView != nullptr
-			? clusterLODAssemblyBoneRemapIndicesView->GetOffset() / sizeof(uint32_t)
-			: 0u;
-		if (remapIndexBase + asset.AssemblyBoneRemapIndices().size() > (std::numeric_limits<uint32_t>::max)()) {
-			spdlog::error("CLodGeometryStore::RegisterMesh: bone remap indices exceed 32 bits for mesh globalID={}", registration.meshIdentity);
-			return false;
-		}
-		std::vector<CLodAssemblyPlacement> placements(asset.AssemblyTransforms().size());
-		for (size_t transform = 0; transform < placements.size(); ++transform) {
-			if (transform < materialBases.size()) placements[transform].materialBase = materialBases[transform];
-			if (transform < boneRemaps.size() && boneRemaps[transform].remapIndexBase != CLOD_ASSEMBLY_BONE_REMAP_SENTINEL) {
-				placements[transform].boneRemapBase = static_cast<uint32_t>(remapIndexBase + boneRemaps[transform].remapIndexBase);
-				placements[transform].boneRemapCount = boneRemaps[transform].remapIndexCount;
-			}
-		}
-		clodAssemblyPlacementsView = allocations.Add(*m_clodAssemblyPlacements, placements.data(),
-			placements.size() * sizeof(CLodAssemblyPlacement), sizeof(CLodAssemblyPlacement));
-	}
-	if (!clusterLODGroupsView || !clusterLODSegmentsView || !clusterLODNodesView ||
-		(requiresNodeSkinningSidecar && (!clusterLODNodeSkinningInfosView || !clusterLODNodeBoneIndicesView))) {
-		spdlog::error("CLodGeometryStore::RegisterMesh: failed to allocate logical CLOD hierarchy views for mesh globalID={}", registration.meshIdentity);
-		return false;
-	}
-	if ((!asset.AssemblyTransforms().empty() && !clusterLODAssemblyTransformsView) ||
-		(!asset.AssemblyInstances().empty() && !clusterLODAssemblyInstancesView) ||
-		(!asset.AssemblyTransforms().empty() && !clodAssemblyPlacementsView) ||
-		(!asset.AssemblyBoneRemapIndices().empty() && !clusterLODAssemblyBoneRemapIndicesView)) {
-		spdlog::error("CLodGeometryStore::RegisterMesh: failed to allocate logical CLOD assembly views for mesh globalID={}", registration.meshIdentity);
-		return false;
-	}
+	std::vector<std::shared_ptr<PortalPart>> missingParts;
 
 	// Create shared streaming state (once per mesh, before hierarchy CPU data is released)
 	{
 		ZoneScopedN("CLodGeometryStore::RegisterMesh::BuildSharedStreamingState");
-		const uint32_t groupsBase = static_cast<uint32_t>(clusterLODGroupsView->GetOffset() / sizeof(CLodGpuGroup));
 		const uint32_t groupCount = static_cast<uint32_t>(asset.GroupChunkHints().size());
 		auto sharedState = std::make_shared<CLodSharedStreamingState>();
 		sharedState->maxTraversalDepth = asset.MaxTraversalDepth();
@@ -768,8 +555,6 @@ bool CLodGeometryStore::RegisterMeshAs(const CLodMeshRegistration& registration,
 		sharedState->vertexFlags = registration.vertexFlags;
 		sharedState->skinned = registration.skinned;
 		sharedState->hasVoxels = asset.VoxelPageCount() != 0u;
-		sharedState->groupsBase = groupsBase;
-		sharedState->nodesBase = static_cast<uint32_t>(clusterLODNodesView->GetOffset() / sizeof(ClusterLODNode));
 		sharedState->cacheSource = asset.CacheSource();
 		sharedState->pageDiskLocators = asset.PageDiskLocators();
 		sharedState->partPages = asset.PartPages();
@@ -810,188 +595,26 @@ bool CLodGeometryStore::RegisterMeshAs(const CLodMeshRegistration& registration,
 			sharedState->segments = asset.Segments();
 		}
 
-		// Cache parent-child mapping and error values for streaming snapshots.
-		{
-			ZoneScopedN("CLodGeometryStore::RegisterMesh::BuildParentChildMap");
-			const auto& summary = asset.RuntimeSummary();
-			sharedState->parents = summary.parents;
-			sharedState->voxelParents = summary.voxelParents;
-			sharedState->baseRanges = summary.baseRanges;
-		}
-		if (!MakePortalLinks(registration, *sharedState)) {
+		if (!LinkPortalParts(registration, *sharedState, missingParts)) {
 			return false;
 		}
 
-		std::unique_ptr<org::BufferView> hierarchyLevelInfoView = nullptr;
-		uint32_t hierarchyLevelInfoBase = 0;
-		const auto& lodNodeRanges = asset.LodNodeRanges();
-		const auto& lodLevelRoots = asset.LodLevelRoots();
-		if (!lodLevelRoots.empty()) {
-			std::vector<CLodHierarchyLevelInfo> levelInfos(lodLevelRoots.size());
-			for (size_t levelIndex = 0; levelIndex < lodLevelRoots.size(); ++levelIndex) {
-				const ClusterLODNodeRangeAlloc range = levelIndex < lodNodeRanges.size()
-					? lodNodeRanges[levelIndex]
-					: ClusterLODNodeRangeAlloc{};
-				// Node indices are global on the GPU (see RebaseCLodHierarchyForUpload).
-				levelInfos[levelIndex].topNode = lodLevelRoots[levelIndex] +
-					static_cast<uint32_t>(clusterLODNodesView->GetOffset() / sizeof(ClusterLODNode));
-				levelInfos[levelIndex].nodeRangeOffset = range.offset +
-					static_cast<uint32_t>(clusterLODNodesView->GetOffset() / sizeof(ClusterLODNode));
-				levelInfos[levelIndex].nodeRangeCount = range.count;
-			}
-			hierarchyLevelInfoView = allocations.Add(*m_clodHierarchyLevelInfos, levelInfos.data(),
-				levelInfos.size() * sizeof(CLodHierarchyLevelInfo),
-				sizeof(CLodHierarchyLevelInfo));
-			if (!hierarchyLevelInfoView) {
-				spdlog::error("CLodGeometryStore::RegisterMesh: failed to allocate logical hierarchy level info view for mesh globalID={}", registration.meshIdentity);
-				return false;
-			}
-			if (hierarchyLevelInfoView != nullptr) {
-				hierarchyLevelInfoBase = static_cast<uint32_t>(hierarchyLevelInfoView->GetOffset() / sizeof(CLodHierarchyLevelInfo));
-			}
-		}
-
-		// Allocate a contiguous range in the GroupPageMap buffer.
-		std::unique_ptr<org::BufferView> pageMapView = nullptr;
 		std::unique_ptr<org::BufferView> rootPageView = nullptr;
-		uint32_t pageMapGlobalBase = 0;
-		if (totalPageMapEntries > 0) {
-			ZoneScopedN("CLodGeometryStore::RegisterMesh::InitializePageMap");
-			std::vector<GroupPageMapEntry> initialPageMapEntries(totalPageMapEntries); // zero-init
-			pageMapView = allocations.Add(*m_clodGroupPageMap, initialPageMapEntries.data(),
-				totalPageMapEntries * sizeof(GroupPageMapEntry),
-				sizeof(GroupPageMapEntry));
+		if (hasPages && named == nullptr) {
 			constexpr uint32_t kNotIn = 0u;
-			if (named == nullptr) rootPageView = allocations.Add(*m_clodRootPages, &kNotIn, sizeof(kNotIn), sizeof(kNotIn));
-			if (!pageMapView || (named == nullptr && !rootPageView)) {
-				spdlog::error("CLodGeometryStore::RegisterMesh: failed to allocate logical page-map view for mesh globalID={}", registration.meshIdentity);
+			rootPageView = allocations.Add(*m_clodRootPages, &kNotIn, sizeof(kNotIn), sizeof(kNotIn));
+			if (!rootPageView) {
+				spdlog::error("CLodGeometryStore::RegisterMesh: no root page slot is left for mesh globalID={}", registration.meshIdentity);
 				return false;
-			}
-			if (pageMapView) {
-				pageMapGlobalBase = static_cast<uint32_t>(pageMapView->GetOffset() / sizeof(GroupPageMapEntry));
-			}
-		}
-
-		const uint64_t nodeSkinningInfoBase64 = requiresNodeSkinningSidecar
-			? clusterLODNodeSkinningInfosView->GetOffset() / sizeof(ClusterLODNodeSkinningInfo)
-			: 0u;
-		const uint64_t nodeBoneIndexBase64 = requiresNodeSkinningSidecar
-			? clusterLODNodeBoneIndicesView->GetOffset() / sizeof(uint32_t)
-			: 0u;
-		if (nodeSkinningInfoBase64 > (std::numeric_limits<uint32_t>::max)() ||
-			nodeBoneIndexBase64 > (std::numeric_limits<uint32_t>::max)()) {
-			spdlog::error("CLodGeometryStore::RegisterMesh: CLOD node skinning global base exceeds uint32_t range for mesh globalID={}", registration.meshIdentity);
-			return false;
-		}
-		// The GPU copies of the hierarchy name groups, segments, nodes, page-map slots and assembly instances by
-		// global index, so traversal follows them without any per-mesh base. The CPU copies (streaming, ray
-		// tracing) stay mesh-local.
-		{
-			ZoneScopedN("CLodGeometryStore::RegisterMesh::RebaseHierarchyForUpload");
-			const uint32_t segmentsBase = static_cast<uint32_t>(clusterLODSegmentsView->GetOffset() / sizeof(ClusterLODGroupSegment));
-			const uint32_t nodesBase = static_cast<uint32_t>(clusterLODNodesView->GetOffset() / sizeof(ClusterLODNode));
-			const uint32_t assemblyInstanceBase = clusterLODAssemblyInstancesView != nullptr
-				? static_cast<uint32_t>(clusterLODAssemblyInstancesView->GetOffset() / sizeof(ClusterLODAssemblyInstance)) : 0u;
-			const uint32_t assemblyTransformBase = clusterLODAssemblyTransformsView != nullptr
-				? static_cast<uint32_t>(clusterLODAssemblyTransformsView->GetOffset() / sizeof(ClusterLODAssemblyTransform)) : 0u;
-			const uint64_t groupEnd = static_cast<uint64_t>(groupsBase) + asset.Groups().size();
-			const uint64_t nodeEnd = static_cast<uint64_t>(nodesBase) + asset.Nodes().size();
-			if (groupEnd > CLodMaxGlobalGroups || nodeEnd > CLodMaxGlobalNodes ||
-				static_cast<uint64_t>(pageMapGlobalBase) + totalPageMapEntries > CLodMaxGlobalPageMapEntries) {
-				spdlog::error(
-					"CLodGeometryStore::RegisterMesh: global CLOD index space exhausted for mesh globalID={} (groups end {} of {}, nodes end {} of {}, page map end {} of {})",
-					registration.meshIdentity, groupEnd, CLodMaxGlobalGroups, nodeEnd, CLodMaxGlobalNodes,
-					static_cast<uint64_t>(pageMapGlobalBase) + totalPageMapEntries, CLodMaxGlobalPageMapEntries);
-				return false;
-			}
-
-			for (size_t index = 0; index < gpuGroups.size(); ++index) {
-				const uint32_t entry = asset.PartPages() != nullptr && index < asset.PartPages()->entryOfGroup.size() ? asset.PartPages()->entryOfGroup[index] : 0u;
-				gpuGroups[index] = MakeGpuGroup(asset.Groups()[index], entry, groupsBase, segmentsBase, pageMapGlobalBase);
-			}
-			std::vector<ClusterLODGroupSegment> gpuSegments = asset.Segments();
-			for (ClusterLODGroupSegment& segment : gpuSegments) {
-				if (segment.refinedGroup >= 0) segment.refinedGroup += static_cast<int32_t>(groupsBase);
-				segment.pageIndex += pageMapGlobalBase;
-			}
-			std::vector<ClusterLODNode> gpuNodes = asset.Nodes();
-			// Error channels (stage 3, docs/clod-simplification-validation.md): a leaf carries its group's measured geometric and
-			// appearance errors, and its nodes their subtree's. A mesh built without them (or one whose boundaries come from
-			// voxels, forks, merges or assemblies) keeps what MakeGpuGroup gave its groups: the geometric channel equals the
-			// quadric error and the appearance channel is 0, so every selection rule draws exactly what the quadric error does.
-			{
-				const auto& groups = asset.Groups();
-				bool channels = asset.AssemblyInstances().empty() && !opensParts &&
-					std::any_of(gpuNodes.begin(), gpuNodes.end(), [](const ClusterLODNode& node) {
-						return (node.traversalMetric.channelFlags & CLOD_NODE_CHANNELS_PRESENT) != 0u;
-					});
-				for (const ClusterLODGroup& group : groups) {
-					if ((group.flags & (CLOD_GROUP_FLAG_IS_VOXEL | CLOD_GROUP_FLAG_HAS_PORTALS |
-							CLOD_GROUP_BRANCH_FLAGS)) != 0u) {
-						channels = false;
-					}
-				}
-				for (ClusterLODNode& node : gpuNodes) {
-					ClusterLODTraversalMetric& metric = node.traversalMetric;
-					if (!channels || (metric.channelFlags & CLOD_NODE_CHANNELS_PRESENT) == 0u) {
-						metric.maxMeasuredGeometricError = metric.maxQuadricError;
-						metric.maxAppearanceError = 0.0f;
-						metric.channelFlags = 0u;
-					}
-					else if (node.range.kind == CLOD_NODE_SEGMENT_LEAF && node.range.ownerGroupId < gpuGroups.size()) {
-						gpuGroups[node.range.ownerGroupId].measuredGeometricError = metric.maxMeasuredGeometricError;
-						gpuGroups[node.range.ownerGroupId].appearanceError = metric.maxAppearanceError;
-					}
-				}
-			}
-			for (ClusterLODNode& node : gpuNodes) {
-				switch (node.range.kind) {
-				case CLOD_NODE_INTERNAL:
-					node.range.indexOrOffset += nodesBase;
-					continue;
-				case CLOD_NODE_SEGMENT_LEAF:
-					node.range.indexOrOffset += segmentsBase;
-					break;
-				case CLOD_NODE_PORTAL:
-					node.range.indexOrOffset += assemblyInstanceBase;
-					break;
-				default: // voxel leaf: indexOrOffset is the first section segment within its group
-					break;
-				}
-				node.range.ownerGroupId += groupsBase;
-				if (node.range.countMinusOne != 0u) node.range.countMinusOne += groupsBase; // refined group + 1
-			}
-			m_clusterLODSegments->UpdateView(clusterLODSegmentsView.get(), gpuSegments.data());
-			m_clusterLODNodes->UpdateView(clusterLODNodesView.get(), gpuNodes.data());
-			if (clusterLODAssemblyInstancesView) {
-				std::vector<ClusterLODAssemblyInstance> gpuInstances = asset.AssemblyInstances();
-				for (ClusterLODAssemblyInstance& instance : gpuInstances) {
-					if (instance.transformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL) instance.transformIndex += assemblyTransformBase;
-					if ((instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u) {
-						const auto& part = sharedState->portalLinks->parts[instance.stackDepth];
-						if (part->state == nullptr) {
-							sharedState->portalLinks->portals.push_back({ static_cast<uint32_t>(assemblyInstanceBase + (&instance - gpuInstances.data())),
-								instance.stackDepth, instance });
-							instance.stackDepth = CLOD_PORTAL_PART_NOT_LOADED;
-						} else {
-							instance.targetNode += part->state->nodesBase;
-							instance.stackDepth = 1u;
-						}
-					} else {
-						instance.targetNode += nodesBase;
-					}
-				}
-				m_clusterLODAssemblyInstances->UpdateView(clusterLODAssemblyInstancesView.get(), gpuInstances.data());
 			}
 		}
 
 		CLodMeshMetadata clodMeshMetadata{};
-		clodMeshMetadata.groupsBase = groupsBase;
 		clodMeshMetadata.vertexFlags = registration.vertexFlags;
 		clodMeshMetadata.vertexByteSize = registration.vertexByteSize;
 		clodMeshMetadata.numVertices = registration.numVertices;
 		clodMeshMetadata.meshFlags = opensParts ? CLOD_MESH_FLAG_PART_PORTAL_ROOT : 0u;
-		if (requiresNodeSkinningSidecar && !asset.NodeSkinningInfos().empty()) clodMeshMetadata.meshFlags |= CLOD_MESH_FLAG_NODE_SKINNING;
+		if (registration.skinned && !asset.NodeSkinningInfos().empty()) clodMeshMetadata.meshFlags |= CLOD_MESH_FLAG_NODE_SKINNING;
 		{
 			// What it takes to know an instance selects exactly the coarsest level, without traversing it.
 			const auto& groups = asset.Groups();
@@ -1029,35 +652,10 @@ bool CLodGeometryStore::RegisterMeshAs(const CLodMeshRegistration& registration,
 			clodMeshMetadata.coarseCutRefineError = refineError;
 			clodMeshMetadata.coarseCutMinError = coarsestMinError;
 		}
-		clodMeshMetadata.segmentsBase = static_cast<uint32_t>(clusterLODSegmentsView->GetOffset() / sizeof(ClusterLODGroupSegment));
-		clodMeshMetadata.lodNodesBase = static_cast<uint32_t>(clusterLODNodesView->GetOffset() / sizeof(ClusterLODNode));
-		clodMeshMetadata.topNode = asset.RootNodeIndex() +
-			static_cast<uint32_t>(clusterLODNodesView->GetOffset() / sizeof(ClusterLODNode)); // global
-		clodMeshMetadata.groupChunkTableBase = 0u;  // Unused: the group chunks stay on the CPU.
-		clodMeshMetadata.groupChunkTableCount = groupCount;
-		clodMeshMetadata.pageMapBase = pageMapGlobalBase;
-		const auto* rootPage = named != nullptr && totalPageMapEntries > 0 ? named->standInRootPageView.get() : rootPageView.get();
+		const auto* rootPage = named != nullptr && hasPages ? named->standInRootPageView.get() : rootPageView.get();
 		clodMeshMetadata.rootPageSlot = rootPage != nullptr ? static_cast<uint32_t>(rootPage->GetOffset() / sizeof(uint32_t)) + 1u : 0u;
-		clodMeshMetadata.lodLevelInfoBase = hierarchyLevelInfoBase;
-		clodMeshMetadata.lodLevelCount = static_cast<uint32_t>(lodLevelRoots.size());
+		clodMeshMetadata.lodLevelCount = static_cast<uint32_t>(asset.LodLevelRoots().size());
 		clodMeshMetadata.maxDepth = asset.MaxDepth();
-		clodMeshMetadata.assemblyTransformBase = clusterLODAssemblyTransformsView != nullptr
-			? static_cast<uint32_t>(clusterLODAssemblyTransformsView->GetOffset() / sizeof(ClusterLODAssemblyTransform))
-			: 0u;
-		clodMeshMetadata.assemblyTransformCount = static_cast<uint32_t>(asset.AssemblyTransforms().size());
-		clodMeshMetadata.assemblyInstanceBase = clusterLODAssemblyInstancesView != nullptr
-			? static_cast<uint32_t>(clusterLODAssemblyInstancesView->GetOffset() / sizeof(ClusterLODAssemblyInstance))
-			: 0u;
-		clodMeshMetadata.assemblyInstanceCount = static_cast<uint32_t>(asset.AssemblyInstances().size());
-		clodMeshMetadata.nodeSkinningInfoBase = static_cast<uint32_t>(nodeSkinningInfoBase64);
-		clodMeshMetadata.nodeSkinningInfoCount = requiresNodeSkinningSidecar
-			? static_cast<uint32_t>(asset.NodeSkinningInfos().size())
-			: 0u;
-		clodMeshMetadata.nodeBoneIndexBase = static_cast<uint32_t>(nodeBoneIndexBase64);
-		clodMeshMetadata.nodeBoneIndexCount = requiresNodeSkinningSidecar
-			? static_cast<uint32_t>(asset.NodeBoneIndices().size())
-			: 0u;
-		clodMeshMetadata.nodeBoneLimit = requiresNodeSkinningSidecar ? asset.NodeBoneLimit() : 0u;
 		const uint64_t meshIdentity = registration.meshIdentity;
 		clodMeshMetadata.meshIdentityLo = static_cast<uint32_t>(meshIdentity);
 		clodMeshMetadata.meshIdentityHi = static_cast<uint32_t>(meshIdentity >> 32u);
@@ -1077,24 +675,7 @@ bool CLodGeometryStore::RegisterMeshAs(const CLodMeshRegistration& registration,
 			spdlog::error("CLodGeometryStore::RegisterMesh: no part number is left for mesh globalID={}", registration.meshIdentity);
 			return false;
 		}
-		// Every group names its part (this metadata row): whatever reaches a group (a portal, a run record) finds the part's
-		// tables from it, so no traversal record has to name a part.
-		for (CLodGpuGroup& group : gpuGroups) group.partIndex = sharedState->clodMeshMetadataIndex;
-		if (sharedState->portalLinks != nullptr) {
-			std::vector<uint32_t> linkGroups;
-			for (const auto& [group, _] : sharedState->portalLinks->entered) linkGroups.push_back(group);
-			ResolveLinkTargets(*sharedState, linkGroups);
-			std::vector<std::pair<uint32_t, uint32_t>> firstWords;
-			if (!WriteLinkTargets(*sharedState, linkGroups, firstWords)) {
-				spdlog::error("CLodGeometryStore::RegisterMesh: failed to allocate link targets for mesh globalID={}", registration.meshIdentity);
-				return false;
-			}
-			for (const auto& [group, first] : firstWords) {
-				gpuGroups[group].firstSegment = first;
-				if (sharedState->portalLinks->missing != 0u) sharedState->portalLinks->rows.emplace(group, gpuGroups[group]);
-			}
-		}
-		m_clusterLODGroups->UpdateView(clusterLODGroupsView.get(), gpuGroups.data());
+		for (CLodStreamedPart::EarlyPage& early : sharedState->earlyPages) early.page = CLodPackEntryName(early.page, sharedState->clodMeshMetadataIndex);
 		{
 			const auto& nodes = asset.Nodes();
 			const auto& lodLevelRootsForLog = asset.LodLevelRoots();
@@ -1136,54 +717,31 @@ bool CLodGeometryStore::RegisterMeshAs(const CLodMeshRegistration& registration,
 			}
 		}
 		sharedState->groupCount = groupCount;
-		sharedState->ownedPageMapView = std::move(pageMapView);
 		sharedState->ownedRootPageView = std::move(rootPageView);
 		if (named != nullptr) {
 			// Nothing can fail from here on.
 			sharedState->ownedMeshMetadataView = std::move(named->standInPartView);
-			if (totalPageMapEntries > 0) sharedState->ownedRootPageView = std::move(named->standInRootPageView);
+			if (hasPages) sharedState->ownedRootPageView = std::move(named->standInRootPageView);
 			m_clodMeshMetadata->StageWriteRange(&clodMeshMetadata, sizeof(clodMeshMetadata), size_t{ named->standInPart } * sizeof(clodMeshMetadata));
 		}
-		sharedState->pageMapGlobalBase = pageMapGlobalBase;
-		sharedState->totalPageMapEntries = totalPageMapEntries;
 
 		{
 			ZoneScopedN("CLodGeometryStore::RegisterMesh::PublishSharedStreamingState");
 			auto& registered = m_registeredMeshes[asset.Id()].streaming;
 			if (registered != nullptr && registered != sharedState) {
 				// Unreachable while CheckMesh refuses assets uploaded before; kept so a state is never left in the index.
-				m_clodGroupRangeIndex.Remove(registered->groupsBase, registered->groupsBase + registered->groupCount, registered.get());
-				m_clodPartIndex.Remove(registered->clodMeshMetadataIndex, registered->clodMeshMetadataIndex + 1u, registered.get());
+				m_partStates[registered->clodMeshMetadataIndex].store(nullptr, std::memory_order_release);
 			}
 			registered = sharedState;
-			if (sharedState->groupCount != 0u) {
-				m_clodGroupRangeIndex.Insert({ sharedState->groupsBase, sharedState->groupsBase + sharedState->groupCount, sharedState });
-				m_clodPartIndex.Insert({ sharedState->clodMeshMetadataIndex, sharedState->clodMeshMetadataIndex + 1u, sharedState });
-			}
+			if (sharedState->groupCount != 0u) m_partStates[sharedState->clodMeshMetadataIndex].store(sharedState, std::memory_order_release);
 			PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind::SharedMeshAdded, sharedState);
 		}
 	}
 
 	{
 		RegisteredMesh& registered = m_registeredMeshes[asset.Id()];
-		registered.groupsView = std::move(clusterLODGroupsView);
-		registered.segmentsView = std::move(clusterLODSegmentsView);
-		registered.nodesView = std::move(clusterLODNodesView);
-		registered.nodeSkinningInfosView = std::move(clusterLODNodeSkinningInfosView);
-		registered.nodeBoneIndicesView = std::move(clusterLODNodeBoneIndicesView);
-		registered.assemblyTransformsView = std::move(clusterLODAssemblyTransformsView);
-		registered.assemblyPlacementsView = std::move(clodAssemblyPlacementsView);
-		registered.assemblyInstancesView = std::move(clusterLODAssemblyInstancesView);
-		registered.assemblyBoneRemapIndicesView = std::move(clusterLODAssemblyBoneRemapIndicesView);
 		registered.hasPortalParts = opensParts;
-		if (const auto& state = registered.streaming; state->portalLinks != nullptr) {
-			for (const auto& part : state->portalLinks->parts) {
-				if (part == nullptr) continue;
-				if (part->state != nullptr) state->portalParts.push_back(part->state);
-				else if (!part->failed && (part->waitingRoots.empty() || part->waitingRoots.back().lock() != state)) part->waitingRoots.push_back(state);
-			}
-			if (state->portalLinks->missing == 0u) state->portalLinks.reset();
-		}
+		for (const auto& part : missingParts) part->waitingRoots.push_back(registered.streaming);
 		if (const std::string entry = CLodEntryKey(asset.CacheSource()); !entry.empty() && !opensParts) {
 			m_statesByEntry.try_emplace(entry, registered.streaming);
 		}
@@ -1225,100 +783,7 @@ void CLodGeometryStore::ProcessCLodDiskStreamingIO() {
 }
 
 
-
-CLodGeometryStore::CLodGroupRangeIndex::~CLodGroupRangeIndex() {
-	for (auto& block : m_blocks) {
-		delete block.load(std::memory_order_relaxed);
-	}
-}
-
-CLodGeometryStore::CLodGroupRangeIndex::ChunkSlot* CLodGeometryStore::CLodGroupRangeIndex::WritableSlot(uint32_t chunk) {
-	const uint32_t blockIndex = chunk >> kBlockShift;
-	if (blockIndex >= kBlockCount) {
-		return nullptr;
-	}
-	Block* block = m_blocks[blockIndex].load(std::memory_order_acquire);
-	if (block == nullptr) {
-		// Only writers create blocks, and they are serialized.
-		block = new Block();
-		m_blocks[blockIndex].store(block, std::memory_order_release);
-	}
-	return &block->chunks[chunk & ((1u << kBlockShift) - 1u)];
-}
-
-const CLodGeometryStore::CLodGroupRangeIndex::ChunkSlot* CLodGeometryStore::CLodGroupRangeIndex::ReadableSlot(uint32_t chunk) const {
-	const uint32_t blockIndex = chunk >> kBlockShift;
-	if (blockIndex >= kBlockCount) {
-		return nullptr;
-	}
-	const Block* block = m_blocks[blockIndex].load(std::memory_order_acquire);
-	return block != nullptr ? &block->chunks[chunk & ((1u << kBlockShift) - 1u)] : nullptr;
-}
-
-template <typename Edit>
-void CLodGeometryStore::CLodGroupRangeIndex::EditChunks(uint32_t begin, uint32_t end, Edit&& edit) {
-	if (end <= begin) {
-		return;
-	}
-	for (uint32_t chunk = begin >> m_chunkShift; chunk <= ((end - 1u) >> m_chunkShift); ++chunk) {
-		ChunkSlot* slot = WritableSlot(chunk);
-		if (slot == nullptr) {
-			spdlog::error("CLod group range index: groups [{}, {}) are past its {} groups", begin, end, uint64_t(kBlockCount) << (kBlockShift + m_chunkShift));
-			return;
-		}
-		const std::shared_ptr<const Chunk> current = slot->load(std::memory_order_acquire);
-		auto next = current ? std::make_shared<Chunk>(*current) : std::make_shared<Chunk>();
-		edit(*next);
-		slot->store(std::shared_ptr<const Chunk>(std::move(next)), std::memory_order_release);
-	}
-}
-
-void CLodGeometryStore::CLodGroupRangeIndex::Insert(const CLodSharedStreamingRange& range) {
-	EditChunks(range.begin, range.end, [&](Chunk& chunk) {
-		const auto at = std::upper_bound(chunk.begin(), chunk.end(), range.begin, [](uint32_t value, const CLodSharedStreamingRange& entry) {
-			return value < entry.begin;
-		});
-		chunk.insert(at, range);
-	});
-}
-
-void CLodGeometryStore::CLodGroupRangeIndex::Remove(uint32_t begin, uint32_t end, const CLodSharedStreamingState* state) {
-	EditChunks(begin, end, [&](Chunk& chunk) {
-		std::erase_if(chunk, [&](const CLodSharedStreamingRange& entry) {
-			return entry.begin == begin && entry.end == end && entry.state.get() == state;
-		});
-	});
-}
-
-std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::CLodGroupRangeIndex::Find(uint32_t groupGlobalIndex, uint32_t& outGroupLocalIndex) const {
-	outGroupLocalIndex = 0u;
-	const ChunkSlot* slot = ReadableSlot(groupGlobalIndex >> m_chunkShift);
-	if (slot == nullptr) {
-		return nullptr;
-	}
-	const std::shared_ptr<const Chunk> chunk = slot->load(std::memory_order_acquire);
-	if (!chunk || chunk->empty()) {
-		return nullptr;
-	}
-	auto it = std::upper_bound(chunk->begin(), chunk->end(), groupGlobalIndex, [](uint32_t value, const CLodSharedStreamingRange& entry) {
-		return value < entry.begin;
-	});
-	if (it == chunk->begin()) {
-		return nullptr;
-	}
-	--it;
-	if (groupGlobalIndex >= it->end || it->state == nullptr) {
-		return nullptr;
-	}
-	outGroupLocalIndex = groupGlobalIndex - it->begin;
-	return it->state;
-}
-
 void CLodGeometryStore::PublishCLodStreamingDomainEvent(org::clod::CLodStreamingDomainEvent event) {
-	if (event.groupCount == 0u && event.kind != org::clod::CLodStreamingDomainEventKind::FullReset) {
-		return;
-	}
-
 	const auto publicationEvent = event;
 	{
 		std::lock_guard lock(m_clodStreamingDomainEventsMutex);
@@ -1330,31 +795,12 @@ void CLodGeometryStore::PublishCLodStreamingDomainEvent(org::clod::CLodStreaming
 	}
 }
 
-void AppendGlobalRanges(
-	std::vector<CLodActiveGroupRange>& out,
-	std::span<const ClusterLODRuntimeSummary::GroupRange> localRanges,
-	uint32_t groupsBase,
-	uint32_t groupCount) {
-	for (const auto& localRange : localRanges) {
-		if (localRange.groupCount == 0u || localRange.firstGroup >= groupCount) {
-			continue;
-		}
-		CLodActiveGroupRange range{};
-		range.groupsBase = groupsBase + localRange.firstGroup;
-		range.groupCount = std::min<uint32_t>(localRange.groupCount, groupCount - localRange.firstGroup);
-		range.branches = localRange.branches;
-		out.push_back(range);
-	}
-}
-
 CLodStreamedPart CLodGeometryStore::StreamedPart(const CLodSharedStreamingState& state) const {
 	CLodStreamedPart part;
 	part.part = state.clodMeshMetadataIndex;
 	part.pages = state.cacheSource.containerFileName.empty() ? nullptr : state.partPages;
-	part.groupsBase = state.groupsBase;
-	part.groupCount = state.groupCount;
 	part.keepBase = state.basePinned;
-	if (state.basePinned && part.pages != nullptr) AppendEarlyPages(part.earlyPages, state);
+	if (state.basePinned && part.pages != nullptr) part.earlyPages = state.earlyPages;
 	part.references = state.references;
 	return part;
 }
@@ -1368,10 +814,7 @@ void CLodGeometryStore::PublishCLodStreamingDomainEventForSharedState(
 
 	org::clod::CLodStreamingDomainEvent event{};
 	event.kind = kind;
-	event.groupsBase = sharedState->groupsBase;
-	event.groupCount = sharedState->groupCount;
 	event.maxTraversalDepth = sharedState->maxTraversalDepth;
-	if (sharedState->basePinned) AppendGlobalRanges(event.baseRanges, sharedState->baseRanges, sharedState->groupsBase, sharedState->groupCount);
 	event.streamed = StreamedPart(*sharedState);
 	PublishCLodStreamingDomainEvent(std::move(event));
 }
@@ -1385,22 +828,8 @@ void CLodGeometryStore::DrainCLodStreamingDomainEvents(std::vector<org::clod::CL
 	outGeneration = m_clodStreamingDomainEventGeneration.load(std::memory_order_acquire);
 }
 
-void CLodGeometryStore::GetCLodParentGroups(uint32_t groupGlobalIndex, std::vector<uint32_t>& outParentGroups) const {
-	outParentGroups.clear();
-	uint32_t localIndex = 0u;
-	const auto state = m_clodGroupRangeIndex.Find(groupGlobalIndex, localIndex);
-	if (state == nullptr) {
-		return;
-	}
-	const bool voxel = (GetCLodActiveBranches() & CLOD_BRANCH_VOXEL) != 0u && !state->voxelParents.Empty();
-	for (const uint32_t local : (voxel ? state->voxelParents : state->parents).Of(localIndex)) {
-		outParentGroups.push_back(state->groupsBase + local);
-	}
-}
-
 std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::FindPart(uint32_t part) const {
-	uint32_t unused = 0u;
-	return m_clodPartIndex.Find(part, unused);
+	return part < kMaxCLodParts ? m_partStates[part].load(std::memory_order_acquire) : nullptr;
 }
 
 std::shared_ptr<CLodMeshDiskSource> CLodGeometryStore::FindCLodDiskSource(uint32_t part) {
@@ -1488,26 +917,7 @@ void CLodGeometryStore::SetCLodRootPageAddress(uint32_t part, uint32_t address) 
 
 void CLodGeometryStore::SetCLodPageAddresses(uint32_t part, uint32_t entry, std::span<const uint32_t> addresses) {
 	const auto state = FindPart(part);
-	if (state == nullptr || state->partPages == nullptr || state->ownedPageMapView == nullptr || entry >= state->partPages->EntryCount()) return;
-	m_pageOwners->Set(state, part, entry, addresses);
-	std::vector<GroupPageMapEntry> rows;
-	for (const uint32_t local : state->partPages->Groups(entry)) {
-		const ClusterLODGroup& group = state->groups[local];
-		// Without addresses the group will not be loaded, which its first entry says.
-		const uint32_t count = addresses.empty() ? 1u : std::min(group.pageCount, static_cast<uint32_t>(addresses.size()));
-		if (uint64_t{ group.pageMapBase } + count > state->totalPageMapEntries) continue;
-		rows.assign(count, {});
-		for (uint32_t page = 0; page < count; ++page) {
-			if (addresses.empty()) {
-				rows[page].state = CLOD_PAGE_MAP_UNLOADABLE;
-				continue;
-			}
-			rows[page].pageAddress = addresses[page];
-			rows[page].ownerMeshMetadataIndex = state->clodMeshMetadataIndex;
-			rows[page].ownerPageMapBase = state->pageMapGlobalBase;
-		}
-		UploadInPlace(m_clodGroupPageMap, rows.data(), rows.size() * sizeof(rows[0]), size_t{ state->pageMapGlobalBase + group.pageMapBase } * sizeof(rows[0]));
-	}
+	if (state != nullptr && state->partPages != nullptr) m_pageOwners->Set(state, part, entry, addresses);
 }
 
 void CLodGeometryStore::UploadInPlace(const std::shared_ptr<org::DynamicBuffer>& table, const void* data, size_t bytes, size_t offset) {
@@ -1553,9 +963,7 @@ bool CLodGeometryStore::LaunchPendingCLodDirectStorageUploads(rhi::Timeline wait
 
 void CLodGeometryStore::GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingDomainSnapshot& outSnapshot) const {
 	std::lock_guard publicationLock(m_authoringMutex);
-	outSnapshot.activeRanges.clear();
 	outSnapshot.streamedParts.clear();
-	outSnapshot.maxGroupIndex = 0;
 
 	// From the shared states, as the domain events: a portal part is active without a tracked instance of its own.
 	for (const auto& [_, registered] : m_registeredMeshes) {
@@ -1564,23 +972,15 @@ void CLodGeometryStore::GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingD
 			continue;
 		}
 
-		org::clod::CLodActiveGroupRange activeRange{};
-		activeRange.groupsBase = state->groupsBase;
-		activeRange.groupCount = state->groupCount;
-		outSnapshot.activeRanges.push_back(activeRange);
-		outSnapshot.maxGroupIndex = std::max(outSnapshot.maxGroupIndex, state->groupsBase + state->groupCount);
-
 		outSnapshot.streamedParts.push_back(StreamedPart(*state));
 	}
 	outSnapshot.parts.clear();
 	for (const auto& [_, part] : m_portalParts) {
-		if (part->standInGroup == UINT32_MAX) continue;
+		if (part->standInPart == UINT32_MAX) continue;
 		auto& listed = outSnapshot.parts.emplace_back();
-		listed.standInGroup = part->standInGroup;
 		listed.standInPart = part->standInPart;
 		listed.loaded = part->state != nullptr;
 		listed.failed = part->failed;
-		outSnapshot.maxGroupIndex = std::max(outSnapshot.maxGroupIndex, part->standInGroup + 1u);
 	}
 }
 

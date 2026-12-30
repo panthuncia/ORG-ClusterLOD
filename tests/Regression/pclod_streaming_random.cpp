@@ -101,7 +101,6 @@ using PclodBatchQueue = org::clod::BoundedSpscQueue<std::shared_ptr<org::clod::C
 PCLOD_EXPOSE(PclodIdleMs, m_idlePageMs, uint64_t PclodSystem::*);
 PCLOD_EXPOSE(PclodSeconds, m_seconds, std::function<double()> PclodSystem::*);
 PCLOD_EXPOSE(PclodServiceWork, RunStreamingServiceWork, void (PclodSystem::*)());
-PCLOD_EXPOSE(PclodIsResident, IsGroupResident, bool (PclodSystem::*)(uint32_t) const);
 PCLOD_EXPOSE(PclodUploadStream, m_uploadStream, std::unique_ptr<org::clod::CLodUploadStream> PclodSystem::*);
 PCLOD_EXPOSE(PclodStreamer, m_streamer, org::clod::CLodPageStreamer PclodSystem::*);
 PCLOD_EXPOSE(PclodRequests, m_decodedRequests, std::vector<org::clod::CLodDecodedRequest> PclodSystem::*);
@@ -110,7 +109,6 @@ PCLOD_EXPOSE(PclodUseBatch, m_decodedUseReports, std::vector<std::vector<uint32_
 PCLOD_EXPOSE(PclodBatches, m_uploadBatchQueue, PclodBatchQueue PclodSystem::*);
 PCLOD_EXPOSE(PclodNextBatch, m_nextUploadBatchId, std::atomic<uint64_t> PclodSystem::*);
 PCLOD_EXPOSE(PclodUploadFence, m_streamingUploadCompletionFenceHandle, rhi::Timeline PclodSystem::*);
-PCLOD_EXPOSE(PclodResidencyBuffer, m_initialResidencyStorage, std::shared_ptr<org::Buffer> PclodSystem::*);
 #if CLOD_WITH_VIRTUAL_SHADOWS
 PCLOD_EXPOSE(PclodRecordShadows, RecordVirtualShadowUpgradeDependencies, void (PclodSystem::*)(std::span<const org::vsm::VsmPredictedPage>));
 PCLOD_EXPOSE(PclodReadyShadows, m_virtualShadowReadyFlagsByPhysicalPage, std::vector<uint8_t> PclodSystem::*);
@@ -205,7 +203,6 @@ public:
 
 class NoPublishedState final : public clod::ICLodPublishedState {
 public:
-	std::shared_ptr<clod::ICLodNonResidentBitsBinding> BindNonResidentBits(std::shared_ptr<org::Buffer>) const override { return nullptr; }
 	void DeclareCullingInputs(org::RenderPassBuilder&, const clod::CLodPhase&, bool) const override {}
 };
 
@@ -288,30 +285,18 @@ struct FakeMesh {
 
 class FakeStorage final : public clod::ICLodGeometryStorage {
 public:
-	struct Publisher final : clod::ICLodResidencyPublisher {
-		void PublishStorage(uint32_t, std::shared_ptr<org::Buffer> bits) override { published = std::move(bits); }
-		uint32_t RequestedCapacity() const noexcept override { return 0u; }
-		void AttachProducer() noexcept override {}
-		std::shared_ptr<org::Buffer> published;
-	};
-
 	FakeStorage(std::vector<FakeMesh> meshes, const clod::PagePool::Config& pool, uint64_t seed)
-		: m_meshes(std::move(meshes)), m_pool(std::make_unique<clod::PagePool>(pool)), m_publisher(std::make_shared<Publisher>()), m_random(seed) {
-		uint32_t entries = 0u, parts = 0u;
+		: m_meshes(std::move(meshes)), m_pool(std::make_unique<clod::PagePool>(pool)), m_random(seed) {
+		uint32_t parts = 0u;
 		for (const FakeMesh& mesh : m_meshes) {
-			m_mapBase[mesh.part] = entries;
-			entries += mesh.Pages().EntryCount();
 			parts = std::max({ parts, mesh.part + 1u, mesh.standInPart + 1u });
 			if (mesh.standIn != 0u) PartEvent(clod::CLodStreamingDomainEventKind::PartNamed, mesh);
 		}
-		pageMap = org::Buffer::CreateShared(rhi::ContentLifetime::Persistent, rhi::HeapType::DeviceLocal, uint64_t{ entries } * 4u, false);
 		roots = org::Buffer::CreateShared(rhi::ContentLifetime::Persistent, rhi::HeapType::DeviceLocal, uint64_t{ parts } * 4u, false);
 	}
 	void PartEvent(clod::CLodStreamingDomainEventKind kind, const FakeMesh& part) {
 		clod::CLodStreamingDomainEvent event;
 		event.kind = kind;
-		event.groupsBase = part.standIn;
-		event.groupCount = 1u;
 		event.standInPart = part.standInPart;
 		event.priority = part.loadPriority;
 		m_events.push_back(std::move(event));
@@ -353,11 +338,10 @@ public:
 	std::set<uint32_t> known;  // the bases of the meshes that are there, by the events the system has taken
 	std::string error;         // a call that makes no sense
 	std::function<std::string(uint32_t, std::span<const std::byte>)> writeStraight; // to a page of the pool
-	std::shared_ptr<org::Buffer> pageMap, roots; // on the GPU, a word each: by entry of all parts, and by part
+	std::shared_ptr<org::Buffer> roots; // on the GPU, a word by part
 
 	std::vector<FakeMesh>& Meshes() { return m_meshes; }
 	const std::vector<FakeMesh>& Meshes() const { return m_meshes; }
-	uint32_t MapBase(const FakeMesh& mesh) const { return m_mapBase.at(mesh.part); }
 	const FakeMesh* MeshOf(uint32_t group) const {
 		for (const FakeMesh& mesh : m_meshes) {
 			if (group >= mesh.base && group < mesh.base + mesh.Count()) return &mesh;
@@ -374,11 +358,9 @@ public:
 		mesh.active = active;
 		mesh.changedAt = m_ticks;
 		clod::CLodStreamingDomainEvent event;
-		event.kind = active ? clod::CLodStreamingDomainEventKind::ActiveRangeAdded : clod::CLodStreamingDomainEventKind::ActiveRangeRemoved;
-		event.groupsBase = mesh.base;
-		event.groupCount = mesh.Count();
+		event.kind = active ? clod::CLodStreamingDomainEventKind::PartActivated : clod::CLodStreamingDomainEventKind::PartDeactivated;
 		event.maxTraversalDepth = 8;
-		event.streamed = { .part = mesh.part, .pages = mesh.tree.pages, .groupsBase = mesh.base, .groupCount = mesh.Count(), .keepBase = mesh.placed };
+		event.streamed = { .part = mesh.part, .pages = mesh.tree.pages, .keepBase = mesh.placed };
 		event.streamed.references = std::make_shared<const std::vector<clod::CLodPartReference>>(std::vector{ mesh.Reference(0u), mesh.Reference(1u), mesh.Reference(2u) });
 		if (mesh.placed) {
 			// Never a link group: those have nothing to read.
@@ -410,8 +392,7 @@ public:
 		snapshot = {};
 		for (const FakeMesh& mesh : m_meshes) {
 			if (mesh.standIn == 0u) continue;
-			snapshot.parts.push_back({ .standInGroup = mesh.standIn, .standInPart = mesh.standInPart });
-			snapshot.maxGroupIndex = std::max(snapshot.maxGroupIndex, mesh.standIn + 1u);
+			snapshot.parts.push_back({ .standInPart = mesh.standInPart });
 		}
 	}
 	void DrainCLodStreamingDomainEvents(std::vector<clod::CLodStreamingDomainEvent>& out, uint64_t& generation) override {
@@ -437,7 +418,6 @@ public:
 		}
 		return all;
 	}
-	void GetCLodParentGroups(uint32_t group, std::vector<uint32_t>& out) const override { out = Parents(group, branches); }
 	// What traversal asks for when it wants a group: its first page, or the number that stands for a part that is not loaded.
 	uint32_t PageOf(uint32_t group) const {
 		if (const FakeMesh* mesh = MeshOf(group)) return CLodPackEntryName(mesh->EntryOf(group - mesh->base), mesh->part);
@@ -453,7 +433,7 @@ public:
 		}
 		return needed;
 	}
-	// A link group's targets, as CLodGeometryStore::ResolveLinkTargets finds them: of those groups, the ones no other implies. Empty
+	// A link group's targets, as the page writer finds them: of those groups, the ones no other implies. Empty
 	// for any other group.
 	std::vector<uint32_t> Targets(uint32_t group) const {
 		std::vector<uint32_t> out;
@@ -516,13 +496,7 @@ public:
 	void SetCLodRootPageAddress(uint32_t part, uint32_t address) override {
 		if (m_upload) m_upload(&address, sizeof(address), org::runtime::UploadTarget::FromShared(roots), size_t{ part } * 4u);
 	}
-	// As CLodGeometryStore, but by entry instead of by group.
-	void SetCLodPageAddresses(uint32_t part, uint32_t entry, std::span<const uint32_t> addresses) override {
-		const uint32_t never = kMapUnloadable;
-		const std::span<const uint32_t> words = addresses.empty() ? std::span(&never, 1u) : addresses;
-		if (m_upload) m_upload(words.data(), words.size_bytes(), org::runtime::UploadTarget::FromShared(pageMap), size_t{ m_mapBase.at(part) + entry } * 4u);
-	}
-	static constexpr uint32_t kMapUnloadable = ~0u;
+	void SetCLodPageAddresses(uint32_t, uint32_t, std::span<const uint32_t>) override {}
 	bool Reading(uint32_t page) const { return m_reads.contains(page); }
 	bool IsCLodGpuDirectReadEnabled() const override { return straight; }
 	std::pair<std::size_t, std::size_t> GetPendingCLodGpuReadCounts() const override { return { 0u, 0u }; }
@@ -531,7 +505,6 @@ public:
 	clod::PagePool* GetCLodPagePool() const override { return m_pool.get(); }
 	void SetCLodStreamingUploadFunction(clod::PagePool::UploadFn fn) override { m_upload = std::move(fn); }
 	void SetCLodStreamingWakeFunction(std::function<void()>) override {}
-	std::shared_ptr<clod::ICLodResidencyPublisher> GetCLodResidencyStorages() const override { return m_publisher; }
 
 private:
 	struct Read {
@@ -567,8 +540,6 @@ private:
 
 	std::vector<FakeMesh> m_meshes;
 	std::unique_ptr<clod::PagePool> m_pool;
-	std::shared_ptr<Publisher> m_publisher;
-	std::map<uint32_t, uint32_t> m_mapBase; // by part
 	clod::PagePool::UploadFn m_upload;      // the system's upload stream; none once it shuts down
 	Random m_random;
 	std::vector<clod::CLodStreamingDomainEvent> m_events;
@@ -580,9 +551,8 @@ private:
 
 // ---- The model GPU: applies upload batches in the order they are submitted, as the copy queue does, and reads as a frame would.
 //
-// Contract (CLodPageStreamer.h): what a part's directory says is there is there, with its contents and its owner; what the old bits and the
-// page map say is the same; traversal draws a group whose bit says resident, so its parents' must too; and no page is written over before
-// the frames are done that could find it.
+// Contract (CLodPageStreamer.h): what a part's directory says is there is there, with its contents and its owner; traversal draws a group
+// whose page is there, so the pages of its parents must be too; and no page is written over before the frames are done that could find it.
 class ModelGpu {
 public:
 	ModelGpu(const FakeStorage& storage, fakeslabs::Memories memories) : m_storage(storage), m_memories(std::move(memories)) {
@@ -595,9 +565,8 @@ public:
 	// Between a batch that was lost and its replay the state may be a mixture: only what is written over is looked at.
 	bool inTransit = false;
 
-	std::string Apply(const clod::CLodUploadBatch& batch, const org::Resource* residency) {
+	std::string Apply(const clod::CLodUploadBatch& batch) {
 		const std::string id = " (upload batch " + std::to_string(batch.ticket->batchId) + ")";
-		m_residency = residency;
 		for (const clod::CLodUploadCopy& copy : batch.copies) {
 			void* mapped = nullptr;
 			copy.staging->GetAPIResource().Map(&mapped, 0, 0);
@@ -615,11 +584,15 @@ public:
 		return Write(m_buffers[Buffer(address)], Offset(address), bytes);
 	}
 
-	bool Resident(uint32_t group) const { return m_residency != nullptr && (Load(m_residency, group / 32u * 4u, ~0u) >> (group % 32u) & 1u) == 0u; }
+	// Not for a link group, which has no page, nor for the number that stands for a part.
+	bool Resident(uint32_t group) const {
+		const FakeMesh* mesh = m_storage.MeshOf(group);
+		const uint32_t entry = mesh != nullptr ? mesh->EntryOf(group - mesh->base) : clod::CLodPartPages::kNoEntry;
+		return entry != clod::CLodPartPages::kNoEntry && FindPage(mesh->part, entry) != 0u;
+	}
 
-	// CLodFindPage of clodPartAccess.hlsli. unloadable: the directory says that it will not come.
-	uint32_t FindPage(uint32_t part, uint32_t entry, bool* unloadable = nullptr) const {
-		if (unloadable) *unloadable = false;
+	// CLodFindPage of clodPartAccess.hlsli.
+	uint32_t FindPage(uint32_t part, uint32_t entry) const {
 		const uint32_t root = Load(m_storage.roots.get(), part * 4u, 0u);
 		if (root == 0u) return 0u;
 		clod::CLodPartPageHeader header;
@@ -630,7 +603,6 @@ public:
 		if (header.owner != part || header.entry != 0u || entry >= header.directoryEntries) return 0u;
 		if (entry == 0u) return root;
 		const uint32_t word = Load(m_buffers[Buffer(root)], at + header.directoryOffset * clod::CLOD_PAGE_SECTION_UNIT + entry * 4u, 0u);
-		if (unloadable) *unloadable = word == clod::CLOD_DIRECTORY_UNLOADABLE;
 		return word == clod::CLOD_DIRECTORY_UNLOADABLE ? 0u : word;
 	}
 
@@ -686,15 +658,15 @@ private:
 			}
 		}
 		std::vector<std::byte>& memory = m_memory[resource];
-		if (memory.size() < end) memory.resize(end, resource == m_residency ? std::byte{ 0xFF } : std::byte{ 0 });
+		if (memory.size() < end) memory.resize(end, std::byte{ 0 });
 		std::memcpy(memory.data() + begin, bytes.data(), bytes.size());
 		return error;
 	}
 
 	// How often a view that wants the groups with errors above wanted draws each surface, by the shaders' rule: a cluster hides when the
-	// group it refines into is wanted and in, or for a link group its targets are (CLodRefinedGroupUsable). A group's clusters draw when it
-	// is wanted and in (CLodPrepareRenderableLeaf). A link group's portals open when it is wanted, its targets are in, and so is the group
-	// whose clusters stand for it (CLodPortalWanted). A surface is a group's own finest clusters, here one per group, or what a link
+	// group it refines into is wanted and in, or for a link group its targets are. A group's clusters draw when it
+	// is wanted and in. A link group's portals open when it is wanted, its targets are in, and so is the group
+	// whose clusters stand for it. A surface is a group's own finest clusters, here one per group, or what a link
 	// group's portals enter. A group with several parents was simplified in pieces, and each piece of its surface is behind the clusters of
 	// one line of ancestors. The sides are evaluated apart, as the shaders do.
 	bool Usable(uint32_t group, float error, float wanted) const {
@@ -748,7 +720,7 @@ private:
 				if (!isNew && error.empty()) error = "one page at a place, got two: " + Name(other->second.key) + " and " + Name(PageKey(mesh.part, entry));
 				if (error.empty()) error = LookAt(address, other->second);
 			}
-			if (error.empty()) error = LookAtTables(mesh);
+			if (error.empty()) error = LookAtPart(mesh);
 		}
 		for (const auto& [address, page] : m_seen) {
 			if (!seen.contains(address)) m_gone[address] = { tick, page };
@@ -776,8 +748,8 @@ private:
 		}
 		return {};
 	}
-	// The old bits and page map against the directory.
-	std::string LookAtTables(const FakeMesh& mesh) const {
+	// A part's references, sets and parents.
+	std::string LookAtPart(const FakeMesh& mesh) const {
 		const clod::CLodPartPages& pages = mesh.Pages();
 		if (const uint32_t root = FindPage(mesh.part, 0u); root != 0u) {
 			for (uint32_t place = 0; place < kReferences; ++place) {
@@ -788,27 +760,18 @@ private:
 		}
 		for (uint32_t entry = 0; entry < pages.EntryCount(); entry += pages.pages[entry].setCount) {
 			const std::string name = Name(PageKey(mesh.part, entry));
-			bool unloadable = false;
-			const bool in = FindPage(mesh.part, entry, &unloadable) != 0u;
+			const bool in = FindPage(mesh.part, entry) != 0u;
 			for (uint32_t i = 0; i < pages.pages[entry].setCount; ++i) {
 				const uint32_t address = FindPage(mesh.part, entry + i);
 				if ((address != 0u) != in) return "all pages of a set or none, got only some of that at " + name;
-				const uint32_t word = Load(m_storage.pageMap.get(), uint64_t{ m_storage.MapBase(mesh) + entry + i } * 4u, 0u);
-				if (in ? word != address : word != 0u && word != FakeStorage::kMapUnloadable) return "the page map to say of " + name + " what the directory does, got " + std::to_string(word) + " and " + std::to_string(address);
-				if (i == 0u && unloadable && word != FakeStorage::kMapUnloadable) return "the page map to say that " + name + " cannot be loaded";
-				if (i == 0u && word == FakeStorage::kMapUnloadable && !unloadable && entry != 0u && FindPage(mesh.part, 0u) != 0u) return "the directory to say that " + name + " cannot be loaded";
 			}
+			if (!in) continue;
 			for (const uint32_t local : pages.Groups(entry)) {
 				const uint32_t group = mesh.base + local;
-				if (Resident(group) != in) return "the bit of group " + std::to_string(group) + " to say of " + name + " what the directory does, got " + (in ? "only the directory" : "only the bit");
-				if (!in) continue;
 				for (const uint32_t parent : m_storage.Parents(group, branches)) {
 					if (!Resident(parent)) return "the parents of a group the GPU sees resident to be resident, got group " + std::to_string(group) + " without group " + std::to_string(parent);
 				}
 			}
-		}
-		for (uint32_t local = 0; local < mesh.Count(); ++local) {
-			if (mesh.EntryOf(local) == clod::CLodPartPages::kNoEntry && Resident(mesh.base + local)) return "a link group with no residency of its own, got group " + std::to_string(mesh.base + local) + " resident";
 		}
 		return {};
 	}
@@ -816,7 +779,6 @@ private:
 	const FakeStorage& m_storage;
 	fakeslabs::Memories m_memories;
 	std::vector<const org::Resource*> m_buffers; // the pool's
-	const org::Resource* m_residency = nullptr;
 	std::unordered_map<const org::Resource*, std::vector<std::byte>> m_memory;
 	std::map<uint32_t, Seen> m_seen;                         // by address: what the last frame could find
 	std::map<uint32_t, std::pair<uint32_t, Seen>> m_gone;    // by address: what it could until then, and since when it cannot
@@ -1184,7 +1146,10 @@ public:
 
 private:
 	const clod::CLodPageStreamer& Streamer() const { return system.*Get(PclodStreamer{}); }
-	bool IsResident(uint32_t group) const { return (system.*Get(PclodIsResident{}))(group); }
+	bool IsResident(uint32_t group) const {
+		const FakeMesh* mesh = storage.MeshOf(group);
+		return mesh != nullptr && mesh->EntryOf(group - mesh->base) != clod::CLodPartPages::kNoEntry && Streamer().IsPublished(storage.PageOf(group));
+	}
 	// A root's parts become active after it does, and go after it.
 	void Toggle(FakeMesh& mesh) {
 		const bool show = !m_shown.contains(mesh.base);
@@ -1344,7 +1309,7 @@ private:
 					m_needed = std::max({ m_needed, id, batch->supersededBy });
 					m_applied = std::max(m_applied, id);
 					gpu.inTransit = m_applied < m_needed || (!m_lost.empty() && m_lost.begin()->first <= m_needed);
-					if (std::string error = gpu.Apply(*batch, (system.*Get(PclodResidencyBuffer{})).get()); !error.empty()) {
+					if (std::string error = gpu.Apply(*batch); !error.empty()) {
 						error += ", which gave up bytes to batch " + std::to_string(batch->supersededBy) + "; newest there " + std::to_string(m_applied) + ", newest needed " + std::to_string(m_needed) +
 							", meshes drawn as of batch " + std::to_string(m_drawnWriter) + ", lost:";
 						for (const auto& lost : m_lost) error += " " + std::to_string(lost.first);
@@ -1394,8 +1359,6 @@ private:
 		for (const FakeMesh& mesh : storage.Meshes()) {
 			for (uint32_t group = mesh.base; group < mesh.base + mesh.Count(); ++group) {
 				const bool resident = IsResident(group);
-				if (resident && storage.IsLink(group)) return "a link group with no residency of its own, got " + Describe(group) + " resident";
-				if (!storage.IsLink(group) && resident != Streamer().IsPublished(storage.PageOf(group))) return "a group's bit to be its page's state, got " + Describe(group);
 				if (resident && !storage.known.contains(mesh.base)) return "nothing of a mesh that is gone, got " + Describe(group);
 				for (const uint32_t parent : storage.Parents(group, storage.branches)) {
 					if (resident && !IsResident(parent)) return "a resident group's parents resident, got " + Describe(group) + " without group " + std::to_string(parent);
@@ -1512,44 +1475,34 @@ int ControlResidency() {
 		if (pages.back() == clod::PagePool::kNoPage) return kBroken;
 		addresses.push_back(pool.GetPageAddress(pages.back()));
 	}
-	const auto bits = org::Buffer::CreateShared(rhi::ContentLifetime::Persistent, rhi::HeapType::DeviceLocal, 64u, false);
 	uint64_t batchId = 0;
-	uint32_t groups = 0u;
-	for (uint32_t local = 0; local < mesh.Count(); ++local) groups |= 1u << local;
 	struct Batch {
 		std::map<uint32_t, uint32_t> contents;  // by entry: whose
-		std::vector<uint32_t> words, map;       // by entry
+		std::vector<uint32_t> words;            // by entry
 		uint32_t root = 0;
-		uint32_t groups = 0;                    // resident
-		uint32_t owner = 3u;
+		uint32_t owner = 3u;                    // of all but the root page: without that one nothing is found
 	};
 	// Through the real upload stream.
 	const auto apply = [&](ModelGpu& gpu, const Batch& batch) {
 		clod::CLodUploadStream stream(64u * 1024u);
 		pool.SetUploadFunction([&](const void* data, size_t size, org::runtime::UploadTarget target, size_t offset, const uint32_t* part) { stream.UploadPageData(data, size, std::move(target), offset, part); });
-		for (const auto& [entry, whose] : batch.contents) pool.UploadPage(pages[entry], mesh.Content(whose), batch.owner);
+		for (const auto& [entry, whose] : batch.contents) pool.UploadPage(pages[entry], mesh.Content(whose), entry == 0u ? mesh.part : batch.owner);
 		if (!batch.words.empty()) {
 			pool.UploadPageWords(pages[0], kDirectoryOffset, batch.words);
 			std::vector<uint32_t> references;
 			for (uint32_t place = kReferences; place-- != 0u;) references.append_range(std::array{ mesh.Reference(place).part, mesh.Reference(place).rootSlot });
 			pool.UploadPageWords(pages[0], kDirectoryOffset - kReferences * sizeof(clod::CLodPartReference), references);
 		}
-		stream.UploadData(batch.map.data(), batch.map.size() * 4u, org::runtime::UploadTarget::FromShared(storage.pageMap), 0u);
 		stream.UploadData(&batch.root, 4u, org::runtime::UploadTarget::FromShared(storage.roots), size_t{ mesh.part } * 4u);
-		const uint32_t words[3] = { ~0u, ~0u, ~batch.groups };
-		stream.UploadData(words, sizeof(words), org::runtime::UploadTarget::FromShared(bits), 0u);
 		const auto sealed = stream.Seal(1u, ++batchId);
 		++gpu.tick;
-		return sealed ? gpu.Apply(*sealed, bits.get()) : std::string("no batch");
+		return sealed ? gpu.Apply(*sealed) : std::string("no batch");
 	};
 	Batch contents, all;
-	contents.map.assign(entries, 0u);
 	for (uint32_t entry = 0; entry < entries; ++entry) contents.contents[entry] = entry;
-	all.map = addresses;
 	all.words = addresses;
 	all.words[0] = 0u;
 	all.root = addresses[0];
-	all.groups = groups;
 	const uint32_t leaf = mesh.EntryOf(2u), parentEntry = mesh.EntryOf(mesh.tree.parents[2][0]);
 	std::string missed;
 	const auto check = [&](const char* name, bool wrong, const Batch& first, const Batch& second) {
@@ -1567,18 +1520,11 @@ int ControlResidency() {
 	bad.owner = 4u;
 	check("another owner", true, bad, all);
 	bad = all;
-	bad.words[parentEntry] = bad.map[parentEntry] = 0u;
-	bad.groups &= ~(1u << mesh.tree.parents[2][0]);
+	bad.words[parentEntry] = 0u;
 	check("a group without its parent", true, contents, bad);
 	bad = all;
-	bad.words[leaf] = 0u;
-	check("a directory without a page that the old tables have", true, contents, bad);
-	bad = all;
-	bad.map[leaf] = addresses[parentEntry];
-	check("a page map with another place", true, contents, bad);
-	bad = all;
-	bad.groups &= ~4u;
-	check("a bit that is missing", true, contents, bad);
+	bad.words[leaf] = addresses[parentEntry];
+	check("a directory with another place", true, contents, bad);
 	bad = contents;
 	bad.contents = { { leaf, leaf } };
 	{

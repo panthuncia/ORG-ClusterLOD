@@ -18,13 +18,6 @@
 #include <ORGClusterLOD/Runtime/CLodSceneLayouts.h>
 
 namespace org::clod {
-class CLodResidencyStorageDirectory;
-
-struct CLodActiveGroupRange {
-	uint32_t groupsBase = 0;
-	uint32_t groupCount = 0;
-	uint32_t branches = 3u; // pinned ranges: the CLOD_BRANCH_* that pin them (ClusterLODRuntimeSummary::GroupRange)
-};
 
 struct CLodStreamingDebugStats {
 	uint32_t queuedRequests = 0;
@@ -89,10 +82,8 @@ struct CLodPageReadCompletion {
 struct CLodStreamedPart {
 	uint32_t part = 0; // its CLodMeshMetadata row
 	std::shared_ptr<const CLodPartPages> pages; // null for a mesh without a cache file: nothing of it streams
-	uint32_t groupsBase = 0;
-	uint32_t groupCount = 0;
 	bool keepBase = false;                 // something draws the part itself, so its base stays in
-	// Pages to read before a view asks, at the lowest priority: also of parts that its embedded parts open.
+	// Pages to read before a view asks, at the lowest priority: what the portals into meshes embedded in this one need to open.
 	struct EarlyPage {
 		uint32_t page = 0;     // CLodPackEntryName
 		uint32_t branches = 3; // the CLOD_BRANCH_* of the views that need it
@@ -103,12 +94,9 @@ struct CLodStreamedPart {
 };
 
 struct CLodStreamingDomainSnapshot {
-	std::vector<CLodActiveGroupRange> activeRanges;
 	std::vector<CLodStreamedPart> streamedParts;
-	uint32_t maxGroupIndex = 0;
-	// The parts by name that had no groups when a root named them (CLodStreamingDomainEvent's part events).
+	// The parts by name that were not registered when a root named them (CLodStreamingDomainEvent's part events).
 	struct Part {
-		uint32_t standInGroup = 0;
 		uint32_t standInPart = 0; // its number, which it keeps once it is loaded
 		bool loaded = false;
 		bool failed = false;
@@ -118,13 +106,13 @@ struct CLodStreamingDomainSnapshot {
 
 enum class CLodStreamingDomainEventKind : uint8_t {
 	SharedMeshAdded,
-	ActiveRangeAdded,
-	ActiveRangeRemoved,
+	PartActivated,   // something draws the part, or can reach it: its pages may be asked for
+	PartDeactivated,
 	FullReset,
-	// A part that portals open, but that is not loaded, is named by a group of its own (groupsBase, count 1) that is never resident: what
-	// asks for the group asks for the part (ICLodGeometryStorage::RequestCLodPart).
+	// A part that portals open, but that is not loaded, has its number (standInPart) and no pages: what asks for its root page asks for the
+	// part (ICLodGeometryStorage::RequestCLodPart).
 	PartNamed,
-	// The part has its groups now: baseRanges are its coarsest, and priority the highest that asked for it (0: nothing did).
+	// The part is registered now. priority: the highest that asked for it (0: nothing did).
 	PartLoaded,
 	// The part cannot be loaded, or is not the one its portals were built against. It is not tried again.
 	PartFailed,
@@ -132,12 +120,8 @@ enum class CLodStreamingDomainEventKind : uint8_t {
 
 struct CLodStreamingDomainEvent {
 	CLodStreamingDomainEventKind kind = CLodStreamingDomainEventKind::FullReset;
-	uint32_t groupsBase = 0;
-	uint32_t groupCount = 0;
 	uint32_t maxTraversalDepth = 0;
-	// The groups to pin: empty for a mesh that only portals enter. An ActiveRangeAdded for a range that is active already adds these.
-	std::vector<CLodActiveGroupRange> baseRanges;
-	CLodStreamedPart streamed;    // ActiveRangeAdded; of ActiveRangeRemoved, its number
+	CLodStreamedPart streamed;    // PartActivated; of PartDeactivated, its number
 	uint32_t standInPart = 0;     // of the part events: its number, before and after it is loaded
 	uint32_t priority = 0;        // PartLoaded
 };

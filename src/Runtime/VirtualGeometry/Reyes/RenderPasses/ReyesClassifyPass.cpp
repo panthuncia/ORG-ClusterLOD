@@ -51,10 +51,7 @@ ReyesClassifyBindings ReyesClassifyPass::Declare(org::PassBuilder& builder)
 {
     builder.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     builder.ShaderResource(
-        org::clod::res::AssemblyPlacements,
         org::clod::res::MeshTemplates,
-        org::clod::res::AssemblyTransforms,
-        org::clod::res::AssemblyBoneRemapIndices,
         org::clod::in::view::Cameras);
     if (m_slabs) builder.ShaderResource(org::modules::ResourceGroupResolver(m_slabs)); // Assembly transforms are in the parts' pages.
     org::clod::DeclareCLodSceneImports(builder);

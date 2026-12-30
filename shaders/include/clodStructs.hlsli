@@ -7,37 +7,19 @@
 
 struct CLodMeshMetadata
 {
-    uint groupsBase;
-    uint segmentsBase;
-    uint lodNodesBase;
-    uint topNode; // global node index to start traversal from
-    uint groupChunkTableBase;
-    uint groupChunkTableCount;
-    uint pageMapBase; // global offset into GroupPageMap buffer for this mesh
-    uint lodLevelInfoBase;
-    uint lodLevelCount;
-    uint maxDepth;
-    uint assemblyTransformBase;
-    uint assemblyTransformCount;
-    uint assemblyInstanceBase;
-    uint assemblyInstanceCount;
-    uint nodeSkinningInfoBase;
-    uint nodeSkinningInfoCount;
-    uint nodeBoneIndexBase;
-    uint nodeBoneIndexCount;
-    uint nodeBoneLimit;
-    uint meshIdentityLo;
-    uint meshIdentityHi;
-    uint materialSlotCount; // >1: descriptors store a material slot (word 15)
     float4 coarseCutSphere; // Object space, enclosing every group.
     float coarseCutRefineError; // Largest error of any group finer than the coarsest level; negative if there are none.
     float coarseCutMinError; // Smallest error of a coarsest level group.
+    uint lodLevelCount;
+    uint maxDepth;
+    uint meshIdentityLo;
+    uint meshIdentityHi;
+    uint materialSlotCount; // >1: descriptors store a material slot (word 15)
+    uint rootPageSlot; // the part's row of CLod::RootPages + 1; 0: it has no pages
     uint vertexFlags; // the host's vertex layout flags (VERTEX_*), as the mesh's pages and skinning take them
     uint meshFlags; // CLOD_MESH_FLAG_*
     uint vertexByteSize; // the host's vertex stride
     uint numVertices; // the host mesh's vertex count
-    uint rootPageSlot; // the part's row of CLod::RootPages + 1; 0: it has no pages
-    uint3 pad0;
 };
 
 static const uint CLOD_MESH_FLAG_PART_PORTAL_ROOT = 1u << 0;
@@ -95,10 +77,8 @@ struct CLodStreamingRequest
 
 struct CLodStreamingRuntimeState
 {
-    uint activeGroupScanCount;
     uint useRestart; // CLOD_USE_REPORT_RESTART
-    uint activeGroupsBitsetWordCount;
-    uint pad2;
+    uint3 pad;
 };
 
 static const uint CLOD_ASSEMBLY_TRANSFORM_SENTINEL = 0xFFFFFFFFu;

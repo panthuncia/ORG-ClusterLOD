@@ -81,11 +81,8 @@ ClusterRasterBindings ClusterRasterizationPass::Declare(org::PassBuilder& builde
     // A new graph's first declaration: from the views its build started with, as the first Update will see them.
     if (const auto seed = org::clod::ReadCLodBuildSeed()) (void)UpdateViews(*seed);
     builder.ShaderResource(
-        org::clod::res::AssemblyPlacements,
         org::clod::res::MeshTemplates,
-        org::clod::in::view::Cameras,
-        org::clod::res::AssemblyTransforms,
-        org::clod::res::AssemblyBoneRemapIndices);
+        org::clod::in::view::Cameras);
     org::clod::DeclareCLodSceneImports(builder);
     org::clod::DeclareCLodDeformationImports(builder);
     // The alpha tests', and the visibility output's material reads (utilities.hlsli).

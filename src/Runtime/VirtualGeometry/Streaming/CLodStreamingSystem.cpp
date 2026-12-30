@@ -838,17 +838,14 @@ CLodStreamingSystem::CLodStreamingSystem() {
         }
     };
 
-    m_streamingNonResidentBitsCpu.assign(CLodBitsetWordCount(m_streamingStorageGroupCapacity), ~0u);
-    m_streamingNonResidentBitsDirtyWordFlags.assign(m_streamingNonResidentBitsCpu.size(), 0u);
     m_streamer.trace = &m_trace;
     m_idlePageMs = EnvironmentLimit("ORGCLOD_PAGE_IDLE_SECONDS", 60u, 86400u) * 1000ull;
     m_streamer.onChange = [this](const CLodPageStreamer::Change& change) {
-        WriteOldTables(change);
+        ReportPages(change);
         const uint32_t page = CLodPackEntryName(change.entry, change.part);
         if (change.now == CLodPageStreamer::Published::Usable) QueueVirtualShadowUpgradeForPromotion(page);
         else if (change.before == CLodPageStreamer::Published::Usable) DropVirtualShadowDependencies(page);
     };
-    MarkStreamingNonResidentBitsDirtyAll();
 
     // Shadow-page dependencies are transient: unlike load requests, a
     // dropped frame may never be regenerated after its page becomes
@@ -859,12 +856,6 @@ CLodStreamingSystem::CLodStreamingSystem() {
 
     m_getStreamingCpuUploadBudgetRequests = org::clod::CLodIntSettingGetter(CLodStreamingCpuUploadBudgetSettingName);
     m_streamingCpuUploadBudgetRequests = std::max(static_cast<uint32_t>(m_getStreamingCpuUploadBudgetRequests()), 1u);
-
-    CreateResidencyStorage(m_streamingStorageGroupCapacity);
-
-    // Frames bind the bitset of their published geometry cut; before the first cut, the initial allocation. Made once:
-    // every graph registers the same resolver.
-    m_nonResidentBits = org::clod::CLodPublishedState().BindNonResidentBits(m_initialResidencyStorage);
 
     // Self-managed readback pipeline
     {
@@ -985,25 +976,6 @@ void CLodStreamingSystem::AttachGraph(std::shared_ptr<CLodStreamingGraphBinding>
     m_parallelSortAvailable = m_binding->sort.keyScratch != nullptr;
     SetVirtualShadowUpgradeUploadBuffers(m_binding->virtualShadowUpgradeUploadBuffers);
     if (m_binding->activeBranches != 0u) SetActiveBranches(m_binding->activeBranches);
-    if (meshManager != nullptr) {
-        if (const auto storages = meshManager->GetCLodResidencyStorages()) storages->AttachProducer();
-    }
-
-    // Residency storages are published state rather than graph-local backings
-    // and keep their contents. Re-upload the authoritative CPU mirror anyway,
-    // and refill any storage whose fill batch may not survive the rebuild.
-    for (auto& storage : m_residencyStorages) {
-        if (!storage.published) {
-            storage.fillQueued = false;
-            storage.fillBatchId = 0;
-        }
-    }
-    MarkStreamingNonResidentBitsDirtyAll();
-    m_activeGroupSnapshotPending = true;
-    m_publishedActiveGroupScanCount = 0u;
-    m_activeGroupsSnapshotQueue.Reset();
-    m_retainedActiveGroupsSnapshot.reset();
-    m_streamingServicePublishedGeneration = 0;
 
     // Readbacks reference graph queue timelines/backings and cannot cross a
     // rebuild. Their streaming requests are advisory and will be regenerated;
@@ -1049,22 +1021,8 @@ void CLodStreamingSystem::ResetStreamingStateForShutdown() {
         m_streamer.Clear();
     }
 
-    m_streamingResidentGroupsCount = 0u;
-    std::fill(m_streamingNonResidentBitsCpu.begin(), m_streamingNonResidentBitsCpu.end(), ~0u);
+    m_residentGroups = 0u;
     m_streamingTick = 0;
-    m_streamingActiveGroupScanCount = 0u;
-    for (auto& storage : m_residencyStorages) {
-        if (!storage.published) {
-            storage.fillQueued = false;
-            storage.fillBatchId = 0;
-        }
-    }
-    MarkStreamingNonResidentBitsDirtyAll();
-    m_activeGroupSnapshotPending = true;
-    m_publishedActiveGroupScanCount = 0u;
-    m_activeGroupsSnapshotQueue.Reset();
-    m_retainedActiveGroupsSnapshot.reset();
-    m_streamingServicePublishedGeneration = 0;
     m_streamingDomainEventScratch.clear();
     m_streamingDomainFullResetPending = true;
     DiscardGraphReadbacks();
@@ -1175,47 +1133,6 @@ void CLodStreamingSystem::PublishStreamingFrameWorkForFrame() {
     BT_PLOT("CLodStreaming.VSMUpgrade.ReturnedJobs", static_cast<int64_t>(upgradeJobs.returned));
     BT_PLOT("CLodStreaming.VSMUpgrade.DiscardedJobs", static_cast<int64_t>(upgradeJobs.discarded));
 #endif
-    CLodActiveGroupsSnapshot newest;
-    bool received = false;
-    m_activeGroupsSnapshotQueue.Drain([&](CLodActiveGroupsSnapshot&& snapshot) {
-        newest = std::move(snapshot);
-        received = true;
-    });
-    if (received) {
-        m_publishedActiveGroupScanCount = newest.activeGroupScanCount;
-        m_streamingServicePublishedGeneration = newest.generation;
-    }
-}
-
-void CLodStreamingSystem::PublishActiveGroupSnapshot() {
-    if (m_retainedActiveGroupsSnapshot) {
-        if (!m_activeGroupsSnapshotQueue.TryPush(std::move(*m_retainedActiveGroupsSnapshot))) {
-            if (m_activeGroupSnapshotPending) {
-                const uint32_t capacity =
-                    m_streamingGpuStorageGroupCapacity.load(std::memory_order_acquire);
-                m_retainedActiveGroupsSnapshot->activeGroupScanCount =
-                    std::min(m_streamingActiveGroupScanCount, capacity);
-                m_retainedActiveGroupsSnapshot->generation = ++m_streamingServicePublishedGeneration;
-                m_activeGroupSnapshotPending = false;
-            }
-            return;
-        }
-        m_retainedActiveGroupsSnapshot.reset();
-    }
-    if (!m_activeGroupSnapshotPending) return;
-
-    CLodActiveGroupsSnapshot snapshot;
-    snapshot.activeGroupScanCount = std::min(
-        m_streamingActiveGroupScanCount,
-        m_streamingGpuStorageGroupCapacity.load(std::memory_order_acquire));
-    snapshot.generation = ++m_streamingServicePublishedGeneration;
-    m_activeGroupSnapshotPending = false;
-    if (!m_activeGroupsSnapshotQueue.TryPush(std::move(snapshot))) {
-        // Latest-value traffic is deliberately coalesced. This retained value
-        // is replaced below on the next dirty publication if the queue remains full.
-        m_retainedActiveGroupsSnapshot = std::move(snapshot);
-    }
-    TracyPlot("CLodStreaming.ActiveSnapshotDepth", static_cast<int64_t>(m_activeGroupsSnapshotQueue.Depth()));
 }
 
 // ---- The service
@@ -1240,24 +1157,16 @@ void CLodStreamingSystem::RunStreamingServiceWork() {
     if (m_retainedUploadBatch || m_uploadStream == nullptr || m_geometryStorage == nullptr || m_geometryStorage->GetCLodPagePool() == nullptr) {
         return;
     }
-    // Geometry cuts wait for a published bitset covering their group tables;
-    // grow to whatever capacity they have asked for.
-    if (const auto storages = m_geometryStorage->GetCLodResidencyStorages()) {
-        EnsureStreamingStorageCapacity(storages->RequestedCapacity());
-    }
-
     uint64_t beginUs = 0, domainUs = 0, readbackUs = 0, pagesUs = 0;
-    uint64_t shadowUs = 0, residencyUploadUs = 0, finalizeUs = 0;
+    uint64_t shadowUs = 0, finalizeUs = 0;
     measure(beginUs, [this] { BeginServiceTick(); });
     measure(domainUs, [this] { ProcessStreamingDomainEvents(); });
     measure(readbackUs, [this] { ProcessReadbacks(); });
     m_geometryStorage->ServiceCLodParts();
     measure(pagesUs, [this] { MovePages(); });
     measure(shadowUs, [this] { PublishVirtualShadowUpgradeUpload(); });
-    measure(residencyUploadUs, [this] { QueuePendingNonResidentBitsUpload(); });
     measure(finalizeUs, [this] {
         SealStreamingUploadBatch();
-        PublishActiveGroupSnapshot();
         PublishServiceStats();
     });
 
@@ -1276,8 +1185,8 @@ void CLodStreamingSystem::RunStreamingServiceWork() {
     if (totalUs > 4000u && nowMs - m_streamingLastLongSliceDiagnosticMs >= 5000u) {
         m_streamingLastLongSliceDiagnosticMs = nowMs;
         spdlog::warn(
-            "CLod scheduler slice {}us: begin={} domain={} readback={} pages={} shadow={} residency_upload={} finalize={} queued={}",
-            totalUs, beginUs, domainUs, readbackUs, pagesUs, shadowUs, residencyUploadUs, finalizeUs, m_streamer.GetFigures().queued);
+            "CLod scheduler slice {}us: begin={} domain={} readback={} pages={} shadow={} finalize={} queued={}",
+            totalUs, beginUs, domainUs, readbackUs, pagesUs, shadowUs, finalizeUs, m_streamer.GetFigures().queued);
     }
 }
 
@@ -1311,11 +1220,7 @@ void CLodStreamingSystem::RebuildStreamingDomainFromSnapshot(ICLodGeometryStorag
     ZoneScopedN("CLodStreamingSystem::RebuildStreamingDomainFromSnapshot");
     org::clod::CLodStreamingDomainSnapshot snapshot{};
     meshManager->GetCLodStreamingDomainSnapshot(snapshot);
-    EnsureStreamingStorageCapacity(snapshot.maxGroupIndex);
-    m_streamingActiveGroupScanCount = snapshot.maxGroupIndex;
     m_streamer.SetParts(snapshot.streamedParts, snapshot.parts);
-    m_activeGroupSnapshotPending = true;
-    MarkStreamingNonResidentBitsDirtyAll();
     TracyPlot("CLodStreaming.Domain.FallbackFullReset", static_cast<int64_t>(1));
 }
 
@@ -1342,17 +1247,11 @@ void CLodStreamingSystem::ProcessStreamingDomainEvents() {
             RebuildStreamingDomainFromSnapshot(meshManager);
             continue;
         }
-        const uint32_t rangeEnd = event.groupsBase + event.groupCount;
-        EnsureStreamingStorageCapacity(rangeEnd);
-        if (rangeEnd > m_streamingActiveGroupScanCount) {
-            m_streamingActiveGroupScanCount = rangeEnd;
-            m_activeGroupSnapshotPending = true;
-        }
         switch (event.kind) {
-        case Kind::ActiveRangeAdded:
+        case Kind::PartActivated:
             m_streamer.AddPart(event.streamed);
             break;
-        case Kind::ActiveRangeRemoved:
+        case Kind::PartDeactivated:
             m_streamer.RemovePart(event.streamed.part);
             break;
         case Kind::PartNamed:
@@ -1448,7 +1347,7 @@ void CLodStreamingSystem::PublishServiceStats() {
     stats.diskIoRequests = pages.reading;
     stats.readyCompletions = stats.waitingForPagesRequests = pages.ready;
     stats.pendingCommitGroups = pages.uploading;
-    stats.residentGroups = m_streamingResidentGroupsCount;
+    stats.residentGroups = m_residentGroups;
     stats.residentAllocations = pages.usablePages;
     stats.residentAllocationBytes = pool.GetGeneralPageBytes() + pool.GetPinnedPageBytes();
     stats.queuedRequests = io.queuedRequests;
@@ -1471,31 +1370,17 @@ void CLodStreamingSystem::WriteStreamingTraceReport() {
         { "uploading", pages.uploading }, { "usable_pages", pages.usablePages }, { "ticks", m_streamingTick } }.dump());
 }
 
-// ---- What traversal reads until stage 7
-
-void CLodStreamingSystem::WriteOldTables(const CLodPageStreamer::Change& change) {
-    const uint32_t count = change.pages.pages[change.entry].setCount;
-    if (change.now == CLodPageStreamer::Published::Usable) {
+void CLodStreamingSystem::ReportPages(const CLodPageStreamer::Change& change) {
+    using Published = CLodPageStreamer::Published;
+    const uint32_t groups = static_cast<uint32_t>(change.pages.Groups(change.entry).size());
+    if (change.before == Published::Usable) m_residentGroups -= groups;
+    if (change.now == Published::Usable) {
+        m_residentGroups += groups;
         m_geometryStorage->SetCLodPageAddresses(change.part, change.entry, change.addresses);
     } else {
-        const std::vector<uint32_t> nowhere(change.now == CLodPageStreamer::Published::Unloadable ? 0u : count, 0u);
+        const std::vector<uint32_t> nowhere(change.pages.pages[change.entry].setCount, 0u);
         m_geometryStorage->SetCLodPageAddresses(change.part, change.entry, nowhere);
     }
-    for (const uint32_t group : change.pages.Groups(change.entry)) SetGroupResidentBit(change.groupsBase + group, change.now == CLodPageStreamer::Published::Usable);
-}
-
-bool CLodStreamingSystem::IsGroupResident(uint32_t groupIndex) const {
-    const uint32_t word = BitWordAddress(groupIndex);
-    return word < m_streamingNonResidentBitsCpu.size() && (m_streamingNonResidentBitsCpu[word] & BitMask(groupIndex)) == 0u;
-}
-
-void CLodStreamingSystem::SetGroupResidentBit(uint32_t groupIndex, bool resident) {
-    const uint32_t word = BitWordAddress(groupIndex);
-    if (word >= m_streamingNonResidentBitsCpu.size() || IsGroupResident(groupIndex) == resident) return;
-    m_streamingNonResidentBitsCpu[word] ^= BitMask(groupIndex);
-    if (resident) ++m_streamingResidentGroupsCount;
-    else --m_streamingResidentGroupsCount;
-    MarkStreamingNonResidentBitsDirtyWord(word);
 }
 
 // ---- Checks on request
@@ -1534,34 +1419,18 @@ void CLodStreamingSystem::ValidateResidency() {
     };
     if (const std::string error = m_streamer.FindError(); !error.empty()) report(error);
     uint32_t resident = 0u;
-    std::vector<uint32_t> parents;
     m_streamer.ForEachPart([&](uint32_t part, const CLodStreamedPart& info) {
         for (uint32_t entry = 0u; entry < info.pages->EntryCount(); ++entry) {
-            const bool usable = m_streamer.IsPublished(CLodPackEntryName(entry, part));
-            for (const uint32_t local : info.pages->Groups(entry)) {
-                const uint32_t group = info.groupsBase + local;
-                if (IsGroupResident(group) != usable) {
-                    report(std::format("group {}'s bit says {}, its page otherwise: {}", group, usable ? "absent" : "resident", m_streamer.Describe(CLodPackEntryName(entry, part))));
-                }
-                if (!usable) continue;
-                ++resident;
-                parents.clear();
-                m_geometryStorage->GetCLodParentGroups(group, parents);
-                for (const uint32_t parent : parents) {
-                    if (!IsGroupResident(parent)) report(std::format("group {} is resident without group {}, one of its {} coarser groups", group, parent, parents.size()));
-                }
-            }
+            if (m_streamer.IsPublished(CLodPackEntryName(entry, part))) resident += static_cast<uint32_t>(info.pages->Groups(entry).size());
         }
     });
-    if (resident != m_streamingResidentGroupsCount) report(std::format("{} groups have their bit, {} are in", m_streamingResidentGroupsCount, resident));
+    if (resident != m_residentGroups) report(std::format("{} groups are counted as in, {} are", m_residentGroups, resident));
     if (m_streamingTick % 1200u == 0u) {
         spdlog::info("CLod streaming: residency validated at tick {}, {} violations so far", m_streamingTick, m_residencyViolationCount);
     }
 }
 
 void CLodStreamingSystem::RegisterGraphResources(org::RenderGraph& rg, const CLodStreamingGraphBinding& binding) {
-    // The residency storages learn of their producer when the binding is attached (AttachGraph).
-    rg.RegisterResolver(org::clod::res::StreamingNonResidentBits, m_nonResidentBits->Resolver());
     rg.RegisterResource(org::clod::res::StreamingLoadRequestKeys, binding.loadRequestKeys);
     rg.RegisterResource(org::clod::res::StreamingLoadRequests, binding.loadRequests);
     rg.RegisterResource(org::clod::res::StreamingLoadCounter, binding.loadCounter);
@@ -1576,25 +1445,12 @@ void CLodStreamingSystem::GatherStructuralPasses(
 	const PagePool* framePool = m_geometryStorage != nullptr ? m_geometryStorage->GetCLodPagePool() : nullptr;
 	const uint32_t pagePoolDescriptorBase = framePool != nullptr ? framePool->GetDescriptorBase() : 0u;
 	auto streamingBeginPass = std::make_shared<CLodStreamingBeginFramePass>(
-		[]() -> org::UploadInstance* { return nullptr; },
 		binding.loadCounter,
         binding.loadRequestKeys,
 		binding.usedPageBits,
 		binding.runtimeState,
 		binding.frameConstants,
 		pagePoolDescriptorBase,
-		[](std::vector<uint32_t>& outBits, uint32_t& outFirstWord, org::UploadInstance*) {
-            // Non-resident data is sealed by the single streaming writer into
-            // the same ticketed batch as page payload and page-map changes.
-            outBits.clear();
-            outFirstWord = 0u;
-            return false;
-        },
-		[this](const org::clod::CLodFrame& frame) {
-            // Groups past the capacity of the bitset this frame binds read as
-            // nonresident; its published geometry never references them.
-            return std::min(m_publishedActiveGroupScanCount, BoundResidencyCapacity(frame));
-		},
         [this]() {
             PublishStreamingFrameWorkForFrame();
         },
@@ -1865,298 +1721,7 @@ void CLodStreamingSystem::SubmitExternalWork(org::ExternalClient& client, const 
     PublishStreamingFrameWorkForFrame();
 }
 
-void CLodStreamingSystem::MarkStreamingNonResidentBitsDirtyWord(uint32_t wordAddress) {
-    if (wordAddress >= m_streamingNonResidentBitsCpu.size()) {
-        return;
-    }
 
-    if (m_streamingNonResidentBitsDirtyWordFlags.size() < m_streamingNonResidentBitsCpu.size()) {
-        m_streamingNonResidentBitsDirtyWordFlags.resize(m_streamingNonResidentBitsCpu.size(), 0u);
-    }
-    if (m_streamingNonResidentBitsDirtyWordFlags[wordAddress] == 0u) {
-        m_streamingNonResidentBitsDirtyWordFlags[wordAddress] = 1u;
-        if (!m_streamingNonResidentBitsDirtyWords.empty() &&
-            wordAddress < m_streamingNonResidentBitsDirtyWords.back()) {
-            m_streamingNonResidentBitsDirtyWordsSorted = false;
-        }
-        m_streamingNonResidentBitsDirtyWords.push_back(wordAddress);
-    }
-
-    if (!m_streamingNonResidentBitsUploadPending) {
-        m_streamingNonResidentBitsUploadPending = true;
-        return;
-    }
-
-}
-
-void CLodStreamingSystem::MarkStreamingNonResidentBitsDirtyAll() {
-    const auto wordCount = static_cast<uint32_t>(m_streamingNonResidentBitsCpu.size());
-    if (wordCount == 0u) {
-        m_streamingNonResidentBitsUploadPending = false;
-        m_streamingNonResidentBitsDirtyWords.clear();
-        m_streamingNonResidentBitsDirtyWordCursor = 0u;
-        m_streamingNonResidentBitsDirtyWordFlags.clear();
-        m_streamingNonResidentBitsDirtyWordsSorted = true;
-        return;
-    }
-
-    m_streamingNonResidentBitsDirtyWordFlags.assign(wordCount, 1u);
-    m_streamingNonResidentBitsDirtyWords.resize(wordCount);
-    m_streamingNonResidentBitsDirtyWordCursor = 0u;
-    std::iota(
-        m_streamingNonResidentBitsDirtyWords.begin(),
-        m_streamingNonResidentBitsDirtyWords.end(),
-        0u);
-    m_streamingNonResidentBitsDirtyWordsSorted = true;
-    m_streamingNonResidentBitsUploadPending = true;
-}
-
-bool CLodStreamingSystem::TryConsumeStreamingNonResidentBitsUpload(
-    std::vector<uint32_t>& outBits,
-    uint32_t& outFirstWord,
-    uint32_t maxWords,
-    bool everythingLeft) {
-    ZoneScopedN("CLodStreamingSystem::TryConsumeNonResidentBitsUpload");
-    outBits.clear();
-    outFirstWord = 0u;
-    if (!m_streamingNonResidentBitsUploadPending || maxWords == 0u) {
-        return false;
-    }
-
-    const uint32_t gpuWordCount = CLodBitsetWordCount(m_streamingGpuStorageGroupCapacity);
-    const uint32_t cpuWordCount = static_cast<uint32_t>(m_streamingNonResidentBitsCpu.size());
-    const uint32_t validWordCount = std::min(gpuWordCount, cpuWordCount);
-    if (validWordCount == 0u) {
-        m_streamingNonResidentBitsUploadPending = false;
-        m_streamingNonResidentBitsDirtyWords.clear();
-        m_streamingNonResidentBitsDirtyWordCursor = 0u;
-        return false;
-    }
-
-    if (m_streamingNonResidentBitsDirtyWordFlags.size() < cpuWordCount) {
-        m_streamingNonResidentBitsDirtyWordFlags.resize(cpuWordCount, 0u);
-    }
-
-    if (!m_streamingNonResidentBitsDirtyWordsSorted) {
-        ZoneScopedN("CLodStreamingSystem::TryConsumeNonResidentBitsUpload::CompactSortDirtyWords");
-        size_t writeIndex = 0u;
-        for (size_t readIndex = m_streamingNonResidentBitsDirtyWordCursor;
-            readIndex < m_streamingNonResidentBitsDirtyWords.size();
-            ++readIndex) {
-            const uint32_t word = m_streamingNonResidentBitsDirtyWords[readIndex];
-            if (word < cpuWordCount && m_streamingNonResidentBitsDirtyWordFlags[word] != 0u) {
-                m_streamingNonResidentBitsDirtyWords[writeIndex++] = word;
-            }
-        }
-        m_streamingNonResidentBitsDirtyWords.resize(writeIndex);
-        m_streamingNonResidentBitsDirtyWordCursor = 0u;
-        std::sort(m_streamingNonResidentBitsDirtyWords.begin(), m_streamingNonResidentBitsDirtyWords.end());
-        m_streamingNonResidentBitsDirtyWords.erase(
-            std::unique(m_streamingNonResidentBitsDirtyWords.begin(), m_streamingNonResidentBitsDirtyWords.end()),
-            m_streamingNonResidentBitsDirtyWords.end());
-        m_streamingNonResidentBitsDirtyWordsSorted = true;
-    }
-
-    size_t beginIndex = m_streamingNonResidentBitsDirtyWordCursor;
-    while (beginIndex < m_streamingNonResidentBitsDirtyWords.size() &&
-        (m_streamingNonResidentBitsDirtyWords[beginIndex] >= cpuWordCount ||
-            m_streamingNonResidentBitsDirtyWordFlags[m_streamingNonResidentBitsDirtyWords[beginIndex]] == 0u)) {
-        ++beginIndex;
-    }
-    m_streamingNonResidentBitsDirtyWordCursor = beginIndex;
-
-    if (beginIndex >= m_streamingNonResidentBitsDirtyWords.size() ||
-        m_streamingNonResidentBitsDirtyWords[beginIndex] >= validWordCount) {
-        m_streamingNonResidentBitsUploadPending = false;
-        for (uint32_t word : m_streamingNonResidentBitsDirtyWords) {
-            if (word < m_streamingNonResidentBitsDirtyWordFlags.size()) {
-                m_streamingNonResidentBitsDirtyWordFlags[word] = 0u;
-            }
-        }
-        m_streamingNonResidentBitsDirtyWords.clear();
-        m_streamingNonResidentBitsDirtyWordCursor = 0u;
-        return false;
-    }
-
-    const uint32_t firstWord = m_streamingNonResidentBitsDirtyWords[beginIndex];
-    uint32_t lastWordExclusive = firstWord + 1u;
-    size_t endIndex = beginIndex + 1u;
-    while (endIndex < m_streamingNonResidentBitsDirtyWords.size() &&
-        m_streamingNonResidentBitsDirtyWords[endIndex] < validWordCount &&
-        (everythingLeft || (lastWordExclusive - firstWord < maxWords &&
-            m_streamingNonResidentBitsDirtyWords[endIndex] == lastWordExclusive))) {
-        lastWordExclusive = m_streamingNonResidentBitsDirtyWords[endIndex] + 1u;
-        ++endIndex;
-    }
-
-    {
-        ZoneScopedN("CLodStreamingSystem::TryConsumeNonResidentBitsUpload::CopyRun");
-        outBits.assign(
-            m_streamingNonResidentBitsCpu.begin() + firstWord,
-            m_streamingNonResidentBitsCpu.begin() + lastWordExclusive);
-    }
-    outFirstWord = firstWord;
-
-    for (size_t i = beginIndex; i < endIndex; ++i) {
-        const uint32_t word = m_streamingNonResidentBitsDirtyWords[i];
-        if (word < m_streamingNonResidentBitsDirtyWordFlags.size()) {
-            m_streamingNonResidentBitsDirtyWordFlags[word] = 0u;
-        }
-    }
-    m_streamingNonResidentBitsDirtyWordCursor = endIndex;
-
-    size_t nextIndex = m_streamingNonResidentBitsDirtyWordCursor;
-    while (nextIndex < m_streamingNonResidentBitsDirtyWords.size() &&
-        (m_streamingNonResidentBitsDirtyWords[nextIndex] >= cpuWordCount ||
-            m_streamingNonResidentBitsDirtyWordFlags[m_streamingNonResidentBitsDirtyWords[nextIndex]] == 0u)) {
-        ++nextIndex;
-    }
-    m_streamingNonResidentBitsDirtyWordCursor = nextIndex;
-
-    if (m_streamingNonResidentBitsDirtyWordCursor >= m_streamingNonResidentBitsDirtyWords.size()) {
-        m_streamingNonResidentBitsDirtyWords.clear();
-        m_streamingNonResidentBitsDirtyWordCursor = 0u;
-        m_streamingNonResidentBitsUploadPending = false;
-    }
-    else {
-        m_streamingNonResidentBitsUploadPending = true;
-    }
-
-    TracyPlot("CLodStreaming.NonResidentBits.UploadWords", static_cast<int64_t>(outBits.size()));
-    TracyPlot(
-        "CLodStreaming.NonResidentBits.PendingWords",
-        static_cast<int64_t>(m_streamingNonResidentBitsDirtyWords.size() - m_streamingNonResidentBitsDirtyWordCursor));
-    return !outBits.empty();
-}
-
-void CLodStreamingSystem::QueuePendingNonResidentBitsUpload() {
-    ZoneScopedN("CLodStreamingWorker::QueueNonResidentBitsUpload");
-    if (m_uploadStream == nullptr) {
-        return;
-    }
-
-    // Storages still bindable by some published state or in-flight frame. A
-    // storage nothing else references can never be read again.
-    std::vector<std::pair<std::shared_ptr<org::Buffer>, uint32_t>> liveStorages;
-    liveStorages.reserve(m_residencyStorages.size());
-    for (auto it = m_residencyStorages.begin(); it != m_residencyStorages.end();) {
-        auto buffer = it->buffer.lock();
-        if (!buffer) {
-            it = m_residencyStorages.erase(it);
-            continue;
-        }
-        if (!it->fillQueued) {
-            // The complete mirror, in the same batch stream as every later change,
-            // so the storage is exact once this batch completes.
-            const uint32_t words = std::min<uint32_t>(
-                CLodBitsetWordCount(it->capacity), static_cast<uint32_t>(m_streamingNonResidentBitsCpu.size()));
-            if (words != 0u) {
-                m_uploadStream->UploadData(
-                    m_streamingNonResidentBitsCpu.data(),
-                    static_cast<size_t>(words) * sizeof(uint32_t),
-                    org::runtime::UploadTarget::FromShared(buffer),
-                    0u);
-            }
-            it->fillQueued = true;
-            it->fillBatchId = 0u;
-        }
-        liveStorages.emplace_back(std::move(buffer), CLodBitsetWordCount(it->capacity));
-        ++it;
-    }
-    if (!m_streamingNonResidentBitsUploadPending) {
-        return;
-    }
-
-    constexpr uint32_t kWorkerMaxNonResidentUploadWordsPerRun = 16384u;
-    constexpr uint32_t kWorkerMaxNonResidentUploadRuns = 64u;
-    std::vector<uint32_t> uploadBits;
-    uint32_t firstWord = 0u;
-    uint32_t uploadedRuns = 0u;
-    uint64_t uploadedWords = 0u;
-    // All of them in this batch: a frame that saw one half of a change could find a group resident whose coarser group or
-    // dependencies are not.
-    while (TryConsumeStreamingNonResidentBitsUpload(uploadBits, firstWord, kWorkerMaxNonResidentUploadWordsPerRun,
-        uploadedRuns + 1u >= kWorkerMaxNonResidentUploadRuns)) {
-        for (const auto& [storage, storageWords] : liveStorages) {
-            if (firstWord >= storageWords) continue;
-            const uint32_t words = std::min<uint32_t>(
-                static_cast<uint32_t>(uploadBits.size()), storageWords - firstWord);
-            m_uploadStream->UploadData(
-                uploadBits.data(),
-                static_cast<size_t>(words) * sizeof(uint32_t),
-                org::runtime::UploadTarget::FromShared(storage),
-                firstWord * sizeof(uint32_t));
-        }
-        uploadedWords += static_cast<uint64_t>(uploadBits.size());
-        ++uploadedRuns;
-    }
-
-    TracyPlot("CLodStreaming.NonResidentBits.WorkerUploadRuns", static_cast<int64_t>(uploadedRuns));
-    TracyPlot("CLodStreaming.NonResidentBits.WorkerUploadWords", static_cast<int64_t>(uploadedWords));
-}
-
-void CLodStreamingSystem::EnsureStreamingStorageCapacity(uint32_t requiredGroupCount) {
-    if (requiredGroupCount <= m_streamingStorageGroupCapacity) {
-        return;
-    }
-
-    const uint32_t newCapacity = CLodRoundUpCapacity(requiredGroupCount);
-    const uint32_t newWordCount = CLodBitsetWordCount(newCapacity);
-
-    m_streamingNonResidentBitsCpu.resize(newWordCount, ~0u);
-    m_streamingNonResidentBitsDirtyWordFlags.resize(newWordCount, 0u);
-    m_streamingStorageGroupCapacity = newCapacity;
-    // Existing storages keep their (still exact) contents; the new one is filled
-    // from the grown mirror by the next worker upload.
-    CreateResidencyStorage(newCapacity);
-    m_activeGroupSnapshotPending = true;
-}
-
-void CLodStreamingSystem::CreateResidencyStorage(uint32_t capacity) {
-    // Allocated on the streaming worker, outside any graph: the buffer is not
-    // bindable until its filled revision is published through the state graph.
-    org::Resource::ScopedECSRegistrationSuppression suppressECS;
-    auto buffer = org::Buffer::CreateUnmaterializedStructuredBuffer(
-        rhi::ContentLifetime::Persistent, CLodBitsetWordCount(capacity), static_cast<uint32_t>(sizeof(uint32_t)), true, false, false, rhi::HeapType::DeviceLocal);
-    buffer->Materialize();
-    buffer->SetName("CLod Streaming NonResident Bits");
-    org::memory::SetResourceUsageHint(*buffer, "Cluster LOD streaming");
-    if (!m_initialResidencyStorage) {
-        m_initialResidencyStorage = buffer;
-    }
-    m_residencyStorages.push_back(ResidencyStorage{
-        .capacity = capacity,
-        .retained = buffer,
-        .buffer = buffer,
-    });
-    m_streamingGpuStorageGroupCapacity.store(capacity, std::memory_order_release);
-    TracyPlot("CLodStreaming.Storage.Capacity", static_cast<int64_t>(capacity));
-}
-
-void CLodStreamingSystem::PublishFilledResidencyStorages(uint64_t completedBatchId) {
-    const auto storages = m_geometryStorage ? m_geometryStorage->GetCLodResidencyStorages() : nullptr;
-    for (auto& storage : m_residencyStorages) {
-        if (storage.published || !storage.fillQueued || storage.fillBatchId != completedBatchId) continue;
-        if (!storages || !storage.retained) {
-            // Nothing to publish into yet: refill once the directory exists.
-            storage.fillQueued = false;
-            storage.fillBatchId = 0u;
-            continue;
-        }
-        storage.published = true;
-        spdlog::info("CLod streaming: publishing filled residency bitset capacity={}", storage.capacity);
-        storages->PublishStorage(storage.capacity, storage.retained);
-        // From here the published state holds it for as long as any frame can
-        // bind it; the weak reference keeps it written until then.
-        storage.retained.reset();
-    }
-}
-
-uint32_t CLodStreamingSystem::BoundResidencyCapacity(const org::clod::CLodFrame& frame) const {
-    if (!m_nonResidentBits) return 0u;
-    const auto buffer = m_nonResidentBits->FrameBits(frame);
-    return buffer ? static_cast<uint32_t>(buffer->GetSize() / sizeof(uint32_t)) * 32u : 0u;
-}
 
 bool CLodStreamingSystem::PublishRetainedUploadBatch() {
     if (!m_retainedUploadBatch) return true;
@@ -2189,9 +1754,6 @@ void CLodStreamingSystem::SealStreamingUploadBatch() {
         m_nextUploadBatchId.fetch_add(1, std::memory_order_relaxed) + 1u);
     if (!batch) return;
 
-    for (auto& storage : m_residencyStorages) {
-        if (storage.fillQueued && storage.fillBatchId == 0u) storage.fillBatchId = batch->ticket->batchId;
-    }
     m_outstandingUploadBatches.push_back(batch);
     if (PagePool* pool = m_geometryStorage != nullptr ? m_geometryStorage->GetCLodPagePool() : nullptr) {
         pool->SetUploadBatch(batch->ticket->batchId + 1u);
@@ -2256,7 +1818,6 @@ void CLodStreamingSystem::ObserveUploadBatchTickets() {
         if (batch->ticket->batchId >= newestNeeded) arrived = i + 1u;
     }
     for (size_t i = 0; i < arrived; ++i) {
-        PublishFilledResidencyStorages(m_outstandingUploadBatches[i]->ticket->batchId);
         if (m_uploadStream) m_uploadStream->Recycle(m_outstandingUploadBatches[i]);
     }
     m_outstandingUploadBatches.erase(m_outstandingUploadBatches.begin(), m_outstandingUploadBatches.begin() + static_cast<std::ptrdiff_t>(arrived));

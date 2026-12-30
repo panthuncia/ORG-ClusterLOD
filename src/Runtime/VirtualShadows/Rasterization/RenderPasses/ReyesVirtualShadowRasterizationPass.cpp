@@ -64,9 +64,6 @@ ReyesVirtualShadowRasterBindings ReyesVirtualShadowRasterizationPass::Declare(or
     declaration.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     auto* builder = &declaration;
     builder->ShaderResource(
-        org::clod::res::AssemblyPlacements,
-        org::clod::res::AssemblyTransforms,
-        org::clod::res::AssemblyBoneRemapIndices,
         org::clod::res::MeshTemplates,
         org::clod::in::view::Cameras,
         org::vsm::res::ClipmapInfo,

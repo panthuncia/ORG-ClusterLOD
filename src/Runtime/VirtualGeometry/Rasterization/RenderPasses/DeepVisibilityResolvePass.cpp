@@ -53,11 +53,8 @@ DeepVisibilityResolveBindings DeepVisibilityResolvePass::Declare(org::PassBuilde
     auto* builder = &declaration;
     const bool shadowsEnabled = m_readsVirtualShadowMap;
     builder->ShaderResource(
-        org::clod::res::AssemblyPlacements,
         org::clod::res::MeshTemplates,
-        org::clod::in::view::Cameras,
-        org::clod::res::AssemblyTransforms,
-        org::clod::res::AssemblyBoneRemapIndices);
+        org::clod::in::view::Cameras);
     org::clod::DeclareCLodSceneImports(*builder);
     org::clod::DeclareCLodDeformationImports(*builder);
     // What the host's shading of a surface reads (clod.material.shade, ClodHostShadeSurface), then the resolve's material reads.

@@ -113,7 +113,6 @@ public:
 
 class NoPublishedState final : public clod::ICLodPublishedState {
 public:
-	std::shared_ptr<clod::ICLodNonResidentBitsBinding> BindNonResidentBits(std::shared_ptr<org::Buffer>) const override { return nullptr; }
 	void DeclareCullingInputs(org::RenderPassBuilder&, const clod::CLodPhase&, bool) const override {}
 };
 
@@ -175,13 +174,13 @@ clod::CLodTemplateRegistration Template(clod::CLodGeometryStore& store, const cl
 	return created.empty() ? clod::CLodTemplateRegistration{} : created[0];
 }
 
-// The largest node range the store could still give out.
-size_t LargestFreeNodeRange(const clod::CLodGeometryStore& store) {
+// The most parts the store could still take without growing its tables.
+size_t FreeMeshes(const clod::CLodGeometryStore& store) {
 	std::lock_guard lock(store.AuthoringMutex());
 	size_t fits = 0;
-	for (size_t step = size_t{ 1 } << 32; step != 0; step >>= 1) {
+	for (size_t step = size_t{ 1 } << 20; step != 0; step >>= 1) {
 		clod::CLodMeshTableBytes bytes;
-		bytes.nodes = fits + step;
+		for (size_t i = 0; i < fits + step; ++i) bytes.AddMesh();
 		if (store.CanAllocate(bytes)) fits += step;
 	}
 	return fits;
@@ -207,9 +206,9 @@ int TestRefusedAsset() {
 
 	const bool firstRegistered = Register(store, first, 1);
 	const auto firstTemplate = Template(store, first.get());
-	const size_t freeBefore = LargestFreeNodeRange(store);
+	const size_t freeBefore = FreeMeshes(store);
 	const bool rootRegistered = Register(store, root, 2, { missingPart.get() });
-	const size_t freeAfter = LargestFreeNodeRange(store);
+	const size_t freeAfter = FreeMeshes(store);
 	if (!firstRegistered || !firstTemplate.valid || rootRegistered || store.IsMeshRegistered(root.get())) {
 		std::printf("CONTROL broken: first mesh registered %d (expected 1) with a valid template %d (expected 1), root without its part registered %d "
 					"(expected 0)\n",
@@ -229,7 +228,7 @@ int TestRefusedAsset() {
 		return kBug;
 	}
 	if (freeBefore != freeAfter) {
-		std::printf("BUG clodrt-F2: expected the refused root to keep no node range, got a largest free range of %zu bytes, before %zu\n", freeAfter,
+		std::printf("BUG clodrt-F2: expected the refused root to keep no row, got room for %zu more parts, before %zu\n", freeAfter,
 			freeBefore);
 		return kBug;
 	}

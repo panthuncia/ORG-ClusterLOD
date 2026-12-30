@@ -96,13 +96,9 @@ VoxelRasterBindings VoxelSoftwareRasterizationPass::Declare(org::PassBuilder& de
 
     builder->ShaderResource(
         org::clod::res::MeshTemplates,
-        org::clod::in::view::Cameras,
-        org::clod::res::AssemblyPlacements,
-        org::clod::res::AssemblyTransforms,
-        org::clod::res::AssemblyBoneRemapIndices);
+        org::clod::in::view::Cameras);
     org::clod::DeclareCLodSceneImports(*builder);
     org::clod::DeclareCLodDeformationImports(*builder);
-    builder->ShaderResource(org::clod::res::AssemblyTransforms);
     builder->UnorderedAccess(org::clod::in::outputs::DebugVisualization);
     builder->InternalTransition(m_voxelIndirectArgsBuffers[0], indirectState)
         .InternalTransition(m_voxelIndirectArgsBuffers[1], indirectState);

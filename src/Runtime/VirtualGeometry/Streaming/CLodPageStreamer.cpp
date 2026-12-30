@@ -786,7 +786,7 @@ void CLodPageStreamer::PublishSlot(Slot slot, Published now) {
 		for (uint32_t i = 0; i < count; ++i) write(slot + i, now == Published::Usable ? addresses[i] : now == Published::Unloadable ? CLOD_DIRECTORY_UNLOADABLE : 0u);
 	}
 	if (trace != nullptr && now == Published::Usable) trace->Usable(slot);
-	if (onChange) onChange({ part, entry, m_parts.at(part).info.groupsBase, before, now, addresses, pages });
+	if (onChange) onChange({ part, entry, before, now, addresses, pages });
 }
 
 void CLodPageStreamer::WriteWords() {

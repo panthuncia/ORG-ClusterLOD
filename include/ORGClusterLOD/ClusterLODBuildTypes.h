@@ -893,13 +893,6 @@ struct ClusterLODRuntimeSummary
 		uint32_t pageCount = 0;    // number of physical pages after bin-packing
 	};
 
-	struct GroupRange
-	{
-		uint32_t firstGroup = 0;
-		uint32_t groupCount = 0;
-		uint32_t branches = 3u; // the CLOD_BRANCH_* in which these groups are coarsest: pinned while one of them is active
-	};
-
 	std::vector<GroupChunkHint> groupChunkHints;
 	// The groups whose clusters refine into each group. It can be used only while all of them can: where one is missing, something
 	// coarser is drawn, which does not hide for this group.
@@ -907,9 +900,6 @@ struct ClusterLODRuntimeSummary
 	// A forked DAG: the same while the voxel branch is active (parents otherwise; the two differ only for shared groups at the
 	// fork). Empty for an unforked mesh.
 	ClusterLODGroupRelation voxelParents;
-	std::vector<float> groupErrorByLocal;
-	std::vector<uint32_t> firstGroupVertexByLocal;
-	std::vector<GroupRange> baseRanges;
 };
 
 // The first of the groups that are only used together (CLOD_GROUP_FLAG_USED_WITH_NEXT) up to this one, or the group itself: the one

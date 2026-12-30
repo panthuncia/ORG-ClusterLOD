@@ -166,7 +166,7 @@ public:
             m_system->DeclareSceneClas(builder, bindings.transients);
             // Read by the cache's shaders, and by the CLAS build, which builds from the pages' vertices and indices.
             if (m_slabs) builder.AccelerationStructureBuildInput(org::modules::ResourceGroupResolver(m_slabs));
-            builder.ShaderResource(org::clod::res::MeshTemplates, org::clod::res::AssemblyPlacements); // The materials whose micromaps a run asks for.
+            builder.ShaderResource(org::clod::res::MeshTemplates); // The materials whose micromaps a run asks for.
             org::clod::DeclareCLodSceneImports(builder);
             org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterial }); // The slots' host material rows.
             break;
@@ -178,9 +178,7 @@ public:
             bindings.tlasInstances = m_system->DeclareSceneTlas(builder, Kept, bindings.transients);
             if (m_slabs) builder.ShaderResource(org::modules::ResourceGroupResolver(m_slabs)); // Portal roots' transforms and placements.
             builder.ShaderResource(
-                org::clod::res::MeshTemplates,
-                org::clod::res::AssemblyPlacements,
-                org::clod::res::AssemblyTransforms);
+                org::clod::res::MeshTemplates);
             org::clod::DeclareCLodSceneImports(builder);
             // The instance check reads alpha textures' residency, and keeps them resident at their test mip.
             org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialRay });
@@ -360,11 +358,8 @@ public:
         if (m_slabs) builder.ShaderResource(org::modules::ResourceGroupResolver(m_slabs));
         builder.ShaderResource(
             org::clod::in::view::Cameras,
-            org::clod::res::AssemblyPlacements,
             org::clod::res::MeshTemplates,
-            org::clod::res::MeshMetadata,
-            org::clod::res::AssemblyTransforms,
-            org::clod::res::AssemblyBoneRemapIndices);
+            org::clod::res::MeshMetadata);
         org::clod::DeclareCLodSceneImports(builder);
         org::clod::DeclareCLodDeformationImports(builder);
         // The alpha coverage test's material reads. Reads only: this pass has never declared the texture streaming feedback.

@@ -220,10 +220,7 @@ ClusterSoftwareRasterBindings ClusterSoftwareRasterizationPass::Declare(org::Pas
     auto* builder = &declaration;
     builder->PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     builder->ShaderResource(
-        org::clod::res::AssemblyPlacements,
         org::clod::res::MeshTemplates,
-        org::clod::res::AssemblyTransforms,
-        org::clod::res::AssemblyBoneRemapIndices,
         org::clod::in::view::Cameras);
     org::clod::DeclareCLodSceneImports(*builder);
     org::clod::DeclareCLodDeformationImports(*builder);

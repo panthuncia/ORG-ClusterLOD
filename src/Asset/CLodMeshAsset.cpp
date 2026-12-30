@@ -68,8 +68,6 @@ namespace
 	{
 		ClusterLODRuntimeSummary summary{};
 		summary.groupChunkHints.resize(groups.size());
-		summary.groupErrorByLocal.resize(groups.size(), 0.0f);
-		summary.firstGroupVertexByLocal.resize(groups.size(), 0u);
 
 		if (groups.empty()) {
 			return summary;
@@ -77,8 +75,6 @@ namespace
 
 		for (size_t groupIndex = 0; groupIndex < groups.size(); ++groupIndex) {
 			const auto& group = groups[groupIndex];
-			summary.firstGroupVertexByLocal[groupIndex] = group.firstGroupVertex;
-			summary.groupErrorByLocal[groupIndex] = group.bounds.error;
 			if (groupIndex < groupChunks.size()) {
 				const auto& chunk = groupChunks[groupIndex];
 				auto& hint = summary.groupChunkHints[groupIndex];
@@ -97,18 +93,9 @@ namespace
 			}
 		}
 
-		const uint32_t localGroupCount = static_cast<uint32_t>(groups.size());
 		ClusterLODGroupParents parents = CollectClusterLODGroupParents(groups, segments);
-		const std::vector<uint32_t> base = ClusterLODBaseBranches(groups, parents, nodes, topNode);
 		summary.parents = std::move(parents.triangle);
 		summary.voxelParents = std::move(parents.voxel);
-		auto& ranges = summary.baseRanges;
-		for (uint32_t group = 0u; group < localGroupCount; ++group) {
-			const uint32_t branches = base[group];
-			if (branches == 0u) continue;
-			if (!ranges.empty() && ranges.back().firstGroup + ranges.back().groupCount == group && ranges.back().branches == branches) ++ranges.back().groupCount;
-			else ranges.push_back({ group, 1u, branches });
-		}
 
 		return summary;
 	}

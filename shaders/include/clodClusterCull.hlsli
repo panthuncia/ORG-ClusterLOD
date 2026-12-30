@@ -159,11 +159,9 @@ void ClusterCullBody(
     bool lodCameraIsOrtho = false;
     CLodWalkPage walkPage = (CLodWalkPage)0;
     CLodWalkView walkView = (CLodWalkView)0;
-    uint groupsBase = 0;
     uint meshVertexFlags = 0u;
     bool templateHasPalette = false;
     bool partHasMaterialSlots = false;
-    uint activeGroupScanCount = 0;
     float ownGroupErrorOverDistance = 0.0f;
     CLodMeshMetadata clodMeshMetadata = (CLodMeshMetadata)0;
     bool reyesDisplacementCandidate = false;

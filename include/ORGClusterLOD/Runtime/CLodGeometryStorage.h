@@ -10,7 +10,6 @@
 
 #include <ORGClusterLOD/Runtime/CLodGeometryTypes.h>
 #include <ORGModuleServices/Modules/FileReadService.h>
-#include <ORGClusterLOD/Runtime/CLodPublishedState.h>
 
 namespace org::clod {
 
@@ -23,10 +22,7 @@ public:
 	virtual void GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingDomainSnapshot&) const = 0;
 	virtual void DrainCLodStreamingDomainEvents(
 		std::vector<org::clod::CLodStreamingDomainEvent>&, uint64_t&) = 0;
-	// The groups whose clusters refine into a group, in the active branches. What the pages' dependencies are checked against
-	// (ORGCLOD_STREAMING_VALIDATE).
-	virtual void GetCLodParentGroups(uint32_t, std::vector<uint32_t>&) const = 0;
-	// The CLOD_BRANCH_* the views take; the parents of forked DAGs follow it.
+	// The CLOD_BRANCH_* the views take.
 	virtual void SetCLodActiveBranches(uint32_t) = 0;
 	virtual org::clod::CLodStreamingDebugStats GetCLodStreamingDebugStats() const = 0;
 	virtual void ProcessCLodDiskStreamingIO() = 0;
@@ -35,8 +31,8 @@ public:
 	virtual void DrainCompletedCLodPageReads(std::vector<org::clod::CLodPageReadCompletion>&) = 0;
 	// Written in place, in the order of the streaming uploads: where a part's root page is (CLod::RootPages), 0 for nowhere.
 	virtual void SetCLodRootPageAddress(uint32_t part, uint32_t address) = 0;
-	// Until traversal reads the directory (stage 7 of BasicRenderer docs/clod-unified-parts-plan.md): the page map entries of the groups in
-	// the pages from entry on that are used together. Zeros: they are nowhere. No addresses: they will not be loaded, for culling.
+	// Where the pages from entry on are that are used together, 0 for nowhere. The GPU reads this in the part's directory; the storage keeps it
+	// to say whose page an address is.
 	virtual void SetCLodPageAddresses(uint32_t part, uint32_t entry, std::span<const uint32_t> addresses) = 0;
 	// Asks for the part that a PartNamed event's number stands for. ServiceCLodParts, called once a service pass, starts the reads and
 	// registers what was read, in the background and a bounded amount each time.
@@ -53,8 +49,6 @@ public:
 	virtual PagePool* GetCLodPagePool() const = 0;
 	virtual void SetCLodStreamingUploadFunction(PagePool::UploadFn) = 0;
 	virtual void SetCLodStreamingWakeFunction(std::function<void()>) = 0;
-	// Where streaming publishes its filled residency bitsets (ORGClusterLOD/Runtime/CLodPublishedState.h); null before the host has one.
-	virtual std::shared_ptr<org::clod::ICLodResidencyPublisher> GetCLodResidencyStorages() const = 0;
 };
 
 } // namespace org::clod

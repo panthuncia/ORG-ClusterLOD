@@ -24,18 +24,6 @@ inline constexpr uint32_t CLodPageHostWordOffset(uint32_t descriptorOffset, uint
 	return descriptorOffset + meshletCount * static_cast<uint32_t>(sizeof(CLodMeshletDescriptor)) + meshletIndex * 4u;
 }
 
-// Runtime-filled entry mapping a group-local page index to where the page is in the pool.
-struct GroupPageMapEntry
-{
-	uint32_t pageAddress = 0; // PagePool::GetPageAddress; 0: not mapped
-	uint32_t state = 0;       // CLOD_PAGE_MAP_UNLOADABLE, else 0
-	// Diagnostic ownership survives physical-page reuse and detects a draw
-	// resolving another mesh's otherwise-valid page-map entry.
-	uint32_t ownerMeshMetadataIndex = 0xFFFFFFFFu;
-	uint32_t ownerPageMapBase = 0xFFFFFFFFu;
-};
-// GroupPageMapEntry::state of the first, unmapped entry of a group that streaming gave up loading (clodStructs.hlsli has the same value).
-static constexpr uint32_t CLOD_PAGE_MAP_UNLOADABLE = 0xFFFFFFFFu;
 // A word of a part's directory (in its root page, one for each entry): the address of a page that can be read, this for one that cannot be
 // loaded, or 0 (clodStructs.hlsli has the same value). Entry 0 has none: the part record says where the root page is.
 static constexpr uint32_t CLOD_DIRECTORY_UNLOADABLE = 0x80000000u;
@@ -149,12 +137,9 @@ static constexpr uint32_t CLOD_NODE_PORTAL = 3u;
 static constexpr uint32_t CLOD_ASSEMBLY_TRANSFORM_SENTINEL = 0xFFFFFFFFu;
 static constexpr uint32_t CLOD_ASSEMBLY_BONE_REMAP_SENTINEL = 0xFFFFFFFFu;
 static constexpr uint32_t CLOD_ASSEMBLY_MAX_STACK_DEPTH = 8u;
-// The stack depth of a portal whose part is not loaded: beyond the maximum, so that no traversal follows the portal.
-static constexpr uint32_t CLOD_PORTAL_PART_NOT_LOADED = 0xFFFFFFFFu;
 // A part portal (docs/merge_hierarchies.md): the instance opens a node of another registered mesh, the part, instead
-// of a part library copied into this one. Before upload, targetNode is the node within the part and stackDepth
-// the part's place in the root's external parts; the geometry store writes the part's global node and depth 1 once
-// the part is registered, and CLOD_PORTAL_PART_NOT_LOADED until then.
+// of a part library copied into this one. targetNode is the node within the part, and stackDepth the part's place in the root's external
+// parts, which is where its root page names it.
 static constexpr uint32_t CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL = 1u << 31;
 
 struct ClusterLODAssemblyTransform

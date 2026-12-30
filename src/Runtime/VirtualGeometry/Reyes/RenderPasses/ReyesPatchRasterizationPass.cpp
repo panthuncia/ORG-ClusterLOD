@@ -56,11 +56,8 @@ ReyesPatchRasterBindings ReyesPatchRasterizationPass::Declare(org::PassBuilder& 
     if (const auto seed = org::clod::ReadCLodBuildSeed()) (void)UpdateViews(*seed);
     builder.PreferQueue(org::QueueKind::Compute).AutomaticQueueAssignment();
     builder.ShaderResource(
-        org::clod::res::AssemblyPlacements,
         org::clod::res::MeshTemplates,
-        org::clod::in::view::Cameras,
-        org::clod::res::AssemblyTransforms,
-        org::clod::res::AssemblyBoneRemapIndices);
+        org::clod::in::view::Cameras);
     org::clod::DeclareCLodSceneImports(builder);
     org::clod::DeclareCLodDeformationImports(builder);
     // The displacement material and what the host's displacement reads.

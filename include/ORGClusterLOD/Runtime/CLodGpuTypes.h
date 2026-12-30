@@ -33,86 +33,26 @@ struct CLodRuntimeAssemblyTransform
 
 struct CLodMeshMetadata
 {
-    uint32_t groupsBase;
-    uint32_t segmentsBase;
-    uint32_t lodNodesBase;
-    uint32_t topNode; // global node index to start traversal from
-    uint32_t groupChunkTableBase;
-    uint32_t groupChunkTableCount;
-    uint32_t pageMapBase; // global offset into GroupPageMap buffer for this mesh
-    uint32_t lodLevelInfoBase;
-    uint32_t lodLevelCount;
-    uint32_t maxDepth;
-    uint32_t assemblyTransformBase;
-    uint32_t assemblyTransformCount;
-    uint32_t assemblyInstanceBase;
-    uint32_t assemblyInstanceCount;
-    uint32_t nodeSkinningInfoBase;
-    uint32_t nodeSkinningInfoCount;
-    uint32_t nodeBoneIndexBase;
-    uint32_t nodeBoneIndexCount;
-    uint32_t nodeBoneLimit;
-    uint32_t meshIdentityLo;
-    uint32_t meshIdentityHi;
-    uint32_t materialSlotCount; // >1: descriptors store a material slot (word 15)
-    float coarseCutSphere[4]{};
-    float coarseCutRefineError = -1.0f;
-    float coarseCutMinError = 0.0f;
+    float coarseCutSphere[4]{}; // Object space, enclosing every group.
+    float coarseCutRefineError = -1.0f; // Largest error of any group finer than the coarsest level; negative if there are none.
+    float coarseCutMinError = 0.0f; // Smallest error of a coarsest level group.
+    uint32_t lodLevelCount = 0u;
+    uint32_t maxDepth = 0u;
+    uint32_t meshIdentityLo = 0u;
+    uint32_t meshIdentityHi = 0u;
+    uint32_t materialSlotCount = 0u; // >1: descriptors store a material slot (word 15)
+    uint32_t rootPageSlot = 0u; // the part's row of CLod::RootPages + 1; 0: it has no pages
     uint32_t vertexFlags = 0u; // the host's vertex layout flags (VERTEX_*), as the mesh's pages and skinning take them
     uint32_t meshFlags = 0u; // CLOD_MESH_FLAG_*
     uint32_t vertexByteSize = 0u; // the host's vertex stride
     uint32_t numVertices = 0u; // the host mesh's vertex count
-    uint32_t rootPageSlot = 0u; // the part's row of CLod::RootPages + 1; 0: it has no pages
-    uint32_t pad0[3]{};
 };
-static_assert(sizeof(CLodMeshMetadata) == 144, "CLodMeshMetadata must match the HLSL structured-buffer layout");
-
-// What a placement gives the part an assembly transform places; one row per CLod::AssemblyTransforms row.
-struct CLodAssemblyPlacement
-{
-    uint32_t materialBase = 0; // first palette row of the part
-    uint32_t boneRemapBase = 0; // into CLod::AssemblyBoneRemapIndices
-    uint32_t boneRemapCount = 0; // 0: the part's joints are the draw's
-    uint32_t reserved = 0;
-};
-static_assert(sizeof(CLodAssemblyPlacement) == 16, "CLodAssemblyPlacement must match the HLSL structured-buffer layout");
+static_assert(sizeof(CLodMeshMetadata) == 64, "CLodMeshMetadata must match the HLSL structured-buffer layout");
 
 // A hierarchy root: its portals open other meshes (parts) with transforms, which ray tracing places per row.
 inline constexpr uint32_t CLOD_MESH_FLAG_PART_PORTAL_ROOT = 1u << 0;
 // Its nodes and clusters have bone lists: traversal deforms their bounds.
 inline constexpr uint32_t CLOD_MESH_FLAG_NODE_SKINNING = 1u << 1;
-
-// A group as shaders read it, in global indices. The builder's record is ClusterLODGroup; CLodGeometryStore makes this from it at
-// registration.
-struct CLodGpuGroup
-{
-    clodBounds bounds; // center/radius/error
-    uint32_t firstMeshlet = 0;
-    uint32_t meshletCount = 0;
-    uint16_t entry = 0; // of the group's first page in its part (CLodPackEntryName). 0 too for a group without pages
-    uint16_t depth = 0; // 0 at the finest level; only diagnostics read it
-    uint32_t partIndex = 0; // the CLodMeshMetadata row of the part that owns the group
-    float measuredGeometricError = 0.0f; // mesh units; bounds.error when the part has no error channels
-    uint32_t firstSegment = 0;
-    uint32_t segmentCount = 0;
-    float appearanceError = 0.0f; // mesh units; 0 when the part has no error channels
-    uint32_t flags = 0; // CLOD_GROUP_FLAG_*
-    uint32_t pageMapBase = 0;
-    uint32_t pageCount = 0;
-    int32_t parentGroupId = -1; // -1 at the top of the part
-    float maxParentError = 0.0f;
-    float representationError = 0.0f;
-    int32_t branchGroupId = -1;
-};
-static_assert(sizeof(CLodGpuGroup) == 80, "CLodGpuGroup must match clodStructs.hlsli");
-
-struct CLodHierarchyLevelInfo
-{
-    uint32_t topNode = 0;
-    uint32_t nodeRangeOffset = 0;
-    uint32_t nodeRangeCount = 0;
-    uint32_t pad0 = 0;
-};
 
 struct CLodStreamingRequest
 {
@@ -124,10 +64,8 @@ struct CLodStreamingRequest
 
 struct CLodStreamingRuntimeState
 {
-    uint32_t activeGroupScanCount = 0;
     uint32_t useRestart = 0; // CLOD_USE_REPORT_RESTART (clodUsedPagesRootConstants.h)
-    uint32_t activeGroupsBitsetWordCount = 0;
-    uint32_t pad2 = 0;
+    uint32_t pad[3]{};
 };
 
 struct CLodReplayBufferState {
@@ -189,17 +127,6 @@ inline constexpr uint32_t PackedVisibleClusterViewMask = (1u << PackedVisibleClu
 // Draw record indices above this do not fit a packed visible cluster.
 inline constexpr uint32_t PackedVisibleClusterInstanceMask = (1u << PackedVisibleClusterInstanceBits) - 1u;
 inline constexpr uint32_t PackedVisibleClusterLocalMeshletBits = 14u;
-inline constexpr uint32_t PackedVisibleClusterGroupBits = 21u; // 12 in word 1, 9 in word 2
-// Global CLod index spaces, bounded by what the packed records hold.
-inline constexpr uint64_t CLodMaxGlobalGroups = 1ull << PackedVisibleClusterGroupBits;
-
-// CLod::LinkTargets: a link group's targets in a row from its firstSegment, a group each. clodPartAccess.hlsli reads them.
-inline constexpr uint32_t CLodLinkTargetGroupMask = (1u << 24) - 1u;
-inline constexpr uint32_t CLodLinkTargetBranchShift = 24u; // the CLOD_BRANCH_* of the views that need the target
-inline constexpr uint32_t CLodLinkTargetLastBit = 1u << 31;
-static_assert(CLodMaxGlobalGroups <= CLodLinkTargetGroupMask + 1ull);
-inline constexpr uint64_t CLodMaxGlobalNodes = 1ull << 29; // TraverseNodeRecord node id
-inline constexpr uint64_t CLodMaxGlobalPageMapEntries = 1ull << 20; // voxel clusters pack their page-map slot in 20 bits
 inline constexpr uint32_t PackedVisibleClusterPageAddressBits = 20u; // PagePool::kPageAddressBits
 inline constexpr uint32_t PackedVisibleClusterInvalidShadowClipmapIndex = 0xFFFFFFFFu;
 inline constexpr uint32_t PackedVisibleClusterStrideBytes = 16u;

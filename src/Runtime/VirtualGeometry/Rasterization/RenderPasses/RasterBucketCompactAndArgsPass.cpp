@@ -98,8 +98,7 @@ RasterBucketCompactAndArgsBindings RasterBucketCompactAndArgsPass::Declare(org::
         builder.ShaderResource(m_visibleClustersCounterBuffer),
         builder.ShaderResource(m_compactedBaseCounterBuffer)};
     builder.ShaderResource(
-        org::clod::res::MeshTemplates,
-        org::clod::res::AssemblyPlacements);
+        org::clod::res::MeshTemplates);
     if (m_slabs) builder.ShaderResource(org::modules::ResourceGroupResolver(m_slabs));
     org::clod::DeclareCLodSceneImports(builder);
     org::clod::DeclareCLodDeformationImports(builder);

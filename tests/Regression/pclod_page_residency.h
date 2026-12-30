@@ -177,8 +177,8 @@ struct PageResidencyModel {
 		if (any && !known) error = "a page can be loaded though what it waits for cannot";
 	}
 
-	// The old tables, from the changes alone.
-	void WriteOldTables() {
+	// What can be read, from the changes alone.
+	void TakeChanges() {
 		for (const Residency::Change& change : residency.Changes()) {
 			if (!residency.IsPage(change.slot)) {
 				error = "a change of a page that is not there";
@@ -234,7 +234,7 @@ std::string CasePageResidency(uint64_t seed, std::string& text) {
 	const uint32_t steps = random.Range(200u, 3000u);
 	for (uint32_t step = 0; step < steps; ++step) {
 		model.Step();
-		model.WriteOldTables();
+		model.TakeChanges();
 		if (std::string error = model.Check(); !error.empty()) return std::format("{} (step {})", error, step);
 	}
 	text = std::format("{} steps, {} evictions, {} pages waited, {} forked parts, {} usable groups seen", steps, model.evictions, model.waited, model.forked, model.usable);

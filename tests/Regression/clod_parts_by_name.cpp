@@ -1,11 +1,11 @@
-// A root's parts by name (CLodGeometryStore.h, "Parts by name"): the store loads them itself, when something asks for the group that stands
-// for one.
+// A root's parts by name (CLodGeometryStore.h, "Parts by name"): the store loads them itself, when something asks for the root page of one by
+// the number that stands for it.
 //
 //   clod_parts_by_name order [seed] [count]   roots, requests, background tasks, instances and a host's own registrations of the parts, in
-//                                             a random order. In between a portal is open to its part or not, never half; at the end the
-//                                             tables are those of a store whose host registered every part first
+//                                             a random order. A root's references name the same parts whichever came first, and never
+//                                             change; at the end they are those of a store whose host registered every part first
 //   clod_parts_by_name missing|content|damaged   a part whose entry is gone, is another than the portals were built against, or is cut
-//                                             off: its portals stay shut, its link groups need its stand-in, and all others open
+//                                             off: the references to it keep a number without pages, and all others lead to their part
 //
 // The device is WARP and gets no command list: it only backs the store's buffers, whose contents are read from their CPU copies.
 // Exit code: 0 pass, 1 bug, 2 broken control or setup.
@@ -48,6 +48,7 @@
 #include <Render/Runtime/ScopedActiveGraphServices.h>
 #include <Render/Runtime/UploadPolicyServiceAccess.h>
 
+#include <ORGModuleServices/Buffers/BufferView.h>
 #include <ORGModuleServices/Buffers/DynamicBuffer.h>
 #include <ORGModuleServices/Modules/DefaultModuleHost.h>
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
@@ -127,7 +128,6 @@ public:
 
 class NoPublishedState final : public clod::ICLodPublishedState {
 public:
-	std::shared_ptr<clod::ICLodNonResidentBitsBinding> BindNonResidentBits(std::shared_ptr<org::Buffer>) const override { return nullptr; }
 	void DeclareCullingInputs(org::RenderPassBuilder&, const clod::CLodPhase&, bool) const override {}
 };
 
@@ -306,20 +306,14 @@ bool BuildCache(const fs::path& cache) {
 
 // ---- A store, and its tables as text that two stores share.
 
-struct Portal {
-	ClusterLODAssemblyInstance row;
-	std::string target; // the node it opens; empty while its part is not there
-};
-
 class StoreRun {
 public:
 	clod::CLodGeometryStore store;
 	std::map<uint32_t, std::shared_ptr<CLodMeshAsset>> parts, roots; // those the host registered
 	std::map<uint32_t, uint32_t> templates;                          // by root: its active template's row
-	std::set<uint32_t> standIns, loaded, failed;                     // by the group that stands for a part
-	std::map<uint32_t, uint32_t> partNumbers;                        // of those groups: what a request names
-	void Request(uint32_t standIn, uint32_t priority) { store.RequestCLodPart(partNumbers.at(standIn), priority); }
-	std::set<uint32_t> active;                                       // the bases of the active ranges
+	std::set<uint32_t> standIns, loaded, failed;                     // by the number that stands for a part
+	void Request(uint32_t standIn, uint32_t priority) { store.RequestCLodPart(standIn, priority); }
+	std::set<uint32_t> active;                                       // the numbers of the active parts
 	uint32_t observed = 0;                                           // calls of the parts observer
 	std::string error;
 
@@ -329,6 +323,11 @@ public:
 			if (const auto buffer = std::dynamic_pointer_cast<org::DynamicBuffer>(resource)) buffer->EnableVersionedGraphJournal();
 		}
 		store.SetPartsObserver([this](std::span<const CLodAttachedPart>) { ++observed; });
+		// The template table starts with room for one row, and CreateStaticTemplates only asks for more. Adding rows grows it.
+		std::lock_guard lock(store.AuthoringMutex());
+		std::vector<std::unique_ptr<org::BufferView>> rows;
+		for (uint32_t i = 0; i < 4u * kRoots; ++i) rows.push_back(store.AddTemplateRow({}));
+		for (const auto& row : rows) store.ReleaseTemplateRow(row.get());
 	}
 
 	bool Register(const std::shared_ptr<CLodMeshAsset>& asset, std::vector<const CLodMeshAsset*> portalParts = {}) {
@@ -370,107 +369,60 @@ public:
 		uint64_t generation = 0;
 		store.DrainCLodStreamingDomainEvents(events, generation);
 		for (const auto& event : events) {
-			const uint32_t group = event.groupsBase;
+			const uint32_t part = event.standInPart;
 			switch (event.kind) {
-			case CLodStreamingDomainEventKind::PartNamed:
-				Expect(standIns.insert(group).second && std::ranges::none_of(partNumbers, [&](const auto& named) { return named.second == event.standInPart; }),
-					"a part named once, by a number of its own");
-				partNumbers[group] = event.standInPart;
-				break;
+			case CLodStreamingDomainEventKind::PartNamed: Expect(standIns.insert(part).second, "a part named once, by a number of its own"); break;
 			case CLodStreamingDomainEventKind::PartLoaded:
-				Expect(standIns.contains(group) && !failed.contains(group) && loaded.insert(group).second && event.standInPart == partNumbers[group] && event.priority != 0u &&
-						Rows<CLodGpuGroup>(res::Groups).at(Rows<CLodMeshMetadata>(res::MeshMetadata).at(event.standInPart).groupsBase).partIndex == event.standInPart,
-					"a named part loaded once, under the number it was named by, with groups of its own and a priority");
+				Expect(standIns.contains(part) && !failed.contains(part) && loaded.insert(part).second && event.priority != 0u && Loaded(Rows<CLodMeshMetadata>(res::MeshMetadata).at(part)),
+					"a named part loaded once, under the number it was named by, with a priority");
 				break;
-			case CLodStreamingDomainEventKind::PartFailed:
-				Expect(standIns.contains(group) && !loaded.contains(group) && failed.insert(group).second && event.standInPart == partNumbers[group], "a named part to fail once");
+			case CLodStreamingDomainEventKind::PartFailed: Expect(standIns.contains(part) && !loaded.contains(part) && failed.insert(part).second, "a named part to fail once"); break;
+			case CLodStreamingDomainEventKind::PartActivated: {
+				Expect(active.insert(event.streamed.part).second, "a part activated while it was not active");
+				if (event.streamed.references == nullptr) break;
+				const auto [known, first] = m_references.try_emplace(event.streamed.part, event.streamed.references);
+				Expect(first || known->second == event.streamed.references, "a root's references never to change");
 				break;
-			case CLodStreamingDomainEventKind::ActiveRangeAdded:
-				Expect(active.insert(group).second, "a range added while it was not active");
-				if (event.streamed.references != nullptr) m_references[event.streamed.part] = event.streamed.references;
-				break;
-			case CLodStreamingDomainEventKind::ActiveRangeRemoved: Expect(active.erase(group) == 1u, "a range removed while it was active"); break;
+			}
+			case CLodStreamingDomainEventKind::PartDeactivated: Expect(active.erase(event.streamed.part) == 1u, "a part deactivated while it was active"); break;
 			default: break;
 			}
 		}
 	}
 
-	// What roots were given for their parts when they were registered holds however and whenever the part is loaded.
-	void CheckReferences() {
-		const auto metadata = Rows<CLodMeshMetadata>(res::MeshMetadata);
-		for (const auto& [root, references] : m_references) {
-			for (const CLodPartReference& reference : *references) {
-				if (reference.rootSlot == 0u) continue;
-				const CLodMeshMetadata& part = metadata.at(reference.part);
-				const bool loaded = part.meshIdentityLo != 0u || part.meshIdentityHi != 0u;
-				Expect(loaded ? part.rootPageSlot == reference.rootSlot : part.rootPageSlot == 0u, "a root's reference to name the part and its root page");
-				Expect(std::ranges::none_of(partNumbers, [&](const auto& named) { return named.second == reference.part && this->loaded.contains(named.first) && !loaded; }), "a loaded part under the number it was named by");
-			}
-		}
-	}
-
-	// The portals and link groups of a root. Also checks what holds at any time.
+	// Whether a root was shown yet: its references are known from then on.
+	bool Shown(uint32_t root) const { return m_references.contains(m_rootParts.at(root)); }
+	// The parts that a root's pages name, in their order. Also checks what holds at any time.
 	std::vector<std::string> Describe(uint32_t root) {
-		CheckReferences();
 		const auto metadata = Rows<CLodMeshMetadata>(res::MeshMetadata);
-		const auto groups = Rows<CLodGpuGroup>(res::Groups);
-		const auto nodes = Rows<ClusterLODNode>(res::Nodes);
-		const auto instances = Rows<ClusterLODAssemblyInstance>(res::AssemblyInstances);
-		const auto targets = Rows<uint32_t>(res::LinkTargets);
-		const auto row = std::ranges::find_if(metadata, [&](const CLodMeshMetadata& mesh) { return mesh.meshIdentityLo == m_rootIdentity.at(root) && mesh.meshIdentityHi == 0u; });
-		if (row == metadata.end()) {
-			Expect(false, "a metadata row of the root");
-			return {};
-		}
+		Expect(metadata.at(m_rootParts.at(root)).meshIdentityLo == m_rootIdentity.at(root), "a metadata row of the root");
 		std::vector<std::string> out;
-		const auto view = CLodPartView(m_rootData.at(root));
-		const auto groupPortals = view.GroupPortals();
-		std::map<uint32_t, bool> waits; // by link group: whether one of its own portals is shut
-		std::vector<bool> shut(row->assemblyInstanceCount);
-		for (uint32_t i = 0; i < row->assemblyInstanceCount; ++i) {
-			const ClusterLODAssemblyInstance& portal = instances[row->assemblyInstanceBase + i];
-			if ((portal.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) == 0u) continue;
-			shut[i] = portal.stackDepth == CLOD_PORTAL_PART_NOT_LOADED;
-			out.push_back(std::format("portal {} transform {} flags {:x} {}", i, portal.transformIndex - row->assemblyTransformBase, portal.flags,
-				shut[i] ? std::string("shut") : std::format("depth {} {}", portal.stackDepth, Name(nodes[portal.targetNode]))));
-		}
-		for (const auto& [group, portal] : groupPortals) waits[group] = waits[group] || shut[portal];
-		for (const auto& [group, waiting] : waits) {
-			std::vector<std::string> names;
-			bool standIn = false;
-			for (uint32_t at = groups[row->groupsBase + group].firstSegment;; ++at) {
-				const uint32_t target = targets.at(at) & CLodLinkTargetGroupMask;
-				standIn = standIn || standIns.contains(target);
-				names.push_back(standIns.contains(target) ? std::string("a stand-in") : std::format("{} branches {}", Name(groups[target]), targets[at] >> CLodLinkTargetBranchShift & CLOD_BRANCH_ALL));
-				if ((targets[at] & CLodLinkTargetLastBit) != 0u) break;
-			}
-			std::ranges::sort(names);
-			// Nested portals of the root's own parts can wait too, so a stand-in may be there without a shut portal of the group itself.
-			Expect(standIn || !waiting, "a link group with a shut portal to need the stand-in of its part");
-			std::string text = std::format("link group {} needs", group);
-			for (const std::string& name : names) text += " [" + name + "]";
-			out.push_back(std::move(text));
+		for (const CLodPartReference& reference : *m_references.at(m_rootParts.at(root))) {
+			const CLodMeshMetadata& part = metadata.at(reference.part);
+			Expect(reference.rootSlot != 0u && (Loaded(part) ? part.rootPageSlot == reference.rootSlot : part.rootPageSlot == 0u), "a root's reference to name the part and its root page");
+			Expect(Loaded(part) || (standIns.contains(reference.part) && !loaded.contains(reference.part)), "a loaded part under the number it was named by");
+			out.push_back(std::format("reference {} {}", out.size(), Loaded(part) ? Name(part) : std::string("waits")));
 		}
 		return out;
-	}
-	bool AnyShut(uint32_t root) {
-		return std::ranges::any_of(Describe(root), [](const std::string& line) { return line.ends_with("shut"); });
 	}
 	bool RegisterRootNoted(uint32_t root, bool withParts) {
 		auto cached = CLodCache::TryLoadMergedMesh(RootKey(root));
 		if (!cached) return false;
-		m_rootData[root] = std::move(cached->prebuiltData);
 		m_rootIdentity[root] = m_identity + 1u;
-		return RegisterRoot(root, withParts);
+		if (!RegisterRoot(root, withParts)) return false;
+		const auto metadata = Rows<CLodMeshMetadata>(res::MeshMetadata);
+		const auto row = std::ranges::find_if(metadata, [&](const CLodMeshMetadata& mesh) { return mesh.meshIdentityLo == m_rootIdentity[root] && mesh.meshIdentityHi == 0u; });
+		if (row != metadata.end()) m_rootParts[root] = static_cast<uint32_t>(row - metadata.begin());
+		return row != metadata.end();
 	}
-	// Each group's name is its bounds: that they differ is a control.
-	size_t DistinctGroups(size_t& count) {
+	// A part's name is its bounds and errors: that they differ is a control.
+	size_t DistinctParts(size_t& count) {
 		std::set<std::string> names;
 		count = 0;
 		for (const auto& mesh : Rows<CLodMeshMetadata>(res::MeshMetadata)) {
-			if (mesh.meshIdentityLo == 0u) continue;
+			if (!Loaded(mesh)) continue;
 			++count;
-			names.insert(Name(Rows<CLodGpuGroup>(res::Groups)[mesh.groupsBase]));
+			names.insert(Name(mesh));
 		}
 		return names.size();
 	}
@@ -479,7 +431,7 @@ public:
 	}
 
 private:
-	std::map<uint32_t, std::shared_ptr<const std::vector<CLodPartReference>>> m_references; // by root
+	std::map<uint32_t, std::shared_ptr<const std::vector<CLodPartReference>>> m_references; // by the root's number
 	template <class T>
 	std::vector<T> Rows(std::string_view name) const {
 		const auto buffer = std::dynamic_pointer_cast<org::DynamicBuffer>(store.Resources().at(name));
@@ -488,16 +440,14 @@ private:
 		if (!rows.empty()) std::memcpy(static_cast<void*>(rows.data()), bytes.data(), rows.size() * sizeof(T));
 		return rows;
 	}
-	static std::string Name(const CLodGpuGroup& group) {
-		return std::format("group {} {} {} r{} e{} depth {}", group.bounds.center[0], group.bounds.center[1], group.bounds.center[2], group.bounds.radius, group.bounds.error, group.depth);
-	}
-	static std::string Name(const ClusterLODNode& node) {
-		const auto& metric = node.traversalMetric;
-		return std::format("node {} {} {} r{} e{}", metric.cullingSphere.x, metric.cullingSphere.y, metric.cullingSphere.z, metric.cullingSphere.w, metric.maxQuadricError);
+	static bool Loaded(const CLodMeshMetadata& mesh) { return mesh.meshIdentityLo != 0u || mesh.meshIdentityHi != 0u; }
+	static std::string Name(const CLodMeshMetadata& mesh) {
+		const auto& sphere = mesh.coarseCutSphere;
+		return std::format("part {} {} {} r{} e{} {}", sphere[0], sphere[1], sphere[2], sphere[3], mesh.coarseCutRefineError, mesh.coarseCutMinError);
 	}
 	uint32_t m_identity = 0;
 	std::map<uint32_t, uint32_t> m_rootIdentity;
-	std::map<uint32_t, ClusterLODPrebuiltData> m_rootData;
+	std::map<uint32_t, uint32_t> m_rootParts; // their numbers
 };
 
 // All that can be done, until nothing is left to do.
@@ -520,12 +470,18 @@ std::map<uint32_t, std::vector<std::string>> Reference(std::string& error) {
 	for (uint32_t root = 0; root < kRoots; ++root) {
 		run.Expect(run.RegisterRootNoted(root, true), "each root registered over its parts");
 		if (!run.error.empty()) break;
+		run.Toggle(root);
+		run.TakeEvents();
+		if (!run.Shown(root)) {
+			run.Expect(false, "references of each root once it is shown");
+			break;
+		}
 		described[root] = run.Describe(root);
-		run.Expect(std::ranges::any_of(described[root], [](const std::string& line) { return line.starts_with("portal"); }), "portals in each root");
+		run.Expect(!described[root].empty(), "references in each root");
 	}
 	size_t meshes = 0;
-	const size_t names = run.DistinctGroups(meshes);
-	run.Expect(meshes == kParts + kRoots && names == meshes, "a name for each group of its own");
+	const size_t names = run.DistinctParts(meshes);
+	run.Expect(meshes == kParts + kRoots && names == meshes, "a name for each part of its own");
 	error = run.error;
 	return described;
 }
@@ -533,9 +489,13 @@ std::map<uint32_t, std::vector<std::string>> Reference(std::string& error) {
 // What each root says now against the reference, which is final for one whose parts are all there.
 std::string CompareRoots(StoreRun& run, const std::map<uint32_t, std::vector<std::string>>& reference, bool all) {
 	for (const auto& [root, _] : run.roots) {
+		if (!run.Shown(root)) {
+			if (all) return std::format("root {} shown at the end", root);
+			continue;
+		}
 		const auto now = run.Describe(root);
 		if (!run.error.empty()) return run.error;
-		const bool waits = std::ranges::any_of(now, [](const std::string& line) { return line.ends_with("shut") || line.contains("a stand-in"); });
+		const bool waits = std::ranges::any_of(now, [](const std::string& line) { return line.ends_with("waits"); });
 		if (waits && !all) continue;
 		const auto& expected = reference.at(root);
 		if (now == expected) continue;
@@ -586,26 +546,27 @@ std::string OrderCase(uint64_t seed, const std::map<uint32_t, std::vector<std::s
 	}
 	for (const uint32_t root : rootsLeft) run.Expect(run.RegisterRootNoted(root, false), "a root registered without its parts");
 	for (const uint32_t part : partsLeft) run.Expect(run.RegisterPart(part), "a part registered by the host at any time");
+	for (uint32_t root = 0; root < kRoots; ++root) if (run.error.empty() && !run.Shown(root) && !run.templates.contains(root)) run.Toggle(root);
 	Finish(run, random);
 	const auto stats = run.store.GetCLodPartLoadStats();
 	text = std::format("{} parts by the host, {} named, {} loaded, {} observed", hostParts, stats.named, stats.loaded, run.observed);
 	if (!run.error.empty()) return run.error;
 	if (stats.failed != 0u || stats.loaded != stats.named) return std::format("every named part loaded, got {} of {}, and {} failed", stats.loaded, stats.named, stats.failed);
 	if (std::string wrong = CompareRoots(run, reference, true); !wrong.empty()) return wrong;
-	// The groups of a part stream while a root that opens it is shown, whichever came first.
+	// The pages of a part stream while a root that opens it is shown, whichever came first.
 	CLodStreamingDomainSnapshot snapshot;
 	run.store.GetCLodStreamingDomainSnapshot(snapshot);
 	std::set<uint32_t> listed;
-	for (const auto& range : snapshot.activeRanges) listed.insert(range.groupsBase);
-	if (listed != run.active || listed.size() != snapshot.activeRanges.size()) return std::format("the snapshot's active ranges to be those of the events, got {} and {}", listed.size(), run.active.size());
+	for (const auto& part : snapshot.streamedParts) listed.insert(part.part);
+	if (listed != run.active || listed.size() != snapshot.streamedParts.size()) return std::format("the snapshot's parts to be those of the events, got {} and {}", listed.size(), run.active.size());
 	std::set<std::string> opened;
 	for (const auto& [root, _] : run.templates) {
 		for (const auto& name : run.roots.at(root)->ExternalParts()) opened.insert(name.primPath);
 	}
-	if (listed.size() != opened.size() + run.templates.size()) return std::format("{} parts and {} roots active, got {} ranges", opened.size(), run.templates.size(), listed.size());
+	if (listed.size() != opened.size() + run.templates.size()) return std::format("{} parts and {} roots active, got {}", opened.size(), run.templates.size(), listed.size());
 	for (const auto& [root, _] : std::map(run.templates)) run.Toggle(root);
 	run.TakeEvents();
-	if (!run.active.empty()) return std::format("nothing active once no root is shown, got {} ranges", run.active.size());
+	if (!run.active.empty()) return std::format("nothing active once no root is shown, got {} parts", run.active.size());
 	return run.error;
 }
 
@@ -643,11 +604,11 @@ int RunBadPart() {
 		return kBug;
 	}
 	const auto stats = run.store.GetCLodPartLoadStats();
-	const auto shut = std::ranges::count_if(lines, [](const std::string& line) { return line.ends_with("shut"); });
-	const auto open = std::ranges::count_if(lines, [](const std::string& line) { return line.contains(" depth 1 node"); });
-	std::printf("%u loaded, %u failed, %lld portals shut, %lld open\n", stats.loaded, stats.failed, static_cast<long long>(shut), static_cast<long long>(open));
+	const auto shut = std::ranges::count_if(lines, [](const std::string& line) { return line.ends_with("waits"); });
+	const auto open = std::ranges::count_if(lines, [](const std::string& line) { return !line.ends_with("waits"); });
+	std::printf("%u loaded, %u failed, %lld references wait, %lld lead to a part\n", stats.loaded, stats.failed, static_cast<long long>(shut), static_cast<long long>(open));
 	if (stats.failed != 1u || stats.loaded != kParts - 1u || shut == 0 || open == 0 || run.active.size() != kParts) {
-		std::printf("BUG parts-by-name: expected one part refused, its portals shut and the %u others active with the root, got %zu active\n", kParts - 1u, run.active.size());
+		std::printf("BUG parts-by-name: expected one part refused, the references to it left waiting, and the %u others active with the root, got %zu active\n", kParts - 1u, run.active.size());
 		return kBug;
 	}
 	return kPass;

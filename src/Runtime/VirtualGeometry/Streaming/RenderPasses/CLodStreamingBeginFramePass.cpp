@@ -12,7 +12,6 @@
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
 #include "Render/PassBuilders.h"
 #include "Render/Runtime/UploadTypes.h"
-#include "Managers/UploadInstance.h"
 #include <ORGClusterLOD/RootConstants/clodClearUintBufferRootConstants.h>
 
 namespace org::clod {
@@ -54,15 +53,12 @@ namespace {
 }
 
 CLodStreamingBeginFramePass::CLodStreamingBeginFramePass(
-    std::function<org::UploadInstance*()> getUploadInstance,
     std::shared_ptr<org::Buffer> loadCounter,
     std::shared_ptr<org::Buffer> loadRequestKeys,
     std::shared_ptr<org::Buffer> usedPageBits,
     std::shared_ptr<org::Buffer> runtimeState,
     std::shared_ptr<org::Buffer> frameConstants,
     uint32_t pagePoolDescriptorBase,
-    std::function<bool(std::vector<uint32_t>&, uint32_t&, org::UploadInstance*)> queueNonResidentBitsUpload,
-    std::function<uint32_t(const org::clod::CLodFrame&)> getActiveGroupScanCount,
     std::function<void()> scheduleStreamingReadbacks,
     std::function<void()> processStreamingRequests,
     std::function<uint32_t()> getUseRestart)
@@ -72,12 +68,9 @@ CLodStreamingBeginFramePass::CLodStreamingBeginFramePass(
     , m_runtimeState(std::move(runtimeState))
     , m_frameConstants(std::move(frameConstants))
     , m_pagePoolDescriptorBase(pagePoolDescriptorBase)
-    , m_queueNonResidentBitsUpload(std::move(queueNonResidentBitsUpload))
-    , m_getActiveGroupScanCount(std::move(getActiveGroupScanCount))
     , m_scheduleStreamingReadbacks(std::move(scheduleStreamingReadbacks))
     , m_processStreamingRequests(std::move(processStreamingRequests))
     , m_getUseRestart(std::move(getUseRestart))
-    , m_getUploadInstance(std::move(getUploadInstance))
 {
 }
 
@@ -103,13 +96,6 @@ void CLodStreamingBeginFramePass::Update(const org::UpdateExecutionContext& exec
         return;
     }
 
-    // Retire upload-heap pages from completed frames.
-    org::UploadInstance* uploadInstance = m_getUploadInstance ? m_getUploadInstance() : nullptr;
-    if (uploadInstance) {
-        ZoneScopedN("CLodStreamingBeginFramePass::ProcessDeferredReleases");
-        uploadInstance->ProcessDeferredReleases(static_cast<uint8_t>(executionContext.frameIndex));
-    }
-
     if (m_scheduleStreamingReadbacks) {
         ZoneScopedN("CLodStreamingBeginFramePass::PollReadbacks");
         m_scheduleStreamingReadbacks();
@@ -119,16 +105,10 @@ void CLodStreamingBeginFramePass::Update(const org::UpdateExecutionContext& exec
         m_processStreamingRequests();
     }
 
-    // Bounded by the capacity of the residency bitset this frame's published
-    // state binds, so the scan never reaches past it.
-    const uint32_t activeGroupScanCount = m_getActiveGroupScanCount ? m_getActiveGroupScanCount(*frame) : 0u;
-
     {
         ZoneScopedN("CLodStreamingBeginFramePass::UploadRuntimeState");
         CLodStreamingRuntimeState state{};
-        state.activeGroupScanCount = activeGroupScanCount;
         state.useRestart = m_getUseRestart ? m_getUseRestart() : 0u;
-        state.activeGroupsBitsetWordCount = CLodBitsetWordCount(activeGroupScanCount);
         UploadBufferData(
             &state,
             sizeof(CLodStreamingRuntimeState),
@@ -141,27 +121,6 @@ void CLodStreamingBeginFramePass::Update(const org::UpdateExecutionContext& exec
         const org::clod::CLodFrameConstants constants = BuildFrameConstants(*frame, m_pagePoolDescriptorBase);
         UploadBufferData(&constants, sizeof(org::clod::CLodFrameConstants),
             org::runtime::UploadTarget::FromShared(m_frameConstants), 0);
-    }
-
-    // nonResidentBits stays on UploadInstance so it arrives in the same copy
-    // batch as slab page data — residency is never advertised before data lands.
-    if (!uploadInstance) return;
-
-    uint32_t nonResidentFirstWord = 0u;
-    {
-        ZoneScopedN("CLodStreamingBeginFramePass::UploadNonResidentBits");
-        bool hasNonResidentBitsUpload = false;
-        {
-            ZoneScopedN("CLodStreamingBeginFramePass::UploadNonResidentBits::Consume");
-            hasNonResidentBitsUpload = m_queueNonResidentBitsUpload
-                && m_queueNonResidentBitsUpload(
-                    m_nonResidentBitsUploadScratch,
-                    nonResidentFirstWord,
-                    uploadInstance);
-        }
-        TracyPlot(
-            "CLodBeginFrame.NonResidentBits.UploadWords",
-            static_cast<int64_t>(hasNonResidentBitsUpload ? m_nonResidentBitsUploadScratch.size() : 0u));
     }
 }
 

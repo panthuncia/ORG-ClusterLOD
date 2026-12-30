@@ -43,7 +43,6 @@ public:
 	struct Change {
 		uint32_t part = 0;
 		uint32_t entry = 0; // the first of the pages that are only used together
-		uint32_t groupsBase = 0; // the part's, as its CLodStreamedPart said
 		Published before = Published::Nothing, now = Published::Nothing;
 		std::span<const uint32_t> addresses; // of a usable one's pages
 		const CLodPartPages& pages;

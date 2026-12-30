@@ -42,11 +42,6 @@ namespace org::clod {
 
 struct CLodFrame;
 
-struct CLodActiveGroupsSnapshot {
-    uint32_t activeGroupScanCount = 0;
-    uint64_t generation = 0;
-};
-
 struct CLodDecodedRequest {
     uint32_t page = 0; // CLodPackEntryName
     uint32_t priority = 0u;
@@ -100,13 +95,13 @@ public:
     // A build's streaming passes, over the build's binding. They read only `binding` and the service's own state, and
     // change neither.
     void GatherStructuralPasses(org::RenderGraph& rg, CLodStreamingGraphBinding& binding, std::vector<org::ExternalPassDesc>& outPasses);
-    // The binding's resources by their ids (and the non-resident bits' resolver), for a graph whose CLod passes read them.
+    // The binding's resources by their ids for a graph whose CLod passes read them.
     void RegisterGraphResources(org::RenderGraph& rg, const CLodStreamingGraphBinding& binding);
     // The frame tail's passes (the feedback sort, the DirectStorage launch) and its after-execution work, in the last graph that
     // writes the feedback. The work is the caller's to keep (CLodStreamingTailExtension), not the binding's.
     CLodStreamingTailWork GatherStructuralTailPasses(org::RenderGraph& rg, CLodStreamingGraphBinding& binding, std::vector<org::ExternalPassDesc>& outPasses);
     // Submits this frame's async uploads (on `uploadQueueSlot` of the client's graph) and streaming feedback readback through
-    // `client`, then takes the newest active-group snapshot for the next frame. Call it after the tail's graph executes, with
+    // `client`. Call it after the tail's graph executes, with
     // the binding its passes were built with: nothing happens unless it shares the attached binding's buffers.
     void SubmitExternalWork(org::ExternalClient& client, const CLodStreamingGraphBinding* binding, const CLodStreamingTailWork& work,
         org::QueueSlotIndex uploadQueueSlot);
@@ -130,8 +125,6 @@ private:
     void ClearVirtualShadowUpgradeState() {}
 #endif
 
-    static uint32_t BitWordAddress(uint32_t key) { return key >> 5u; }
-    static uint32_t BitMask(uint32_t key) { return 1u << (key & 31u); }
     static uint32_t UnpackStreamingRequestPriority(const CLodStreamingRequest& req) { return (req.viewId >> 16u) & 0xffffu; }
 
     // One pass of the service. The pages are CLodPageStreamer's; the order is that of its functions.
@@ -146,24 +139,12 @@ private:
     void PublishServiceStats();
     void WriteStreamingTraceReport();
 
-    // The bits and page maps that traversal reads until it reads the directories (stage 7 of BasicRenderer docs/clod-unified-parts-plan.md):
-    // written here alone, from what the streamer tells the GPU.
-    void WriteOldTables(const CLodPageStreamer::Change& change);
-    void SetGroupResidentBit(uint32_t groupIndex, bool resident);
-    bool IsGroupResident(uint32_t groupIndex) const;
-    void EnsureStreamingStorageCapacity(uint32_t requiredGroupCount);
-    void QueuePendingNonResidentBitsUpload();
-    void CreateResidencyStorage(uint32_t capacity);
-    void PublishFilledResidencyStorages(uint64_t completedBatchId);
-    uint32_t BoundResidencyCapacity(const org::clod::CLodFrame& frame) const;
-    void MarkStreamingNonResidentBitsDirtyWord(uint32_t wordAddress);
-    void MarkStreamingNonResidentBitsDirtyAll();
-    // The next run of changed words; with everythingLeft, all the rest and the words between, which are the same on the GPU.
-    bool TryConsumeStreamingNonResidentBitsUpload(std::vector<uint32_t>& outBits, uint32_t& outFirstWord, uint32_t maxWords, bool everythingLeft);
+    // Tells the storage where the pages are now, and counts the groups in them.
+    void ReportPages(const CLodPageStreamer::Change& change);
 
     // These visit everything, so only on request.
-    // ORGCLOD_STREAMING_VALIDATE=1: the streamer's own state, what the GPU was told, and that the old bits say the same; and that every
-    // group with its bit has all groups it refines from.
+    // ORGCLOD_STREAMING_VALIDATE=1: the streamer's own state, what the GPU was told, and that every page that can be read has all pages it
+    // waits for.
     void ValidateResidency();
     // ORGCLOD_PAGE_SLAB_VALIDATE=1 or 2, when slabs went: no page is in them.
     void ValidateGoneSlabs();
@@ -205,7 +186,6 @@ private:
     void ObserveUploadBatchTickets();
     // The newest batch that has arrived, with all before it.
     uint64_t ArrivedUploadBatch() const;
-    void PublishActiveGroupSnapshot();
     void StartStreamingService();
     void StopStreamingService();
     void ResetStreamingStateForShutdown();
@@ -213,39 +193,10 @@ private:
     // will be made again.
     void DiscardGraphReadbacks();
 
-    // Non-resident bitset allocations, newest last. A capacity increase is a new
-    // allocation that the worker fills through its upload batches and publishes
-    // as a CLodResidencyStorage revision once that fill completes; it never
-    // resizes a bitset a frame may be reading. Every allocation a published
-    // state can still bind keeps receiving residency changes in the same batches
-    // as the newest, so page reuse remains ordered after every reader.
-    struct ResidencyStorage {
-        uint32_t capacity = 0;
-        std::shared_ptr<org::Buffer> retained; // until published
-        std::weak_ptr<org::Buffer> buffer;
-        bool fillQueued = false;
-        uint64_t fillBatchId = 0;
-        bool published = false;
-    };
-    std::vector<ResidencyStorage> m_residencyStorages; // streaming worker
-    // Frames bind the bitset of their published geometry cut; before the first
-    // cut this falls back to the initial allocation.
-    std::shared_ptr<org::clod::ICLodNonResidentBitsBinding> m_nonResidentBits;
-    std::shared_ptr<org::Buffer> m_initialResidencyStorage; // resolver fallback
     // The attached graph's binding (AttachGraph). Changed only while the service is stopped.
     std::shared_ptr<CLodStreamingGraphBinding> m_binding;
 
-    std::vector<uint32_t> m_streamingNonResidentBitsCpu;
-    uint32_t m_streamingResidentGroupsCount = 0u;
-    uint32_t m_streamingActiveGroupScanCount = 0u;
-    uint32_t m_streamingStorageGroupCapacity = CLodStreamingInitialGroupCapacity;
-    std::atomic<uint32_t> m_streamingGpuStorageGroupCapacity{CLodStreamingInitialGroupCapacity};
-    bool m_streamingNonResidentBitsUploadPending = false;
-    bool m_activeGroupSnapshotPending = true;
-    std::vector<uint32_t> m_streamingNonResidentBitsDirtyWords;
-    std::vector<uint8_t> m_streamingNonResidentBitsDirtyWordFlags;
-    size_t m_streamingNonResidentBitsDirtyWordCursor = 0u;
-    bool m_streamingNonResidentBitsDirtyWordsSorted = true;
+    uint32_t m_residentGroups = 0u;
 
     CLodStreamingTrace m_trace;
     CLodPageStreamer m_streamer;
@@ -330,10 +281,6 @@ private:
         std::make_shared<StreamingWakeState>();
     std::atomic<uint64_t> m_streamingServiceEpoch{1};
     std::atomic<bool> m_streamingServiceRunning{false};
-    uint64_t m_streamingServicePublishedGeneration = 0;
-    uint32_t m_publishedActiveGroupScanCount = 0;
-    BoundedSpscQueue<CLodActiveGroupsSnapshot, 4> m_activeGroupsSnapshotQueue;
-    std::optional<CLodActiveGroupsSnapshot> m_retainedActiveGroupsSnapshot;
 
     BoundedSpscQueue<std::shared_ptr<CLodUploadBatch>, 16> m_uploadBatchQueue;
     std::shared_ptr<CLodUploadBatch> m_retainedUploadBatch;
