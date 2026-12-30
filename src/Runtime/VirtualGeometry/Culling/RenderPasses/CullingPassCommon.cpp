@@ -73,6 +73,7 @@ uint32_t BuildCullingFlags(const CullingPassConfig& config, const CullingSetting
     }
     flags |= settings.softwareRasterThreshold << CLOD_WG_SW_RASTER_THRESHOLD_SHIFT;
     if (!config.isFirstPass) flags |= CLOD_WG_FLAG_PHASE2;
+    if (config.depthIsCurrent) flags |= CLOD_WG_FLAG_DEPTH_IS_CURRENT;
     return flags;
 }
 

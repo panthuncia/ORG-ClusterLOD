@@ -1292,6 +1292,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
             .useShadowCascadeViews = isShadow,
         };
         config.occlusionCulling = m_options.occlusionCulling;
+        config.depthIsCurrent = !isPhase1 || afterPassName == org::clod::kAnchorDepthPyramidPhase2;
 
         CullingPassResources resources;
         resources.outputs = {

@@ -111,6 +111,13 @@ bool CLodWorkGraphIsPhase2()
     return (CLOD_WG_FLAGS & CLOD_WG_FLAG_PHASE2) != 0u;
 }
 
+// The depth pyramid is this frame's: in the second phase, and in a first phase that runs after it (the transparent variant). Occlusion
+// tests then take this frame's bounds and camera, and nothing that they reject is tested again. Else it is the last frame's.
+bool CLodOcclusionDepthIsCurrent()
+{
+    return (CLOD_WG_FLAGS & (CLOD_WG_FLAG_PHASE2 | CLOD_WG_FLAG_DEPTH_IS_CURRENT)) != 0u;
+}
+
 // Shadow work culling could not carry this frame: a record past a full queue or buffer, or a page not resident. An
 // admitted page that received no depth is empty only if every caster that could reach it was rasterized, so the
 // shadow map completes such pages only in frames with none of this (VsmStampRenderedPageGenerationsCSMain).

@@ -231,18 +231,19 @@ void WG_ObjectCull(
                 const uint depthMapDescriptorIndex =
                     viewDepthSRVIndices[hdr.viewDataIndex].linearDepthSRVIndex;
                 if (depthMapDescriptorIndex != 0u) {
-                    const row_major matrix prevModelMatrix = instanceTransform.prevModel;
-                    const float3 prevViewSpaceCenter =
-                        ToViewSpace(objectSpaceCenter, prevModelMatrix, camera.prevView);
-                    const float prevUniformScale = MaxAxisScale_RowVector(prevModelMatrix);
+                    const bool depthIsCurrent = CLodOcclusionDepthIsCurrent();
+                    const row_major matrix testModelMatrix = depthIsCurrent ? instanceTransform.model : instanceTransform.prevModel;
+                    const float3 testViewSpaceCenter =
+                        ToViewSpace(objectSpaceCenter, testModelMatrix, depthIsCurrent ? camera.view : camera.prevView);
+                    const float testUniformScale = MaxAxisScale_RowVector(testModelMatrix);
                     occlusionCulled = CLodDrawSphereOccluded(
                         instanceData,
                         camera,
-                        prevViewSpaceCenter,
-                        coarseBounds.sphere.w * coarseBoundsScale * prevUniformScale,
-                        prevUniformScale,
+                        testViewSpaceCenter,
+                        coarseBounds.sphere.w * coarseBoundsScale * testUniformScale,
+                        testUniformScale,
                         depthMapDescriptorIndex,
-                        camera.prevUnjitteredProjection);
+                        depthIsCurrent ? camera.projection : camera.prevUnjitteredProjection);
                 }
             }
             if (occlusionCulled) {
@@ -503,7 +504,7 @@ void WG_TraverseNodes(
                         row_major matrix leafOcclusionProjection = cullCamera.projection;
                         uint leafOcclusionClassification = nodeCullClassification;
 
-                        if (!replaySource)
+                        if (!CLodOcclusionDepthIsCurrent())
                         {
                             leafOcclusionModel = instanceTransform.prevModel;
                             leafOcclusionView = cullCamera.prevView;
@@ -550,7 +551,7 @@ void WG_TraverseNodes(
                 if (leafOcclusionCulled)
                 {
                     WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_OCCLUSION, 1u);
-                    if (!replaySource)
+                    if (!CLodOcclusionDepthIsCurrent())
                     {
                         ReplayTryAppendNode(
                             rec.drawRecordIndex,
@@ -635,9 +636,8 @@ void WG_TraverseNodes(
                                 ResourceDescriptorHeap[CLOD_WG_VIEW_DEPTH_SRV_INDICES_DESCRIPTOR_INDEX];
                             const uint depthMapDescriptorIndex = viewDepthSRVIndices[cullViewId].linearDepthSRVIndex;
                             if (depthMapDescriptorIndex != 0) {
-                                if (replaySource) {
-                                    // Phase 2 replay: HZB is from this frame's Phase 1 depth,
-                                    // so test current-frame bounding spheres.
+                                if (CLodOcclusionDepthIsCurrent()) {
+                                    // This frame's depth, so test current-frame bounding spheres.
                                     occlusionCulled = CLodDrawSphereOccluded(
                                         instanceData,
                                         cullCamera,
@@ -666,7 +666,7 @@ void WG_TraverseNodes(
                         }
 
                         if (occlusionCulled) {
-                            if (!replaySource) {
+                            if (!CLodOcclusionDepthIsCurrent()) {
                                 ReplayTryAppendNode(
                                     rec.drawRecordIndex,
                                     rec.viewId,
@@ -1371,7 +1371,7 @@ bool WGReyesPatchHZBOccluded(
         return false;
     }
 
-    const bool phase2 = CLodWorkGraphIsPhase2();
+    const bool phase2 = CLodOcclusionDepthIsCurrent();
     const row_major matrix modelMatrix = phase2 ? objectData.model : objectData.prevModel;
     const row_major matrix viewMatrix = phase2 ? camera.view : camera.prevView;
     const row_major matrix projectionMatrix = phase2 ? camera.projection : camera.prevUnjitteredProjection;

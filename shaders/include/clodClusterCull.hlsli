@@ -619,9 +619,8 @@ void ClusterCullBody(
                     // keeping them out of registers during the main frustum/LOD loop.
                     StructuredBuffer<ClodCamera> occCameras =
                         ClodHostCameras();
-                    if (replaySource) {
-                        // Phase 2 replay: HZB is from this frame's Phase 1 depth,
-                        // so test current-frame bounding spheres.
+                    if (CLodOcclusionDepthIsCurrent()) {
+                        // This frame's depth, so test current-frame bounding spheres.
                         OcclusionCullingPerspectiveTexture2D(
                             occlusionCulled,
                             depthRes, numDepthMips, hzbUVScale,
@@ -664,7 +663,7 @@ void ClusterCullBody(
                             depthMapDescriptorIndex);
                     }
                     if (occlusionCulled) {
-                        if (!replaySource) {
+                        if (!CLodOcclusionDepthIsCurrent()) {
                             ReplayTryAppendMeshlet(
                                 b.drawRecordIndex,
                                 b.viewId,

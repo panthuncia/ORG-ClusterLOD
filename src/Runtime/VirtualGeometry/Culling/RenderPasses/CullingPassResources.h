@@ -54,6 +54,8 @@ struct CullingPassConfig {
     std::function<bool()> raysMayKeepPages;
     // CLodExtensionOptions::occlusionCulling: per-view depth occlusion is on (UsesPerViewDepthOcclusion outputs only).
     bool occlusionCulling = false;
+    // The pass runs after this frame's depth pyramid. Always so for the second phase.
+    bool depthIsCurrent = false;
 
     // Clusters are classified into hardware and software raster lists.
     bool UsesSWClassification() const { return CLodSoftwareRasterEnabled(softwareRaster); }

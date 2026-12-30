@@ -520,18 +520,19 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
         const uint depthMapDescriptorIndex =
             viewDepthSRVIndices[CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX].linearDepthSRVIndex;
         if (depthMapDescriptorIndex != 0u) {
-            const row_major matrix prevModelMatrix = instanceTransform.prevModel;
-            const float3 prevViewSpaceCenter =
-                ToViewSpace(objectSpaceCenter, prevModelMatrix, camera.prevView);
-            const float prevUniformScale = MaxAxisScale_RowVector(prevModelMatrix);
+            const bool depthIsCurrent = CLodOcclusionDepthIsCurrent();
+            const row_major matrix testModelMatrix = depthIsCurrent ? instanceTransform.model : instanceTransform.prevModel;
+            const float3 testViewSpaceCenter =
+                ToViewSpace(objectSpaceCenter, testModelMatrix, depthIsCurrent ? camera.view : camera.prevView);
+            const float testUniformScale = MaxAxisScale_RowVector(testModelMatrix);
             occlusionCulled = CLodDrawSphereOccluded(
                 instanceData,
                 camera,
-                prevViewSpaceCenter,
-                coarseBounds.sphere.w * coarseBoundsScale * prevUniformScale,
-                prevUniformScale,
+                testViewSpaceCenter,
+                coarseBounds.sphere.w * coarseBoundsScale * testUniformScale,
+                testUniformScale,
                 depthMapDescriptorIndex,
-                camera.prevUnjitteredProjection);
+                depthIsCurrent ? camera.projection : camera.prevUnjitteredProjection);
         }
     }
     if (occlusionCulled) {
@@ -923,7 +924,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             ResourceDescriptorHeap[CLOD_WG_VIEW_DEPTH_SRV_INDICES_DESCRIPTOR_INDEX];
         const uint depthMapDescriptorIndex = viewDepthSRVIndices[cullViewId].linearDepthSRVIndex;
         if (depthMapDescriptorIndex != 0) {
-            if (replaySource) {
+            if (CLodOcclusionDepthIsCurrent()) {
                 occlusionCulled = CLodDrawSphereOccluded(
                     instanceData,
                     cullCamera,
@@ -950,7 +951,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     }
 
     if (occlusionCulled) {
-        if (!replaySource) {
+        if (!CLodOcclusionDepthIsCurrent()) {
             ReplayTryAppendNode(rec.drawRecordIndex, rec.viewId, nodeLocalId, rec.assemblyTransformIndex);
         }
         walkedFor.raster = false;
