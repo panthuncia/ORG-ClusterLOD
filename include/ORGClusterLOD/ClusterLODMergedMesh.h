@@ -99,11 +99,6 @@ struct ClusterLODAssemblyInstanceSpec
 [[nodiscard]] ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODExternalPart> parts,
 	std::span<const ClusterLODAssemblyInstanceSpec> instances, ClusterLODMergeSettings settings = ClusterLODAssemblySettings(), ClusterLODMergeStats* stats = nullptr);
 
-// The same with the parts copied into it, once each (ClusterLODMergeSettings::fileParts); they can be assemblies. It draws the same. Throws
-// also when the parts alone have too many groups.
-[[nodiscard]] ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODPrebuildArtifacts* const> parts,
-	std::span<const ClusterLODAssemblyInstanceSpec> instances, ClusterLODMergeSettings settings = ClusterLODAssemblySettings(), ClusterLODMergeStats* stats = nullptr);
-
 // The cache identity and node count of a part as a merged mesh's table records it. The host address (asset key, variant,
 // part and mesh) is the caller's to fill in.
 [[nodiscard]] ClusterLODExternalPart DescribeClusterLODExternalPart(const org::clod::CLodMeshAsset& part);

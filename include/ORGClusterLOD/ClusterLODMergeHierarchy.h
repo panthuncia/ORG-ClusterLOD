@@ -15,8 +15,7 @@
 // triangles of the others, so a stand of foliage becomes one voxel group at distance. Those children refine together.
 //
 // Assemblies (ClusterLODMergeSettings::assembly; BuildClusterLODAssembly in ClusterLODMergedMesh.h): one mesh of placed parts, whether they
-// merge or not. Its items can rename their part's bones, and those stay open at every distance. Its parts are other meshes' as above, or
-// in the merged file itself, each once (fileParts).
+// merge or not. Its items can rename their part's bones, and those stay open at every distance.
 //
 // Nesting: an item may be a merged mesh (one this builder made). A portal cannot open it, because a portal replaces the
 // traversal's assembly transform instead of composing with it, so the root embeds it instead (flattens it): its groups,
@@ -66,8 +65,6 @@ struct ClusterLODMergeItem
 	// geometry is a cut of the merged mesh; `part` is unused, and the builder
 	// assigns materialBase (where the merged mesh's palette lands in the root's).
 	uint32_t embeddedMesh = UINT32_MAX;
-	// Into ClusterLODMergeSettings::fileParts: the item places a part of the file, at partNode of it. `part` is unused.
-	uint32_t filePart = UINT32_MAX;
 	// The item never merges: its portal is open at every distance, and it needs no geometry. For what the nodes cannot stand for, such as
 	// a skinned part, whose bones the portal renames.
 	uint32_t keepOpen = 0;
@@ -105,9 +102,6 @@ struct ClusterLODMergeSettings
 	std::span<const ClusterLODMergeEmbeddedMesh> embeddedMeshes;
 	// One mesh of all items: built also when nothing merges, and of a single item.
 	bool assembly = false;
-	// An assembly's parts, when the file holds them itself: copied into it once each, before the root's own groups, and opened by portals that
-	// stay inside it. All items place such parts, or none does. They all draw with one material. Not copied: they must outlive the build.
-	std::span<const ClusterLODPrebuildArtifacts* const> fileParts;
 	std::span<const std::span<const uint32_t>> boneRemaps; // by ClusterLODMergeItem::boneRemap: the part's bones in the mesh's skeleton
 	uint32_t nodeBoneLimit = CLOD_NODE_BONE_LIMIT_DEFAULT;
 	uint32_t traversalNodeWidth = 8;

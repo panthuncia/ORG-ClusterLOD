@@ -9,7 +9,6 @@
 #include <ORGClusterLOD/CLodPageDecoder.h>
 #include <ORGClusterLOD/CLodVertexFormat.h>
 #include <ORGClusterLOD/ClusterLODBuildTypes.h>
-#include <ORGClusterLOD/ClusterLODMergedMesh.h>
 #include <ORGClusterLOD/ClusterLODUtilities.h>
 #include <ORGClusterLOD/DefaultCLodSettings.h>
 #include <ORGClusterLOD/clodPageFormat.h>
@@ -174,121 +173,6 @@ int OverflowNodes()
 	return kPass;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------------------
-// assembly-refined-groups: a cluster's page descriptor names the group it refines into, as an index in the mesh. The segment table says
-// the same (hierarchy traversal reads that one), and culling tests both, so they must agree. An assembly copies its parts' pages.
-
-struct RefineCheck {
-	uint32_t refined = 0;  // clusters whose segment refines into a group
-	uint32_t wrong = 0;    // clusters whose descriptor names another group than their segment
-	uint32_t dropped = 0;  // of them, those whose descriptor names a group with a larger error: hidden at cuts that must draw them
-	bool ok = true;
-};
-
-RefineCheck CheckRefinedGroups(const ClusterLODPrebuildArtifacts& mesh, uint32_t groupBegin, uint32_t groupEnd)
-{
-	RefineCheck check;
-	const ClusterLODPrebuiltData& data = mesh.prebuiltData;
-	for (uint32_t g = groupBegin; check.ok && g < groupEnd && g < data.groups.size(); ++g) {
-		const ClusterLODGroup& group = data.groups[g];
-		if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) continue;
-		for (uint32_t s = 0; check.ok && s < group.segmentCount; ++s) {
-			const ClusterLODGroupSegment& segment = data.segments[group.firstSegment + s];
-			if (segment.meshletCount == 0u) continue;
-			CLodCache::TrianglePage page;
-			if (!SegmentPage(mesh, g, group.firstSegment + s, page)) {
-				check.ok = false;
-				break;
-			}
-			for (uint32_t m = 0; m < segment.meshletCount; ++m) {
-				const int32_t named = page.Meshlet(segment.firstMeshletInPage + m).refinedGroup;
-				check.refined += segment.refinedGroup >= 0 ? 1u : 0u;
-				if (named == segment.refinedGroup || (named < 0 && segment.refinedGroup < 0)) continue;
-				++check.wrong;
-				if (named >= 0 && segment.refinedGroup >= 0 && static_cast<size_t>(named) < data.groups.size() &&
-					data.groups[static_cast<size_t>(named)].bounds.error > data.groups[static_cast<size_t>(segment.refinedGroup)].bounds.error) {
-					++check.dropped;
-				}
-			}
-		}
-	}
-	return check;
-}
-
-int AssemblyRefinedGroups()
-{
-	const SourceMesh small = MakeSheet(24u), large = MakeSheet(64u);
-	const ClusterLODBuilderSettings settings = Settings();
-	const auto build = [&](const SourceMesh& mesh) {
-		return BuildClusterLODArtifactsFromGeometry(mesh.vertices, mesh.stride, nullptr, 0u, mesh.indices, {}, kVertexNormals, settings);
-	};
-	const ClusterLODPrebuildArtifacts smallPart = build(small), largePart = build(large);
-	const uint32_t smallGroups = static_cast<uint32_t>(smallPart.prebuiltData.groups.size());
-	const uint32_t largeGroups = static_cast<uint32_t>(largePart.prebuiltData.groups.size());
-	const RefineCheck smallAlone = CheckRefinedGroups(smallPart, 0u, smallGroups), largeAlone = CheckRefinedGroups(largePart, 0u, largeGroups);
-	if (!smallAlone.ok || !largeAlone.ok || smallAlone.wrong != 0u || largeAlone.wrong != 0u) return Broken("a mesh's pages and segments agree");
-	if (largeAlone.refined == 0u) return Broken("the large sheet has more than one level");
-
-	const std::array parts{ &smallPart, &largePart };
-	std::vector<ClusterLODAssemblyInstanceSpec> instances(2);
-	instances[0].partIndex = 0u;
-	instances[1].partIndex = 1u;
-	instances[1].transform.row0.w = 2.0f; // beside the first
-	const ClusterLODPrebuildArtifacts assembly = BuildClusterLODAssembly(parts, instances);
-	// The parts' groups lead the assembly's, in part order.
-	const RefineCheck first = CheckRefinedGroups(assembly, 0u, smallGroups);
-	const RefineCheck second = CheckRefinedGroups(assembly, smallGroups, smallGroups + largeGroups);
-	if (!first.ok || !second.ok || second.refined != largeAlone.refined) return Broken("the assembly holds the second part's clusters");
-	if (first.wrong != 0u) return Broken("the first part's pages and segments agree");
-	std::printf("CONTROL ok (%u refining clusters in the second part)\n", second.refined);
-
-	if (second.wrong != 0u) {
-		std::printf("BUG clodbuild-F2: expected every cluster of the second part to name its segment's refined group, got %u of %u naming a group of "
-					"index %u less; %u of them name one with a larger error, which hides them\n",
-			second.wrong, second.refined, smallGroups, second.dropped);
-		return kBug;
-	}
-	return kPass;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------------
-// assembly-group-limit: a triangle cluster's descriptor holds a refined group up to index 65,534. A part whose groups would pass that
-// must be refused with an error that says so. The part's segment table is edited to name a late group instead of building that many.
-
-int AssemblyGroupLimit()
-{
-	const SourceMesh sheet = MakeSheet(64u);
-	const ClusterLODPrebuildArtifacts valid =
-		BuildClusterLODArtifactsFromGeometry(sheet.vertices, sheet.stride, nullptr, 0u, sheet.indices, {}, kVertexNormals, Settings());
-	ClusterLODPrebuildArtifacts late = BuildClusterLODArtifactsFromGeometry(sheet.vertices, sheet.stride, nullptr, 0u, sheet.indices, {}, kVertexNormals, Settings());
-	bool edited = false;
-	for (ClusterLODGroupSegment& segment : late.prebuiltData.segments) {
-		if (segment.refinedGroup < 0 || segment.meshletCount == 0u) continue;
-		segment.refinedGroup = 65534; // fits alone, not after another part's groups
-		edited = true;
-		break;
-	}
-	if (!edited) return Broken("the sheet has more than one level");
-
-	std::vector<ClusterLODAssemblyInstanceSpec> instances(2);
-	instances[1].partIndex = 1u;
-	const auto build = [&](const ClusterLODPrebuildArtifacts& second) {
-		const std::array parts{ &valid, &second };
-		(void)BuildClusterLODAssembly(parts, instances);
-	};
-	build(valid);
-	std::printf("CONTROL ok (two parts within the limit build)\n");
-	try {
-		build(late);
-	} catch (const std::exception& error) {
-		if (std::string_view(error.what()).find("too many groups") != std::string_view::npos) return kPass;
-		std::printf("BUG clodbuild-F2: expected an error about too many groups, got: %s\n", error.what());
-		return kBug;
-	}
-	std::printf("BUG clodbuild-F2: expected an error about too many groups, got an assembly\n");
-	return kBug;
-}
-
 } // namespace
 
 int main(int argc, char** argv)
@@ -296,12 +180,10 @@ int main(int argc, char** argv)
 	const std::string_view name = argc == 2 ? argv[1] : "";
 	try {
 		if (name == "overflow-nodes") return OverflowNodes();
-		if (name == "assembly-refined-groups") return AssemblyRefinedGroups();
-		if (name == "assembly-group-limit") return AssemblyGroupLimit();
 	} catch (const std::exception& error) {
 		std::printf("unexpected exception: %s\n", error.what());
 		return kBroken;
 	}
-	std::printf("usage: Regression_clodbuild6_findings overflow-nodes|assembly-refined-groups|assembly-group-limit\n");
+	std::printf("usage: Regression_clodbuild6_findings overflow-nodes\n");
 	return kBroken;
 }

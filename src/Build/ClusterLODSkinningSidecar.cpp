@@ -135,8 +135,7 @@ namespace org::clod::clod_detail
 		const ClusterLODBuildState& state,
 		uint32_t requestedLimit,
 		std::vector<ClusterLODNodeSkinningInfo>& outInfos,
-		std::vector<uint32_t>& outBoneIndices,
-		const std::unordered_map<uint32_t, NodeBoneSet>* preservedSets)
+		std::vector<uint32_t>& outBoneIndices)
 	{
 		const uint32_t limit = std::clamp(requestedLimit, 1u, CLOD_NODE_BONE_LIMIT_HARD_MAX);
 		if (limit != requestedLimit)
@@ -164,21 +163,11 @@ namespace org::clod::clod_detail
 			NodeBoneSet& result = sets[nodeIndex];
 
 			bool staticParts = false;
-			bool usedPreservedSet = false;
-			if (preservedSets != nullptr)
-			{
-				const auto preserved = preservedSets->find(nodeIndex);
-				if (preserved != preservedSets->end())
-				{
-					result = preserved->second;
-					usedPreservedSet = true;
-				}
-			}
-			if (!usedPreservedSet && node.range.kind == CLOD_NODE_PORTAL)
+			if (node.range.kind == CLOD_NODE_PORTAL)
 			{
 				result.flags = CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
 			}
-			else if (!usedPreservedSet && node.range.kind == CLOD_NODE_SEGMENT_LEAF)
+			else if (node.range.kind == CLOD_NODE_SEGMENT_LEAF)
 			{
 				bool boneOverflow = false;
 				if (!CollectSegmentBoneSet(state, node.range.indexOrOffset, result.bones, boneOverflow, staticParts))
@@ -191,12 +180,12 @@ namespace org::clod::clod_detail
 					result.bones.clear();
 				}
 			}
-			else if (!usedPreservedSet && node.range.kind == CLOD_NODE_VOXEL_LEAF)
+			else if (node.range.kind == CLOD_NODE_VOXEL_LEAF)
 			{
 				if (!CollectVoxelGroupBoneSet(state, node.range.ownerGroupId, result.bones, staticParts))
 					result.flags = CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
 			}
-			else if (!usedPreservedSet && node.range.kind == CLOD_NODE_INTERNAL)
+			else if (node.range.kind == CLOD_NODE_INTERNAL)
 			{
 				const uint32_t childCount = node.range.countMinusOne + 1u;
 				for (uint32_t child = 0u; child < childCount; ++child)
@@ -226,7 +215,7 @@ namespace org::clod::clod_detail
 					}
 				}
 			}
-			else if (!usedPreservedSet)
+			else
 			{
 				result.flags = CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
 			}

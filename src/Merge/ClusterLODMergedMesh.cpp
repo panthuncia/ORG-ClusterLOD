@@ -351,11 +351,10 @@ namespace
 	};
 }
 
-// The settings hold the parts themselves, or their names (externalParts), in the order of parts.
+// The settings name the parts (externalParts), in their order.
 static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> parts,
 	std::span<const ClusterLODAssemblyInstanceSpec> instances, ClusterLODMergeSettings settings, ClusterLODMergeStats* stats)
 {
-	const bool named = !settings.externalParts.empty();
 	if (parts.empty() || instances.empty()) throw std::runtime_error("ClusterLOD assembly: needs parts and instances");
 
 	struct Part
@@ -365,11 +364,9 @@ static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> p
 		std::map<std::pair<float, uint32_t>, uint32_t> cuts; // (error, branch): into geometries
 	};
 	std::vector<Part> described(parts.size());
-	size_t groups = 0; // in the file
 	for (size_t p = 0; p < parts.size(); ++p) {
 		const ClusterLODPrebuiltData& mesh = *parts[p].tables;
 		if (mesh.groups.empty() || mesh.nodes.empty()) throw std::runtime_error("ClusterLOD assembly: a part has no CLod hierarchy");
-		groups += named ? 0u : mesh.groups.size();
 		const bool skinned = std::ranges::any_of(mesh.nodeSkinningInfos, [](const ClusterLODNodeSkinningInfo& info) { return info.boneCount != 0u || info.flags != 0u; });
 		described[p].info = DescribeClusterLODMergePart(mesh, skinned);
 		described[p].voxels = std::ranges::any_of(mesh.groups, [](const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u; });
@@ -403,12 +400,8 @@ static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> p
 		if (spec.rootNode >= mesh.nodes.size()) throw std::runtime_error("ClusterLOD assembly: instance root node out of range");
 		const Part& part = described[spec.partIndex];
 		ClusterLODMergeItem item;
-		if (named) {
-			item.part = spec.partIndex;
-			item.partTraversalDepth = mesh.maxTraversalDepth;
-		} else {
-			item.filePart = spec.partIndex;
-		}
+		item.part = spec.partIndex;
+		item.partTraversalDepth = mesh.maxTraversalDepth;
 		item.partNode = spec.rootNode;
 		DirectX::XMStoreFloat4x4(&item.partToHierarchy, ToMatrix(spec.transform));
 		item.partLodSphere = mesh.nodes[spec.rootNode].traversalMetric.lodBoundingSphere;
@@ -428,7 +421,7 @@ static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> p
 		items.push_back(std::move(item));
 	}
 	// Each item has its portal's group and at most as many nodes' above it, once a branch.
-	if (groups + instances.size() * (voxels ? 4u : 2u) >= 0xFFFFu) {
+	if (instances.size() * (voxels ? 4u : 2u) >= 0xFFFFu) {
 		for (ClusterLODMergeItem& item : items) {
 			item.keepOpen = 1u;
 			item.voxelGeometry = UINT32_MAX;
@@ -437,22 +430,6 @@ static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> p
 	settings.assembly = true;
 	settings.boneRemaps = boneRemaps;
 	return BuildClusterLODMergeHierarchy(geometries, items, settings, stats);
-}
-
-ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODPrebuildArtifacts* const> parts,
-	std::span<const ClusterLODAssemblyInstanceSpec> instances, ClusterLODMergeSettings settings, ClusterLODMergeStats* stats)
-{
-	CLodCache::ThrowIfCacheOnly("BuildClusterLODAssembly");
-	std::vector<AssemblyPart> held;
-	for (const ClusterLODPrebuildArtifacts* part : parts) {
-		if (part == nullptr) throw std::runtime_error("ClusterLOD assembly: null part");
-		const auto& pages = part->cacheBuildData.meshPageBlobs;
-		held.push_back({ &part->prebuiltData, static_cast<uint32_t>(pages.size()),
-			[&pages](uint32_t page) { return page < pages.size() ? std::span<const std::byte>(pages[page]) : std::span<const std::byte>(); } });
-	}
-	settings.externalParts.clear();
-	settings.fileParts = parts;
-	return BuildAssembly(held, instances, std::move(settings), stats);
 }
 
 ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODExternalPart> parts,
@@ -475,7 +452,6 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODEx
 		named.push_back({ &tables, static_cast<uint32_t>(tables.pageDiskLocators.size()), [file = file.get()](uint32_t page) { return file->Page(page); } });
 		opened.push_back(file);
 	}
-	settings.fileParts = {};
 	settings.paletteParts.clear();
 	return BuildAssembly(named, instances, std::move(settings), stats);
 }

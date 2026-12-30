@@ -1,9 +1,11 @@
 // What nothing coarser stands in for must be drawn at every distance: an assembly's coarsest merged groups, and the portals of the placements
 // that do not merge. Every node above one needs an error that no view finds small enough, as the nodes above a mesh's coarsest groups have.
-// Every placement must be drawn: by a portal, or by merged triangles that are its finest. CPU only, in memory. Exit code: 0 pass, 1 bug,
+// Every placement must be drawn: by a portal, or by merged triangles that are its finest. CPU only, with a cache of its own. Exit code: 0 pass, 1 bug,
 // 2 broken control or setup.
 
+#include <ORGClusterLOD/CLodCacheStore.h>
 #include <ORGClusterLOD/CLodVertexFormat.h>
+#include <ORGClusterLOD/CachePaths.h>
 #include <ORGClusterLOD/ClusterLODBuildTypes.h>
 #include <ORGClusterLOD/ClusterLODMergedMesh.h>
 #include <ORGClusterLOD/ClusterLODUtilities.h>
@@ -13,12 +15,15 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <filesystem>
+#include <string>
 #include <vector>
 
 namespace {
@@ -119,7 +124,12 @@ int Run(bool merges)
 	CheckRoots(part.prebuiltData, 0u, CLOD_NODE_SEGMENT_LEAF, 1.0e30f, 0u, alone);
 	if (!alone.ok || alone.leaves == 0u || alone.rejectable != 0u) return Broken("a mesh's coarsest groups are reached at every distance");
 
-	const std::array parts{ &part };
+	const CLodCacheLoader::MeshCacheIdentity identity{ "d260", merges ? "/merges" : "/open", "", false };
+	ClusterLODPrebuiltData saved;
+	if (!CLodCacheLoader::SavePrebuiltLocked(identity, part.prebuiltData, part.cacheBuildData.AsPayload(), &saved)) return Broken("the part is saved");
+	const ClusterLODCacheSource& source = saved.cacheSource;
+	const std::array parts{ ClusterLODExternalPart{
+		.sourceIdentifier = source.sourceIdentifier, .primPath = source.primPath, .subsetName = source.subsetName, .buildConfigHash = source.buildConfigHash } };
 	std::vector<ClusterLODAssemblyInstanceSpec> instances(3);
 	for (size_t i = 0; i < instances.size(); ++i) instances[i].transform.row0.w = 2.0f * static_cast<float>(i);
 	ClusterLODMergeStats stats;
@@ -147,6 +157,12 @@ int Run(bool merges)
 
 int main()
 {
+	const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+	const std::filesystem::path root = std::filesystem::temp_directory_path() / ("d260_regression_" + std::to_string(stamp));
+	std::error_code ec;
+	std::filesystem::create_directories(root, ec);
+	_putenv_s("ORGCLOD_CACHE_PACK", "0");
+	if (!SetCacheRootPath(root)) return Broken("a cache root of its own");
 	int result = kBroken;
 	try {
 		result = Run(true);
@@ -154,6 +170,7 @@ int main()
 	} catch (const std::exception& error) {
 		std::printf("CONTROL FAILED: unexpected exception: %s\n", error.what());
 	}
+	std::filesystem::remove_all(root, ec);
 	std::fflush(stdout);
 	return result;
 }
