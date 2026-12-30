@@ -148,61 +148,99 @@ float ProjectedGeometricError(
     // underestimates projected error near frustum edges and allows coarse LODs
     // to switch in too early toward screen corners.
     const float centerViewZ = dot(float4(worldCenter, 1.0f), worldToViewZ);
-#if CLOD_RT_VIEW || CLOD_UNIFIED_RT
-    // The ray tracing view has no frustum culling, so this also sees geometry beside and behind the camera. Inside
-    // the frustum it is identical to the raster views, so the two select the same clusters. Outside, secondary rays
-    // are all that sees the geometry and view depth says nothing about its size, so it uses distance and far less
-    // detail: this is what keeps the BVH and its streaming requests bounded.
-    ConstantBuffer<ClodFrameConstants> rtPerFrame = ClodFrame();
-    StructuredBuffer<ClodCamera> rtCameras = ClodHostCameras();
-    const uint rtCameraIndex = rtPerFrame.mainCameraIndex;
-    const float3 rtToCenter = worldCenter - rtCameras[rtCameraIndex].positionWorldSpace.xyz;
-    const row_major matrix rtViewInverse = rtCameras[rtCameraIndex].viewInverse;
-    const row_major matrix rtProjection = rtCameras[rtCameraIndex].projection;
-    const float rtViewX = dot(rtToCenter, rtViewInverse[0].xyz);
-    const float rtViewY = dot(rtToCenter, rtViewInverse[1].xyz);
-    const float rtDepth = -dot(rtToCenter, rtViewInverse[2].xyz);
-    const float rtRadiusSlack = worldRadius * 1.5f;
-    const bool rtInFrustum = rtDepth + worldRadius > 0.0f
-        && abs(rtViewX) * abs(rtProjection[0][0]) <= rtDepth + rtRadiusSlack * abs(rtProjection[0][0])
-        && abs(rtViewY) * abs(rtProjection[1][1]) <= rtDepth + rtRadiusSlack * abs(rtProjection[1][1]);
-    const float denom = rtInFrustum
-        ? max(-centerViewZ - worldRadius, zNear)
-        : max(length(rtToCenter) - worldRadius, zNear) * CLOD_RT_OFFSCREEN_LOD_SCALE;
-#else
     const float denom = max(-centerViewZ - worldRadius, zNear);
-#endif
 
-#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW && !CLOD_RT_VIEW
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
     return worldSpaceError / denom * CLodVirtualShadowLocalLodErrorScale(worldCenter, worldRadius);
 #else
     return worldSpaceError / denom;
 #endif
 }
 
-// Unified main view, per thread: whether the record being culled is of a draw the BVH covers, and whether its work may
-// note and request pages. Off screen, as in the ray tracing view, it uses what raster keeps resident.
-static bool g_clodUnifiedRt = false;
-static bool g_clodMayStream = true;
-// Unified main view, per thread: the record is of a ray-tracing-only workload (pure compute: CLOD_WALK_RASTER_DONE), so its clusters go to the ray tracing view's list only.
-static bool g_clodRtOnly = false;
-// Per thread: rays are done with the record, and it goes on as raster's alone (CLOD_WALK_RAYS_DONE).
+#if CLOD_RT_VIEW || CLOD_UNIFIED_RT
+// The same for rays. Their view has no frustum culling, so it also sees geometry beside and behind the camera. Inside the
+// frustum it is identical to raster's, so the two select the same clusters. Outside, secondary rays are all that sees the
+// geometry and view depth says nothing about its size, so it uses distance and far less detail: this is what keeps the BVH and
+// its streaming requests bounded. Never above raster's.
+float CLodRayGeometricError(
+    float3 worldCenter,
+    float worldRadius,
+    float errorMeshSpace,
+    float errorScale,
+    float4 worldToViewZ,
+    float zNear,
+    bool isOrtho)
+{
+    const float worldSpaceError = errorMeshSpace * errorScale;
+    if (isOrtho) {
+        return worldSpaceError;
+    }
+    const float centerViewZ = dot(float4(worldCenter, 1.0f), worldToViewZ);
+    ConstantBuffer<ClodFrameConstants> perFrame = ClodFrame();
+    StructuredBuffer<ClodCamera> cameras = ClodHostCameras();
+    const uint cameraIndex = perFrame.mainCameraIndex;
+    const float3 toCenter = worldCenter - cameras[cameraIndex].positionWorldSpace.xyz;
+    const row_major matrix viewInverse = cameras[cameraIndex].viewInverse;
+    const row_major matrix projection = cameras[cameraIndex].projection;
+    const float viewX = dot(toCenter, viewInverse[0].xyz);
+    const float viewY = dot(toCenter, viewInverse[1].xyz);
+    const float depth = -dot(toCenter, viewInverse[2].xyz);
+    const float radiusSlack = worldRadius * 1.5f;
+    const bool inFrustum = depth + worldRadius > 0.0f
+        && abs(viewX) * abs(projection[0][0]) <= depth + radiusSlack * abs(projection[0][0])
+        && abs(viewY) * abs(projection[1][1]) <= depth + radiusSlack * abs(projection[1][1]);
+    const float denom = inFrustum
+        ? max(-centerViewZ - worldRadius, zNear)
+        : max(length(toCenter) - worldRadius, zNear) * CLOD_RT_OFFSCREEN_LOD_SCALE;
+    return worldSpaceError / denom;
+}
+#endif
+
+// Unified main view, per thread: which of the two has no use for the record and what is below it (CLOD_WALK_RASTER_DONE,
+// CLOD_WALK_RAYS_DONE). Always false in the other views.
+static bool g_clodRasterDone = false;
 static bool g_clodRaysDone = false;
 
-// Whether this traversal can ask for pages at all.
-bool CLodMayRequestPages()
+// What a decision of the walk is asked for, and its answers.
+struct CLodWalkFor
 {
-#if !CLOD_RT_VIEW || CLOD_RT_VIEW_STREAMS
-    return g_clodMayStream;
+    bool raster;
+    bool rays;
+};
+
+CLodWalkFor CLodWalkForOf(bool raster, bool rays)
+{
+    CLodWalkFor result;
+    result.raster = raster;
+    result.rays = rays;
+    return result;
+}
+
+bool CLodWalkForAny(CLodWalkFor asked)
+{
+    return asked.raster || asked.rays;
+}
+
+// What this thread's record is walked for.
+CLodWalkFor CLodWalkPurposes()
+{
+#if CLOD_RT_VIEW
+    return CLodWalkForOf(false, true);
+#elif CLOD_UNIFIED_RT
+    return CLodWalkForOf(!g_clodRasterDone, !g_clodRaysDone);
 #else
-    return false;
+    return CLodWalkForOf(true, false);
 #endif
 }
 
-bool CLodUnifiedRtCovered(ClodMeshTemplate meshTemplate, CLodMeshMetadata metadata)
+// Whether what is wanted for these asks for pages that are not in, and keeps those that are. Raster decides what streams in;
+// rays take what is there, unless they replace it.
+bool CLodWalkAsks(CLodWalkFor wanted)
 {
-#if CLOD_UNIFIED_RT
-    return CLodDrawIsRayTracingCovered(meshTemplate, metadata);
+#if !CLOD_RT_VIEW
+    return wanted.raster;
+#elif CLOD_RT_VIEW_STREAMS
+    return wanted.rays;
 #else
     return false;
 #endif

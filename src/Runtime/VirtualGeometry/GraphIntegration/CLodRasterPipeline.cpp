@@ -1357,8 +1357,9 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                 config.skipRayTracingCoveredDraws = true;
             }
             else if (traits.type == CLodExtensionType::VisiblityBuffer && m_rtVisibleClustersBuffer) {
-                config.unifiedRayTracing = true;
+                // Phase 2 is raster's alone: rays finish in phase 1, and what raster replays there it walks as without them.
                 if (isPhase1) {
+                    config.unifiedRayTracing = true;
                     config.rtVisibleClusters = m_rtVisibleClustersBuffer;
                     config.rtVisibleClusterTransformIndices = m_rtVisibleClusterTransformIndicesBuffer;
                     config.rtVisibleClustersCounter = m_rtVisibleClustersCounterBuffer;

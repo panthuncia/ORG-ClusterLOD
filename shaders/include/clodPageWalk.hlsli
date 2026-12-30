@@ -9,22 +9,26 @@
 // leaves behind it.
 //
 // Rays draw only what a CLAS can be built of. For them clusters hide only behind a link all of whose targets are such.
+//
+// A walk for raster and rays asks every question for both (CLodWalkFor): raster in its branch, rays in the triangles', each by its own
+// metric. Where a link, bounds or a page are the same for both they are read once. Only raster asks for pages then (CLodWalkAsks).
 
 #include "CLodShaders/include/clodTraversal.hlsli"
 #include "CLodShaders/include/clodPartPages.hlsli"
 
-// What a record of the walk carries above a node's name or a page's address. A view for raster and rays has them apart where one of the
-// two has no use for what is below: the other goes on alone.
+// What a record of the walk carries above a node's name or a page's address. In a view for raster and rays, either can have no use for
+// what is below: the other goes on alone. Raster is done with what is off screen, and with what is occluded: phase 2 has that then.
 static const uint CLOD_WALK_BOUNDS_TESTED = 1u << 29u; // the node's parent tested its bounds
-static const uint CLOD_WALK_RASTER_DONE = 1u << 30u;   // rays only
-static const uint CLOD_WALK_RAYS_DONE = 1u << 31u;     // raster only
+static const uint CLOD_WALK_RASTER_DONE = 1u << 30u;
+static const uint CLOD_WALK_RAYS_DONE = 1u << 31u;
 static const uint CLOD_WALK_NODE_MASK = CLOD_WALK_BOUNDS_TESTED - 1u;
 
+static const uint CLOD_WALK_RAY_BRANCH = 1u; // of CLodPageNodeBranches
 #if CLOD_VIEW_BRANCH_VOXEL
-static const uint CLOD_WALK_BRANCH = 2u; // of CLodPageNodeBranches
+static const uint CLOD_WALK_RASTER_BRANCH = 2u;
 static const uint CLOD_WALK_TOP_FLAG = CLOD_PAGE_NODE_FLAG_TOP_VOXEL;
 #else
-static const uint CLOD_WALK_BRANCH = 1u;
+static const uint CLOD_WALK_RASTER_BRANCH = 1u;
 static const uint CLOD_WALK_TOP_FLAG = CLOD_PAGE_NODE_FLAG_TOP_TRIANGLE;
 #endif
 
@@ -57,32 +61,81 @@ CLodWalkPage CLodWalkPageOf(uint address, CLodPartPageHeader header, uint direct
     return page;
 }
 
-// Whether the record is walked for rays.
-bool CLodWalkForRays()
+// The marks of a record that goes on for these.
+uint CLodWalkMarks(CLodWalkFor goesOn)
 {
-#if CLOD_RT_VIEW
-    return true;
-#elif CLOD_UNIFIED_RT
-    return g_clodUnifiedRt;
+#if CLOD_UNIFIED_RT
+    return (goesOn.raster ? 0u : CLOD_WALK_RASTER_DONE) | (goesOn.rays ? 0u : CLOD_WALK_RAYS_DONE);
 #else
-    return false;
+    return 0u;
 #endif
 }
 
-float CLodWalkErrorOverDistance(float3 worldCenter, float worldRadius, float quadric, float measured, float appearance, CLodWalkView view)
+void CLodTakeWalkMarks(uint word)
 {
-    return ProjectedGeometricError(worldCenter, worldRadius, CLodSelectionError(quadric, measured, appearance, view.lodCam), view.scale,
-        view.lodCam.viewZ, view.lodCam.zNear, view.lodCam.isOrtho != 0u);
+#if CLOD_UNIFIED_RT
+    g_clodRasterDone = (word & CLOD_WALK_RASTER_DONE) != 0u;
+    g_clodRaysDone = (word & CLOD_WALK_RAYS_DONE) != 0u;
+#endif
+}
+
+// What is asked, of that which the node's group is in the branch for.
+CLodWalkFor CLodWalkInBranches(CLodPageNode node, CLodWalkFor asked)
+{
+    const uint branches = CLodPageNodeBranches(node);
+    return CLodWalkForOf(asked.raster && (branches & CLOD_WALK_RASTER_BRANCH) != 0u, asked.rays && (branches & CLOD_WALK_RAY_BRANCH) != 0u);
+}
+
+// The group's error over distance in the view: by raster's metric, and by the rays'. 0 where not asked.
+struct CLodWalkErrors
+{
+    float raster;
+    float rays;
+};
+
+CLodWalkErrors CLodWalkErrorsOverDistance(
+    float3 worldCenter, float worldRadius, float quadric, float measured, float appearance, CLodWalkView view, CLodWalkFor asked)
+{
+    const float error = CLodSelectionError(quadric, measured, appearance, view.lodCam);
+    CLodWalkErrors result = (CLodWalkErrors)0;
+#if !CLOD_RT_VIEW
+    if (asked.raster)
+    {
+        result.raster = ProjectedGeometricError(
+            worldCenter, worldRadius, error, view.scale, view.lodCam.viewZ, view.lodCam.zNear, view.lodCam.isOrtho != 0u);
+    }
+#endif
+#if CLOD_RT_VIEW || CLOD_UNIFIED_RT
+    if (asked.rays)
+    {
+        result.rays = CLodRayGeometricError(
+            worldCenter, worldRadius, error, view.scale, view.lodCam.viewZ, view.lodCam.zNear, view.lodCam.isOrtho != 0u);
+    }
+#endif
+    return result;
+}
+
+// Whose threshold the errors are above, of those asked.
+CLodWalkFor CLodWalkAbove(CLodWalkErrors errors, CLodWalkView view, CLodWalkFor asked)
+{
+    const float threshold = view.lodCam.errorOverDistanceThreshold;
+    return CLodWalkForOf(asked.raster && errors.raster > threshold, asked.rays && errors.rays > threshold);
+}
+
+// The error that requests carry: that of who asks (CLodWalkAsks).
+float CLodWalkPriority(CLodWalkErrors errors)
+{
+#if CLOD_RT_VIEW
+    return errors.rays;
+#else
+    return errors.raster;
+#endif
 }
 
 // The page counts as used in this frame (clodUsedPages.hlsl).
 void CLodMarkPageUsed(uint address)
 {
 #if !CLOD_RT_VIEW || CLOD_RT_VIEW_STREAMS
-    if (!g_clodMayStream)
-    {
-        return;
-    }
     RWStructuredBuffer<uint> used = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::StreamingUsedPageBits)];
     const uint word = (address & CLOD_PAGE_ADDRESS_MASK) >> 5u;
     const uint bit = 1u << (address & 31u);
@@ -97,20 +150,14 @@ void CLodMarkPageUsed(uint address)
 void CLodAskForEntry(uint part, uint entry, CLodWalkView view, float priority)
 {
     WGTelemetryAdd(WG_COUNTER_STREAM_REQUEST_ATTEMPTS, 1u);
-    if (CLodMayRequestPages())
-    {
-        CLodRequestPageLoad(CLodPageName(part, entry), view.drawRecordIndex, view.viewId, priority);
-    }
+    CLodRequestPageLoad(CLodPageName(part, entry), view.drawRecordIndex, view.viewId, priority);
 }
 
 // A part whose draw is wanted and that is not there at all.
 void CLodAskForPart(uint part, CLodMeshMetadata metadata, uint drawRecordIndex, uint viewId)
 {
     WGTelemetryAdd(WG_COUNTER_STREAM_REQUEST_ATTEMPTS, 1u);
-    if (CLodMayRequestPages())
-    {
-        CLodRequestPageLoad(CLodPageName(part, 0u), drawRecordIndex, viewId, 1.0e20f);
-    }
+    CLodRequestPageLoad(CLodPageName(part, 0u), drawRecordIndex, viewId, 1.0e20f);
     if (!CLodPartIsUnloadable(metadata.rootPageSlot))
     {
         CLodNoteVirtualShadowWorkDropped(1u);
@@ -124,14 +171,15 @@ struct CLodWalkMissing
     bool unloadable; // it will never come
 };
 
-// Whether an entry of a part is in, asking for it if it isn't.
-bool CLodEntryUsable(uint directory, uint part, uint entry, CLodWalkView view, float priority, bool noteUse, inout CLodWalkMissing missing)
+// Whether an entry of a part is in. asks: request it if it isn't. noteUse: with asks, keep it if it is.
+bool CLodEntryUsable(
+    uint directory, uint part, uint entry, CLodWalkView view, float priority, bool asks, bool noteUse, inout CLodWalkMissing missing)
 {
     const uint word = CLodDirectoryWord(directory, entry);
     if ((word & CLOD_PAGE_ADDRESS_MASK) != CLOD_PAGE_NONE)
     {
         WGTelemetryAdd(WG_COUNTER_STREAM_RESIDENT_HITS, 1u);
-        if (noteUse)
+        if (asks && noteUse)
         {
             CLodMarkPageUsed(word);
         }
@@ -139,11 +187,25 @@ bool CLodEntryUsable(uint directory, uint part, uint entry, CLodWalkView view, f
     }
     missing.page = CLodPageName(part, entry);
     missing.unloadable = word == CLOD_DIRECTORY_UNLOADABLE;
-    CLodAskForEntry(part, entry, view, priority);
+    if (asks)
+    {
+        CLodAskForEntry(part, entry, view, priority);
+    }
     return false;
 }
 
-// A link's name taken apart, for the view's branch: record from 0, and targets.
+// Whether raster has a link of its own under this name, which rays do not follow.
+bool CLodWalkLinksDiffer(uint name)
+{
+#if CLOD_VIEW_BRANCH_VOXEL
+    const CLodLinkName parts = { name };
+    return CLodLinkNameHasVoxelLink(parts) != 0u;
+#else
+    return false;
+#endif
+}
+
+// A link's name taken apart, for raster's branch or the rays': record from 0, and targets.
 struct CLodWalkLink
 {
     uint record;
@@ -151,14 +213,14 @@ struct CLodWalkLink
     bool allTriangles;
 };
 
-CLodWalkLink CLodWalkLinkOf(uint name)
+CLodWalkLink CLodWalkLinkOf(uint name, bool forRaster)
 {
     const CLodLinkName parts = { name };
     CLodWalkLink link;
     link.targets = CLodLinkNameMoreTargets(parts) + 1u;
     link.record = CLodLinkNameIndex(parts) - 1u;
 #if CLOD_VIEW_BRANCH_VOXEL
-    if (CLodLinkNameHasVoxelLink(parts) != 0u)
+    if (forRaster && CLodLinkNameHasVoxelLink(parts) != 0u)
     {
         link.record += 1u + (link.targets + 6u) / 8u; // behind the other branch's further targets, eight a record
     }
@@ -167,8 +229,9 @@ CLodWalkLink CLodWalkLinkOf(uint name)
     return link;
 }
 
-// Whether every page that a link needs is in, asking for those that aren't.
-bool CLodLinkUsable(CLodWalkPage page, CLodWalkLink link, CLodWalkView view, float priority, bool noteUse, inout CLodWalkMissing missing)
+// Whether every page that a link needs is in. asks, noteUse: as in CLodEntryUsable.
+bool CLodLinkUsable(
+    CLodWalkPage page, CLodWalkLink link, CLodWalkView view, float priority, bool asks, bool noteUse, inout CLodWalkMissing missing)
 {
     bool usable = true;
     [loop]
@@ -192,8 +255,11 @@ bool CLodLinkUsable(CLodWalkPage page, CLodWalkLink link, CLodWalkView view, flo
                 // Its base comes first, whichever page is wanted.
                 missing.page = CLodPageName(part, 0u);
                 missing.unloadable = CLodPartIsUnloadable(row.rootSlot);
-                CLodAskForEntry(part, 0u, view, priority);
-                if (CLodLinkWordEntry(word) != 0u)
+                if (asks)
+                {
+                    CLodAskForEntry(part, 0u, view, priority);
+                }
+                if (asks && CLodLinkWordEntry(word) != 0u)
                 {
                     CLodAskForEntry(part, CLodLinkWordEntry(word), view, priority);
                 }
@@ -201,7 +267,7 @@ bool CLodLinkUsable(CLodWalkPage page, CLodWalkLink link, CLodWalkView view, flo
                 continue;
             }
         }
-        if (!CLodEntryUsable(directory, part, CLodLinkWordEntry(word), view, priority, noteUse, missing))
+        if (!CLodEntryUsable(directory, part, CLodLinkWordEntry(word), view, priority, asks, noteUse, missing))
         {
             usable = false;
         }
@@ -209,37 +275,93 @@ bool CLodLinkUsable(CLodWalkPage page, CLodWalkLink link, CLodWalkView view, flo
     return usable;
 }
 
-// Whether what clusters refine into takes their place. redrawCenter and redrawRadius: what the shadow pages drawn without it cover; a
-// negative radius for the link's own bounds.
-bool CLodWalkLinkHides(CLodWalkPage page, uint name, CLodWalkView view, float3 redrawCenter, float redrawRadius)
+// The rounds of a question that raster and rays can have different links or bounds for: both at once where those are the same, else
+// raster and then rays. Threads with one of the two alone take it in the first round, together with the others.
+#if CLOD_UNIFIED_RT
+static const uint CLOD_WALK_ROUNDS = 2u;
+#define CLOD_WALK_LOOP [loop]
+#else
+static const uint CLOD_WALK_ROUNDS = 1u;
+#define CLOD_WALK_LOOP [unroll]
+#endif
+CLodWalkFor CLodWalkRound(uint round, bool apart, CLodWalkFor asked)
 {
+    if (round == 0u)
+    {
+        return CLodWalkForOf(asked.raster, asked.rays && !(apart && asked.raster));
+    }
+    return CLodWalkForOf(false, asked.rays && apart && asked.raster);
+}
+
+// CLodLinkUsable for each of those asked.
+CLodWalkFor CLodWalkLinkUsable(
+    CLodWalkPage page, uint name, CLodWalkView view, float priority, bool noteUse, CLodWalkFor asked, inout CLodWalkMissing missing)
+{
+    CLodWalkFor usable = CLodWalkForOf(false, false);
+    const bool apart = CLodWalkLinksDiffer(name);
+    CLOD_WALK_LOOP
+    for (uint round = 0u; round < CLOD_WALK_ROUNDS; ++round)
+    {
+        const CLodWalkFor now = CLodWalkRound(round, apart, asked);
+        if (!CLodWalkForAny(now))
+        {
+            break;
+        }
+        const bool allIn =
+            CLodLinkUsable(page, CLodWalkLinkOf(name, now.raster), view, priority, CLodWalkAsks(now), noteUse, missing);
+        usable.raster = usable.raster || (now.raster && allIn);
+        usable.rays = usable.rays || (now.rays && allIn);
+    }
+    return usable;
+}
+
+// For whom of those asked what clusters refine into takes their place. redrawCenter and redrawRadius: what the shadow pages drawn
+// without it cover; a negative radius for the link's own bounds.
+CLodWalkFor CLodWalkLinkHides(CLodWalkPage page, uint name, CLodWalkView view, float3 redrawCenter, float redrawRadius, CLodWalkFor asked)
+{
+    CLodWalkFor hides = CLodWalkForOf(false, false);
     if (name == 0u)
     {
-        return false;
+        return hides;
     }
-    const CLodWalkLink link = CLodWalkLinkOf(name);
-    if (CLodWalkForRays() && !link.allTriangles)
+    const bool apart = CLodWalkLinksDiffer(name);
+    CLOD_WALK_LOOP
+    for (uint round = 0u; round < CLOD_WALK_ROUNDS; ++round)
     {
-        return false;
+        CLodWalkFor now = CLodWalkRound(round, apart, asked);
+        if (!CLodWalkForAny(now))
+        {
+            break;
+        }
+        const CLodWalkLink link = CLodWalkLinkOf(name, now.raster);
+        now.rays = now.rays && link.allTriangles;
+        if (!CLodWalkForAny(now))
+        {
+            continue;
+        }
+        const CLodLink record = CLodLoadLink(page.address, page.linksOffset, link.record);
+        const float3 center = mul(float4(record.sphere.xyz, 1.0f), view.model).xyz;
+        const float radius = record.sphere.w * view.scale;
+        const CLodWalkErrors errors = CLodWalkErrorsOverDistance(
+            center, radius, record.quadricError, record.measuredError, record.appearanceError, view, now);
+        now = CLodWalkAbove(errors, view, now);
+        if (!CLodWalkForAny(now))
+        {
+            continue;
+        }
+        CLodWalkMissing missing = (CLodWalkMissing)0;
+        const float priority = CLodWalkPriority(errors);
+        if (CLodLinkUsable(page, link, view, priority, CLodWalkAsks(now), false, missing))
+        {
+            hides.raster = hides.raster || now.raster;
+            hides.rays = hides.rays || now.rays;
+            continue;
+        }
+        const bool ownBounds = redrawRadius < 0.0f;
+        CLodRecordShadowRedrawForPage(missing.page, center, radius, priority, ownBounds ? center : redrawCenter,
+            ownBounds ? radius : redrawRadius, view.lodCam, view.drawRecordIndex, view.viewId);
     }
-    const CLodLink record = CLodLoadLink(page.address, page.linksOffset, link.record);
-    const float3 center = mul(float4(record.sphere.xyz, 1.0f), view.model).xyz;
-    const float radius = record.sphere.w * view.scale;
-    const float errorOverDistance =
-        CLodWalkErrorOverDistance(center, radius, record.quadricError, record.measuredError, record.appearanceError, view);
-    if (errorOverDistance <= view.lodCam.errorOverDistanceThreshold)
-    {
-        return false;
-    }
-    CLodWalkMissing missing = (CLodWalkMissing)0;
-    if (CLodLinkUsable(page, link, view, errorOverDistance, false, missing))
-    {
-        return true;
-    }
-    const bool ownBounds = redrawRadius < 0.0f;
-    CLodRecordShadowRedrawForPage(missing.page, center, radius, errorOverDistance, ownBounds ? center : redrawCenter,
-        ownBounds ? radius : redrawRadius, view.lodCam, view.drawRecordIndex, view.viewId);
-    return false;
+    return hides;
 }
 
 // A leaf's or portal's group has nothing coarser that is drawn where it is missing.
@@ -264,8 +386,18 @@ void CLodWalkNoteMissing(CLodPageNode node, bool leaf, CLodWalkMissing missing, 
     }
 }
 
-// The bounds and errors that a leaf or portal gives way by in the view's branch.
-void CLodWalkUseViewBoundary(inout CLodPageNode node, uint nodeName, CLodPartPageHeader header)
+// Whether raster has bounds and errors of its own that a leaf or portal gives way by.
+bool CLodWalkBoundariesDiffer(CLodPageNode node)
+{
+#if CLOD_VIEW_BRANCH_VOXEL
+    return CLodPageNodeVoxelBoundary(node) != 0u;
+#else
+    return false;
+#endif
+}
+
+// The bounds and errors that a leaf or portal gives way by in raster's branch.
+void CLodWalkUseRasterBoundary(inout CLodPageNode node, uint nodeName, CLodPartPageHeader header)
 {
 #if CLOD_VIEW_BRANCH_VOXEL
     const uint boundary = CLodPageNodeVoxelBoundary(node);
@@ -282,10 +414,43 @@ void CLodWalkUseViewBoundary(inout CLodPageNode node, uint nodeName, CLodPartPag
 #endif
 }
 
-// Where a portal leads.
+// A leaf's or portal's errors for each of those asked, by its own bounds or raster's.
+CLodWalkErrors CLodWalkNodeErrors(
+    CLodPageNode node, uint nodeName, CLodPartPageHeader header, CLodWalkView view, CLodWalkFor asked, out float3 center, out float radius)
+{
+    CLodWalkErrors errors = (CLodWalkErrors)0;
+    center = 0.0f.xxx;
+    radius = 0.0f;
+    const bool apart = CLodWalkBoundariesDiffer(node);
+    // Rays last with bounds of their own: center and radius are only used for raster's shadow pages, whose views have no rays.
+    CLOD_WALK_LOOP
+    for (uint round = 0u; round < CLOD_WALK_ROUNDS; ++round)
+    {
+        const CLodWalkFor now = CLodWalkRound(round, apart, asked);
+        if (!CLodWalkForAny(now))
+        {
+            break;
+        }
+        CLodPageNode bounds = node;
+        if (now.raster)
+        {
+            CLodWalkUseRasterBoundary(bounds, nodeName, header);
+        }
+        center = mul(float4(bounds.lodSphere.xyz, 1.0f), view.model).xyz;
+        radius = bounds.lodSphere.w * view.scale;
+        const CLodWalkErrors found = CLodWalkErrorsOverDistance(
+            center, radius, bounds.quadricError, bounds.measuredError, bounds.appearanceError, view, now);
+        errors.raster = now.raster ? found.raster : errors.raster;
+        errors.rays = now.rays ? found.rays : errors.rays;
+    }
+    return errors;
+}
+
+// Where a portal leads, and for whom it is open.
 struct CLodWalkPortal
 {
-    bool open;
+    bool open; // for either
+    CLodWalkFor openFor;
     uint nodeName;
     uint instanceName; // the transform of all that is below
 };
@@ -294,19 +459,20 @@ struct CLodWalkPortal
 CLodWalkPortal CLodWalkOpenPortal(CLodPageNode node, uint nodeName, CLodPartPageHeader header, CLodWalkPage page, bool alwaysWanted, CLodWalkView view)
 {
     CLodWalkPortal portal = (CLodWalkPortal)0;
-    if ((CLodPageNodeBranches(node) & CLOD_WALK_BRANCH) == 0u)
+    const CLodWalkFor asked = CLodWalkInBranches(node, CLodWalkPurposes());
+    if (!CLodWalkForAny(asked))
     {
         return portal;
     }
-    CLodWalkUseViewBoundary(node, nodeName, header);
-    const bool rays = CLodWalkForRays();
     // Voxels have no triangles to build a CLAS from, so where they would stand in, rays take the parts at any distance.
-    const bool voxelsStandIn = rays && (CLodPageNodeFlags(node) & CLOD_PAGE_NODE_FLAG_VOXEL_STAND_IN) != 0u;
-    const float3 center = mul(float4(node.lodSphere.xyz, 1.0f), view.model).xyz;
-    const float radius = node.lodSphere.w * view.scale;
-    const float errorOverDistance =
-        CLodWalkErrorOverDistance(center, radius, node.quadricError, node.measuredError, node.appearanceError, view);
-    if (!alwaysWanted && !voxelsStandIn && errorOverDistance <= view.lodCam.errorOverDistanceThreshold)
+    const bool voxelsStandIn = (CLodPageNodeFlags(node) & CLOD_PAGE_NODE_FLAG_VOXEL_STAND_IN) != 0u;
+    float3 center;
+    float radius;
+    const CLodWalkErrors errors = CLodWalkNodeErrors(node, nodeName, header, view, asked, center, radius);
+    CLodWalkFor wanted = CLodWalkAbove(errors, view, asked);
+    wanted.raster = asked.raster && (alwaysWanted || wanted.raster);
+    wanted.rays = asked.rays && (alwaysWanted || voxelsStandIn || wanted.rays);
+    if (!CLodWalkForAny(wanted))
     {
         return portal;
     }
@@ -315,33 +481,54 @@ CLodWalkPortal CLodWalkOpenPortal(CLodPageNode node, uint nodeName, CLodPartPage
     const uint pageBytes = CLodPageByteOffset(nodeName);
     const CLodPortalRecord record =
         CLodPortalRecord_Load(slab, pageBytes + header.portalsOffset * CLOD_PAGE_SECTION_UNIT + node.target * CLOD_PORTAL_STRIDE);
-    const CLodWalkLink link = CLodWalkLinkOf(record.link);
-    CLodWalkMissing missing = (CLodWalkMissing)0;
-    const bool targetsIn = CLodLinkUsable(page, link, view, errorOverDistance, true, missing);
-
-    // The clusters that stand for it have to be in too: without them something coarser is drawn, which hides for their group alone.
+    const float priority = CLodWalkPriority(errors);
 #if CLOD_VIEW_BRANCH_VOXEL
-    const uint source = record.voxelSourceEntry;
+    const uint rasterSource = record.voxelSourceEntry;
 #else
-    const uint source = record.sourceEntry;
+    const uint rasterSource = record.sourceEntry;
 #endif
-    bool sourceIn = true;
-    if (source != CLOD_PORTAL_SLOT_NONE && !voxelsStandIn)
+    const bool apart = CLodWalkLinksDiffer(record.link) || rasterSource != record.sourceEntry;
+    CLOD_WALK_LOOP
+    for (uint round = 0u; round < CLOD_WALK_ROUNDS; ++round)
     {
-        CLodWalkMissing missingSource = (CLodWalkMissing)0;
-        sourceIn = CLodEntryUsable(page.directory, page.owner, source, view, errorOverDistance, false, missingSource) &&
-            (!rays || (CLodPageNodeFlags(node) & CLOD_PAGE_NODE_FLAG_TRACED) != 0u);
+        const CLodWalkFor now = CLodWalkRound(round, apart, wanted);
+        if (!CLodWalkForAny(now))
+        {
+            break;
+        }
+        const CLodWalkLink link = CLodWalkLinkOf(record.link, now.raster);
+        CLodWalkMissing missing = (CLodWalkMissing)0;
+        const bool targetsIn = CLodLinkUsable(page, link, view, priority, CLodWalkAsks(now), true, missing);
+
+        // The clusters that stand for it have to be in too: without them something coarser is drawn, which hides for their group alone.
+        // Rays that go through at any distance have none.
+        const uint source = now.raster ? rasterSource : record.sourceEntry;
+        bool sourceIn = true;
+        bool raysSourceIn = true;
+        if (source != CLOD_PORTAL_SLOT_NONE && (now.raster || !voxelsStandIn))
+        {
+            CLodWalkMissing missingSource = (CLodWalkMissing)0;
+            const CLodWalkFor needs = CLodWalkForOf(now.raster, now.rays && !voxelsStandIn);
+            sourceIn = CLodEntryUsable(page.directory, page.owner, source, view, priority, CLodWalkAsks(needs), false, missingSource);
+            raysSourceIn = sourceIn && (CLodPageNodeFlags(node) & CLOD_PAGE_NODE_FLAG_TRACED) != 0u;
+        }
+        if (now.raster && sourceIn && !targetsIn)
+        {
+            CLodWalkNoteMissing(node, false, missing, center, radius, priority, view);
+        }
+        portal.openFor.raster = portal.openFor.raster || (now.raster && targetsIn && sourceIn);
+        portal.openFor.rays =
+            portal.openFor.rays || (now.rays && targetsIn && (voxelsStandIn || (raysSourceIn && link.allTriangles)));
     }
-    if (sourceIn && !targetsIn)
-    {
-        CLodWalkNoteMissing(node, false, missing, center, radius, errorOverDistance, view);
-    }
-    if (!sourceIn || !targetsIn || (rays && !voxelsStandIn && !link.allTriangles))
+    if (!CLodWalkForAny(portal.openFor))
     {
         return portal;
     }
 
-    CLodMarkPageUsed(nodeName);
+    if (CLodWalkAsks(portal.openFor))
+    {
+        CLodMarkPageUsed(nodeName);
+    }
     const uint instanceWord = slab.Load(pageBytes + header.instancesOffset * CLOD_PAGE_SECTION_UNIT + record.instance * CLOD_PART_INSTANCE_STRIDE +
         CLOD_PART_INSTANCE_RECORD_PART_NAME_BYTE_OFFSET);
     const uint directory = CLodEnterReference(page.directory, instanceWord & 0x1FFFFu);
@@ -350,6 +537,7 @@ CLodWalkPortal CLodWalkOpenPortal(CLodPageNode node, uint nodeName, CLodPartPage
     {
         // The link's targets wait for the hierarchy above them, so what is behind them is in.
         CLodNoteVirtualShadowWorkDropped(1u);
+        portal.openFor = CLodWalkForOf(false, false);
         return portal;
     }
     portal.open = true;
@@ -358,10 +546,11 @@ CLodWalkPortal CLodWalkOpenPortal(CLodPageNode node, uint nodeName, CLodPartPage
     return portal;
 }
 
-// A leaf that the view draws.
+// A leaf that the view draws, and for whom.
 struct CLodWalkLeaf
 {
-    bool draws;
+    bool draws; // for either
+    CLodWalkFor drawsFor;
     bool isVoxel;
     uint page; // of its first cluster
 };
@@ -377,7 +566,8 @@ CLodWalkLeaf CLodWalkPrepareLeaf(
 {
     CLodWalkLeaf leaf = (CLodWalkLeaf)0;
     leaf.isVoxel = CLodPageNodeKind(node) == CLOD_PAGE_NODE_VOXELS;
-    if ((CLodPageNodeBranches(node) & CLOD_WALK_BRANCH) == 0u)
+    const CLodWalkFor asked = CLodWalkInBranches(node, CLodWalkPurposes());
+    if (!CLodWalkForAny(asked))
     {
         return leaf;
     }
@@ -385,13 +575,16 @@ CLodWalkLeaf CLodWalkPrepareLeaf(
     {
         WGTelemetryAdd(WG_COUNTER_TRAVERSE_VOXEL_LEAF_RECORDS, 1);
     }
-    CLodWalkUseViewBoundary(node, nodeName, header);
-    const float3 center = mul(float4(node.lodSphere.xyz, 1.0f), view.model).xyz;
-    const float radius = node.lodSphere.w * view.scale;
-    const float errorOverDistance =
-        CLodWalkErrorOverDistance(center, radius, node.quadricError, node.measuredError, node.appearanceError, view);
-    const bool wanted = forcedLevel ? CLodPageNodeLevel(node) == CLOD_WG_FORCED_LEVEL : errorOverDistance > view.lodCam.errorOverDistanceThreshold;
-    if (!wanted)
+    float3 center;
+    float radius;
+    const CLodWalkErrors errors = CLodWalkNodeErrors(node, nodeName, header, view, asked, center, radius);
+    CLodWalkFor draws = CLodWalkAbove(errors, view, asked);
+    if (forcedLevel)
+    {
+        const bool chosen = CLodPageNodeLevel(node) == CLOD_WG_FORCED_LEVEL;
+        draws = CLodWalkForOf(asked.raster && chosen, asked.rays && chosen);
+    }
+    if (!CLodWalkForAny(draws))
     {
         WGTelemetryAdd(WG_COUNTER_TRAVERSE_REJECTED_BY_ERROR_RECORDS, 1);
         if (leaf.isVoxel)
@@ -406,33 +599,38 @@ CLodWalkLeaf CLodWalkPrepareLeaf(
         return leaf;
     }
 
+    const float priority = CLodWalkPriority(errors);
     const CLodRunAddress run = { node.target };
     CLodWalkMissing missing = (CLodWalkMissing)0;
-    bool canDraw = CLodEntryUsable(page.directory, page.owner, CLodRunAddressEntry(run), view, errorOverDistance, true, missing);
+    const bool runIn =
+        CLodEntryUsable(page.directory, page.owner, CLodRunAddressEntry(run), view, priority, CLodWalkAsks(draws), true, missing);
     // The clusters it replaces hide once all of its set are in.
     const uint member = CLodPageNodeMemberLink(node);
     if (member != 0u)
     {
-        canDraw = CLodLinkUsable(page, CLodWalkLinkOf(member), view, errorOverDistance, true, missing) && canDraw;
+        draws = CLodWalkLinkUsable(page, member, view, priority, true, draws, missing);
     }
-    if (!canDraw)
+    if (!runIn || !CLodWalkForAny(draws))
     {
         WGTelemetryAdd(leaf.isVoxel ? WG_COUNTER_TRAVERSE_VOXEL_SEGMENT_PAGE_MISSES : WG_COUNTER_SEGMENT_EVALUATE_NON_RESIDENT_REFINED_CHILD_THREADS, 1);
-        CLodWalkNoteMissing(node, true, missing, center, radius, errorOverDistance, view);
+        CLodWalkNoteMissing(node, true, missing, center, radius, priority, view);
         return leaf;
     }
-    if (CLodWalkForRays() && (CLodPageNodeFlags(node) & CLOD_PAGE_NODE_FLAG_TRACED) == 0u)
-    {
-        return leaf;
-    }
+    draws.rays = draws.rays && (CLodPageNodeFlags(node) & CLOD_PAGE_NODE_FLAG_TRACED) != 0u;
     // A link of all the leaf's clusters. Where there is none, each cluster is asked by itself.
-    if (!forcedLevel && CLodWalkLinkHides(page, CLodPageNodeRefinedLink(node), view, 0.0f.xxx, -1.0f))
+    if (!forcedLevel && CLodWalkForAny(draws))
     {
-        WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_CONDITION2, 1);
-        return leaf;
+        const CLodWalkFor hides = CLodWalkLinkHides(page, CLodPageNodeRefinedLink(node), view, 0.0f.xxx, -1.0f, draws);
+        draws = CLodWalkForOf(draws.raster && !hides.raster, draws.rays && !hides.rays);
+        if (!CLodWalkForAny(draws))
+        {
+            WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_CONDITION2, 1);
+            return leaf;
+        }
     }
     leaf.page = CLodPageInPart(page.directory, CLodRunAddressEntry(run));
-    leaf.draws = leaf.page != CLOD_PAGE_NONE;
+    leaf.draws = leaf.page != CLOD_PAGE_NONE && CLodWalkForAny(draws);
+    leaf.drawsFor = draws;
     return leaf;
 }
 

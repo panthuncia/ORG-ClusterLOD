@@ -44,8 +44,8 @@ struct CullingPassConfig {
     // Filled when rayTracingView is set: the ray tracing system's coarse cut, which the pass writes (and declares).
     std::shared_ptr<org::Buffer> rtCoarseCut;
     uint32_t rtCoarseCutDescriptor = 0u;
-    // The unified main view (CLOD_UNIFIED_RT): raster's culling also writes the ray tracing view's cluster list, in phase 1.
-    // Set on both phases (the shaders are shared); the buffers only on phase 1.
+    // The unified main view (CLOD_UNIFIED_RT): raster's culling also writes the ray tracing view's cluster list. Phase 1
+    // only: phase 2 replays what raster left, and is the same with and without it.
     bool unifiedRayTracing = false;
     std::shared_ptr<org::Buffer> rtVisibleClusters, rtVisibleClusterTransformIndices, rtVisibleClustersCounter;
     uint32_t rtVisibleClusterCapacity = 0u;

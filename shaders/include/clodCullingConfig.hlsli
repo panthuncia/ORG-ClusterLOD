@@ -59,11 +59,10 @@
 #define CLOD_UNIFIED_RT 0
 #endif
 // The unified main view: one traversal for raster and the ray tracing view (docs/clod_raytracing.md, "Unified culling").
-// Draws the BVH covers are traversed as the ray tracing view would (no frustum or occlusion culling of their nodes, its
-// LOD metric, buildable groups only, the triangle branch), and each cluster they select goes to the ray tracing view's
-// list; raster then takes the clusters that pass its frustum and occlusion tests. Other draws cull as raster always does.
-// It runs only where raster takes the triangle branch.
-#if CLOD_RT_VIEW || CLOD_UNIFIED_RT
+// Each purpose is asked with its own branch, metric and tests, and its list is what a walk of its own would give. A record goes
+// on while either has a use for it (CLOD_WALK_RASTER_DONE and CLOD_WALK_RAYS_DONE, clodPageWalk.hlsli). CLOD_VIEW_BRANCH_VOXEL
+// is raster's branch; rays always take the triangles.
+#if CLOD_RT_VIEW
 #define CLOD_VIEW_BRANCH_VOXEL 0
 #elif CLOD_FORCE_VIEW_BRANCH == 1
 #define CLOD_VIEW_BRANCH_VOXEL 0

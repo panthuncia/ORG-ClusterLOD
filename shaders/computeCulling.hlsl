@@ -31,17 +31,6 @@ struct PureComputeClusterRunRecord
     uint assemblyTransformIndex;
 };
 
-void CLodTakeWalkMarks(uint word)
-{
-    g_clodRtOnly = (word & CLOD_WALK_RASTER_DONE) != 0u;
-    g_clodRaysDone = (word & CLOD_WALK_RAYS_DONE) != 0u;
-}
-
-uint CLodWalkMarks()
-{
-    return (g_clodRtOnly ? CLOD_WALK_RASTER_DONE : 0u) | (g_clodRaysDone ? CLOD_WALK_RAYS_DONE : 0u);
-}
-
 PureComputeTraverseNodeRecord PackPureComputeTraverseNodeRecord(TraverseNodeRecord record)
 {
     PureComputeTraverseNodeRecord packed;
@@ -84,6 +73,21 @@ CLodClusterRunRecord UnpackPureComputeClusterRunRecord(PureComputeClusterRunReco
     return record;
 }
 
+// Records that found no room in a list of the walk, or no level left to walk them: what is below them is missing in this frame.
+void CLodNoteTraversalDropped(uint count)
+{
+    if (count != 0u) {
+        RWStructuredBuffer<CLodReplayBufferState> replayState = ResourceDescriptorHeap[CLOD_WG_OCCLUSION_REPLAY_STATE_DESCRIPTOR_INDEX];
+        InterlockedAdd(replayState[0].nodeDropped, count);
+    }
+}
+
+// Indirect arguments for `count` items. None for an empty list: most levels of a walk have few or no records.
+uint3 PureComputeDispatchGroups(uint count, uint threadsPerGroup)
+{
+    return OrgDispatchGroups((count + threadsPerGroup - 1u) / threadsPerGroup);
+}
+
 uint PureComputeNormalizePhase2ExpansionFactor(uint value)
 {
     value = min(max(value, 1u), 64u);
@@ -104,8 +108,7 @@ void BuildPureComputeDispatchArgsCS()
     RWStructuredBuffer<uint3> dispatchArgs = ResourceDescriptorHeap[CLOD_PC_DISPATCH_ARGS_DESCRIPTOR_INDEX];
     const uint count = min(counterBuffer[0], max(1u, CLOD_PC_DISPATCH_COUNT_LIMIT));
     const uint threadsPerGroup = max(1u, CLOD_PC_DISPATCH_THREADS_PER_GROUP);
-    const uint groups = (count == 0u) ? 1u : ((count + threadsPerGroup - 1u) / threadsPerGroup);
-    dispatchArgs[0] = OrgDispatchGroups(groups);
+    dispatchArgs[0] = PureComputeDispatchGroups(count, threadsPerGroup);
 }
 
 [numthreads(1, 1, 1)]
@@ -119,10 +122,32 @@ void BuildPureComputeDualDispatchArgsCS()
     const uint threadsPerGroup = max(1u, CLOD_PC_DISPATCH_THREADS_PER_GROUP);
     const uint firstCount = min(firstCounterBuffer[0], countLimit);
     const uint secondCount = min(secondCounterBuffer[0], countLimit);
-    firstDispatchArgs[0] = OrgDispatchGroups(
-        firstCount == 0u ? 1u : ((firstCount + threadsPerGroup - 1u) / threadsPerGroup));
-    secondDispatchArgs[0] = OrgDispatchGroups(
-        secondCount == 0u ? 1u : ((secondCount + threadsPerGroup - 1u) / threadsPerGroup));
+    firstDispatchArgs[0] = PureComputeDispatchGroups(firstCount, threadsPerGroup);
+    secondDispatchArgs[0] = PureComputeDispatchGroups(secondCount, threadsPerGroup);
+}
+
+// A level of phase 2: the arguments for its nodes, and an empty list for those that they lead to.
+[numthreads(1, 1, 1)]
+void BeginPureComputeReplayLevelCS()
+{
+    StructuredBuffer<uint> nodeCounter = ResourceDescriptorHeap[CLOD_PC_DISPATCH_COUNTER_DESCRIPTOR_INDEX];
+    RWStructuredBuffer<uint3> dispatchArgs = ResourceDescriptorHeap[CLOD_PC_DISPATCH_ARGS_DESCRIPTOR_INDEX];
+    RWStructuredBuffer<uint> nextNodeCounter = ResourceDescriptorHeap[CLOD_PC_FRONTIER_OUTPUT_COUNT_DESCRIPTOR_INDEX];
+    dispatchArgs[0] = PureComputeDispatchGroups(
+        min(nodeCounter[0], max(1u, CLOD_PC_DISPATCH_COUNT_LIMIT)), max(1u, CLOD_PC_DISPATCH_THREADS_PER_GROUP));
+    nextNodeCounter[0] = 0u;
+}
+
+// After the last level: whatever is still listed was cut off. The second list is optional (descriptor 0).
+[numthreads(1, 1, 1)]
+void NotePureComputeUnfinishedCS()
+{
+    StructuredBuffer<uint> nodeCounter = ResourceDescriptorHeap[CLOD_PC_DISPATCH_COUNTER_DESCRIPTOR_INDEX];
+    CLodNoteTraversalDropped(nodeCounter[0]);
+    if (CLOD_PC_SECOND_DISPATCH_COUNTER_DESCRIPTOR_INDEX != 0u) {
+        StructuredBuffer<uint> leafCounter = ResourceDescriptorHeap[CLOD_PC_SECOND_DISPATCH_COUNTER_DESCRIPTOR_INDEX];
+        CLodNoteTraversalDropped(leafCounter[0]);
+    }
 }
 
 [numthreads(1, 1, 1)]
@@ -149,8 +174,7 @@ void BuildPureComputeReplayDispatchArgsCS()
         : CLOD_MESHLET_REPLAY_CAPACITY;
     const uint count = min(rawCount, min(CLOD_WG_VISIBLE_CLUSTERS_CAPACITY, replayCapacity));
     const uint threadsPerGroup = max(1u, CLOD_PC_DISPATCH_THREADS_PER_GROUP);
-    const uint groups = (count == 0u) ? 1u : ((count + threadsPerGroup - 1u) / threadsPerGroup);
-    dispatchArgs[0] = OrgDispatchGroups(groups);
+    dispatchArgs[0] = PureComputeDispatchGroups(count, threadsPerGroup);
 }
 
 [numthreads(64, 1, 1)]
@@ -216,7 +240,7 @@ void SeedPureComputeReplayNodesCS(const uint3 dispatchThreadID : SV_DispatchThre
     }
     else
     {
-        CLodNoteVirtualShadowWorkDropped(1u);
+        CLodNoteTraversalDropped(1u);
     }
 }
 
@@ -252,9 +276,24 @@ void SeedPureComputeReplayClustersCS(const uint3 dispatchThreadID : SV_DispatchT
 }
 
 #if CLOD_RT_VIEW || CLOD_UNIFIED_RT
+// Off screen, only secondary rays see this. Past this distance they rarely reach it, and it costs the same as something close. Shadow
+// maps still cover distant shadows.
+bool CLodRtOutOfReach(ClodCamera camera, float3 viewSpaceCenter, float worldRadius)
+{
+    if (length(viewSpaceCenter) - worldRadius <= CLOD_RT_OFFSCREEN_MAX_DISTANCE) {
+        return false;
+    }
+    bool outside = false;
+    for (uint planeIndex = 0u; planeIndex < 6u; ++planeIndex) {
+        const float4 plane = camera.clippingPlanes[planeIndex].plane;
+        outside = outside || dot(plane.xyz, viewSpaceCenter) + plane.w < -worldRadius;
+    }
+    return outside;
+}
+
 // An instance for which even the most detailed group below the coarsest level is within the error threshold, and every
 // coarsest group is outside it, selects exactly the coarsest level, wherever it is. The first of a mesh is traversed
-// as normal. The rest would produce the same list, so they skip that and use its BLAS.
+// as normal. The rest would produce the same list for rays, so they skip that and use its BLAS. Raster goes on by itself.
 bool CLodRtTakeCoarseCutWithoutTraversal(CLodMeshMetadata metadata, uint meshIndex, uint drawRecordIndex, row_major matrix model, uint viewId)
 {
     if (CLodForcedLevelEnabled(metadata) || meshIndex >= CLOD_RT_COARSE_MESH_ENTRIES) {
@@ -269,7 +308,7 @@ bool CLodRtTakeCoarseCutWithoutTraversal(CLodMeshMetadata metadata, uint meshInd
     const float3 center = mul(float4(metadata.coarseCutSphere.xyz, 1.0f), model).xyz;
     const float radius = metadata.coarseCutSphere.w * scale;
     if (metadata.coarseCutRefineError >= 0.0f) {
-        const float upper = ProjectedGeometricError(center, radius, metadata.coarseCutRefineError, scale, lodCam.viewZ, lodCam.zNear, false);
+        const float upper = CLodRayGeometricError(center, radius, metadata.coarseCutRefineError, scale, lodCam.viewZ, lodCam.zNear, false);
         if (upper > lodCam.errorOverDistanceThreshold) {
             return false;
         }
@@ -420,17 +459,13 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
     }
 #endif
 #if CLOD_UNIFIED_RT
-    const bool unifiedRt = CLodDrawIsRayTracingCovered(instanceData, clodMeshMetadata);
-    // A ray-tracing-only workload (the transparent phase's lists): only what the BVH can hold, and its records write no raster
-    // work.
-    g_clodRtOnly = CLOD_PC_OBJECT_CULL_RAY_TRACING_ONLY != 0u;
-    if (g_clodRtOnly && !unifiedRt) {
+    // A ray-tracing-only workload (the transparent phase's lists) has a raster pass of its own.
+    g_clodRasterDone = CLOD_PC_OBJECT_CULL_RAY_TRACING_ONLY != 0u;
+    g_clodRaysDone = !CLodDrawIsRayTracingCovered(instanceData, clodMeshMetadata);
+    if (g_clodRasterDone && g_clodRaysDone) {
         return;
     }
-#else
-    const bool unifiedRt = false;
 #endif
-    bool unifiedInFrustum = true;
     StructuredBuffer<ClodCamera> cameras =
         ClodHostCameras();
     const ClodCamera camera = cameras[CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX];
@@ -452,32 +487,24 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
         culled = true;
     }
 #if CLOD_RT_VIEW && !CLOD_RT_VIEW_PATH_TRACED
-    // Off screen, only secondary rays see this. Past this distance they rarely reach it, and it costs the same as
-    // something close. Shadow maps still cover distant shadows.
-    else if (length(viewSpaceCenter) - worldRadius > CLOD_RT_OFFSCREEN_MAX_DISTANCE) {
-        for (uint planeIndex = 0u; planeIndex < 6u; ++planeIndex) {
-            const float4 plane = camera.clippingPlanes[planeIndex].plane;
-            if (dot(plane.xyz, viewSpaceCenter) + plane.w < -worldRadius) {
-                culled = true;
-            }
-        }
+    else if (CLodRtOutOfReach(camera, viewSpaceCenter, worldRadius)) {
+        culled = true;
     }
 #endif
-#if CLOD_UNIFIED_RT
-    else if (unifiedRt) {
-        // Covered: traversed wherever it is, as by the ray tracing view, but for its off-screen distance limit.
-        unifiedInFrustum = !CLodDrawSphereOutsideFrustum(
-            instanceData, camera, viewSpaceCenter, worldRadius, MaxAxisScale_RowVector(objectModelMatrix));
-        culled = !unifiedInFrustum && length(viewSpaceCenter) - worldRadius > CLOD_RT_OFFSCREEN_MAX_DISTANCE;
-    }
-#endif
-    else if (CLodWorkGraphFrustumCullingEnabled() &&
+    else if (CLodWalkPurposes().raster && CLodWorkGraphFrustumCullingEnabled() &&
         CLodDrawSphereOutsideFrustum(
             instanceData, camera, viewSpaceCenter, worldRadius, MaxAxisScale_RowVector(objectModelMatrix))) {
         WGTelemetryAdd(WG_COUNTER_OBJECT_CULL_REJECTED_FRUSTUM, 1);
-        culled = true;
+        g_clodRasterDone = true;
+        culled = !CLodWalkPurposes().rays;
     }
-    
+#if CLOD_UNIFIED_RT
+    if (!culled && !g_clodRaysDone && CLodRtOutOfReach(camera, viewSpaceCenter, worldRadius)) {
+        g_clodRaysDone = true;
+        culled = g_clodRasterDone;
+    }
+#endif
+
     if (culled) {
         return;
     }
@@ -504,9 +531,8 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
     const uint topNodeId =
         CLodNodeName(CLodEnterPart(clodMeshMetadataIndex, clodMeshMetadata.rootPageSlot), CLOD_PAGE_FIRST_NODE_BLOCK);
     const bool partIsIn = (topNodeId & CLOD_PAGE_ADDRESS_MASK) != CLOD_PAGE_NONE;
-    const bool testOcclusion = !unifiedRt || (!partIsIn && unifiedInFrustum);
     bool occlusionCulled = false;
-    if (testOcclusion && CLodWorkGraphOcclusionEnabled() && !camera.isOrtho) {
+    if (CLodWalkPurposes().raster && CLodWorkGraphOcclusionEnabled() && !camera.isOrtho) {
         StructuredBuffer<CLodViewDepthSRVIndex> viewDepthSRVIndices =
             ResourceDescriptorHeap[CLOD_WG_VIEW_DEPTH_SRV_INDICES_DESCRIPTOR_INDEX];
         const uint depthMapDescriptorIndex =
@@ -526,13 +552,6 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
                 camera.prevUnjitteredProjection);
         }
     }
-    if (!partIsIn && (unifiedRt || !occlusionCulled)) {
-        if (!occlusionCulled) {
-            g_clodMayStream = unifiedInFrustum;
-            CLodAskForPart(clodMeshMetadataIndex, clodMeshMetadata, drawRecordIndex, CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX);
-        }
-        return;
-    }
     if (occlusionCulled) {
         WGTelemetryAdd(WG_COUNTER_OBJECT_CULL_REJECTED_OCCLUSION, 1u);
         ReplayTryAppendNode(
@@ -540,18 +559,25 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
             CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX,
             topNodeId,
             CLOD_ASSEMBLY_TRANSFORM_SENTINEL);
+        g_clodRasterDone = true;
+        if (!CLodWalkPurposes().rays) {
+            return;
+        }
+    }
+    if (!partIsIn) {
+        if (CLodWalkAsks(CLodWalkPurposes())) {
+            CLodAskForPart(clodMeshMetadataIndex, clodMeshMetadata, drawRecordIndex, CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX);
+        }
         return;
     }
 
-#if CLOD_RT_VIEW
-    if (CLodRtTakeCoarseCutWithoutTraversal(clodMeshMetadata, clodMeshMetadataIndex, drawRecordIndex, objectModelMatrix, CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX)) {
-        return;
-    }
-#elif CLOD_UNIFIED_RT
-    // Only off screen, or ray tracing only: raster needs the clusters of what it sees.
-    if (unifiedRt && (!unifiedInFrustum || g_clodRtOnly)
-        && CLodRtTakeCoarseCutWithoutTraversal(clodMeshMetadata, clodMeshMetadataIndex, drawRecordIndex, objectModelMatrix, CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX)) {
-        return;
+#if CLOD_RT_VIEW || CLOD_UNIFIED_RT
+    if (CLodWalkPurposes().rays &&
+        CLodRtTakeCoarseCutWithoutTraversal(clodMeshMetadata, clodMeshMetadataIndex, drawRecordIndex, objectModelMatrix, CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX)) {
+        g_clodRaysDone = true;
+        if (CLOD_RT_VIEW || g_clodRasterDone) {
+            return;
+        }
     }
 #endif
 
@@ -561,14 +587,14 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
     uint outputIndex = 0u;
     InterlockedAdd(outCounter[0], 1u, outputIndex);
     if (outputIndex >= CLOD_WG_VISIBLE_CLUSTERS_CAPACITY) {
-        CLodNoteVirtualShadowWorkDropped(1u);
+        CLodNoteTraversalDropped(1u);
         return;
     }
 
     TraverseNodeRecord rootRecord = (TraverseNodeRecord)0;
     rootRecord.viewId = CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX;
     rootRecord.drawRecordIndex = drawRecordIndex;
-    rootRecord.nodeIdPacked = topNodeId | CLodWalkMarks();
+    rootRecord.nodeIdPacked = topNodeId | CLodWalkMarks(CLodWalkPurposes());
     rootRecord.assemblyTransformIndex = CLOD_ASSEMBLY_TRANSFORM_SENTINEL;
     outFrontier[outputIndex] = PackPureComputeTraverseNodeRecord(rootRecord);
 
@@ -605,6 +631,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
 
     PureComputeTraverseNodeRecord packedRec = inputFrontier[index];
     CLodTakeWalkMarks(packedRec.nodeIdPacked);
+    CLodWalkFor walkedFor = CLodWalkPurposes();
     const TraverseNodeRecord rec = UnpackPureComputeTraverseNodeRecord(packedRec);
     const bool replaySource = CLodWorkGraphIsPhase2();
     const bool nodeBoundsTested = (rec.nodeIdPacked & CLOD_WALK_BOUNDS_TESTED) != 0u;
@@ -642,7 +669,6 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     const bool nodeIsPortal = CLodPageNodeKind(node) == CLOD_PAGE_NODE_PORTAL;
     const float4 nodeBindSphere = node.cullingSphere;
     const float4 nodeLodSphere = node.lodSphere;
-    g_clodUnifiedRt = !g_clodRaysDone && CLodUnifiedRtCovered(instanceData, clodMeshMetadata);
     CLodWalkView walkView;
     walkView.model = objectModelMatrix;
     walkView.scale = MaxAxisScale_RowVector(objectModelMatrix);
@@ -689,7 +715,8 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     const float nodeLodRadiusObjectSpace = nodeLodSphere.w;
     const float3 nodeCenterViewSpace = ToViewSpace(nodeCullCenterObjectSpace, objectModelMatrix, cullCamera.view);
     const float nodeRadiusWorld = nodeCullRadiusObjectSpace * cullUniformScale;
-    bool nodeCulled =
+    const bool nodeCulled =
+        walkedFor.raster &&
         CLodWorkGraphFrustumCullingEnabled() &&
         !replaySource &&
         !nodeBoundsTested &&
@@ -701,29 +728,6 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             cullUniformScale,
             instanceData.displacementBound,
             cullCamera);
-#if CLOD_UNIFIED_RT
-    // A covered draw's node is traversed off screen and behind occluders too, but streams only where raster would have
-    // gone: in the frustum and not occluded in last frame's depth (raster's phase 1 test). Elsewhere it uses what is
-    // resident, as the ray tracing view always did.
-    if (g_clodUnifiedRt) {
-        bool streamOccluded = false;
-        if (!nodeCulled && !replaySource && !deformForTraversal && CLodWorkGraphOcclusionEnabled() && !cullCamera.isOrtho) {
-            StructuredBuffer<CLodViewDepthSRVIndex> streamDepthIndices = ResourceDescriptorHeap[CLOD_WG_VIEW_DEPTH_SRV_INDICES_DESCRIPTOR_INDEX];
-            const uint streamDepthMap = streamDepthIndices[cullViewId].linearDepthSRVIndex;
-            if (streamDepthMap != 0u) {
-                const row_major matrix streamPrevModel = ClodComposeAssemblyPrevModel(instanceTransformIndex, rec.assemblyTransformIndex);
-                const float3 streamPrevCenter = ToViewSpace(nodeCullCenterObjectSpace, streamPrevModel, cullCamera.prevView);
-                const float streamPrevScale = MaxAxisScale_RowVector(streamPrevModel);
-                streamOccluded = CLodDrawSphereOccluded(
-                    instanceData, cullCamera, streamPrevCenter, nodeCullRadiusObjectSpace * streamPrevScale, streamPrevScale,
-                    streamDepthMap, cullCamera.prevUnjitteredProjection);
-            }
-        }
-        g_clodMayStream = !nodeCulled && !streamOccluded;
-        nodeCulled = false;
-    }
-#endif
-
     bool dirtyPageCullingEnabled = false;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
     const bool objectInvalidatedThisFrame = CLodVirtualShadowInstanceInvalidatedThisFrame(rec.drawRecordIndex);
@@ -739,7 +743,11 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         if (nodeCullClassification == CLOD_NODE_CULL_EXPLICIT_LIVE_BOUNDS)
             WGTelemetryAdd(WG_COUNTER_NODE_BOUNDS_EXPLICIT_FRUSTUM_REJECTED, 1u);
         WGTelemetryAdd(WG_COUNTER_TRAVERSE_CULLED_NODE_RECORDS, 1);
-        return;
+        g_clodRasterDone = true;
+        walkedFor.raster = false;
+        if (!walkedFor.rays) {
+            return;
+        }
     }
 
 #if !CLOD_PC_LEAF_ONLY
@@ -762,13 +770,13 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         uint portalIndex = 0u;
         InterlockedAdd(nextCounter[0], 1u, portalIndex);
         if (portalIndex >= CLOD_WG_VISIBLE_CLUSTERS_CAPACITY) {
-            CLodNoteVirtualShadowWorkDropped(1u);
+            CLodNoteTraversalDropped(1u);
             return;
         }
         TraverseNodeRecord partRecord = (TraverseNodeRecord)0;
         partRecord.drawRecordIndex = rec.drawRecordIndex;
         partRecord.viewId = rec.viewId;
-        partRecord.nodeIdPacked = portal.nodeName | CLodWalkMarks();
+        partRecord.nodeIdPacked = portal.nodeName | CLodWalkMarks(portal.openFor);
         partRecord.assemblyTransformIndex = portal.instanceName;
         nextFrontier[portalIndex] = PackPureComputeTraverseNodeRecord(partRecord);
         WGTelemetryAdd(WG_COUNTER_TRAVERSE_TRAVERSE_RECORDS, 1);
@@ -807,8 +815,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         if (leaf.isVoxel)
         {
 #if CLOD_WG_ENABLE_VOXEL_OUTPUT
-            // Voxels are raster's only: a ray-tracing-only record writes none.
-            if (g_clodRtOnly)
+            if (!leaf.drawsFor.raster)
             {
                 return;
             }
@@ -850,7 +857,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             return;
         }
 
-        const uint leafPage = leaf.page | CLodWalkMarks();
+        const uint leafPage = leaf.page | CLodWalkMarks(leaf.drawsFor);
         const uint leafFirstCluster = CLodPageNodeFirstCluster(node);
         const uint leafClusterCount = CLodPageNodeClusterCount(node);
 
@@ -893,7 +900,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
                 clusterFrontier[outputIndex] = PackPureComputeClusterRunRecord(outRecord);
             }
             else {
-                CLodNoteVirtualShadowWorkDropped(1u);
+                CLodNoteTraversalDropped(1u);
             }
             meshletBase += chunkCount;
             remainingMeshlets -= chunkCount;
@@ -905,20 +912,12 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
 
     const float3 lodCheckWorldCenter = mul(float4(nodeLodCenterObjectSpace, 1.0f), objectModelMatrix).xyz;
     const float lodCheckWorldRadius = nodeLodRadiusObjectSpace * lodUniformScale;
-    const float nodeErrorOverDistance = ProjectedGeometricError(
-        lodCheckWorldCenter,
-        lodCheckWorldRadius,
-        CLodSelectionError(node.quadricError, node.measuredError, node.appearanceError, lodCam),
-        lodUniformScale,
-        lodCam.viewZ,
-        lodCam.zNear,
-        lodCameraIsOrtho);
-    const bool nodeWantsTraversal =
-        forceLodDecision ||
-        (
-            nodeErrorOverDistance > lodCam.errorOverDistanceThreshold);
-
-    if (!nodeWantsTraversal) {
+    const CLodWalkErrors nodeErrors = CLodWalkErrorsOverDistance(
+        lodCheckWorldCenter, lodCheckWorldRadius, node.quadricError, node.measuredError, node.appearanceError, walkView, walkedFor);
+    if (!forceLodDecision) {
+        walkedFor = CLodWalkAbove(nodeErrors, walkView, walkedFor);
+    }
+    if (!CLodWalkForAny(walkedFor)) {
         WGTelemetryAdd(WG_COUNTER_TRAVERSE_REJECTED_BY_ERROR_RECORDS, 1);
         return;
     }
@@ -935,7 +934,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
 #endif
 
     bool occlusionCulled = false;
-    if (!g_clodUnifiedRt && !deformForTraversal && CLodWorkGraphOcclusionEnabled() && (!cullCamera.isOrtho || CLOD_VSM_OCCLUSION_CULLING)) {
+    if (walkedFor.raster && !deformForTraversal && CLodWorkGraphOcclusionEnabled() && (!cullCamera.isOrtho || CLOD_VSM_OCCLUSION_CULLING)) {
         StructuredBuffer<CLodViewDepthSRVIndex> viewDepthSRVIndices =
             ResourceDescriptorHeap[CLOD_WG_VIEW_DEPTH_SRV_INDICES_DESCRIPTOR_INDEX];
         const uint depthMapDescriptorIndex = viewDepthSRVIndices[cullViewId].linearDepthSRVIndex;
@@ -968,9 +967,12 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
 
     if (occlusionCulled) {
         if (!replaySource) {
-            ReplayTryAppendNode(rec.drawRecordIndex, rec.viewId, nodeLocalId | CLodWalkMarks(), rec.assemblyTransformIndex);
+            ReplayTryAppendNode(rec.drawRecordIndex, rec.viewId, nodeLocalId, rec.assemblyTransformIndex);
         }
-        return;
+        walkedFor.raster = false;
+        if (!walkedFor.rays) {
+            return;
+        }
     }
 
     const uint childCount = min(CLodPageNodeChildCount(node), BVH_MAX_CHILDREN);
@@ -980,8 +982,8 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         // Not in: what is behind it is not either, and the clusters that refine into that draw.
         CLodWalkMissing missingHierarchy = (CLodWalkMissing)0;
         const uint directory = CLodEnterPageOwner(nodeLocalId, nodePageHeader);
-        if (!CLodEntryUsable(directory, nodePageHeader.owner, CLodNodeAddressEntry(firstChild), walkView, nodeErrorOverDistance, false,
-                missingHierarchy)) {
+        if (!CLodEntryUsable(directory, nodePageHeader.owner, CLodNodeAddressEntry(firstChild), walkView,
+                CLodWalkPriority(nodeErrors), CLodWalkAsks(walkedFor), false, missingHierarchy)) {
             return;
         }
         childPage = CLodPageInPart(directory, CLodNodeAddressEntry(firstChild));
@@ -998,19 +1000,17 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         const bool childIsPortal = CLodPageNodeKind(child) == CLOD_PAGE_NODE_PORTAL;
         const float4 childBindSphere = child.cullingSphere;
         const float4 childLodSphere = child.lodSphere;
-        const float childSelectionError = CLodSelectionError(child.quadricError, child.measuredError, child.appearanceError, lodCam);
+        CLodWalkFor childFor = walkedFor;
 
         // Reject internal children by their cheap hierarchy LOD bound before
         // doing any visibility-bound work.
         if (!forceLodDecision && childIsInternal) {
             const float3 childWorldCenter = mul(float4(childLodSphere.xyz, 1.0f), objectModelMatrix).xyz;
             const float childLodRadiusWorld = childLodSphere.w * lodUniformScale;
-            const float childEOD = ProjectedGeometricError(
-                childWorldCenter, childLodRadiusWorld,
-                childSelectionError, lodUniformScale,
-                lodCam.viewZ, lodCam.zNear,
-                lodCameraIsOrtho);
-            if (childEOD <= lodCam.errorOverDistanceThreshold) {
+            const CLodWalkErrors childErrors = CLodWalkErrorsOverDistance(
+                childWorldCenter, childLodRadiusWorld, child.quadricError, child.measuredError, child.appearanceError, walkView, childFor);
+            childFor = CLodWalkAbove(childErrors, walkView, childFor);
+            if (!CLodWalkForAny(childFor)) {
                 WGTelemetryAdd(WG_COUNTER_CHILD_PREFILTER_LOD_REJECTED, 1);
                 continue;
             }
@@ -1027,7 +1027,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             const float3 childCullCenterOS = childCullBounds.sphere.xyz;
             const float childCullRadiusOS = childCullBounds.sphere.w;
             const float childRadiusWorld = childCullRadiusOS * cullUniformScale;
-            if (!g_clodUnifiedRt &&
+            if (childFor.raster &&
                 CLodWorkGraphFrustumCullingEnabled() &&
                 !replaySource &&
                 CLodNodeBoundsOutsideFrustum(
@@ -1039,7 +1039,10 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
                     instanceData.displacementBound,
                     cullCamera)) {
                 WGTelemetryAdd(WG_COUNTER_CHILD_PREFILTER_FRUSTUM_CULLED, 1);
-                continue;
+                childFor.raster = false;
+                if (!childFor.rays) {
+                    continue;
+                }
             }
 
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
@@ -1063,14 +1066,14 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             InterlockedAdd(nextCounter[0], 1u, outputIndex);
         }
         if (outputIndex >= CLOD_WG_VISIBLE_CLUSTERS_CAPACITY) {
-            CLodNoteVirtualShadowWorkDropped(1u);
+            CLodNoteTraversalDropped(1u);
             continue;
         }
 
         TraverseNodeRecord childRecord = (TraverseNodeRecord)0;
         childRecord.drawRecordIndex = rec.drawRecordIndex;
         childRecord.viewId = rec.viewId;
-        childRecord.nodeIdPacked = childNodeId | CLodWalkMarks() | (deformForTraversal ? 0u : CLOD_WALK_BOUNDS_TESTED);
+        childRecord.nodeIdPacked = childNodeId | CLodWalkMarks(childFor) | (deformForTraversal ? 0u : CLOD_WALK_BOUNDS_TESTED);
         childRecord.assemblyTransformIndex = rec.assemblyTransformIndex;
         if (childIsLeaf) {
             nextLeafFrontier[outputIndex] = PackPureComputeTraverseNodeRecord(childRecord);

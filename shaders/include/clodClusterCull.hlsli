@@ -287,7 +287,6 @@ void ClusterCullBody(
         lodCam = ClodLoadCullingCamera(lodViewId);
 
         forceLodDecision = CLodForcedLevelEnabled(clodMeshMetadata);
-        g_clodUnifiedRt = !g_clodRaysDone && CLodUnifiedRtCovered(instanceData, clodMeshMetadata);
 
         const CLodPartPageHeader partHeader = CLodLoadPartPageHeader(pageSlabDesc, pageSlabOff);
         partHasMaterialSlots = partHeader.materialSlotCount > 1u;
@@ -532,7 +531,8 @@ void ClusterCullBody(
                 }
                 // How far the drawn surface can leave the cluster's sphere, object units.
                 const float meshletDisplacement = meshletNeedsReyesDisplacement ? displacementBound : 0.0f;
-                survives =
+                // Raster's; rays have a view without a frustum.
+                survives = g_clodRasterDone ||
                     !CLodWorkGraphFrustumCullingEnabled() ||
                     replaySource ||
                     meshletBoundsClassification == CLOD_MESHLET_BOUNDS_SKINNED_INVALID_SLOT_FALLBACK ||
@@ -583,30 +583,32 @@ void ClusterCullBody(
                 }
 #endif
 
-#if CLOD_UNIFIED_RT
-                // A covered draw's cluster is decided for the ray tracing view first, wherever it is; raster's frustum
-                // result applies after. Off screen it neither touches nor requests groups.
-                const bool unifiedFrustumSurvives = survives;
-                g_clodMayStream = !g_clodUnifiedRt || survives;
-                if (g_clodUnifiedRt && !replaySource) {
-                    survives = true;
-                }
+#if CLOD_RT_VIEW
+                CLodWalkFor asked = CLodWalkForOf(false, survives);
+#elif CLOD_UNIFIED_RT
+                CLodWalkFor asked = CLodWalkForOf(survives && !g_clodRasterDone, !g_clodRaysDone && !clusterDisplaces);
+#else
+                CLodWalkFor asked = CLodWalkForOf(survives, false);
 #endif
                 // Per-meshlet LOD condition 2: terminal meshlets pass
                 // automatically; non-terminal meshlets are suppressed when
                 // the refined child boundary is still above the threshold and
                 // the refined child is resident.
-                if (survives && !forceLodDecision &&
-                    CLodWalkLinkHides(walkPage, CLodClusterCullLink(clusterCullHeader), walkView, meshletCenterWorld, meshletRadiusWorld)) {
-                    survives = false;
-                    WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_CONDITION2, 1);
+                if (!forceLodDecision && CLodWalkForAny(asked)) {
+                    const CLodWalkFor hides = CLodWalkLinkHides(
+                        walkPage, CLodClusterCullLink(clusterCullHeader), walkView, meshletCenterWorld, meshletRadiusWorld, asked);
+                    if (CLodWalkForAny(hides)) {
+                        WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_CONDITION2, 1);
+                    }
+                    asked = CLodWalkForOf(asked.raster && !hides.raster, asked.rays && !hides.rays);
                 }
+#if CLOD_RT_VIEW
+                survives = asked.rays;
+#else
+                survives = asked.raster;
+#endif
 #if CLOD_UNIFIED_RT
-                g_clodMayStream = true;
-                if (g_clodUnifiedRt && !replaySource) {
-                    unifiedRtEmit = survives && !clusterDisplaces;
-                    survives = survives && unifiedFrustumSurvives && !g_clodRtOnly;
-                }
+                unifiedRtEmit = asked.rays;
 #endif
 
  #if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
@@ -668,7 +670,7 @@ void ClusterCullBody(
                                 b.viewId,
                                 b.directory,
                                 localMeshlet,
-                                b.pageAddress | (g_clodRaysDone ? CLOD_WALK_RAYS_DONE : 0u),
+                                b.pageAddress,
                                 b.assemblyTransformIndex);
                         }
                         survives = false;

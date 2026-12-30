@@ -71,7 +71,7 @@ struct CLodStreamingRuntimeState
 struct CLodReplayBufferState {
     uint32_t nodeWriteCount = 0;
     uint32_t meshletWriteCount = 0;
-    uint32_t nodeDropped = 0;
+    uint32_t nodeDropped = 0; // nodes, leaves and cluster runs: of the replay, of the walk's lists, and those no level was left for
     uint32_t meshletDropped = 0;
     uint32_t visibleClusterCombinedCount = 0;
     uint32_t reyesSplitWriteCount = 0;

@@ -151,6 +151,9 @@ ComputeCullingPrograms ComputeCullingPass::DeclarePrograms() const
     p.buildDualDispatchArgs = culling(L"BuildPureComputeDualDispatchArgsCS", defines, "CLod.PureCompute.BuildDualDispatchArgs");
     p.clearTraversalCounters = culling(L"ClearPureComputeTraversalCountersCS", defines, "CLod.PureCompute.ClearTraversalCounters");
     p.buildReplayDispatchArgs = culling(L"BuildPureComputeReplayDispatchArgsCS", defines, "CLod.PureCompute.BuildReplayDispatchArgs");
+    if (!m_config.isFirstPass)
+        p.beginReplayLevel = culling(L"BeginPureComputeReplayLevelCS", defines, "CLod.PureCompute.BeginReplayLevel");
+    p.noteUnfinished = culling(L"NotePureComputeUnfinishedCS", defines, "CLod.PureCompute.NoteUnfinished");
     p.objectCull = culling(L"PureComputeObjectCullCS", defines, "CLod.PureCompute.ObjectCull");
     p.seedReplayNodes = culling(L"SeedPureComputeReplayNodesCS", defines, "CLod.PureCompute.SeedReplayNodes");
     p.seedReplayClusters = culling(L"SeedPureComputeReplayClustersCS", defines, "CLod.PureCompute.SeedReplayClusters");
@@ -457,8 +460,9 @@ void ComputeCullingPass::Revision(std::vector<uint64_t>& out) const
         for (const auto* pipeline : {&programs.clearCounter, &programs.createRasterBucketCommand, &programs.buildDispatchArgs,
                  &programs.buildDualDispatchArgs, &programs.buildReplayDispatchArgs, &programs.clearTraversalCounters,
                  &programs.objectCull, &programs.seedReplayNodes, &programs.seedReplayClusters, &programs.traverseNodes,
-                 &programs.traverseLeaves, &programs.cullClusters})
+                 &programs.traverseLeaves, &programs.cullClusters, &programs.noteUnfinished})
             org::modules::AppendPipelineRevision(out, *pipeline);
+        if (!m_config.isFirstPass) org::modules::AppendPipelineRevision(out, programs.beginReplayLevel);
         if (m_voxelQueueTable.Enabled()) org::modules::AppendPipelineRevision(out, programs.skinnedVoxelLeaves);
     }
     const auto& s = m_taken.settings;

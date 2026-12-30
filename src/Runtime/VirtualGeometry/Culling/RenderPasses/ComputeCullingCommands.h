@@ -35,6 +35,8 @@ struct ComputeCullingPrograms {
     org::modules::ModulePipeline buildDualDispatchArgs;
     org::modules::ModulePipeline buildReplayDispatchArgs;
     org::modules::ModulePipeline clearTraversalCounters;
+    org::modules::ModulePipeline beginReplayLevel; // Phase 2 only.
+    org::modules::ModulePipeline noteUnfinished;
     org::modules::ModulePipeline objectCull;
     org::modules::ModulePipeline seedReplayNodes;
     org::modules::ModulePipeline seedReplayClusters;
