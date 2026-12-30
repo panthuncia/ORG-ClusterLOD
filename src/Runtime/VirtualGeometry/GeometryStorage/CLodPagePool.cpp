@@ -52,13 +52,7 @@ PagePool::PagePool(const Config& config)
 			throw std::invalid_argument("PagePool: page sizes are ascending multiples of 4 KiB, and a slab has at least two pages");
 		smaller = pageSize;
 	}
-	for (const Role role : { Role::Streaming, Role::Pinned }) {
-		const uint32_t classes = m_config.classes[RoleIndex(role)];
-		if ((classes >> (kPageSizeClassCount - 1u)) != 1u) throw std::invalid_argument("PagePool: every role has the class of the largest pages");
-		auto& classOfSteps = m_classOfSteps[RoleIndex(role)];
-		for (uint32_t c = 0u; c < kPageSizeClassCount; ++c)
-			if ((classes >> c & 1u) != 0u) classOfSteps.resize(m_config.pageSizes[c] >> kPageAddressStepShift, static_cast<uint8_t>(c));
-	}
+	for (uint32_t c = 0u; c < kPageSizeClassCount; ++c) m_classOfSteps.resize(m_config.pageSizes[c] >> kPageAddressStepShift, static_cast<uint8_t>(c));
 	if (m_config.bufferBytes > kMaxBufferBytes) throw std::invalid_argument("PagePool buffers are limited to 1 GiB: page addresses have 18 bits of 4 KiB steps");
 	m_slabResourceGroup = std::make_shared<org::ResourceGroup>(m_config.debugName + "::Slabs");
 	MakePool(Role::Streaming, m_config.streamingBytes);
@@ -554,10 +548,9 @@ uint32_t PagePool::GetTotalPageCount() const {
 	return m_totalPageCapacity;
 }
 
-uint32_t PagePool::SelectPageSizeClassIndex(Role role, uint64_t payloadBytes) const {
-	const auto& classOfSteps = m_classOfSteps[RoleIndex(role)];
+uint32_t PagePool::SelectPageSizeClassIndex(uint64_t payloadBytes) const {
 	const uint64_t steps = payloadBytes != 0u ? (payloadBytes - 1u) >> kPageAddressStepShift : 0u;
-	return classOfSteps[std::min<uint64_t>(steps, classOfSteps.size() - 1u)];
+	return m_classOfSteps[std::min<uint64_t>(steps, m_classOfSteps.size() - 1u)];
 }
 
 uint32_t PagePool::GetPageSize(uint32_t globalPageID) const {

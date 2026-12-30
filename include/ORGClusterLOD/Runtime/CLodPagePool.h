@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <array>
 #include <atomic>
-#include <bit>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -51,17 +50,8 @@ public:
 	// Whose slabs: pages that streaming may evict, or pages that stay.
 	enum class Role : uint8_t { Streaming, Pinned };
 
-	static constexpr uint32_t kAllClasses = (1u << kPageSizeClassCount) - 1u;
-	static constexpr uint32_t PowersOfTwo(const std::array<uint32_t, kPageSizeClassCount>& pageSizes) {
-		uint32_t classes = 0u;
-		for (uint32_t c = 0u; c < kPageSizeClassCount; ++c) classes |= std::has_single_bit(pageSizes[c]) ? 1u << c : 0u;
-		return classes;
-	}
-
 	struct Config {
 		std::array<uint32_t, kPageSizeClassCount> pageSizes = kPageClassBytes; // ascending
-		// The classes that pages of a role get, a bit each.
-		std::array<uint32_t, 2> classes{ kAllClasses, kAllClasses };
 		// The unit in which memory comes, goes and changes class. Small, because every class has slabs of its own.
 		uint32_t slabSize = 16 * 1024 * 1024;
 		// Streaming slabs of the classes up to largestSmallPage, which have few pages in use: a large one would stay mostly empty. slabSize is a
@@ -159,7 +149,7 @@ public:
 	uint32_t GetPageSize(uint32_t globalPageID) const;
 	uint32_t GetPageSizeClassIndex(uint32_t globalPageID) const;
 	// The class of a page with that many bytes. A table's answer, however many classes there are.
-	uint32_t SelectPageSizeClassIndex(Role role, uint64_t payloadBytes) const;
+	uint32_t SelectPageSizeClassIndex(uint64_t payloadBytes) const;
 	static constexpr uint32_t GetPageSizeClassCount() { return kPageSizeClassCount; }
 	uint32_t GetClassPageSize(uint32_t classIndex) const { return m_config.pageSizes[classIndex]; }
 
@@ -292,7 +282,7 @@ private:
 	std::pair<uint32_t, uint32_t> AcquirePageIds(uint32_t count);
 
 	Config m_config;
-	std::array<std::vector<uint8_t>, 2> m_classOfSteps; // by role: of a page of so many 4 KiB steps, less one
+	std::vector<uint8_t> m_classOfSteps; // of a page of so many 4 KiB steps, less one
 	Traffic m_traffic;
 	std::array<std::atomic<uint64_t>, 2> m_slabBytes{};
 	std::array<std::atomic<uint64_t>, 2> m_pageBytes{};

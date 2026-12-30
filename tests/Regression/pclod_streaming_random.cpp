@@ -847,19 +847,13 @@ struct SceneKind {
 	bool forgetSecondParents = false;
 };
 
-// The slabs that all pages of a class together need, if nothing else is in them.
-std::vector<uint32_t> StreamingSizes(const clod::PagePool::Config& pool) {
-	std::vector<uint32_t> sizes;
-	for (uint32_t c = 0u; c < pool.pageSizes.size(); ++c)
-		if ((pool.classes[0] >> c & 1u) != 0u) sizes.push_back(pool.pageSizes[c]);
-	return sizes;
-}
 uint32_t SlabBytesFor(const clod::PagePool::Config& pool, uint32_t size) { return size <= pool.largestSmallPage ? std::min(pool.smallSlabSize, pool.slabSize) : pool.slabSize; }
+// The slabs that all pages of a class together need, if nothing else is in them.
 uint32_t SlabsFor(const clod::PagePool::Config& pool, const std::vector<uint32_t>& pageBytes) {
 	uint32_t slabs = 0;
 	uint64_t smallBytes = 0; // bytes of small slabs
 	uint32_t below = 0;
-	for (const uint32_t size : StreamingSizes(pool)) {
+	for (const uint32_t size : pool.pageSizes) {
 		const uint32_t count = static_cast<uint32_t>(std::ranges::count_if(pageBytes, [&](uint32_t bytes) { return bytes > below && bytes <= size; }));
 		const uint32_t slab = SlabBytesFor(pool, size), needed = (count + slab / size - 1u) / (slab / size);
 		if (slab < pool.slabSize) smallBytes += uint64_t{ needed } * slab;
@@ -909,8 +903,7 @@ FakeMesh MakeMesh(Random& random, const randompart::Shape& wanted, const clod::P
 			std::set<uint32_t> entries;
 			AddClosure(mesh, mesh.EntryOf(local), entries);
 			std::map<uint32_t, uint32_t> classes;
-			const std::vector<uint32_t> sizes = StreamingSizes(pool);
-			for (const uint32_t bytes : BytesOf(mesh, entries)) ++classes[*std::ranges::lower_bound(sizes, bytes)];
+			for (const uint32_t bytes : BytesOf(mesh, entries)) ++classes[*std::ranges::lower_bound(pool.pageSizes, bytes)];
 			for (const auto& [size, count] : classes) fits &= count <= SlabBytesFor(pool, size) / size;
 			fits &= mesh.Ancestors(local, 3u).size() <= 8u;
 		}
@@ -930,11 +923,9 @@ Scene MakeScene(uint64_t seed, const SceneKind& kind) {
 	scene.pool.smallSlabSize = scene.pool.slabSize >> random.Below(2u);
 	scene.pool.pinnedSlabSize = 256u * 1024u;
 	for (uint32_t c = 8u; c < scene.pool.pageSizes.size(); ++c) scene.pool.pageSizes[c] = (c - 7u) * 16u * 1024u + 64u * 1024u; // to 128 KiB: a slab has two pages at least
-	const bool halfSteps = random.Chance(50);
-	scene.pool.classes[0] = halfSteps ? clod::PagePool::kAllClasses : clod::PagePool::PowersOfTwo(scene.pool.pageSizes);
 	scene.pool.pinnedBytes = 16ull << 20u; // more than a scene pins
 	// As many slabs as there are classes, or a few more.
-	scene.slabs = (large ? 5u : 4u) + (halfSteps ? 2u : 0u) + (random.Chance(50) ? 0u : random.Below(4u));
+	scene.slabs = (large ? 7u : 6u) + (random.Chance(50) ? 0u : random.Below(4u));
 	scene.pool.streamingBytes = uint64_t{ scene.slabs } * scene.pool.slabSize;
 	scene.memories = fakeslabs::Install(scene.pool);
 	scene.pool.debugName = "PclodPool";
@@ -1489,7 +1480,7 @@ int ControlResidency() {
 	while (meshes[0].tree.parents[2].empty());
 	FakeStorage storage(meshes, config, 1u);
 	clod::PagePool& pool = *storage.GetCLodPagePool();
-	const uint32_t sizeClass = pool.SelectPageSizeClassIndex(clod::PagePool::Role::Streaming, 1000u);
+	const uint32_t sizeClass = pool.SelectPageSizeClassIndex(1000u);
 	fakeslabs::GiveSlab(pool, clod::PagePool::Role::Streaming, sizeClass);
 	const FakeMesh& mesh = storage.Meshes()[0];
 	const uint32_t entries = mesh.Pages().EntryCount();
@@ -2102,17 +2093,15 @@ constexpr std::array<uint32_t, 64> kPackOther{
 		588, 560, 701, 702, 543, 491, 552, 595, 714, 618, 338, 294, 258, 292, 257, 277, 264, 272, 270, 331, 373, 414,
 		439, 435, 514, 583, 451, 555, 502, 506, 589, 752, 910, 1078, 1122, 1424, 1586, 1764, 1940, 1831, 2093, 2585 };
 
-// Contract: a page gets the smallest class of its role that holds it, and the pool holds what the study counted, with at most a slab per class that
+// Contract: a page gets the smallest class that holds it, and the pool holds what the study counted, with at most a slab per class that
 // is part-filled and no slab without a page.
 std::string CasePack(uint64_t, std::string& text) {
 	using Role = clod::PagePool::Role;
 	constexpr uint32_t kClasses = clod::PagePool::kPageSizeClassCount;
-	const auto measure = [&](Role role, const std::array<uint32_t, 64>& pack, uint32_t oneOf, uint32_t classes, bool smallSlabs, uint64_t& pageBytes, uint64_t& slabBytes) -> std::string {
+	const auto measure = [&](Role role, const std::array<uint32_t, 64>& pack, uint32_t oneOf, uint64_t& pageBytes, uint64_t& slabBytes) -> std::string {
 		clod::PagePool::Config config;
 		config.streamingBytes = 2ull << 30u;
 		config.pinnedBytes = 2ull << 30u;
-		config.classes.fill(classes);
-		if (!smallSlabs) config.smallSlabSize = config.slabSize;
 		config.settleTicks = 4u; // room that was asked for ahead goes again
 		config.debugName = "PclodPackPool";
 		fakeslabs::Install(config, false);
@@ -2122,10 +2111,10 @@ std::string CasePack(uint64_t, std::string& text) {
 		std::array<uint32_t, kClasses> pages{};
 		for (uint32_t steps = 1u; steps <= pack.size(); ++steps) {
 			for (const uint32_t bytes : { steps * 4096u - 4095u, steps * 4096u }) {
-				const uint32_t c = pool.SelectPageSizeClassIndex(role, bytes);
+				const uint32_t c = pool.SelectPageSizeClassIndex(bytes);
 				uint32_t least = kClasses - 1u;
 				for (uint32_t each = 0u; each < kClasses; ++each)
-					if ((classes >> each & 1u) != 0u && clod::kPageClassBytes[each] >= bytes) least = std::min(least, each);
+					if (clod::kPageClassBytes[each] >= bytes) least = std::min(least, each);
 				if (c != least) return "the smallest class that holds " + std::to_string(bytes) + " bytes, got " + std::to_string(pool.GetClassPageSize(c));
 				if (bytes % 4096u != 0u) continue;
 				const uint32_t count = (pack[steps - 1u] + oneOf - 1u) / oneOf;
@@ -2154,22 +2143,17 @@ std::string CasePack(uint64_t, std::string& text) {
 		if (slabBytes < pageBytes || slabBytes > most) return "at most a slab more than each class fills, got " + std::to_string(slabBytes >> 20u) + " MiB for " + std::to_string(pageBytes >> 20u);
 		return {};
 	};
-	constexpr uint32_t kOld = clod::PagePool::PowersOfTwo(clod::kPageClassBytes), kNew = clod::PagePool::kAllClasses;
 	struct Side {
 		uint64_t pages = 0u, slabs = 0u;
-	} base[2], other[2];
-	for (uint32_t side = 0u; side < 2u; ++side) {
-		const uint32_t classes = side == 0u ? kOld : kNew;
-		if (std::string error = measure(Role::Pinned, kPackBase, 1u, classes, side != 0u, base[side].pages, base[side].slabs); !error.empty()) return "base: " + error;
-		if (std::string error = measure(Role::Streaming, kPackOther, 16u, classes, side != 0u, other[side].pages, other[side].slabs); !error.empty()) return "streaming: " + error;
-	}
+	} base, other;
+	if (std::string error = measure(Role::Pinned, kPackBase, 1u, base.pages, base.slabs); !error.empty()) return "base: " + error;
+	if (std::string error = measure(Role::Streaming, kPackOther, 16u, other.pages, other.slabs); !error.empty()) return "streaming: " + error;
 	const auto mib = [](uint64_t bytes) { return static_cast<double>(bytes) / 1048576.0; };
-	char figures[260];
-	std::snprintf(figures, sizeof(figures), "base %.1f MiB in slabs of %.0f, with half steps %.1f in %.0f; a sixteenth of the others %.1f in %.0f, with half steps and small slabs %.1f in %.0f",
-		mib(base[0].pages), mib(base[0].slabs), mib(base[1].pages), mib(base[1].slabs), mib(other[0].pages), mib(other[0].slabs), mib(other[1].pages), mib(other[1].slabs));
+	char figures[160];
+	std::snprintf(figures, sizeof(figures), "base %.1f MiB in slabs of %.0f; a sixteenth of the others %.1f in %.0f", mib(base.pages), mib(base.slabs), mib(other.pages), mib(other.slabs));
 	text = figures;
 	std::printf("pack: %s\n", figures);
-	if (std::fabs(mib(base[0].pages) - 1536.1) > 0.06 || std::fabs(mib(base[1].pages) - 1322.1) > 0.06) return "the study's 1536.1 and 1322.1 MiB, got " + text;
+	if (std::fabs(mib(base.pages) - 1322.1) > 0.06) return "the study's 1322.1 MiB, got " + text;
 	return {};
 }
 
