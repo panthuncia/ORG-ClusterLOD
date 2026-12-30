@@ -123,6 +123,13 @@ CLodGeometryStore::CLodGeometryStore() {
 		}
 		ppConfig.streamingBytes = uint64_t{ poolMiB } << 20u;
 		ppConfig.pinnedBytes = PagePool::kMaxBufferBytes;
+		// 0: page sizes of powers of two only, as before 2026-12-30. 1: half steps for pinned pages only. In both, large slabs for all streaming
+		// pages. For a comparison, to go after it.
+		if (const char* classes = std::getenv("ORGCLOD_PAGE_CLASSES"); classes != nullptr && (classes[0] == '0' || classes[0] == '1')) {
+			ppConfig.classes[0] = PagePool::PowersOfTwo(ppConfig.pageSizes);
+			if (classes[0] == '0') ppConfig.classes[1] = ppConfig.classes[0];
+			ppConfig.smallSlabSize = ppConfig.slabSize;
+		}
 		m_clodPagePool = std::make_shared<PagePool>(ppConfig);
 	}
 }
