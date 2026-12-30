@@ -42,8 +42,8 @@ struct ClusterLODMergePartInfo
 	[[nodiscard]] float CutErrorWithin(float maxError) const;
 };
 
-// Not valid for skinned meshes (skinned: the host's mesh has a skeleton) and part-library assemblies. A merged mesh (one that
-// names external parts) is valid too, as an item to embed.
+// Not valid for skinned meshes (skinned: the host's mesh has a skeleton) and assemblies. A merged mesh (one that
+// names external parts and takes its materials from them) is valid too, as an item to embed.
 [[nodiscard]] ClusterLODMergePartInfo DescribeClusterLODMergePart(const org::clod::CLodMeshAsset& mesh, bool skinned);
 [[nodiscard]] ClusterLODMergePartInfo DescribeClusterLODMergePart(const ClusterLODPrebuiltData& mesh, bool skinned);
 
@@ -78,6 +78,7 @@ struct ClusterLODAssemblyInstanceSpec
 	uint32_t rootNode = 0; // of the part, where it is entered
 	ClusterLODAssemblyTransform transform{};
 	uint32_t flags = 0;
+	uint32_t materialBase = 0; // the palette index of the part's material slot 0
 	std::vector<uint32_t> boneRemapIndices; // a skinned part's bones in the assembly's skeleton
 };
 
@@ -90,11 +91,13 @@ struct ClusterLODAssemblyInstanceSpec
 	return settings;
 }
 
-// One mesh of placed parts that draw with one material (a USD assembly): a merge hierarchy over parts it holds itself
-// (ClusterLODMergeSettings::fileParts). Placements whose part cannot merge stay open at every distance: skinned ones, assemblies, and
+// One mesh of placed parts (a USD assembly) with a palette of ClusterLODMergeSettings::materialSlotCount materials, which its host gives: the
+// parts' entries know no material. It is a merge hierarchy (ClusterLODMergeSettings::assembly) whose parts are entries of the CLod cache that it names. Several assemblies can name one part, which
+// cannot be an assembly itself. nodeCount and content of the names are filled in from the entries. Throws when an entry cannot be read.
+// Placements whose part cannot merge stay open at every distance: skinned ones, assemblies, and
 // meshes with more than one UV set or without normals, which merged nodes do not hold. So do all when the file would have too many groups
-// for its merged clusters to name. Throws on invalid input, and when the parts alone have too many groups: draw them as separate meshes then.
-[[nodiscard]] ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODPrebuildArtifacts* const> parts,
+// for its merged clusters to name.
+[[nodiscard]] ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODExternalPart> parts,
 	std::span<const ClusterLODAssemblyInstanceSpec> instances, ClusterLODMergeSettings settings = ClusterLODAssemblySettings(), ClusterLODMergeStats* stats = nullptr);
 
 // The cache identity and node count of a part as a merged mesh's table records it. The host address (asset key, variant,

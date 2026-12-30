@@ -131,18 +131,18 @@ std::optional<ClusterLODPrebuiltData> TryLoadPrebuilt(const MeshCacheIdentity& i
 		ws2s(lookup.metadataPath),
 		ws2s(lookup.containerPath));
 	auto cached = CLodCache::TryLoad(cacheKey, buildHash);
+	// Its portals have nothing to open without the parts it names, and nothing may stand for them: building the mesh again builds them.
+	std::string stale = !cached ? std::string() : !CLodCache::HasWholeContainer(cached->prebuiltData) ? std::string("its container is missing or cut off") :
+		CLodCache::FindMissingReferencedPart(cached->prebuiltData);
 	std::string skeletonArtifactError;
 	// The host checks the skeleton a cached assembly references (BasicRenderer: its skeleton artifact on disk).
 	const org::clod::SkeletonReferenceValidator validateSkeleton = org::clod::GetSkeletonReferenceValidator();
-	if (cached && cached->prebuiltData.assemblySkeletonArtifact.jointCount != 0u && validateSkeleton != nullptr &&
+	if (cached && stale.empty() && cached->prebuiltData.assemblySkeletonArtifact.jointCount != 0u && validateSkeleton != nullptr &&
 		!validateSkeleton(cached->prebuiltData.assemblySkeletonArtifact, &skeletonArtifactError)) {
-		spdlog::info(
-			"CLod cache STALE src='{}' prim='{}' subset='{}': skeleton artifact {} is unavailable or invalid ({})",
-			identity.sourceIdentifier,
-			identity.primPath,
-			identity.subsetName,
-			cached->prebuiltData.assemblySkeletonArtifact.id.ToString(),
-			skeletonArtifactError);
+		stale = std::format("skeleton artifact {} is unavailable or invalid ({})", cached->prebuiltData.assemblySkeletonArtifact.id.ToString(), skeletonArtifactError);
+	}
+	if (!stale.empty()) {
+		spdlog::info("CLod cache STALE src='{}' prim='{}' subset='{}': {}", identity.sourceIdentifier, identity.primPath, identity.subsetName, stale);
 		cached.reset();
 		if (CLodCache::IsCacheOnlyMode()) {
 			// Leave the entry in place: the caller treats this as a miss, and the cache belongs to whoever built it.

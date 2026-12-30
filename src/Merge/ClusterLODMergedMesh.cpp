@@ -156,11 +156,11 @@ ClusterLODMergePartInfo DescribeClusterLODMergePart(const ClusterLODPrebuiltData
 		info.reason = "skinned";
 		return info;
 	}
-	// A part-library assembly copies its parts into its own cache; a merged mesh names its parts, and may embed others.
-	const bool merged = !mesh.externalParts.empty();
+	// A merged mesh takes its materials from the parts it names. An assembly has its host's, and may hold its parts itself.
+	const bool merged = !mesh.externalParts.empty() && !mesh.paletteParts.empty();
 	const CLodPartView part(mesh);
 	if (!part.Portals().empty() && !merged) {
-		info.reason = "part-library assembly";
+		info.reason = "assembly";
 		return info;
 	}
 	const CLodPartTable<ClusterLODGroup> groups = part.Groups();
@@ -340,10 +340,21 @@ ClusterLODMergeCut ExtractClusterLODMergeCut(const ClusterLODPrebuildArtifacts& 
 	return ExtractCut(mesh.prebuiltData, [&](uint32_t page) { return page < pages.size() ? std::span<const std::byte>(pages[page]) : std::span<const std::byte>(); }, branch, maxError, {});
 }
 
-ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODPrebuildArtifacts* const> parts,
+namespace
+{
+	// A part of an assembly, wherever its pages are.
+	struct AssemblyPart
+	{
+		const ClusterLODPrebuiltData* tables = nullptr;
+		uint32_t pageCount = 0;
+		std::function<std::span<const std::byte>(uint32_t)> page;
+	};
+}
+
+// The settings name the parts (externalParts), in their order.
+static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> parts,
 	std::span<const ClusterLODAssemblyInstanceSpec> instances, ClusterLODMergeSettings settings, ClusterLODMergeStats* stats)
 {
-	CLodCache::ThrowIfCacheOnly("BuildClusterLODAssembly");
 	if (parts.empty() || instances.empty()) throw std::runtime_error("ClusterLOD assembly: needs parts and instances");
 
 	struct Part
@@ -353,16 +364,14 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODPr
 		std::map<std::pair<float, uint32_t>, uint32_t> cuts; // (error, branch): into geometries
 	};
 	std::vector<Part> described(parts.size());
-	size_t groups = 0;
 	for (size_t p = 0; p < parts.size(); ++p) {
-		if (parts[p] == nullptr) throw std::runtime_error("ClusterLOD assembly: null part");
-		const ClusterLODPrebuiltData& mesh = parts[p]->prebuiltData;
+		const ClusterLODPrebuiltData& mesh = *parts[p].tables;
 		if (mesh.groups.empty() || mesh.nodes.empty()) throw std::runtime_error("ClusterLOD assembly: a part has no CLod hierarchy");
-		groups += mesh.groups.size();
 		const bool skinned = std::ranges::any_of(mesh.nodeSkinningInfos, [](const ClusterLODNodeSkinningInfo& info) { return info.boneCount != 0u || info.flags != 0u; });
 		described[p].info = DescribeClusterLODMergePart(mesh, skinned);
 		described[p].voxels = std::ranges::any_of(mesh.groups, [](const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u; });
-		for (const std::vector<std::byte>& bytes : parts[p]->cacheBuildData.meshPageBlobs) {
+		for (uint32_t number = 0; number < parts[p].pageCount && described[p].info.valid; ++number) {
+			const std::span<const std::byte> bytes = parts[p].page(number);
 			CLodCache::TrianglePage page;
 			if (CLodCache::GetPageKind(bytes) != CLodCache::PageKind::Triangle || !CLodCache::TrianglePage::Parse(bytes, page)) continue;
 			if (page.AttributeSetCount() > 1u || !page.HasNormals()) described[p].info.valid = false;
@@ -378,7 +387,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODPr
 		const std::pair key{ described[p].info.CutErrorWithin(maxError), branch };
 		const auto [it, added] = described[p].cuts.try_emplace(key, UINT32_MAX);
 		if (added) {
-			ClusterLODMergeCut extracted = ExtractClusterLODMergeCut(*parts[p], branch, key.first);
+			ClusterLODMergeCut extracted = ExtractCut(*parts[p].tables, parts[p].page, branch, key.first, {});
 			if (!extracted.valid) throw std::runtime_error("ClusterLOD assembly: " + extracted.reason);
 			it->second = static_cast<uint32_t>(geometries.size());
 			geometries.push_back(std::move(extracted.geometry));
@@ -387,11 +396,16 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODPr
 	};
 	for (const ClusterLODAssemblyInstanceSpec& spec : instances) {
 		if (spec.partIndex >= parts.size()) throw std::runtime_error("ClusterLOD assembly: instance part out of range");
-		const ClusterLODPrebuiltData& mesh = parts[spec.partIndex]->prebuiltData;
+		const ClusterLODPrebuiltData& mesh = *parts[spec.partIndex].tables;
 		if (spec.rootNode >= mesh.nodes.size()) throw std::runtime_error("ClusterLOD assembly: instance root node out of range");
 		const Part& part = described[spec.partIndex];
+		if (uint64_t{ spec.materialBase } + (std::max)(mesh.materialSlotCount, 1u) > (std::max)(settings.materialSlotCount, 1u)) {
+			throw std::runtime_error("ClusterLOD assembly: an instance's materials are out of range of the palette");
+		}
 		ClusterLODMergeItem item;
-		item.filePart = spec.partIndex;
+		item.materialBase = spec.materialBase;
+		item.part = spec.partIndex;
+		item.partTraversalDepth = mesh.maxTraversalDepth;
 		item.partNode = spec.rootNode;
 		DirectX::XMStoreFloat4x4(&item.partToHierarchy, ToMatrix(spec.transform));
 		item.partLodSphere = mesh.nodes[spec.rootNode].traversalMetric.lodBoundingSphere;
@@ -411,15 +425,39 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODPr
 		items.push_back(std::move(item));
 	}
 	// Each item has its portal's group and at most as many nodes' above it, once a branch.
-	if (groups + instances.size() * (voxels ? 4u : 2u) >= 0xFFFFu) {
+	if (instances.size() * (voxels ? 4u : 2u) >= 0xFFFFu) {
 		for (ClusterLODMergeItem& item : items) {
 			item.keepOpen = 1u;
 			item.voxelGeometry = UINT32_MAX;
 		}
 	}
-	settings.fileParts = parts;
+	settings.assembly = true;
 	settings.boneRemaps = boneRemaps;
 	return BuildClusterLODMergeHierarchy(geometries, items, settings, stats);
+}
+
+ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODExternalPart> parts,
+	std::span<const ClusterLODAssemblyInstanceSpec> instances, ClusterLODMergeSettings settings, ClusterLODMergeStats* stats)
+{
+	CLodCache::ThrowIfCacheOnly("BuildClusterLODAssembly");
+	std::vector<std::shared_ptr<const CLodCache::OpenedPart>> opened; // keeps the parts' files mapped
+	std::vector<AssemblyPart> named;
+	settings.externalParts.assign(parts.begin(), parts.end());
+	for (ClusterLODExternalPart& part : settings.externalParts) {
+		const ClusterLODCacheSource source{
+			.sourceIdentifier = part.sourceIdentifier, .primPath = part.primPath, .subsetName = part.subsetName, .buildConfigHash = part.buildConfigHash };
+		std::string error;
+		const auto file = CLodCache::OpenPart(source, &error);
+		if (!file) throw std::runtime_error(std::format("ClusterLOD assembly: part '{}' {}: {}", part.sourceIdentifier, part.primPath, error));
+		const ClusterLODPrebuiltData& tables = file->Tables();
+		if (!CLodPartView(tables).Portals().empty()) throw std::runtime_error("ClusterLOD assembly: a named part has portals of its own");
+		part.nodeCount = static_cast<uint32_t>(tables.nodes.size());
+		part.content = file->ContentHash();
+		named.push_back({ &tables, static_cast<uint32_t>(tables.pageDiskLocators.size()), [file = file.get()](uint32_t page) { return file->Page(page); } });
+		opened.push_back(file);
+	}
+	settings.paletteParts.clear();
+	return BuildAssembly(named, instances, std::move(settings), stats);
 }
 
 ClusterLODExternalPart DescribeClusterLODExternalPart(const org::clod::CLodMeshAsset& part)
@@ -458,8 +496,8 @@ bool LoadClusterLODMergeEmbeddedMesh(const ClusterLODCacheSource& source, Cluste
 {
 	const auto part = CLodCache::OpenPart(source, outReason);
 	if (!part) return false;
-	if (part->Tables().externalParts.empty()) {
-		if (outReason) *outReason = "not a merged mesh (no external parts)";
+	if (part->Tables().externalParts.empty() || part->Tables().paletteParts.empty()) {
+		if (outReason) *outReason = "not a merged mesh (no external parts, or no palette)";
 		return false;
 	}
 	out.data = part->Tables();

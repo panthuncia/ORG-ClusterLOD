@@ -160,14 +160,12 @@ CLodMeshCheck CLodGeometryStore::CheckMesh(const CLodMeshAsset& asset, bool skin
 	if (IsMeshRegistered(&asset) || (asset.IsCLodMesh() && asset.Groups().empty())) {
 		return CLodMeshCheck::AlreadyUploaded;
 	}
-	const auto& pageDiskLocators = asset.PageDiskLocators();
-	const bool hasDiskBackedGroupChunks = !pageDiskLocators.empty() && asset.HasDiskStreamingSource();
 	const CLodPartView part = asset.Part();
 	const bool hasCLodHierarchy = asset.IsCLodMesh() &&
 		!part.Groups().empty() &&
-		!part.Segments().empty() &&
+		(!part.Segments().empty() || !part.Portals().empty()) &&
 		!part.Nodes().empty();
-	if (!hasHostGeometry && !(hasCLodHierarchy && hasDiskBackedGroupChunks)) {
+	if (!hasHostGeometry && !(hasCLodHierarchy && asset.HasDiskStreamingSource())) {
 		return CLodMeshCheck::Empty;
 	}
 
@@ -331,8 +329,7 @@ void CLodGeometryStore::PrepareContainers(std::span<const std::shared_ptr<CLodMe
 	for (const auto& asset : assets) {
 		BASIC_TELEMETRY_SCOPE("MeshManager::PrepareStaticMeshTemplateResourcesAsync::PrepareOneMappedContainer");
 		const auto& pageDiskLocators = asset->PageDiskLocators();
-		if (pageDiskLocators.empty() ||
-			!asset->HasDiskStreamingSource() ||
+		if (!asset->HasDiskStreamingSource() ||
 			pageDiskLocators.size() > (std::numeric_limits<uint32_t>::max)()) {
 			continue;
 		}
@@ -580,7 +577,7 @@ std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::
 		return (instance.flags & CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) != 0u;
 	});
 	if (opensParts || (named != nullptr && named->mesh != nullptr)) named = nullptr; // no part of others, or its number is taken
-	const bool hasPages = HasPages(asset);
+	const bool hasPages = opensParts || HasPages(asset);
 	const auto sharedState = std::make_shared<CLodSharedStreamingState>();
 
 	// Create shared streaming state (once per mesh, before hierarchy CPU data is released)

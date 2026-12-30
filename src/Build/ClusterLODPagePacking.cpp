@@ -216,6 +216,21 @@ namespace org::clod::clod_detail
 		}
 	}
 
+	void SetPageMaterialSlot(std::vector<std::byte>& page, uint32_t slot)
+	{
+		CLodVoxelPageHeader voxelHeader{};
+		if (ReadVoxelPageHeader(page, voxelHeader)) return;
+		CLodPageHeader header{};
+		if (!ReadTrianglePageHeader(page, header)) throw std::runtime_error("ClusterLOD: a page to give a material slot has an unknown layout");
+		for (uint32_t meshletIndex = 0; meshletIndex < header.meshletCount; ++meshletIndex)
+		{
+			CLodMeshletDescriptor descriptor{};
+			if (!ReadTriangleMeshletDescriptor(page, header, meshletIndex, descriptor)) throw std::runtime_error("ClusterLOD: a page to give a material slot is truncated");
+			descriptor.materialSlot = slot;
+			StorePod(page, static_cast<size_t>(header.descriptorOffset) + static_cast<size_t>(meshletIndex) * sizeof(CLodMeshletDescriptor), descriptor);
+		}
+	}
+
 	// A cluster's host word (CLOD_PAGE_ATTRIBUTE_HOST_WORDS); 0 when the page has no host-word array.
 	uint32_t ReadTriangleHostWord(
 		const std::vector<std::byte>& blob,

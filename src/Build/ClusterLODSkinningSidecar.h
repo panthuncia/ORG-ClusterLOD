@@ -14,7 +14,6 @@ struct NodeBoneSet {
 void BuildNodeSkinningSidecar(
     const ClusterLODBuildState& state, uint32_t requestedLimit,
     std::vector<ClusterLODNodeSkinningInfo>& outInfos,
-    std::vector<uint32_t>& outBoneIndices,
-    const std::unordered_map<uint32_t, NodeBoneSet>* preservedSets = nullptr);
+    std::vector<uint32_t>& outBoneIndices);
 
 }

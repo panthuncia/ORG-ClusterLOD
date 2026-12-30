@@ -91,7 +91,7 @@ using namespace org::clod;
 using DirectX::XMFLOAT3;
 
 constexpr int kPass = 0, kBug = 1, kBroken = 2;
-constexpr uint32_t kParts = 7u, kRoots = 4u, kSpoiledPart = 2u;
+constexpr uint32_t kParts = 7u, kRoots = 5u, kSpoiledPart = 2u, kSkinnedPart = kParts - 1u;
 
 // ---- The host.
 
@@ -214,10 +214,13 @@ CLodCacheLoader::MeshCacheIdentity PartIdentity(uint32_t part) {
 }
 std::string RootKey(uint32_t root) { return "parts_by_name.root" + std::to_string(root); }
 
-ClusterLODPrebuildArtifacts BuildPart(uint32_t shape) {
+// kSkinnedPart follows two bones.
+ClusterLODPrebuildArtifacts BuildPart(uint32_t shape, bool skinned) {
 	constexpr uint32_t kQuads = 24u;
 	const uint32_t stride = VertexLayout::VertexSize(kVertexNormals);
 	std::vector<std::byte> vertices((kQuads + 1u) * (kQuads + 1u) * size_t{ stride });
+	constexpr uint32_t kSkinStride = 88u; // position, normal, joints (2 x uint4), weights (2 x float4)
+	std::vector<std::byte> skinning(skinned ? (kQuads + 1u) * (kQuads + 1u) * size_t{ kSkinStride } : 0u);
 	std::vector<uint32_t> indices;
 	for (uint32_t i = 0; i < (kQuads + 1u) * (kQuads + 1u); ++i) {
 		const float u = static_cast<float>(i % (kQuads + 1u)) / kQuads, v = static_cast<float>(i / (kQuads + 1u)) / kQuads;
@@ -226,6 +229,15 @@ ClusterLODPrebuildArtifacts BuildPart(uint32_t shape) {
 		const XMFLOAT3 n{ 0.0f, 0.0f, 1.0f };
 		std::memcpy(vertices.data() + i * size_t{ stride } + VertexLayout::PositionOffset, &p, sizeof(p));
 		std::memcpy(vertices.data() + i * size_t{ stride } + VertexLayout::NormalOffset, &n, sizeof(n));
+		if (skinned) {
+			const uint32_t joints[8]{ 0u, 1u };
+			const float weights[8]{ 1.0f - u, u };
+			std::byte* const at = skinning.data() + i * size_t{ kSkinStride };
+			std::memcpy(at, &p, sizeof(p));
+			std::memcpy(at + 12u, &n, sizeof(n));
+			std::memcpy(at + 24u, joints, sizeof(joints));
+			std::memcpy(at + 56u, weights, sizeof(weights));
+		}
 	}
 	for (uint32_t row = 0; row < kQuads; ++row) {
 		for (uint32_t column = 0; column < kQuads; ++column) {
@@ -233,11 +245,12 @@ ClusterLODPrebuildArtifacts BuildPart(uint32_t shape) {
 			indices.insert(indices.end(), { a, b, d, a, d, c });
 		}
 	}
-	return BuildClusterLODArtifactsFromGeometry(vertices, stride, nullptr, 0u, indices, {}, kVertexNormals, GetDefaultBuilderSettings());
+	return BuildClusterLODArtifactsFromGeometry(vertices, stride, skinned ? &skinning : nullptr, skinned ? kSkinStride : 0u, indices, {},
+		kVertexNormals | (skinned ? kVertexSkinned : 0u), GetDefaultBuilderSettings());
 }
 
 bool SavePart(uint32_t part, uint32_t shape) {
-	const auto built = BuildPart(shape);
+	const auto built = BuildPart(shape, part == kSkinnedPart);
 	return CLodCacheLoader::SavePrebuiltLocked(PartIdentity(part), built.prebuiltData, built.cacheBuildData.AsPayload());
 }
 
@@ -269,6 +282,8 @@ bool BuildCache(const fs::path& cache) {
 			for (const auto& file : files) list << file.string() << '\n';
 		}
 		const CLodMeshAsset asset(CLodCacheLoader::TryLoadPrebuilt(PartIdentity(part)));
+		names.push_back(DescribeClusterLODExternalPart(asset));
+		if (part == kSkinnedPart) continue; // it cannot merge
 		infos.push_back(DescribeClusterLODMergePart(asset, false));
 		if (!infos.back().valid) {
 			std::printf("part %u cannot be read back for the merge\n", part);
@@ -282,17 +297,30 @@ bool BuildCache(const fs::path& cache) {
 			return false;
 		}
 		partGeometries.push_back(std::move(cut.geometry));
-		names.push_back(DescribeClusterLODExternalPart(asset));
 	}
 	std::mt19937_64 random(5u);
 	for (uint32_t root = 0; root < kRoots; ++root) {
+		if (root + 2u >= kRoots) {
+			// The last root has all the parts: an assembly, whose placements of the skinned part have bones of their own. The one before it has
+			// that part only, so nothing of it merges and it has no page of clusters.
+			const bool all = root + 1u == kRoots;
+			std::vector<ClusterLODAssemblyInstanceSpec> placements(9u);
+			for (uint32_t place = 0; place < placements.size(); ++place) {
+				placements[place].partIndex = all ? place % kParts : 0u;
+				placements[place].transform = { { 1, 0, 0, static_cast<float>(place % 3u) * 2.0f }, { 0, 1, 0, static_cast<float>(place / 3u) * 1.5f }, { 0, 0, 1, 0 } };
+				if (!all || placements[place].partIndex == kSkinnedPart) placements[place].boneRemapIndices = { 2u * place, 2u * place + 1u };
+			}
+			const auto assembly = BuildClusterLODAssembly(std::span(std::as_const(names)).subspan(all ? 0u : kSkinnedPart), placements);
+			if (CLodCache::SaveMergedMesh(RootKey(root), assembly.prebuiltData, assembly.cacheBuildData.AsPayload())) continue;
+			std::printf("the assembly was not saved\n");
+			return false;
+		}
 		ClusterLODMergeSettings merge = settings;
 		std::vector<ClusterLODMergeGeometry> geometries;
 		std::vector<ClusterLODMergeItem> items;
 		std::map<uint32_t, uint32_t> ordinals;
 		for (uint32_t place = 0; place < 9u; ++place) {
-			// The last root has all the parts.
-			const uint32_t part = root + 1u == kRoots ? place % kParts : static_cast<uint32_t>(random() % kParts);
+			const uint32_t part = static_cast<uint32_t>(random() % kSkinnedPart);
 			const auto [ordinal, added] = ordinals.try_emplace(part, static_cast<uint32_t>(geometries.size()));
 			if (added) {
 				geometries.push_back(partGeometries[part]);
@@ -522,7 +550,7 @@ std::string OrderCase(uint64_t seed, const std::map<uint32_t, std::vector<std::s
 	std::mt19937_64 random(seed);
 	const auto below = [&](uint32_t n) { return static_cast<uint32_t>(random() % n); };
 	StoreRun run;
-	std::vector<uint32_t> rootsLeft{ 0u, 1u, 2u, 3u }, partsLeft;
+	std::vector<uint32_t> rootsLeft{ 0u, 1u, 2u, 3u, 4u }, partsLeft;
 	for (uint32_t part = 0; part < kParts; ++part) if (below(3u) == 0u) partsLeft.push_back(part); // the host's own
 	std::ranges::shuffle(rootsLeft, random);
 	std::ranges::shuffle(partsLeft, random);
@@ -1043,6 +1071,7 @@ private:
 			case CLodStreamingDomainEventKind::PartNamed: m_streamer.NamePart(event.standInPart); break;
 			case CLodStreamingDomainEventKind::PartLoaded: m_streamer.PartLoaded(event.standInPart, event.priority); break;
 			case CLodStreamingDomainEventKind::PartFailed: m_streamer.PartFailed(event.standInPart); break;
+			case CLodStreamingDomainEventKind::PartWanted: m_streamer.WantBase(event.streamed.part); break;
 			case CLodStreamingDomainEventKind::PartForgotten:
 				Expect(m_forgotten.insert(event.streamed.part).second, "a number forgotten once until it is gone");
 				m_streamer.ForgetPart(event.streamed.part);
@@ -1111,6 +1140,10 @@ private:
 				++m_framesSubmitted;
 				++m_framesFinished;
 			}
+			// The host asks again in every frame until a template is ready. A base that nobody asks for any more does not wait for room.
+			for (Mesh& mesh : m_meshes) {
+				if (!mesh.templates.empty()) (void)Ready(mesh);
+			}
 			Tick();
 			const auto figures = m_streamer.GetFigures();
 			if (round > 30u && m_late.empty() && m_batches.empty() && m_forgotten.empty() && figures.queued + figures.reading + figures.ready + figures.uploading + figures.retiringPages == 0u &&
@@ -1134,7 +1167,7 @@ private:
 			Submit();
 			if (m_frames.empty() || !m_run.error.empty()) return;
 			for (const Mesh& mesh : m_meshes) {
-				if (round == 2u && !mesh.templates.empty()) Expect(mesh.ready, std::format("'{}' ready after some time", NameOf(mesh)));
+				if (round == 2u && !mesh.templates.empty()) Expect(mesh.ready, std::format("'{}' ready after some time; {}", NameOf(mesh), DescribeBases(mesh)));
 			}
 			for (const Drawn& drawn : m_frames.front().drawn) {
 				if (round == 2u) Expect(Usable(drawn.part), std::format("the base of '{}' in while it is drawn", drawn.name));
@@ -1149,6 +1182,18 @@ private:
 			}
 			EndFrame();
 		}
+	}
+	// What a template may wait for: the root's own base, and those of the parts it opens.
+	std::string DescribeBases(const Mesh& mesh) {
+		CLodStreamingDomainSnapshot snapshot;
+		m_run.store.GetCLodStreamingDomainSnapshot(snapshot);
+		std::string out = std::format("its own: {}, word {:#x}", m_streamer.Describe(CLodPackEntryName(0u, mesh.part)), m_words[mesh.part]);
+		const auto streamed = std::ranges::find(snapshot.streamedParts, mesh.part, &CLodStreamedPart::part);
+		if (streamed == snapshot.streamedParts.end() || streamed->references == nullptr) return out;
+		for (const CLodPartReference& reference : *streamed->references) {
+			out += std::format("; part {}: {}, word {:#x}", reference.part, m_streamer.Describe(CLodPackEntryName(0u, reference.part)), m_words[reference.part]);
+		}
+		return out;
 	}
 	bool Usable(uint32_t part) const { return m_words.at(part) != 0u && m_words.at(part) != CLOD_DIRECTORY_UNLOADABLE; }
 	// All of it went.

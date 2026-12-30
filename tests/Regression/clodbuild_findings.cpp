@@ -154,7 +154,12 @@ int AssemblyBounds()
 		std::printf("part radius %g\n", partRadius);
 		return Broken("the ribbon's own sphere has radius 1");
 	}
-	const std::array parts{ &part };
+	const CLodCacheLoader::MeshCacheIdentity identity{ "clodbuild", "/ribbon", "", false };
+	ClusterLODPrebuiltData saved;
+	if (!CLodCacheLoader::SavePrebuiltLocked(identity, part.prebuiltData, part.cacheBuildData.AsPayload(), &saved)) return Broken("the part is saved");
+	const ClusterLODCacheSource& source = saved.cacheSource;
+	const std::array parts{ ClusterLODExternalPart{
+		.sourceIdentifier = source.sourceIdentifier, .primPath = source.primPath, .subsetName = source.subsetName, .buildConfigHash = source.buildConfigHash } };
 
 	// How far the farthest instanced vertex lies outside the assembly's sphere (<= 0: inside).
 	const auto outside = [&](const ClusterLODAssemblyTransform& transform, XMFLOAT4& sphere) {
@@ -342,66 +347,6 @@ int CorruptCount()
 		std::printf("BUG corrupt-count: expected Corrupt, got status %d\n", static_cast<int>(status));
 	} catch (const std::exception& error) {
 		std::printf("BUG corrupt-count: expected Corrupt, got an exception: %s\n", error.what());
-	}
-	return kBug;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------------
-// assembly-blocks: an assembly's pages parse when its part has normal spread blocks (the decoder's contract: every block lies in its
-// page and is well formed). The option is off by default (ORGCLOD_NORMAL_SPREAD).
-int AssemblyBlocks()
-{
-	SourceMesh sheet = MakeGrid(96u, 96u, kVertexNormals, Bumpy, PlainUv);
-	AttributeSetData set;
-	set.name = "TEXCOORD_0";
-	for (size_t offset = 0; offset < sheet.vertices.size(); offset += sheet.stride) {
-		XMFLOAT3 p{};
-		std::memcpy(&p, sheet.vertices.data() + offset, sizeof(p));
-		set.values.push_back({ p.x, p.y });
-		// The surface's own normal, by central differences of its height. A block stores how far the source's normals spread around the
-		// coarse one, and a cluster whose spread is zero everywhere stores none, so MakeGrid's constant normals would give no block.
-		constexpr float h = 1.0e-3f;
-		const float dx = (Bumpy(p.x + h, p.y).z - Bumpy(p.x - h, p.y).z) / (2.0f * h);
-		const float dy = (Bumpy(p.x, p.y + h).z - Bumpy(p.x, p.y - h).z) / (2.0f * h);
-		const float length = std::sqrt(dx * dx + dy * dy + 1.0f);
-		const XMFLOAT3 n{ -dx / length, -dy / length, 1.0f / length };
-		std::memcpy(sheet.vertices.data() + offset + VertexLayout::NormalOffset, &n, sizeof(n));
-	}
-	const auto firstBadPage = [](const std::vector<std::vector<std::byte>>& pages, std::string& error) {
-		int index = 0;
-		for (const auto& bytes : pages) {
-			CLodCache::TrianglePage page;
-			if (CLodCache::GetPageKind(bytes) == CLodCache::PageKind::Triangle && !CLodCache::TrianglePage::Parse(bytes, page, &error)) return index;
-			++index;
-		}
-		return -1;
-	};
-	const auto assemble = [&](const ClusterLODPrebuildArtifacts& part) {
-		const std::array parts{ &part };
-		std::vector<ClusterLODAssemblyInstanceSpec> instances(2);
-		instances[1].transform.row0.w = 2.0f;
-		return BuildClusterLODAssembly(parts, instances);
-	};
-	ClusterLODBuilderSettings settings = GetDefaultBuilderSettings();
-	settings.voxelFork = ClusterLODVoxelForkMode::Off;
-	std::string error;
-	settings.lodNormalSpread = false;
-	{
-		const ClusterLODPrebuildArtifacts part = Build(sheet, settings, { set });
-		if (firstBadPage(assemble(part).cacheBuildData.meshPageBlobs, error) >= 0) return Broken("an assembly without blocks parses");
-	}
-	settings.lodNormalSpread = true;
-	const ClusterLODPrebuildArtifacts part = Build(sheet, settings, { set });
-	if (part.prebuiltData.normalSpreadClusters == 0u) return Broken("the part has normal spread blocks");
-	if (firstBadPage(part.cacheBuildData.meshPageBlobs, error) >= 0) return Broken("the part's own pages parse");
-	std::printf("CONTROL ok\n");
-
-	try {
-		const int bad = firstBadPage(assemble(part).cacheBuildData.meshPageBlobs, error);
-		if (bad < 0) return kPass;
-		std::printf("BUG assembly-blocks: expected every page of the assembly to parse, got page %d: %s\n", bad, error.c_str());
-	} catch (const std::exception& e) {
-		std::printf("BUG assembly-blocks: expected an assembly, got an exception: %s\n", e.what());
 	}
 	return kBug;
 }
@@ -1005,7 +950,6 @@ int main(int argc, char** argv)
 		{ "corrupt-replaced", &CorruptReplaced },
 		{ "stale-skeleton", &StaleSkeleton },
 		{ "corrupt-count", &CorruptCount },
-		{ "assembly-blocks", &AssemblyBlocks },
 		{ "merge-mirror", &MergeMirror },
 		{ "voxel-wrap", &VoxelWrap },
 		{ "shared-borders", &SharedBorders },

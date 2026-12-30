@@ -847,6 +847,8 @@ namespace
 		std::vector<uint32_t> materialBases;
 		std::vector<ClusterLODAssemblyInstance> instances;
 		std::vector<float> entryErrors; // by instance: ClusterLODPrebuiltData::portalEntryErrors
+		std::vector<ClusterLODAssemblyBoneRemap> boneRemaps; // by transform, of an assembly
+		std::vector<uint32_t> boneRemapIndices;
 		uint32_t cumulativeMeshlets = 0u;
 		uint32_t cumulativeGroupVertices = 0u;
 	};
@@ -983,99 +985,6 @@ namespace
 		return nodeBase + topNode;
 	}
 
-	// Where a part of the file (ClusterLODMergeSettings::fileParts) is, once copied.
-	struct FilePart
-	{
-		uint32_t groupBase = 0, groupCount = 0;
-		uint32_t nodeBase = 0, nodeCount = 0; // into FilePartNodes::nodes until the root's own nodes precede them
-		uint32_t transformBase = 0, transformCount = 0;
-		uint32_t instanceBase = 0, instanceCount = 0;
-		bool copied = false;
-	};
-
-	struct FilePartNodes
-	{
-		std::vector<ClusterLODNode> nodes;
-		std::vector<NodeBoneSet> boneSets;
-		std::vector<ClusterLODAssemblyBoneRemap> boneRemaps; // by transform
-		std::vector<uint32_t> boneRemapIndices;
-	};
-
-	// A forked mesh's shadow records are the tail of its groups.
-	uint32_t GroupsWithoutShadows(const ClusterLODPrebuiltData& mesh)
-	{
-		uint32_t count = static_cast<uint32_t>(mesh.groups.size());
-		while (count != 0u && (mesh.groups[count - 1u].flags & CLOD_GROUP_FLAG_BRANCH_SHADOW) != 0u) --count;
-		return count;
-	}
-
-	// Copies a part of the file before the root's own groups: a triangle cluster can name only the first 65,535 as what it refines into,
-	// and portals are not named so. A forked part is copied without its shadow records, which the traversal hierarchy makes again for
-	// the whole file from the voxel branch's bounds they hold.
-	FilePart CopyFilePart(ClusterLODBuildState& state, BuildTables& tables, FilePartNodes& out, const ClusterLODPrebuildArtifacts& artifacts)
-	{
-		const ClusterLODPrebuiltData& mesh = artifacts.prebuiltData;
-		const CLodPartView part(mesh);
-		FilePart copy;
-		copy.copied = true;
-		copy.groupBase = static_cast<uint32_t>(state.groups.size());
-		copy.groupCount = GroupsWithoutShadows(mesh);
-		copy.nodeBase = static_cast<uint32_t>(out.nodes.size());
-		copy.nodeCount = static_cast<uint32_t>(mesh.nodes.size());
-		copy.transformBase = static_cast<uint32_t>(tables.transforms.size());
-		copy.transformCount = static_cast<uint32_t>(mesh.assemblyTransforms.size());
-		copy.instanceBase = static_cast<uint32_t>(tables.instances.size());
-		copy.instanceCount = static_cast<uint32_t>(mesh.assemblyInstances.size());
-		if (!mesh.externalParts.empty()) throw std::runtime_error("merge hierarchy: a merged mesh is embedded, not a part of the file");
-		if (mesh.portalEntryErrors.size() != mesh.assemblyInstances.size()) throw std::runtime_error("merge hierarchy: a part's portals have no entry errors");
-
-		const std::vector<uint32_t> copiedSegments = CopyGroups(state, tables, mesh, artifacts.cacheBuildData.meshPageBlobs, copy.groupCount, "a part");
-		for (uint32_t g = 0; g < copy.groupCount; ++g) {
-			ClusterLODGroup& group = state.groups[copy.groupBase + g];
-			if (group.branchGroupId < 0) continue;
-			const clodBounds& voxelBounds = mesh.groups[static_cast<uint32_t>(mesh.groups[g].branchGroupId)].bounds;
-			if (std::memcmp(&voxelBounds, &group.bounds, sizeof(clodBounds)) != 0) {
-				state.forkVoxelBounds.resize(state.groups.size());
-				state.forkHasVoxelBounds.resize(state.groups.size(), 0u);
-				state.forkVoxelBounds[copy.groupBase + g] = voxelBounds;
-				state.forkHasVoxelBounds[copy.groupBase + g] = 1u;
-			}
-			group.branchGroupId = -1;
-		}
-
-		for (uint32_t n = 0; n < copy.nodeCount; ++n) {
-			out.nodes.push_back(CopiedNode(mesh.nodes[n], copy.nodeBase, copy.groupBase, copy.instanceBase, copiedSegments));
-			NodeBoneSet bones{ {}, CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK };
-			if (n < mesh.nodeSkinningInfos.size()) {
-				const ClusterLODNodeSkinningInfo& info = mesh.nodeSkinningInfos[n];
-				const uint64_t end = uint64_t{ info.boneListOffset } + info.boneCount;
-				if (end <= mesh.nodeBoneIndices.size() && ClusterLODNodeSkinningInfoIsConsistent(info)) {
-					bones.flags = info.flags;
-					bones.bones.insert(bones.bones.end(), mesh.nodeBoneIndices.begin() + info.boneListOffset, mesh.nodeBoneIndices.begin() + static_cast<size_t>(end));
-				}
-			}
-			out.boneSets.push_back(std::move(bones));
-		}
-
-		const uint32_t remapBase = static_cast<uint32_t>(out.boneRemapIndices.size());
-		out.boneRemapIndices.insert(out.boneRemapIndices.end(), mesh.assemblyBoneRemapIndices.begin(), mesh.assemblyBoneRemapIndices.end());
-		for (uint32_t t = 0; t < copy.transformCount; ++t) {
-			tables.transforms.push_back(mesh.assemblyTransforms[t]);
-			tables.materialBases.push_back(0u);
-			ClusterLODAssemblyBoneRemap remap = t < mesh.assemblyBoneRemaps.size() ? mesh.assemblyBoneRemaps[t] : ClusterLODAssemblyBoneRemap{};
-			if (remap.remapIndexBase != CLOD_ASSEMBLY_BONE_REMAP_SENTINEL) remap.remapIndexBase += remapBase;
-			out.boneRemaps.push_back(remap);
-		}
-		for (ClusterLODAssemblyInstance instance : mesh.assemblyInstances) {
-			if (instance.stackDepth > CLOD_ASSEMBLY_MAX_STACK_DEPTH) throw std::runtime_error("merge hierarchy: a part of the file nests too deeply");
-			instance.targetNode += copy.nodeBase;
-			if (instance.transformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL) instance.transformIndex += copy.transformBase;
-			tables.instances.push_back(instance);
-		}
-		tables.entryErrors.insert(tables.entryErrors.end(), mesh.portalEntryErrors.begin(), mesh.portalEntryErrors.end());
-		return copy;
-	}
-
 	// A part's table key: everything that tells two parts apart.
 	std::string ExternalPartKey(const ClusterLODExternalPart& part)
 	{
@@ -1099,25 +1008,23 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 	const ClusterLODMergeSettings& settings,
 	ClusterLODMergeStats* stats)
 {
-	const std::span<const ClusterLODPrebuildArtifacts* const> fileParts = settings.fileParts;
-	if (inputItems.size() < (fileParts.empty() ? 2u : 1u)) throw std::runtime_error("merge hierarchy: needs at least two items, or one of a part of the file");
+	if (inputItems.size() < (settings.assembly ? 1u : 2u)) throw std::runtime_error("merge hierarchy: needs at least two items, or one of an assembly");
+	if (settings.assembly && !settings.embeddedMeshes.empty()) throw std::runtime_error("merge hierarchy: an assembly embeds no merged meshes");
 	ClusterLODMergeStats localStats{};
 	localStats.items = static_cast<uint32_t>(inputItems.size());
 	const std::span<const ClusterLODMergeEmbeddedMesh> embedded = settings.embeddedMeshes;
 	bool anyEmbedded = false;
 	bool anyLeaf = false;
 	for (const ClusterLODMergeItem& item : inputItems) {
-		if (item.filePart == UINT32_MAX && (item.keepOpen != 0u || item.boneRemap != UINT32_MAX)) {
-			throw std::runtime_error("merge hierarchy: only items of a part of the file can be kept open or remap bones");
+		if (!settings.assembly && (item.keepOpen != 0u || item.boneRemap != UINT32_MAX)) {
+			throw std::runtime_error("merge hierarchy: only an assembly's items can be kept open or remap bones");
 		}
 		if (item.boneRemap != UINT32_MAX && item.boneRemap >= settings.boneRemaps.size()) throw std::runtime_error("merge hierarchy: item bones out of range");
 		if (item.boneRemap != UINT32_MAX && item.keepOpen == 0u) throw std::runtime_error("merge hierarchy: a skinned item cannot merge: keep it open");
-		if ((item.filePart != UINT32_MAX) != !fileParts.empty()) throw std::runtime_error("merge hierarchy: either every item is of a part of the file, or none is");
-		if (item.filePart != UINT32_MAX) {
-			if (item.filePart >= fileParts.size() || fileParts[item.filePart] == nullptr) throw std::runtime_error("merge hierarchy: item file part out of range");
-			if (item.partNode >= fileParts[item.filePart]->prebuiltData.nodes.size()) throw std::runtime_error("merge hierarchy: item node out of range of its part");
-			if (item.keepOpen != 0u) continue; // it gives no geometry
+		if (item.embeddedMesh == UINT32_MAX && !settings.externalParts.empty() && item.part >= settings.externalParts.size()) {
+			throw std::runtime_error("merge hierarchy: item part out of range of the external parts");
 		}
+		if (item.keepOpen != 0u) continue; // it gives no geometry
 		if (item.geometry >= geometries.size()) throw std::runtime_error("merge hierarchy: item geometry out of range");
 		if (item.voxelGeometry != UINT32_MAX && item.voxelGeometry >= geometries.size()) {
 			throw std::runtime_error("merge hierarchy: item voxel geometry out of range");
@@ -1133,11 +1040,13 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 			continue;
 		}
 		anyLeaf = true;
-		if (!settings.externalParts.empty() && item.part >= settings.externalParts.size()) {
-			throw std::runtime_error("merge hierarchy: item part out of range of the external parts");
-		}
 	}
-	if (!settings.externalParts.empty() || !settings.paletteParts.empty()) {
+	if (settings.assembly && settings.paletteParts.empty()) {
+		// The mesh's host gives the palette (CreateClusterLODMergedMesh in BasicRenderer, for one).
+		for (const ClusterLODMergeItem& item : inputItems) {
+			if (item.materialBase >= (std::max)(settings.materialSlotCount, 1u)) throw std::runtime_error("merge hierarchy: item material out of range of the palette");
+		}
+	} else if (!settings.externalParts.empty() || !settings.paletteParts.empty()) {
 		if (settings.paletteParts.size() != (std::max)(settings.materialSlotCount, 1u)) {
 			throw std::runtime_error("merge hierarchy: the palette's size differs from materialSlotCount");
 		}
@@ -1234,7 +1143,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 		}
 		pass.anyNode = std::ranges::any_of(pass.entities, [](const Entity& e) { return !e.leaf && !e.absorbed; });
 	}
-	if (fileParts.empty() && !std::ranges::any_of(passes, [](const Pass& pass) { return pass.anyNode; })) {
+	if (!settings.assembly && !std::ranges::any_of(passes, [](const Pass& pass) { return pass.anyNode; })) {
 		// Nothing merges under the cap: the items are better left as they are.
 		if (stats) *stats = localStats;
 		return {};
@@ -1255,19 +1164,6 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 		state.traversalGroupMask.push_back(traversal ? 1u : 0u);
 		return index;
 	};
-	// The parts of the file that a portal still opens.
-	FilePartNodes filePartNodes;
-	std::vector<FilePart> copiedFileParts(fileParts.size());
-	for (const Pass& pass : passes) {
-		for (const Entity& e : pass.entities) {
-			if (!e.leaf || (e.parent != UINT32_MAX && pass.entities[e.parent].folded) || items[e.item].filePart == UINT32_MAX) continue;
-			copiedFileParts[items[e.item].filePart].copied = true;
-		}
-	}
-	for (uint32_t p = 0; p < fileParts.size(); ++p) {
-		if (copiedFileParts[p].copied) copiedFileParts[p] = CopyFilePart(state, tables, filePartNodes, *fileParts[p]);
-	}
-	const uint32_t ownFirstGroup = static_cast<uint32_t>(state.groups.size());
 	std::vector<std::byte> vertexBytes;
 	const uint32_t stride = org::clod::VertexLayout::VertexSize(kVertexFlags);
 	uint32_t& cumulativeMeshlets = tables.cumulativeMeshlets;
@@ -1382,29 +1278,27 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 				transforms.push_back(ToAssemblyTransform(item.partToHierarchy));
 				materialBases.push_back(item.materialBase);
 				// A leaf opens its part through a portal; an embedded merged mesh is entered at its copy's root, inside the root.
-				// So is a part of the file.
 				const bool embeds = item.embeddedMesh != UINT32_MAX;
-				const bool inFile = item.filePart != UINT32_MAX;
 				ClusterLODAssemblyInstance instance{};
-				instance.targetNode = item.partNode + (inFile ? copiedFileParts[item.filePart].nodeBase : 0u);
+				instance.targetNode = item.partNode;
 				instance.transformIndex = transformIndex;
-				instance.flags = (embeds || inFile ? 0u : CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) | item.flags;
-				instance.stackDepth = embeds || inFile ? 1u : item.part;
+				instance.flags = (embeds ? 0u : CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL) | item.flags;
+				instance.stackDepth = embeds ? 1u : item.part;
 				const uint32_t instanceIndex = static_cast<uint32_t>(instances.size());
 				if (embeds) embeddedInstances.emplace_back(instanceIndex, itemIndex);
 				instances.push_back(instance);
-				// Nothing stands for a part of the file that is open at every distance: its coarsest groups are enough.
-				tables.entryErrors.push_back(inFile && topPortal ? (std::numeric_limits<float>::max)()
+				// Nothing stands for an assembly's part that is open at every distance: its coarsest groups are enough.
+				tables.entryErrors.push_back(settings.assembly && topPortal ? (std::numeric_limits<float>::max)()
 					: geometries[pass.voxel && item.voxelGeometry != UINT32_MAX ? item.voxelGeometry : item.geometry].error);
-				if (inFile) {
+				if (settings.assembly) {
 					ClusterLODAssemblyBoneRemap remap{};
 					if (item.boneRemap != UINT32_MAX) {
 						const std::span<const uint32_t> bones = settings.boneRemaps[item.boneRemap];
-						remap.remapIndexBase = static_cast<uint32_t>(filePartNodes.boneRemapIndices.size());
+						remap.remapIndexBase = static_cast<uint32_t>(tables.boneRemapIndices.size());
 						remap.remapIndexCount = static_cast<uint32_t>(bones.size());
-						filePartNodes.boneRemapIndices.insert(filePartNodes.boneRemapIndices.end(), bones.begin(), bones.end());
+						tables.boneRemapIndices.insert(tables.boneRemapIndices.end(), bones.begin(), bones.end());
 					}
-					filePartNodes.boneRemaps.push_back(remap);
+					tables.boneRemaps.push_back(remap);
 				}
 				state.portals.push_back({ index, instanceIndex });
 			}
@@ -1501,7 +1395,6 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 
 	state.voxelGroupMapping.groupToPayloadIndex.resize(state.groups.size(), -1);
 	state.voxelGroupMapping.groupToPackedMetadataIndex.resize(state.groups.size(), -1);
-	const uint32_t ownGroupEnd = static_cast<uint32_t>(state.groups.size());
 	clod_detail::BuildClusterLODTraversalHierarchy(state, settings.traversalNodeWidth, true);
 	// The traversal hierarchy derives parents from refinement, and knows neither the order in a set nor members that nothing refines
 	// into: their node kept none of their triangles.
@@ -1547,33 +1440,14 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 		state.voxelGroupMapping.groupToPackedMetadataIndex.resize(state.groups.size(), -1);
 	}
 
-	// The nodes of the file's parts, after the root's own.
-	const uint32_t ownNodeCount = static_cast<uint32_t>(state.nodes.size());
-	std::unordered_map<uint32_t, NodeBoneSet> keptBoneSets;
-	if (!fileParts.empty()) {
-		for (uint32_t n = 0; n < ownNodeCount; ++n) keptBoneSets.emplace(n, NodeBoneSet{ {}, CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK });
-		for (uint32_t n = 0; n < filePartNodes.nodes.size(); ++n) {
-			ClusterLODNode node = filePartNodes.nodes[n];
-			if (node.range.kind == CLOD_NODE_INTERNAL) node.range.indexOrOffset += ownNodeCount;
-			state.nodes.push_back(node);
-			keptBoneSets.emplace(ownNodeCount + n, std::move(filePartNodes.boneSets[n]));
-		}
-		for (ClusterLODAssemblyInstance& instance : instances) instance.targetNode += ownNodeCount;
-	}
-
 	uint32_t partDepth = 0u;
 	for (const ClusterLODMergeItem& item : items) partDepth = (std::max)(partDepth, item.partTraversalDepth);
-	if (!fileParts.empty()) {
-		std::set<uint32_t> targets;
-		for (const ClusterLODAssemblyInstance& instance : instances) targets.insert(instance.targetNode);
-		for (const uint32_t target : targets) partDepth = (std::max)(partDepth, clod_detail::ComputeCLodTraversalDepth(state.nodes, target));
-	}
 	state.maxTraversalDepth = clod_detail::ComputeCLodTraversalDepth(state.nodes, state.topNode) + partDepth;
 
 	std::vector<ClusterLODNodeSkinningInfo> nodeSkinningInfos;
 	std::vector<uint32_t> nodeBoneIndices;
 	const uint32_t nodeBoneLimit = std::clamp(settings.nodeBoneLimit, 1u, CLOD_NODE_BONE_LIMIT_HARD_MAX);
-	clod_detail::BuildNodeSkinningSidecar(state, nodeBoneLimit, nodeSkinningInfos, nodeBoneIndices, fileParts.empty() ? nullptr : &keptBoneSets);
+	clod_detail::BuildNodeSkinningSidecar(state, nodeBoneLimit, nodeSkinningInfos, nodeBoneIndices);
 
 	std::vector<std::vector<std::byte>> meshPageBlobs;
 	std::vector<uint32_t> groupPageReferences, groupPageReferenceOffsets;
@@ -1609,32 +1483,12 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 	data.externalParts = std::move(externalParts);
 	data.paletteParts = std::move(paletteParts);
 	clod_detail::AssignSingleRootPartRecord(data, state.topNode);
-	if (!fileParts.empty()) {
-		data.assemblyBoneRemaps = std::move(filePartNodes.boneRemaps);
-		data.assemblyBoneRemapIndices = std::move(filePartNodes.boneRemapIndices);
-		if (data.materialSlotCount <= 1u) data.assemblyTransformMaterialBases.clear(); // one material
-		data.partRecords[0].groupBase = ownFirstGroup;
-		data.partRecords[0].groupCount = ownGroupEnd - ownFirstGroup;
-		data.partRecords[0].nodeCount = ownNodeCount;
-		for (uint32_t p = 0; p < fileParts.size(); ++p) {
-			const FilePart& copy = copiedFileParts[p];
-			if (!copy.copied) continue;
-			const ClusterLODPrebuiltData& mesh = fileParts[p]->prebuiltData;
-			std::vector<ClusterLODPartRecord> records = mesh.partRecords;
-			if (records.empty()) {
-				records.push_back({ .groupCount = copy.groupCount, .nodeCount = copy.nodeCount, .transformCount = copy.transformCount, .instanceCount = copy.instanceCount });
-			}
-			for (ClusterLODPartRecord record : records) {
-				record.groupBase += copy.groupBase;
-				record.groupCount = (std::min)(record.groupCount, copy.groupCount); // without its shadow records
-				record.nodeBase += ownNodeCount + copy.nodeBase;
-				record.transformBase += copy.transformBase;
-				record.instanceBase += copy.instanceBase;
-				record.topNode += ownNodeCount + copy.nodeBase;
-				record.flags &= ~CLOD_PART_RECORD_FLAG_ROOT;
-				data.partRecords.push_back(record);
-			}
+	if (settings.assembly) {
+		if (!tables.boneRemapIndices.empty()) {
+			data.assemblyBoneRemaps = std::move(tables.boneRemaps);
+			data.assemblyBoneRemapIndices = std::move(tables.boneRemapIndices);
 		}
+		if (data.materialSlotCount <= 1u) data.assemblyTransformMaterialBases.clear(); // one material
 	}
 	data.uvRemapClusters = state.uvRemapClustersWritten;
 	data.uvRemapBytes = state.uvRemapBytesWritten;
@@ -1648,6 +1502,118 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 		throw std::runtime_error("merge hierarchy page validation failed: " + representationError);
 	}
 	if (stats) *stats = localStats;
+	return out;
+}
+
+ClusterLODPrebuildArtifacts JoinClusterLODMeshes(std::span<const ClusterLODPrebuildArtifacts* const> meshes)
+{
+	const auto fail = [](std::string_view problem) { throw std::runtime_error(std::format("joined mesh: {}", problem)); };
+	if (meshes.empty()) fail("there is nothing to join");
+	if (meshes.size() > 0xFFFFu) fail("too many material slots");
+	ClusterLODBuildState state{};
+	BuildTables tables;
+	uint32_t nodeBoneLimit = 1u;
+	bool channels = true;
+	for (uint32_t slot = 0; slot < meshes.size(); ++slot) {
+		const ClusterLODPrebuiltData& mesh = meshes[slot]->prebuiltData;
+		const VoxelGroupMapping& voxels = meshes[slot]->cacheBuildData.voxelGroupMapping;
+		if (!mesh.externalParts.empty() || !mesh.assemblyInstances.empty() || !mesh.assemblyTransforms.empty() || mesh.materialSlotCount > 1u) {
+			fail("a mesh has placements, parts or material slots of its own");
+		}
+		const ClusterLODPrebuiltData& first = meshes[0]->prebuiltData;
+		if ((mesh.vertexFlags & kVertexSkinned) != (first.vertexFlags & kVertexSkinned)) fail("some of the meshes are skinned, and some are not");
+		nodeBoneLimit = (std::max)(nodeBoneLimit, mesh.nodeBoneLimit);
+
+		// A forked mesh's shadow records are the tail of its groups. The traversal hierarchy makes them again.
+		uint32_t groupCount = static_cast<uint32_t>(mesh.groups.size());
+		while (groupCount != 0u && (mesh.groups[groupCount - 1u].flags & CLOD_GROUP_FLAG_BRANCH_SHADOW) != 0u) --groupCount;
+		const uint32_t groupBase = static_cast<uint32_t>(state.groups.size());
+		if (static_cast<uint64_t>(groupBase) + groupCount > clod_detail::kMaxTriangleRefinedGroup) fail("the meshes have more groups than a cluster can name");
+		std::vector<std::vector<std::byte>> pages = meshes[slot]->cacheBuildData.meshPageBlobs;
+		for (std::vector<std::byte>& page : pages) {
+			if (slot != 0u && !page.empty()) clod_detail::SetPageMaterialSlot(page, slot);
+		}
+		(void)CopyGroups(state, tables, mesh, pages, groupCount, "a mesh to join");
+
+		state.forkVoxelBounds.resize(state.groups.size());
+		state.forkHasVoxelBounds.resize(state.groups.size(), 0u);
+		const int32_t firstMetadata = static_cast<int32_t>(state.voxelGroupMapping.packedGroupMetadata.size());
+		const uint32_t firstCube = static_cast<uint32_t>(state.voxelGroupMapping.packedCubeRecords.size());
+		for (uint32_t g = 0; g < groupCount; ++g) {
+			ClusterLODGroup& group = state.groups[groupBase + g];
+			if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) group.flags |= slot << CLOD_GROUP_VOXEL_MATERIAL_SLOT_SHIFT;
+			if (group.branchGroupId >= 0) {
+				const clodBounds& voxelBounds = mesh.groups[static_cast<uint32_t>(mesh.groups[g].branchGroupId)].bounds;
+				if (std::memcmp(&voxelBounds, &group.bounds, sizeof(clodBounds)) != 0) {
+					state.forkVoxelBounds[groupBase + g] = voxelBounds;
+					state.forkHasVoxelBounds[groupBase + g] = 1u;
+				}
+				group.branchGroupId = -1;
+			}
+			// The bones of its cubes, for the nodes' bone sets.
+			const int32_t metadata = g < voxels.groupToPackedMetadataIndex.size() ? voxels.groupToPackedMetadataIndex[g] : -1;
+			state.voxelGroupMapping.groupToPackedMetadataIndex.push_back(metadata < 0 ? -1 : metadata + firstMetadata);
+		}
+		for (VoxelGroupPackedMetadata metadata : voxels.packedGroupMetadata) {
+			metadata.firstCube += firstCube;
+			state.voxelGroupMapping.packedGroupMetadata.push_back(metadata);
+		}
+		state.voxelGroupMapping.packedCubeRecords.insert(state.voxelGroupMapping.packedCubeRecords.end(), voxels.packedCubeRecords.begin(), voxels.packedCubeRecords.end());
+
+		// The groups' error channels are only in the nodes.
+		state.errorChannels.resize(state.groups.size());
+		for (const ClusterLODNode& node : mesh.nodes) {
+			if (node.range.kind == CLOD_NODE_INTERNAL || node.range.ownerGroupId >= groupCount) continue;
+			channels = channels && (node.traversalMetric.channelFlags & CLOD_NODE_CHANNELS_PRESENT) != 0u;
+			state.errorChannels[groupBase + node.range.ownerGroupId] = { node.traversalMetric.maxMeasuredGeometricError, node.traversalMetric.maxAppearanceError };
+		}
+	}
+	state.traversalGroupMask.clear(); // every group
+	if (!channels) state.errorChannels.clear();
+	if (std::ranges::none_of(state.forkHasVoxelBounds, [](uint8_t has) { return has != 0u; })) {
+		state.forkVoxelBounds.clear();
+		state.forkHasVoxelBounds.clear();
+	}
+	clod_detail::BuildClusterLODTraversalHierarchy(state, ClusterLODMergeSettings{}.traversalNodeWidth);
+	state.maxTraversalDepth = clod_detail::ComputeCLodTraversalDepth(state.nodes, state.topNode);
+
+	ClusterLODPrebuildArtifacts out{};
+	ClusterLODPrebuiltData& data = out.prebuiltData;
+	clod_detail::BuildNodeSkinningSidecar(state, nodeBoneLimit, data.nodeSkinningInfos, data.nodeBoneIndices);
+	// The copied pages are all that is left to read.
+	state.voxelGroupMapping = {};
+	state.voxelGroupMapping.groupToPayloadIndex.resize(state.groups.size(), -1);
+	state.voxelGroupMapping.groupToPackedMetadataIndex.resize(state.groups.size(), -1);
+	clod_detail::FinalizeMeshWidePagePacking(state, out.cacheBuildData.meshPageBlobs, data.groupPageReferences, data.groupPageReferenceOffsets,
+		data.trianglePageCount, data.voxelPageBase, data.voxelPageCount);
+
+	// Each page has its own streams: a material may need fewer.
+	for (const ClusterLODPrebuildArtifacts* mesh : meshes) {
+		data.vertexFlags |= mesh->prebuiltData.vertexFlags;
+		data.vertexByteSize = (std::max)(data.vertexByteSize, mesh->prebuiltData.vertexByteSize);
+		data.skinningVertexByteSize = (std::max)(data.skinningVertexByteSize, mesh->prebuiltData.skinningVertexByteSize);
+	}
+	data.materialSlotCount = static_cast<uint32_t>(meshes.size());
+	data.nodeBoneLimit = nodeBoneLimit;
+	data.objectBoundingSphere = clod_detail::BuildObjectBoundingSphereFromTopNode(state.nodes, state.topNode);
+	data.groups = std::move(state.groups);
+	data.segments = std::move(state.segments);
+	data.segmentBounds = std::move(state.segmentBounds);
+	data.groupChunks = std::move(state.groupChunks);
+	data.nodes = std::move(state.nodes);
+	data.lodNodeRanges = std::move(state.lodNodeRanges);
+	data.lodLevelRoots = std::move(state.lodLevelRoots);
+	data.maxDepth = state.maxDepth;
+	data.maxTraversalDepth = state.maxTraversalDepth;
+	data.uvRemapClusters = state.uvRemapClustersWritten;
+	data.uvRemapBytes = state.uvRemapBytesWritten;
+	data.normalSpreadClusters = state.normalSpreadClustersWritten;
+	data.normalSpreadBytes = state.normalSpreadBytesWritten;
+	clod_detail::AssignSingleRootPartRecord(data, state.topNode);
+	out.cacheBuildData.groupPageBlobs = std::move(state.groupPageBlobs);
+	out.cacheBuildData.voxelGroupMapping = std::move(state.voxelGroupMapping);
+	std::string reason;
+	if (!ValidateClusterLODPageRepresentations(data, &out.cacheBuildData.meshPageBlobs, &reason)) fail("page validation failed: " + reason);
 	return out;
 }
 
