@@ -63,8 +63,8 @@ link time. It is made of:
   `org::clod::CLodHostServices` the host installs before CLod runs (`InstallCLodHostServices`): an ORGModuleServices module host
   (pipelines and shader interfaces required; settings, telemetry, debug panels and file reads optional; a setting the host does not keep has its declared default), a frame source for builds, a task
   runner, a device, a raster bucket's traits for its raster flags, its published state (`ORGClusterLOD/Runtime/CLodPublishedState.h`: how streaming's residency bitset reaches frames,
-  and the host's published buffers a culling pass declares), and
-  optionally: a raster bucket's material defines, the host's shading defines, its moved shadow caster query, the
+  and the host's published buffers a culling pass declares), how far its frames have come (`frameProgress`, see "Frame progress"
+  below), and optionally: a raster bucket's material defines, the host's shading defines, its moved shadow caster query, the
   descriptor service CLod's own views come from (required for ray tracing), per-pipeline debug defines, what a measurement
   holds of streaming (`streamingHold`) and the host's displacement variant (`displacementVariant`). The accessors read only
   what was installed; there is no fallback to a particular host;
@@ -144,6 +144,37 @@ keeps the normals it was given or recalculates them.
 `GetDefaultBuilderSettings` gives the asset (defaults, asset settings document, `ORGCLOD_*` variables). A host that builds with other
 settings puts `CLodCache::BuilderSettingsCacheKey(settings, sourceIdentifier)` in `MeshCacheIdentity::builderSettings`, for the load and
 the save alike; without it, entries built with different settings share a name.
+
+## Frame progress
+
+`CLodHostServices::frameProgress` is required: `InstallCLodHostServices` throws without it. CLod gives a page's memory, or a part's number, to something
+else only once every frame that may still name it is finished, and only the host knows when that is. It returns two counts of whole frames that never fall:
+
+- `submitted`: frames whose work was all handed to the queues. Count a frame after its last submission. At most one frame may be recorded that is
+  not counted yet;
+- `finished`: frames that ended on **every** queue CLod's passes run on (graphics, compute and copy), together with all frames before them. Count a frame that
+  submitted nothing too. A count that stands still keeps memory for good; one that runs ahead lets a frame read other content.
+
+CLod calls it from any thread. Read `finished` before `submitted`, so that it is never the larger one. A host that signals one fence for each queue at the end of
+its frame can answer from these fences:
+
+```cpp
+// Render thread, after the frame's last submission on any queue:
+const uint64_t frame = g_submitted.load() + 1;
+for (Queue& queue : g_queues) queue.commandQueue->Signal(queue.fence.get(), frame);
+g_submitted.store(frame);
+
+// With the other services:
+services.frameProgress = [] {
+	uint64_t finished = UINT64_MAX;
+	for (Queue& queue : g_queues) finished = std::min(finished, queue.fence->GetCompletedValue());
+	return org::clod::CLodFrameProgress{ .submitted = g_submitted.load(), .finished = finished };
+};
+```
+
+A removed device completes every fence with `UINT64_MAX`: such a host must stop calling CLod then. A host whose graphs run in an `org::GraphHost` can use
+its counts of submissions made (`SubmissionsMade`) and retired (`SetRetiredCallback`), as BasicRenderer's `FrameClock` does. When the host makes its fences or graph host again, the counts must go on
+from where they were.
 
 ## Building
 
