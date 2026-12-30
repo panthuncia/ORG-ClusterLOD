@@ -254,6 +254,10 @@ enum class CLodWorkGraphCounterIndex : uint32_t {
     // Clusters that asked for a place in the visible cluster list, over both phases and every kind of raster (VisibleClusterWrites counts
     // hardware raster only). What is over the list's capacity was dropped.
     VisibleClustersWanted,
+
+    // What the culling walks list (clodCullingTelemetry.hlsli, compiled in with CLOD_CULLING_LIST_COUNTERS): 8 counters for each phase.
+    CullingLists,
+    CullingListsLast = CullingLists + 15,
     Count
 };
 

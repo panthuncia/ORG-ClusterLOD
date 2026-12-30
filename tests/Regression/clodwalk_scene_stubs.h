@@ -2,6 +2,9 @@
 // variant's namespace, behind the text of clodCullingConfig.hlsli. No include guard: each variant has its own.
 
 #define WGTelemetryAdd(...) ((void)0)
+#define CLodCountListed(...) ((void)0)
+#define CLodCountListedCluster(...) ((void)0)
+#define CLOD_CULLING_LIST_COUNTERS 0
 #define CLodTelemetryTraverseWaveLaunch(...) ((void)0)
 #define CLodTelemetryTraverseWaveClassification(...) ((void)0)
 #define CLodTelemetryNodeCullClassification(...) ((void)0)

@@ -678,6 +678,14 @@ void ClusterCullBody(
                     }
                 }
  #endif
+#if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+#if CLOD_RT_VIEW
+                CLodCountListedCluster(CLOD_LISTED_RAY_CLUSTERS, survives, clusterCullHeader.bounds, objectModelMatrix[3].xyz);
+#else
+                CLodCountListedCluster(CLOD_LISTED_RASTER_CLUSTERS, survives, clusterCullHeader.bounds, objectModelMatrix[3].xyz);
+                CLodCountListedCluster(CLOD_LISTED_RAY_CLUSTERS, unifiedRtEmit, clusterCullHeader.bounds, objectModelMatrix[3].xyz);
+#endif
+#endif
             } else {
                 WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_PAGE_BOUNDS, 1);
             }

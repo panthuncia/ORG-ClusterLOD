@@ -221,6 +221,9 @@ void CLodAppendVoxelRasterClusterWork(
 
         uint visibleBase = 0u;
         InterlockedAdd(visibleClusterCounter[0], 1u, visibleBase);
+#if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+        CLodCountListedCluster(CLOD_LISTED_VOXEL_CLUSTERS, true, clusterCullHeader.bounds, objectModelMatrix[3].xyz);
+#endif
         const uint visibleClusterIndex = phase1HWBase + visibleBase;
         uint voxelVsmPayload = CLodVisibleClusterMarkVoxelPayload(
             CLodBuildVisibleClusterVsmPayloadFromClipmapIndex(

@@ -136,6 +136,7 @@ void BeginPureComputeReplayLevelCS()
     dispatchArgs[0] = PureComputeDispatchGroups(
         min(nodeCounter[0], max(1u, CLOD_PC_DISPATCH_COUNT_LIMIT)), max(1u, CLOD_PC_DISPATCH_THREADS_PER_GROUP));
     nextNodeCounter[0] = 0u;
+    CLodCountListed(CLOD_LISTED_LEVELS, nodeCounter[0] != 0u ? 1u : 0u);
 }
 
 // After the last level: whatever is still listed was cut off. The second list is optional (descriptor 0).
@@ -296,7 +297,7 @@ bool CLodRtOutOfReach(ClodCamera camera, float3 viewSpaceCenter, float worldRadi
 // as normal. The rest would produce the same list for rays, so they skip that and use its BLAS. Raster goes on by itself.
 bool CLodRtTakeCoarseCutWithoutTraversal(CLodMeshMetadata metadata, uint meshIndex, uint drawRecordIndex, row_major matrix model, uint viewId)
 {
-    if (CLodForcedLevelEnabled(metadata) || meshIndex >= CLOD_RT_COARSE_MESH_ENTRIES) {
+    if (CLOD_CULLING_LIST_COUNTERS == 2 || CLodForcedLevelEnabled(metadata) || meshIndex >= CLOD_RT_COARSE_MESH_ENTRIES) {
         return false;
     }
     const ClodCullingCamera lodCam = ClodLoadCullingCamera(CLodResolveLodViewId(viewId));
@@ -628,6 +629,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     if (index >= inputCount) {
         return;
     }
+    CLodCountListed(CLOD_LISTED_NODES, 1u);
 
     PureComputeTraverseNodeRecord packedRec = inputFrontier[index];
     CLodTakeWalkMarks(packedRec.nodeIdPacked);

@@ -130,6 +130,8 @@ namespace org::clod {
 
 		d.push_back(Named(Decl<CLodCullingBackend>(CLodCullingBackendSettingName, CLodCullingBackend::PureCompute, kCulling,
 			"Culling backend: work graph or pure compute."), EnumNames(CLodCullingBackendNames, CLodCullingBackendCount)));
+		d.push_back(Decl<bool>(CLodUnifiedCullingSettingName, true, kCulling,
+			"One culling walk for raster and ray tracing, where the host's frame allows it. Off: one for each."));
 		d.push_back(Named(Decl<CLodSoftwareRasterMode>(CLodSoftwareRasterModeSettingName, CLodSoftwareRasterMode::Compute, kRaster,
 			"Software raster for small clusters in the visibility and alpha passes."),
 			EnumNames(CLodSoftwareRasterModeNames, CLodSoftwareRasterModeCount)));

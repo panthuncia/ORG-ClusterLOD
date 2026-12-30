@@ -102,6 +102,14 @@ static const uint WG_COUNTER_RECEIVER_SUBPAGE_MESHLET_TESTS = 246u;
 static const uint WG_COUNTER_RECEIVER_SUBPAGE_MESHLET_REJECTS = 247u;
 // Clusters that asked for a place in the visible cluster list, with those it had no room for.
 static const uint WG_COUNTER_VISIBLE_CLUSTERS_WANTED = 260u;
+// What the culling walks list, to compare two of them (CLOD_CULLING_LIST_COUNTERS): per phase the counts below, phase 2's after phase 1's.
+static const uint WG_COUNTER_CULLING_LISTS = 261u;
+static const uint CLOD_LISTED_RASTER_CLUSTERS = 0u; // Each kind of cluster is followed by the sum of its clusters' hashes.
+static const uint CLOD_LISTED_VOXEL_CLUSTERS = 2u;
+static const uint CLOD_LISTED_RAY_CLUSTERS = 4u;
+static const uint CLOD_LISTED_NODES = 6u;
+static const uint CLOD_LISTED_LEVELS = 7u;
+static const uint CLOD_LISTED_COUNTERS_PER_PHASE = 8u;
 static const uint WG_COUNTER_TRAVERSE_COALESCED_LAUNCHES = 18;
 static const uint WG_COUNTER_TRAVERSE_COALESCED_INPUT_RECORDS = 19;
 static const uint WG_COUNTER_TRAVERSE_COALESCED_INPUT_COUNT_1 = 20;
@@ -174,6 +182,40 @@ void WGTelemetryAdd(uint counterIndex, uint value)
 
     RWStructuredBuffer<uint> telemetryCounters = ResourceDescriptorHeap[CLOD_WG_TELEMETRY_DESCRIPTOR_INDEX];
     InterlockedAdd(telemetryCounters[counterIndex], value);
+}
+
+// 0: not compiled in. 1: count. 2: count, and no instance takes the rays' shortcut, whose instances list the clusters of only one.
+#ifndef CLOD_CULLING_LIST_COUNTERS
+#define CLOD_CULLING_LIST_COUNTERS 0
+#endif
+
+void CLodCountListed(uint counter, uint value)
+{
+#if CLOD_CULLING_LIST_COUNTERS
+    WGTelemetryAdd(WG_COUNTER_CULLING_LISTS + (CLodWorkGraphIsPhase2() ? CLOD_LISTED_COUNTERS_PER_PHASE : 0u) + counter, value);
+#endif
+}
+
+// The hash depends on the cluster's bounds and on where its instance or placement is, not on addresses or on the order of the list.
+void CLodCountListedCluster(uint kind, bool listed, float4 bounds, float3 place)
+{
+#if CLOD_CULLING_LIST_COUNTERS
+    if (!listed)
+    {
+        return;
+    }
+    const uint words[7] = { asuint(bounds.x), asuint(bounds.y), asuint(bounds.z), asuint(bounds.w), asuint(place.x), asuint(place.y), asuint(place.z) };
+    uint hash = 2166136261u;
+    [unroll]
+    for (uint i = 0u; i < 7u; ++i)
+    {
+        hash = (hash ^ words[i]) * 2246822519u;
+        hash ^= hash >> 15u;
+    }
+    hash *= 3266489917u;
+    CLodCountListed(kind, 1u);
+    CLodCountListed(kind + 1u, hash ^ (hash >> 16u));
+#endif
 }
 
 void CLodTelemetryTraverseWaveLaunch(bool slotActive)
