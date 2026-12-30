@@ -1340,6 +1340,15 @@ namespace CLodCache {
 	}
 
 	namespace {
+		// What an entry's pages say about the entry and the parts it names, where its readers look for it.
+		void SetContentOfReferences(CacheData& data)
+		{
+			data.prebuiltData.cacheSource.contentHash = data.partIndex.contentHash;
+			for (size_t i = 0; i < data.prebuiltData.externalParts.size() && i < data.partIndex.referenceContent.size(); ++i) {
+				data.prebuiltData.externalParts[i].content = data.partIndex.referenceContent[i];
+			}
+		}
+
 		bool SaveImpl(const CacheKey& key, uint64_t buildConfigHash, const ClusterLODPrebuiltData& prebuiltData, const ClusterLODCacheBuildPayload& payload, ClusterLODPrebuiltData* outSavedPrebuiltData)
 		{
 			ZoneScopedN("CLodCache::SaveImpl");
@@ -1408,6 +1417,8 @@ namespace CLodCache {
 			savedData.prebuiltData.partPages = PartPages(savedData.prebuiltData, partIndex);
 			savedData.partIndex = std::move(partIndex);
 			savedData.prebuiltData.cacheSource = cacheSource;
+			// As a reader sets them (Load): the entry may be loaded from memory next.
+			SetContentOfReferences(savedData);
 
 			// For tests: what is written is read again and held against the format's rules.
 			static const bool validate = !GetClusterLODEnvironmentVariable("ORGCLOD_VALIDATE_SAVES").empty();
@@ -1664,13 +1675,11 @@ namespace CLodCache {
 		if (out.prebuiltData.cacheSource.containerFileName.empty()) {
 			out.prebuiltData.cacheSource.containerFileName = lookup.containerFileName;
 		}
-		out.prebuiltData.cacheSource.contentHash = out.partIndex.contentHash;
-		for (size_t i = 0; i < out.prebuiltData.externalParts.size() && i < out.partIndex.referenceContent.size(); ++i) {
-			out.prebuiltData.externalParts[i].content = out.partIndex.referenceContent[i];
-		}
+		SetContentOfReferences(out);
 
 		const uint32_t pageCount = out.prebuiltData.voxelPageBase + out.prebuiltData.voxelPageCount;
-		const bool hasContainerLocators = pageCount > 0u && (out.prebuiltData.pageDiskLocators.size() == pageCount);
+		// An assembly whose placements all stay open has no pages of clusters: only those of its hierarchy.
+		const bool hasContainerLocators = (pageCount > 0u || !out.prebuiltData.externalParts.empty()) && out.prebuiltData.pageDiskLocators.size() == pageCount;
 		if (hasContainerLocators) {
 			return keep ? std::const_pointer_cast<CacheData>(StoreMetadataInMemoryCache(lookup.metadataPath, std::move(out))) : std::make_shared<CacheData>(std::move(out));
 		}
@@ -1696,6 +1705,30 @@ namespace CLodCache {
 			spdlog::warn("A CLod cache entry could not be looked up: {}", e.what());
 			return std::nullopt;
 		}
+	}
+
+	bool HasWholeContainer(const ClusterLODPrebuiltData& entry)
+	{
+		uint64_t end = 0;
+		for (const ClusterLODGroupDiskLocator& page : entry.pageDiskLocators) end = std::max(end, page.blobOffset + page.blobSizeBytes);
+		const std::filesystem::path path = ResolveContainerPath(entry.cacheSource);
+		if (CachePack::Entry packed{}; CachePack::Find(path, packed)) return packed.size >= end;
+		std::error_code error;
+		const uint64_t size = std::filesystem::file_size(path, error);
+		return !error && size >= end;
+	}
+
+	std::string FindMissingReferencedPart(const ClusterLODPrebuiltData& mesh)
+	{
+		for (const ClusterLODExternalPart& part : mesh.externalParts) {
+			if (part.content == 0u) continue; // no portal leads into it
+			const std::optional<ClusterLODPrebuiltData> found = TryLoadReferenced({ .sourceIdentifier = part.sourceIdentifier, .primPath = part.primPath,
+				.subsetName = part.subsetName, .buildConfigHash = part.buildConfigHash });
+			const char* const reason = !found ? "is missing" : found->cacheSource.contentHash != part.content || found->nodes.size() != part.nodeCount ? "was built again" :
+				!HasWholeContainer(*found) ? "has lost its container, or some of it" : nullptr;
+			if (reason != nullptr) return std::format("part '{}' {} {}", part.sourceIdentifier, part.primPath, reason);
+		}
+		return {};
 	}
 
 	std::span<const std::byte> OpenedPart::Page(uint32_t page) const

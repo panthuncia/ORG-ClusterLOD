@@ -50,7 +50,8 @@ namespace org::clod {
 		const std::vector<uint32_t>& GroupPageReferences() const { return m_groupPageReferences; }
 		const std::vector<uint32_t>& GroupPageReferenceOffsets() const { return m_groupPageReferenceOffsets; }
 		const ClusterLODCacheSource& CacheSource() const { return m_cacheSource; }
-		bool HasDiskStreamingSource() const { return !m_cacheSource.containerFileName.empty(); }
+		// Whether the mesh's cache entry has its pages. An assembly can have none of clusters: all it draws is in the parts it names.
+		bool HasDiskStreamingSource() const { return !m_cacheSource.containerFileName.empty() && (!m_pageDiskLocators.empty() || !m_externalParts.empty()); }
 
 		const std::vector<ClusterLODNode>& Nodes() const { return m_nodes; }
 		const std::vector<ClusterLODNodeSkinningInfo>& NodeSkinningInfos() const { return m_nodeSkinningInfos; }

@@ -14,8 +14,9 @@
 // voxel branch in which such items are voxels. A voxel-branch node voxelizes its voxel children together, beside the
 // triangles of the others, so a stand of foliage becomes one voxel group at distance. Those children refine together.
 //
-// Parts of the file: the parts can also be in the merged file itself, each once (a USD assembly; BuildClusterLODAssembly in
-// ClusterLODMergedMesh.h). Everything else is the same.
+// Assemblies (ClusterLODMergeSettings::assembly; BuildClusterLODAssembly in ClusterLODMergedMesh.h): one mesh of placed parts, whether they
+// merge or not. Its items can rename their part's bones, and those stay open at every distance. Its parts are other meshes' as above, or
+// in the merged file itself, each once (fileParts).
 //
 // Nesting: an item may be a merged mesh (one this builder made). A portal cannot open it, because a portal replaces the
 // traversal's assembly transform instead of composing with it, so the root embeds it instead (flattens it): its groups,
@@ -70,7 +71,7 @@ struct ClusterLODMergeItem
 	// The item never merges: its portal is open at every distance, and it needs no geometry. For what the nodes cannot stand for, such as
 	// a skinned part, whose bones the portal renames.
 	uint32_t keepOpen = 0;
-	uint32_t boneRemap = UINT32_MAX; // into ClusterLODMergeSettings::boneRemaps; UINT32_MAX: none
+	uint32_t boneRemap = UINT32_MAX; // into ClusterLODMergeSettings::boneRemaps; UINT32_MAX: the part's bones are the mesh's
 };
 
 // A merged mesh items embed: its cache data, with its external parts and palette, and every one of its pages.
@@ -95,17 +96,19 @@ struct ClusterLODMergeSettings
 	uint32_t materialSlotCount = 1;   // the root palette's size
 	// What the merged mesh references, copied into its metadata (ClusterLODPrebuiltData::externalParts, paletteParts):
 	// the part each item ordinal names, and the part whose material each palette slot takes. When given, every item's
-	// part must be in range and the palette must have materialSlotCount slots. Embedded meshes append to both, so the
-	// root's tables (and its materialSlotCount) can be larger than these; with only embedded items, both may be empty.
+	// part must be in range and the palette must have materialSlotCount slots, or none in an assembly: its host gives the material. Embedded
+	// meshes append to both, so the root's tables (and its materialSlotCount) can be larger than these; with only embedded items, both may be
+	// empty.
 	std::vector<ClusterLODExternalPart> externalParts;
 	std::vector<uint32_t> paletteParts;
 	// The merged meshes items embed (ClusterLODMergeItem::embeddedMesh). Not copied: they must outlive the build.
 	std::span<const ClusterLODMergeEmbeddedMesh> embeddedMeshes;
-	// The parts of the file (a USD assembly's): copied into it once each, before the root's own groups, and opened by portals that stay
-	// inside it. All items place such parts, or none does. They all draw with one material. The build then also gives a mesh when nothing
-	// merges. Not copied: they must outlive the build.
+	// One mesh of all items: built also when nothing merges, and of a single item.
+	bool assembly = false;
+	// An assembly's parts, when the file holds them itself: copied into it once each, before the root's own groups, and opened by portals that
+	// stay inside it. All items place such parts, or none does. They all draw with one material. Not copied: they must outlive the build.
 	std::span<const ClusterLODPrebuildArtifacts* const> fileParts;
-	std::span<const std::span<const uint32_t>> boneRemaps; // by ClusterLODMergeItem::boneRemap: the part's bones in the file's skeleton
+	std::span<const std::span<const uint32_t>> boneRemaps; // by ClusterLODMergeItem::boneRemap: the part's bones in the mesh's skeleton
 	uint32_t nodeBoneLimit = CLOD_NODE_BONE_LIMIT_DEFAULT;
 	uint32_t traversalNodeWidth = 8;
 	// The entry level: an item starts from the coarsest cut of its part whose error is within this share of the item's own radius

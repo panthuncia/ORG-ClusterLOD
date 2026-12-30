@@ -346,8 +346,13 @@ void CLodGeometryStore::FinishLoadedPart(PortalPart& part) {
 }
 
 void CLodGeometryStore::FailPart(PortalPart& part, std::string_view reason) {
-	spdlog::warn("CLod part '{}' {} '{}' is not used: {}. The geometry above its portals stands in for it", part.name.sourceIdentifier, part.name.primPath,
-		part.name.subsetName, reason);
+	const bool hole = std::ranges::any_of(part.waitingRoots, [&](const auto& waiting) {
+		const auto root = waiting.lock();
+		return root != nullptr && std::ranges::any_of(root->withoutStandIn, [&](const auto& open) { return open.get() == &part; });
+	});
+	spdlog::log(hole ? spdlog::level::err : spdlog::level::warn, "CLod part '{}' {} '{}' is not used: {}. {}", part.name.sourceIdentifier, part.name.primPath,
+		part.name.subsetName, reason, hole ? "Nothing stands in for it: its placements do not draw until the mesh that names it is built again"
+										   : "The geometry above its portals stands in for it");
 	part.failed = true;
 	++m_failedParts;
 	CLodStreamingDomainEvent event;

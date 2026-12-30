@@ -137,6 +137,12 @@ std::optional<CacheData> TryLoad(const CacheKey& key, uint64_t expectedBuildConf
 // The entry that a host's own cache names (ClusterLODPrebuiltData::cacheSource), so that it stores the name and no copy of the entry. Does
 // not keep it in memory: it is the caller's. Nothing when the entry is gone, is from another build or was marked damaged.
 std::optional<ClusterLODPrebuiltData> TryLoadReferenced(const ClusterLODCacheSource& source);
+// Whether the file with an entry's pages is there and long enough for all of them. The entry's metadata does not tell: it is a file of its own.
+bool HasWholeContainer(const ClusterLODPrebuiltData& entry);
+// Empty when the cache has every part that the mesh's portals open (externalParts) as it was when the mesh was built; otherwise which is
+// missing, damaged or was built again with other content. Reads the parts' metadata and the size of
+// their containers.
+std::string FindMissingReferencedPart(const ClusterLODPrebuiltData& mesh);
 // A finished part as tools and builders read it: from its file's pages (ReadPart), not from the tables that the renderer uploads.
 class OpenedPart {
 public:
