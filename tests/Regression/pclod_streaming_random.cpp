@@ -517,7 +517,7 @@ public:
 		if (m_upload) m_upload(&address, sizeof(address), org::runtime::UploadTarget::FromShared(roots), size_t{ part } * 4u);
 	}
 	// As CLodGeometryStore, but by entry instead of by group.
-	void WriteCLodPageMap(uint32_t part, uint32_t entry, std::span<const uint32_t> addresses) override {
+	void SetCLodPageAddresses(uint32_t part, uint32_t entry, std::span<const uint32_t> addresses) override {
 		const uint32_t never = kMapUnloadable;
 		const std::span<const uint32_t> words = addresses.empty() ? std::span(&never, 1u) : addresses;
 		if (m_upload) m_upload(words.data(), words.size_bytes(), org::runtime::UploadTarget::FromShared(pageMap), size_t{ m_mapBase.at(part) + entry } * 4u);

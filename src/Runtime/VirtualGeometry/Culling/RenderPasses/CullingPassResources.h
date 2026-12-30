@@ -7,7 +7,6 @@
 #include <ORGClusterLOD/Runtime/CLodOptions.h>
 #include <ORGClusterLOD/Runtime/CLodPhase.h>
 
-#include "VirtualGeometry/Culling/CLodWalkComparison.h"
 
 namespace org { class Buffer; }
 namespace org { class PixelBuffer; }
@@ -129,7 +128,6 @@ struct CullingPassResources {
     CullingOutputBuffers outputs;
     CullingPhase1Counters phase1Counters;
     CullingOcclusionReplayBuffers occlusionReplay;
-    CLodWalkReplay comparedReplay; // while two walks are compared
     std::shared_ptr<org::Buffer> telemetry;
     // Page pool slabs, declared for bindless access.
     std::shared_ptr<org::ResourceGroup> pagePoolSlabs;

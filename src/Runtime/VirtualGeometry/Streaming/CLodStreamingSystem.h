@@ -261,9 +261,6 @@ private:
     uint32_t m_begunLoadsThisTick = 0u;
     uint64_t m_residencyViolationCount = 0u;
     std::string m_lastPoolUse;
-    // ORGCLOD_SOURCE_GROUP_VALIDATION=1, over the readbacks so far.
-    uint64_t m_sourceGroupsChecked = 0u;
-    uint64_t m_sourceGroupsMismatched = 0u;
 
     uint32_t m_streamingReadbackRingSize = 3u;
     uint32_t m_streamingCpuUploadBudgetRequests = 0u;

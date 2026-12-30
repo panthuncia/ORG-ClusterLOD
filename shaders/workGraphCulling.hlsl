@@ -1,19 +1,17 @@
 // The work graph culling backend: its nodes over the shared culling headers. Compile with DXC target: lib_6_8 (Shader Model 6.8)
 #include "CLodShaders/include/clodClusterCull.hlsli"
 #include "CLodShaders/include/clodVoxelRasterWork.hlsli"
+#include "CLodShaders/include/clodPageWalk.hlsli"
 
 void CLodHandleRenderableLeaf(
     TraverseNodeRecord rec,
-    bool parentAllowsRefine,
     CLodMeshMetadata clodMeshMetadata,
-    ClusterLODNode node,
-    row_major matrix objectModelMatrix,
-    float lodUniformScale,
-    ClodCullingCamera lodCam,
-    bool lodCameraIsOrtho,
+    CLodPageNode node,
+    uint nodeName,
+    CLodPartPageHeader pageHeader,
+    CLodWalkView walkView,
     ClodCamera cullCamera,
     bool forceLodDecision,
-    ClodMeshTemplate instanceData,
     bool nodeTouchesDirtyPages,
     bool dirtyPageCullingEnabled,
     out CLodClusterRunRecord bucketRecord,
@@ -36,20 +34,10 @@ void CLodHandleRenderableLeaf(
     n1 = 0;
     emitBucket = false;
 
-    CLodRenderableLeaf leaf;
-    if (!CLodPrepareRenderableLeaf(
-        clodMeshMetadata,
-        node,
-        parentAllowsRefine,
-        objectModelMatrix,
-        lodUniformScale,
-        lodCam,
-        lodCameraIsOrtho,
-        nodeTouchesDirtyPages,
-        forceLodDecision,
-        rec.drawRecordIndex,
-        rec.viewId,
-        leaf))
+    const uint directory = CLodEnterPageOwner(nodeName, pageHeader);
+    const CLodWalkLeaf leaf = CLodWalkPrepareLeaf(node, nodeName, pageHeader, CLodWalkPageOf(nodeName, pageHeader, directory),
+        nodeTouchesDirtyPages, forceLodDecision, walkView);
+    if (!leaf.draws)
     {
         return;
     }
@@ -62,24 +50,7 @@ void CLodHandleRenderableLeaf(
         WGTelemetryAdd(WG_COUNTER_ASSEMBLY_PART_VOXEL_LEAF_RECORDS, 1);
     }
 
-    if (!forceLodDecision && CLodRefinedChildSuppressesLeaf(
-        node,
-        objectModelMatrix,
-        lodUniformScale,
-        lodCam,
-        lodCameraIsOrtho,
-        rec.drawRecordIndex,
-        rec.viewId,
-        leaf.errorOverDistance))
-    {
-        WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_CONDITION2, 1);
-    }
-    else if (!leaf.canRender)
-    {
-        // The group was requested above; keep traversal/request side effects
-        // but do not emit render work until the page data is resident.
-    }
-    else if (leaf.isVoxel)
+    if (leaf.isVoxel)
     {
 #if CLOD_WG_ENABLE_VOXEL_OUTPUT
         if (assemblyPartVoxelLeaf)
@@ -92,20 +63,17 @@ void CLodHandleRenderableLeaf(
             rec.assemblyTransformIndex,
             rec.viewId,
             node,
-            leaf.group,
-            objectModelMatrix,
-            lodUniformScale,
+            directory,
+            walkView.model,
+            walkView.scale,
             cullCamera,
             dirtyPageCullingEnabled);
 #endif
     }
     else
     {
-        // Final emit for triangle meshlet payloads.
-        const uint segGlobalIndex = node.range.indexOrOffset;
-        const ClusterLODGroupSegment seg = CLodLoadNodeSegment(node);
-
-        emitBucket = (seg.meshletCount != 0);
+        const uint clusterCount = CLodPageNodeClusterCount(node);
+        emitBucket = clusterCount != 0u;
 
         if (emitBucket) {
             WGTelemetryAdd(WG_COUNTER_SEGMENT_EVALUATE_EMIT_BUCKET_THREADS, 1);
@@ -113,23 +81,14 @@ void CLodHandleRenderableLeaf(
             {
                 WGTelemetryAdd(WG_COUNTER_ASSEMBLY_PART_TRIANGLE_BUCKET_RECORDS, 1);
             }
-            const GroupPageMapEntry pageEntry = CLodLoadPageMapEntry(seg.pageIndex);
-            if (pageEntry.pageAddress == CLOD_PAGE_NONE)
-            {
-                WGTelemetryAdd(WG_COUNTER_RASTER_MESH_SHADER_INIT_FAILED_ZERO_PAGE_SLAB, 1);
-                CLodNoteVirtualShadowWorkDropped(1u);
-                emitBucket = false;
-                return;
-            }
-
             bucketRecord.drawRecordIndex = rec.drawRecordIndex;
             bucketRecord.viewId = rec.viewId;
-            bucketRecord.groupIdPacked = PackGroupId(node.range.ownerGroupId, UnpackSourceTag(rec.nodeIdPacked));
-            bucketRecord.clusterIndexAndCount = PackClusterIndexAndCount(seg.firstMeshletInPage, 0); // count set per-record below
-            bucketRecord.pageAddress = pageEntry.pageAddress;
+            bucketRecord.directory = directory;
+            bucketRecord.clusterIndexAndCount = PackClusterIndexAndCount(CLodPageNodeFirstCluster(node), 0); // count set per-record below
+            bucketRecord.pageAddress = leaf.page;
             bucketRecord.assemblyTransformIndex = rec.assemblyTransformIndex;
             // Decompose meshlet count into bucket-sized records (max 8 records)
-            uint tail = seg.meshletCount;
+            uint tail = clusterCount;
             uint budget = MAX_RECORDS_PER_SEGMENT;
 
             n64 = min(tail / 64, budget);
@@ -204,12 +163,10 @@ void WG_ObjectCull(
             ClodLoadAssemblyInstanceTransform(drawRecord, CLOD_ASSEMBLY_TRANSFORM_SENTINEL);
         const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndex(drawRecord);
         const CLodMeshMetadata clodMeshMetadata = CLodLoadMeshMetadata(clodMeshMetadataIndex);
-        const uint topNodeId = CLodResolveTopNode(clodMeshMetadata);
-        const bool voxelTopNodeCandidate = CLodPartHasVoxelBase(clodMeshMetadata);
-        if (voxelTopNodeCandidate)
-        {
-            WGTelemetryAdd(WG_COUNTER_VOXEL_OBJECT_CANDIDATES, 1);
-        }
+        // Page 0 when the part is not in: whether to ask for it is decided by the same tests.
+        const uint topNodeId =
+            CLodNodeName(CLodEnterPart(clodMeshMetadataIndex, clodMeshMetadata.rootPageSlot), CLOD_PAGE_FIRST_NODE_BLOCK);
+        const bool partIsIn = (topNodeId & CLOD_PAGE_ADDRESS_MASK) != CLOD_PAGE_NONE;
 
         const bool objectIsSkinned =
             (clodMeshMetadata.vertexFlags & VERTEX_SKINNED) != 0u;
@@ -241,10 +198,6 @@ void WG_ObjectCull(
             CLodDrawSphereOutsideFrustum(
                 instanceData, camera, viewSpaceCenter, worldRadius, MaxAxisScale_RowVector(objectModelMatrix))) {
             WGTelemetryAdd(WG_COUNTER_OBJECT_CULL_REJECTED_FRUSTUM, 1);
-            if (voxelTopNodeCandidate)
-            {
-                WGTelemetryAdd(WG_COUNTER_VOXEL_OBJECT_FRUSTUM_REJECTED, 1);
-            }
             culled = true;
         }
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
@@ -302,20 +255,19 @@ void WG_ObjectCull(
                 entryVisible = false;
             }
         }
+        if (!culled && entryVisible && !partIsIn) {
+            CLodAskForPart(clodMeshMetadataIndex, clodMeshMetadata, drawRecordIndex, hdr.viewDataIndex);
+            entryVisible = false;
+        }
         if (!culled && entryVisible) {
             outRecord.viewId = hdr.viewDataIndex;
             outRecord.drawRecordIndex = drawRecordIndex;
-            outRecord.nodeIdPacked = PackTraverseNodeId(topNodeId, CLOD_RECORD_SOURCE_PASS1, 1u, 0u);
+            outRecord.nodeIdPacked = topNodeId;
             outRecord.assemblyTransformIndex = CLOD_ASSEMBLY_TRANSFORM_SENTINEL;
             outCount = 1;
 
             WGTelemetryAdd(WG_COUNTER_OBJECT_CULL_VISIBLE_THREADS, 1);
             WGTelemetryAdd(WG_COUNTER_OBJECT_CULL_TRAVERSE_RECORDS, 1);
-            if (voxelTopNodeCandidate)
-            {
-                WGTelemetryAdd(WG_COUNTER_VOXEL_OBJECT_VISIBLE, 1);
-                WGTelemetryAdd(WG_COUNTER_VOXEL_OBJECT_TRAVERSE_RECORDS, 1);
-            }
         }
     }
 
@@ -380,11 +332,7 @@ void WG_TraverseNodes(
 
     if (slotActive) {
         const TraverseNodeRecord rec = inRecs[slot];
-        const bool parentAllowsRefine = (UnpackAllowRefine(rec.nodeIdPacked) != 0u);
-        if (UnpackSourceTag(rec.nodeIdPacked) == CLOD_RECORD_SOURCE_REPLAY) {
-            WGTelemetryAdd(WG_COUNTER_PHASE2_REPLAY_TRAVERSE_RECORDS_CONSUMED, 1);
-        }
-        const bool replaySource = (UnpackSourceTag(rec.nodeIdPacked) == CLOD_RECORD_SOURCE_REPLAY);
+        const bool replaySource = CLodWorkGraphIsPhase2();
 
         const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(rec.drawRecordIndex);
         const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndex(drawRecord);
@@ -393,17 +341,10 @@ void WG_TraverseNodes(
         const ClodMeshTemplate instanceData = ClodLoadMeshTemplate(drawRecord);
         const ClodInstanceTransform instanceTransform =
             ClodLoadAssemblyInstanceTransform(drawRecord, rec.assemblyTransformIndex);
-        // Mesh upload creates one node-skinning sidecar entry per CLOD node for
-        // skinned meshes and none for rigid meshes. Keep the original source for
-        // telemetry so live PSO replacement retains the same resource interface.
 #if CLOD_WG_RIGID_ONLY
         bool isSkinned = false;
 #else
-        // VERTEX_SKINNED is the authoritative layer classification. The node
-        // skinning sidecar is absent for procedural-wind meshes and can also be
-        // empty for imported meshes whose live deformation is resolved later.
-        // Tying this load to telemetry made those meshes switch between dynamic
-        // and dirty-cached traversal depending on instrumentation state.
+        // Not CLOD_MESH_FLAG_NODE_SKINNING: meshes that wind moves have no bone lists.
         bool isSkinned = (clodMeshMetadata.vertexFlags & VERTEX_SKINNED) != 0u;
 #endif
         const row_major matrix objectModelMatrix = instanceTransform.model;
@@ -419,34 +360,32 @@ void WG_TraverseNodes(
             instanceData,
             instanceTransform,
             cullCamera);
+        // Replayed from the object test while its part was not in.
+        const bool partIsMissing = (rec.nodeIdPacked & CLOD_PAGE_ADDRESS_MASK) == CLOD_PAGE_NONE;
+        if (partIsMissing && !replayRootOcclusionCulled)
+        {
+            CLodAskForPart(clodMeshMetadataIndex, clodMeshMetadata, rec.drawRecordIndex, rec.viewId);
+        }
         const ClodCullingCamera lodCam = ClodLoadCullingCamera(lodViewId);
         const bool lodCameraIsOrtho = lodCam.isOrtho != 0u;
 
-        const uint nodeLocalId = UnpackNodeId(rec.nodeIdPacked);
-        const ClusterLODNode node = CLodLoadNode(nodeLocalId);
+        const uint nodeName = rec.nodeIdPacked & CLOD_WALK_NODE_MASK;
+        const CLodPageNode node = CLodLoadPageNode(nodeName);
+        const CLodPartPageHeader nodePageHeader =
+            CLodLoadPartPageHeader(CLodPageDescriptorIndex(nodeName), CLodPageByteOffset(nodeName));
+        const bool nodeIsInternal = CLodPageNodeKind(node) == CLOD_PAGE_NODE_INTERNAL;
+        const bool nodeIsPortal = CLodPageNodeKind(node) == CLOD_PAGE_NODE_PORTAL;
         CLodTelemetryTraverseWaveClassification(
-            node.range.kind == CLOD_NODE_INTERNAL,
+            nodeIsInternal,
             isSkinned);
-        const bool skinnedAssemblyPortal =
-            node.range.kind == CLOD_NODE_PORTAL &&
-            isSkinned &&
-            clodMeshMetadata.assemblyInstanceCount != 0u;
+        // A portal of a part with bones: only placed parts have both.
+        const bool skinnedAssemblyPortal = nodeIsPortal && isSkinned;
         const bool assemblyPortalTraversal = rec.assemblyTransformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL;
         if (assemblyPortalTraversal)
         {
             WGTelemetryAdd(WG_COUNTER_ASSEMBLY_PART_TRAVERSAL_RECORDS, 1);
         }
-        const bool voxelTopNodeCandidate = CLodPartHasVoxelBase(clodMeshMetadata);
-        if (voxelTopNodeCandidate && nodeLocalId == CLodResolveTopNode(clodMeshMetadata))
-        {
-            WGTelemetryAdd(
-                node.range.kind == CLOD_NODE_INTERNAL
-                    ? WG_COUNTER_VOXEL_ROOT_INTERNAL_RECORDS
-                    : WG_COUNTER_VOXEL_ROOT_LEAF_RECORDS,
-                1);
-        }
-
-        if (node.range.kind == CLOD_NODE_INTERNAL) {
+        if (nodeIsInternal) {
             WGTelemetryAdd(WG_COUNTER_TRAVERSE_INTERNAL_NODE_RECORDS, 1);
         }
 #if !CLOD_WG_SPLIT_LEAF_NODE
@@ -458,28 +397,35 @@ void WG_TraverseNodes(
         const float objectUniformScale = MaxAxisScale_RowVector(objectModelMatrix);
         const float cullUniformScale = objectUniformScale;
         const float lodUniformScale = objectUniformScale;
-        ClodBoundingSphere nodeCullBounds = { node.metric.cullCenterAndRadius };
+        CLodWalkView walkView;
+        walkView.model = objectModelMatrix;
+        walkView.scale = lodUniformScale;
+        walkView.lodCam = lodCam;
+        walkView.drawRecordIndex = rec.drawRecordIndex;
+        walkView.viewId = rec.viewId;
+        ClodBoundingSphere nodeCullBounds = { node.cullingSphere };
         const uint nodeCullClassification = isSkinned
             ? CLodResolveAnimatedNodeCullSphere(
-                nodeLocalId, node.metric.cullCenterAndRadius, clodMeshMetadata,
+                nodeName, node.cullingSphere, clodMeshMetadata,
                 rec.drawRecordIndex, instanceData.skinningInstanceSlot,
                 rec.assemblyTransformIndex, nodeCullBounds)
             : CLOD_NODE_CULL_STATIC_BIND_POSE;
         CLodTelemetryNodeCullClassification(nodeCullClassification);
         const float3 nodeCullCenterObjectSpace = nodeCullBounds.sphere.xyz;
         const float nodeCullRadiusObjectSpace = nodeCullBounds.sphere.w;
-        const float3 nodeLodCenterObjectSpace = node.metric.lodCenterAndRadius.xyz;
-        const float nodeLodRadiusObjectSpace = node.metric.lodCenterAndRadius.w;
+        const float3 nodeLodCenterObjectSpace = node.lodSphere.xyz;
+        const float nodeLodRadiusObjectSpace = node.lodSphere.w;
         const float3 nodeCenterViewSpace = ToViewSpace(nodeCullCenterObjectSpace, objectModelMatrix, cullCamera.view);
         const float nodeRadiusWorld = nodeCullRadiusObjectSpace * cullUniformScale;
         const bool nodeCulled =
             replayRootOcclusionCulled ||
+            partIsMissing ||
             (CLodWorkGraphFrustumCullingEnabled() &&
              !replaySource &&
-             UnpackBoundsTested(rec.nodeIdPacked) == 0u &&
+             (rec.nodeIdPacked & CLOD_WALK_BOUNDS_TESTED) == 0u &&
              CLodNodeBoundsOutsideFrustum(
                  nodeCullClassification,
-                 node.metric.cullCenterAndRadius,
+                 node.cullingSphere,
                  nodeCullBounds,
                  objectModelMatrix,
                  cullUniformScale,
@@ -509,7 +455,7 @@ void WG_TraverseNodes(
             // For internal nodes, the BVH node sphere and propagated max
             // error provide a conservative bound.
 
-            if (node.range.kind == CLOD_NODE_PORTAL) {
+            if (nodeIsPortal) {
                 WGTelemetryAdd(WG_COUNTER_PORTAL_RECORDS, 1);
                 if (rec.assemblyTransformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
                 {
@@ -517,47 +463,25 @@ void WG_TraverseNodes(
                 }
                 // Bind-pose portal proxy bounds are not valid LOD gates for an
                 // animated part: it is always wanted, and meshlet bounds cull it.
-                // Its node records carry no g_clodRequestOnly, so a part behind a missing group is asked for once that group is in.
-                bool portalUsable;
-                const bool portalWanted = CLodPortalWanted(
-                    node,
-                    parentAllowsRefine,
-                    objectModelMatrix,
-                    lodUniformScale,
-                    lodCam,
-                    lodCameraIsOrtho,
-                    skinnedAssemblyPortal || forceLodDecision,
-                    rec.drawRecordIndex,
-                    rec.viewId,
-                    portalUsable);
-                if (!portalWanted || !portalUsable)
+                const CLodWalkPortal portal = CLodWalkOpenPortal(node, nodeName, nodePageHeader,
+                    CLodWalkPageOf(nodeName, nodePageHeader, CLodEnterPageOwner(nodeName, nodePageHeader)),
+                    skinnedAssemblyPortal || forceLodDecision, walkView);
+                if (!portal.open)
                 {
                     WGTelemetryAdd(WG_COUNTER_TRAVERSE_REJECTED_BY_ERROR_RECORDS, 1);
                 }
                 else
                 {
-                    ClusterLODAssemblyInstance portal;
-                    if (CLodTryLoadPortal(clodMeshMetadata, node, portal)) {
-                        if (portal.stackDepth <= CLOD_ASSEMBLY_MAX_STACK_DEPTH) {
-                            TraverseNodeRecord instanceChildRecord = (TraverseNodeRecord)0;
-                            instanceChildRecord.drawRecordIndex = rec.drawRecordIndex;
-                            instanceChildRecord.viewId = rec.viewId;
-                            instanceChildRecord.nodeIdPacked = PackTraverseNodeId(
-                                portal.targetNode,
-                                UnpackSourceTag(rec.nodeIdPacked),
-                                1u,
-                                0u);
-                            instanceChildRecord.assemblyTransformIndex =
-                                portal.transformIndex == CLOD_ASSEMBLY_TRANSFORM_SENTINEL
-                                    ? rec.assemblyTransformIndex
-                                    : portal.transformIndex;
-                            childRecords[emitTraverseCount] = instanceChildRecord;
-                            emitTraverseCount++;
-                        }
-                    }
+                    TraverseNodeRecord instanceChildRecord = (TraverseNodeRecord)0;
+                    instanceChildRecord.drawRecordIndex = rec.drawRecordIndex;
+                    instanceChildRecord.viewId = rec.viewId;
+                    instanceChildRecord.nodeIdPacked = portal.nodeName;
+                    instanceChildRecord.assemblyTransformIndex = portal.instanceName;
+                    childRecords[emitTraverseCount] = instanceChildRecord;
+                    emitTraverseCount++;
                 }
             }
-            else if (node.range.kind != CLOD_NODE_INTERNAL) {
+            else if (!nodeIsInternal) {
 #if CLOD_WG_SPLIT_LEAF_NODE
                 leafRecords[emitLeafCount] = rec;
                 emitLeafCount++;
@@ -588,8 +512,8 @@ void WG_TraverseNodes(
                             {
                                 leafOcclusionClassification =
                                     CLodResolveAnimatedNodeCullSphereForPose(
-                                        nodeLocalId,
-                                        node.metric.cullCenterAndRadius,
+                                        nodeName,
+                                        node.cullingSphere,
                                         clodMeshMetadata,
                                         rec.drawRecordIndex,
                                         instanceData.skinningInstanceSlot,
@@ -602,7 +526,7 @@ void WG_TraverseNodes(
                         if (CLodNodeBoundsSupportOcclusion(leafOcclusionClassification))
                         {
                             leafOcclusionBounds = CLodNodeOcclusionSphere(
-                                node.metric.cullCenterAndRadius,
+                                node.cullingSphere,
                                 leafOcclusionBounds,
                                 leafOcclusionClassification);
                             const float leafOcclusionScale =
@@ -631,7 +555,7 @@ void WG_TraverseNodes(
                         ReplayTryAppendNode(
                             rec.drawRecordIndex,
                             rec.viewId,
-                            nodeLocalId,
+                            nodeName,
                             rec.assemblyTransformIndex);
                     }
                 }
@@ -649,16 +573,13 @@ void WG_TraverseNodes(
 
                 CLodHandleRenderableLeaf(
                     rec,
-                    parentAllowsRefine,
                     clodMeshMetadata,
                     node,
-                    objectModelMatrix,
-                    lodUniformScale,
-                    lodCam,
-                    lodCameraIsOrtho,
+                    nodeName,
+                    nodePageHeader,
+                    walkView,
                     cullCamera,
                     forceLodDecision,
-                    instanceData,
                     nodeTouchesDirtyPages,
                     dirtyPageCullingEnabled,
                     bucketRecord,
@@ -680,14 +601,14 @@ void WG_TraverseNodes(
                 const float nodeErrorOverDistance = ProjectedGeometricError(
                     lodCheckWorldCenter,
                     lodCheckWorldRadius,
-                    CLodNodeSelectionError(node.metric, lodCam),
+                    CLodSelectionError(node.quadricError, node.measuredError, node.appearanceError, lodCam),
                     lodUniformScale,
                     lodCam.viewZ,
                     lodCam.zNear,
                     lodCameraIsOrtho);
                 const bool nodeWantsTraversal =
                     forceLodDecision ||
-                    (parentAllowsRefine && (nodeErrorOverDistance > lodCam.errorOverDistanceThreshold));
+                    nodeErrorOverDistance > lodCam.errorOverDistanceThreshold;
 
                 if (!nodeWantsTraversal) {
                     WGTelemetryAdd(WG_COUNTER_TRAVERSE_REJECTED_BY_ERROR_RECORDS, 1);
@@ -749,13 +670,26 @@ void WG_TraverseNodes(
                                 ReplayTryAppendNode(
                                     rec.drawRecordIndex,
                                     rec.viewId,
-                                    UnpackNodeId(rec.nodeIdPacked),
+                                    nodeName,
                                     rec.assemblyTransformIndex);
                             }
                         }
                         else {
-                            const uint childCount = min(node.range.countMinusOne + 1u, BVH_MAX_CHILDREN);
-                            const uint sourceTag = UnpackSourceTag(rec.nodeIdPacked);
+                            uint childCount = min(CLodPageNodeChildCount(node), BVH_MAX_CHILDREN);
+                            const CLodNodeAddress firstChild = { node.target };
+                            uint childPage = nodeName & CLOD_PAGE_ADDRESS_MASK;
+                            if (CLodNodeAddressEntry(firstChild) != nodePageHeader.entry) {
+                                // Not in: what is behind it is not either, and the clusters that refine into that draw.
+                                CLodWalkMissing missingHierarchy = (CLodWalkMissing)0;
+                                const uint directory = CLodEnterPageOwner(nodeName, nodePageHeader);
+                                if (CLodEntryUsable(directory, nodePageHeader.owner, CLodNodeAddressEntry(firstChild), walkView,
+                                        nodeErrorOverDistance, false, missingHierarchy)) {
+                                    childPage = CLodPageInPart(directory, CLodNodeAddressEntry(firstChild));
+                                }
+                                else {
+                                    childCount = 0u;
+                                }
+                            }
                             WGTelemetryAdd(WG_COUNTER_TRAVERSE_CHILD_LOOP_NODES, 1u);
                             WGTelemetryAdd(WG_COUNTER_TRAVERSE_CHILD_LOOP_SLOTS, childCount);
 
@@ -763,18 +697,19 @@ void WG_TraverseNodes(
                             // and only emit records for survivors.
                             [loop]
                             for (uint childIndex = 0; childIndex < childCount; ++childIndex) {
-                                const uint childNodeId = CLodNodeChild(node, childIndex);
-                                const ClusterLODNode child = CLodLoadNode(childNodeId);
+                                const uint childName = CLodNodeName(childPage, CLodNodeAddressBlock(firstChild) + childIndex);
+                                const CLodPageNode child = CLodLoadPageNode(childName);
+                                const uint childKind = CLodPageNodeKind(child);
 
                                 // LOD pre-filter for internal children only.
                                 // Leaf children use the group sphere for LOD (different from node sphere),
                                 // so we skip the LOD check here and let the leaf thread handle it.
-                                if (!forceLodDecision && child.range.kind == CLOD_NODE_INTERNAL) {
-                                    const float3 childWorldCenter = mul(float4(child.metric.lodCenterAndRadius.xyz, 1.0f), objectModelMatrix).xyz;
-                                    const float childLodRadiusWorld = child.metric.lodCenterAndRadius.w * lodUniformScale;
+                                if (!forceLodDecision && childKind == CLOD_PAGE_NODE_INTERNAL) {
+                                    const float3 childWorldCenter = mul(float4(child.lodSphere.xyz, 1.0f), objectModelMatrix).xyz;
+                                    const float childLodRadiusWorld = child.lodSphere.w * lodUniformScale;
                                     const float childEOD = ProjectedGeometricError(
                                         childWorldCenter, childLodRadiusWorld,
-                                        CLodNodeSelectionError(child.metric, lodCam), lodUniformScale,
+                                        CLodSelectionError(child.quadricError, child.measuredError, child.appearanceError, lodCam), lodUniformScale,
                                         lodCam.viewZ, lodCam.zNear,
                                         lodCameraIsOrtho);
                                     if (childEOD <= lodCam.errorOverDistanceThreshold) {
@@ -789,7 +724,7 @@ void WG_TraverseNodes(
                                 // animated child twice. Static bind bounds remain
                                 // cheap enough to prefilter here.
                                 if (!isSkinned) {
-                                    ClodBoundingSphere childCullBounds = { child.metric.cullCenterAndRadius };
+                                    ClodBoundingSphere childCullBounds = { child.cullingSphere };
                                     const uint childCullClassification = CLOD_NODE_CULL_STATIC_BIND_POSE;
                                     CLodTelemetryNodeCullClassification(childCullClassification);
                                     const float3 childCullCenterOS = childCullBounds.sphere.xyz;
@@ -799,7 +734,7 @@ void WG_TraverseNodes(
                                         !replaySource &&
                                         CLodNodeBoundsOutsideFrustum(
                                             childCullClassification,
-                                            child.metric.cullCenterAndRadius,
+                                            child.cullingSphere,
                                             childCullBounds,
                                             objectModelMatrix,
                                             cullUniformScale,
@@ -824,14 +759,10 @@ void WG_TraverseNodes(
                                 TraverseNodeRecord childRecord = (TraverseNodeRecord)0;
                                 childRecord.drawRecordIndex = rec.drawRecordIndex;
                                 childRecord.viewId = rec.viewId;
-                                childRecord.nodeIdPacked = PackTraverseNodeId(
-                                    childNodeId,
-                                    sourceTag,
-                                    1u,
-                                    isSkinned ? 0u : 1u);
+                                childRecord.nodeIdPacked = childName | (isSkinned ? 0u : CLOD_WALK_BOUNDS_TESTED);
                                 childRecord.assemblyTransformIndex = rec.assemblyTransformIndex;
 #if CLOD_WG_SPLIT_LEAF_NODE
-                                if (child.range.kind != CLOD_NODE_INTERNAL && child.range.kind != CLOD_NODE_PORTAL) {
+                                if (childKind != CLOD_PAGE_NODE_INTERNAL && childKind != CLOD_PAGE_NODE_PORTAL) {
                                     leafRecords[emitLeafCount] = childRecord;
                                     emitLeafCount++;
                                 }
@@ -979,11 +910,7 @@ void WG_LeafNodes(
 
     if (slotActive) {
         const TraverseNodeRecord rec = inRecs[slot];
-        const bool parentAllowsRefine = (UnpackAllowRefine(rec.nodeIdPacked) != 0u);
-        if (UnpackSourceTag(rec.nodeIdPacked) == CLOD_RECORD_SOURCE_REPLAY) {
-            WGTelemetryAdd(WG_COUNTER_PHASE2_REPLAY_TRAVERSE_RECORDS_CONSUMED, 1);
-        }
-        const bool replaySource = (UnpackSourceTag(rec.nodeIdPacked) == CLOD_RECORD_SOURCE_REPLAY);
+        const bool replaySource = CLodWorkGraphIsPhase2();
 
         const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(rec.drawRecordIndex);
         const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndex(drawRecord);
@@ -1009,17 +936,25 @@ void WG_LeafNodes(
         const ClodCullingCamera lodCam = ClodLoadCullingCamera(lodViewId);
         const bool lodCameraIsOrtho = lodCam.isOrtho != 0u;
 
-		const uint nodeLocalId = UnpackNodeId(rec.nodeIdPacked);
-		const ClusterLODNode node = CLodLoadNode(nodeLocalId);
+        const uint nodeName = rec.nodeIdPacked & CLOD_WALK_NODE_MASK;
+        const CLodPageNode node = CLodLoadPageNode(nodeName);
+        const CLodPartPageHeader nodePageHeader =
+            CLodLoadPartPageHeader(CLodPageDescriptorIndex(nodeName), CLodPageByteOffset(nodeName));
         WGTelemetryAdd(WG_COUNTER_TRAVERSE_LEAF_NODE_RECORDS, 1);
 
         const float objectUniformScale = MaxAxisScale_RowVector(objectModelMatrix);
         const float cullUniformScale = objectUniformScale;
         const float lodUniformScale = objectUniformScale;
-        ClodBoundingSphere nodeCullBounds = { node.metric.cullCenterAndRadius };
+        CLodWalkView walkView;
+        walkView.model = objectModelMatrix;
+        walkView.scale = lodUniformScale;
+        walkView.lodCam = lodCam;
+        walkView.drawRecordIndex = rec.drawRecordIndex;
+        walkView.viewId = rec.viewId;
+        ClodBoundingSphere nodeCullBounds = { node.cullingSphere };
         const uint nodeCullClassification = isSkinned
             ? CLodResolveAnimatedNodeCullSphere(
-                nodeLocalId, node.metric.cullCenterAndRadius, clodMeshMetadata,
+                nodeName, node.cullingSphere, clodMeshMetadata,
                 rec.drawRecordIndex, instanceData.skinningInstanceSlot,
                 rec.assemblyTransformIndex, nodeCullBounds)
             : CLOD_NODE_CULL_STATIC_BIND_POSE;
@@ -1031,10 +966,10 @@ void WG_LeafNodes(
         const bool nodeCulled =
             CLodWorkGraphFrustumCullingEnabled() &&
             !replaySource &&
-            UnpackBoundsTested(rec.nodeIdPacked) == 0u &&
+            (rec.nodeIdPacked & CLOD_WALK_BOUNDS_TESTED) == 0u &&
             CLodNodeBoundsOutsideFrustum(
                 nodeCullClassification,
-                node.metric.cullCenterAndRadius,
+                node.cullingSphere,
                 nodeCullBounds,
                 objectModelMatrix,
                 cullUniformScale,
@@ -1069,16 +1004,13 @@ void WG_LeafNodes(
 
             CLodHandleRenderableLeaf(
                 rec,
-                parentAllowsRefine,
                 clodMeshMetadata,
                 node,
-                objectModelMatrix,
-                lodUniformScale,
-                lodCam,
-                lodCameraIsOrtho,
+                nodeName,
+                nodePageHeader,
+                walkView,
                 cullCamera,
                 forceLodDecision,
-                instanceData,
                 nodeTouchesDirtyPages,
                 dirtyPageCullingEnabled,
                 bucketRecord,

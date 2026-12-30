@@ -391,30 +391,6 @@ inline bool ReadCLodTelemetrySnapshot(const CLodTelemetryPublishedSnapshot<Snaps
     return true;
 }
 
-inline constexpr uint32_t CLodSourceGroupMismatchDetailCapacity = 1024u;
-
-// As clodSourceGroupValidation.hlsli has it; reasons are its CLOD_PAGE_DISAGREES_* bits.
-struct CLodSourceGroupMismatchDetail {
-    uint32_t reasons = 0u;
-    uint32_t pageAddress = 0u;
-    uint32_t pageOwner = 0u;
-    uint32_t pageStamp = 0u;
-    uint32_t localMeshlet = 0u;
-    uint32_t run = 0u;
-    uint32_t runGroup = 0u;
-    uint32_t group = 0u;
-    uint32_t groupPart = 0u;
-    uint32_t groupsBase = 0u;
-    uint32_t groupFlags = 0u;
-    uint32_t pageKind = 0u;
-    uint32_t visibleClusterIndex = 0u;
-    uint32_t drawRecordIndex = 0u;
-    uint32_t viewId = 0u;
-    uint32_t payload = 0u;
-};
-
-static_assert(sizeof(CLodSourceGroupMismatchDetail) == 64u, "CLodSourceGroupMismatchDetail size must match HLSL");
-
 inline constexpr uint32_t CLodDirectionalShadowDebugMaxClipmaps = 16u;
 
 struct CLodDirectionalShadowClipmapDebugEntry {

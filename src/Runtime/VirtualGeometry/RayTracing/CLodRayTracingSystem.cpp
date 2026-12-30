@@ -1037,10 +1037,9 @@ void CLodRayTracingSystem::BeginFrame(org::clod::CLodGeometryStore& store) {
         m_stats.rejectedClasArgs = counters[CLOD_RT_COUNTER_REJECTED_CLAS_ARGS];
     }
     m_stats.validationChecked = counters[CLOD_RT_COUNTER_VALIDATION_CHECKED];
-    if (counters[CLOD_RT_COUNTER_VALIDATION_LIST] != m_stats.validationListMismatches || counters[CLOD_RT_COUNTER_VALIDATION_CLAS] != m_stats.validationClasMismatches) {
-        spdlog::error("CLod RT: {} listed cluster(s) whose page and group tables disagree, {} whose CLAS is not of what the page holds",
-            counters[CLOD_RT_COUNTER_VALIDATION_LIST] - m_stats.validationListMismatches, counters[CLOD_RT_COUNTER_VALIDATION_CLAS] - m_stats.validationClasMismatches);
-        m_stats.validationListMismatches = counters[CLOD_RT_COUNTER_VALIDATION_LIST];
+    if (counters[CLOD_RT_COUNTER_VALIDATION_CLAS] != m_stats.validationClasMismatches) {
+        spdlog::error("CLod RT: {} placed cluster(s) whose CLAS is not of what the page holds",
+            counters[CLOD_RT_COUNTER_VALIDATION_CLAS] - m_stats.validationClasMismatches);
         m_stats.validationClasMismatches = counters[CLOD_RT_COUNTER_VALIDATION_CLAS];
     }
 
@@ -1643,8 +1642,7 @@ void CLodRayTracingSystem::LogStats() {
             s.ptlasGlobal, s.ptlasFreeSlots);
     }
     if (s.validationChecked != 0u) {
-        spdlog::info("CLod RT validation: {} listed clusters compared, {} disagree with their group, {} with their CLAS", s.validationChecked,
-            s.validationListMismatches, s.validationClasMismatches);
+        spdlog::info("CLod RT validation: {} placed clusters compared, {} disagree with their CLAS", s.validationChecked, s.validationClasMismatches);
     }
     if (m_ommEnabled) {
         spdlog::info("CLod RT micromaps: runs loaded={} without={} (no container {}, no file {}, not in file {}, cluster mismatch {}, too large {}) pending={} waiting for room={} released={} pressure={} rebuilt last frame={} micromaps={} uploaded {} MiB, arrays {} of {} MiB, index clusters {} of {}, files {} | instances alpha={} with={} disabled={}",
@@ -2332,9 +2330,8 @@ void CLodRayTracingSystem::ReadPixelWatch(const uint32_t* words, const org::clod
             hit.hostWord = r[6];
             hit.drawRecord = r[7];
             hit.assemblyTransform = r[8];
-            // The hit knows its page's part and the group in it; the global index is what the raster pick reports.
-            uint32_t groupsBase = 0u;
-            hit.globalGroup = store.GetCLodPartGroupsBase(r[9], groupsBase) ? groupsBase + (r[10] >> CLOD_RT_WATCH_PICKED_GROUP_SHIFT) : UINT32_MAX;
+            hit.part = r[9];
+            hit.partGroup = r[10] >> CLOD_RT_WATCH_PICKED_GROUP_SHIFT;
             hit.localMeshlet = r[10] & ((1u << CLOD_RT_WATCH_PICKED_GROUP_SHIFT) - 1u);
             hit.assemblyMaterialBase = r[11];
             hit.descriptorMaterialSlot = r[12] & 0x7FFFFFFFu;

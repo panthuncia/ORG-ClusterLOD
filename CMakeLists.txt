@@ -291,7 +291,6 @@ set(CLOD_SHADER_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/clodUsedPages.hlsl"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/clodUtil.hlsl"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/clodVsmWriter.hlsl"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/clodWalkCompare.hlsl"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/clusterRasterMesh.hlsl"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/computeCulling.hlsl"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/dynamicWindSkinCache.hlsl"
@@ -346,7 +345,6 @@ set(CLOD_SHADER_INCLUDE_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRasterSurfaceFetch.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRayTracingCache.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRayTracingCoverage.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRayTracingGroups.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRayTracingHits.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodRayTracingScene.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodResolveMeshlet.hlsli"
@@ -361,7 +359,6 @@ set(CLOD_SHADER_INCLUDE_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSkinning.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSkinningBlend.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSkinningRemap.hlsli"
-    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSourceGroupValidation.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSphereScreenExtents.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodStructs.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodSurface.hlsli"
@@ -405,7 +402,6 @@ set(CLOD_SHADER_ROOT_CONSTANT_HEADERS
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodStreamingFeedbackSortRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodUsedPagesRootConstants.h"
-    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodWalkCompareRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodVirtualShadowBlockExpandRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodVirtualShadowBuildArgsRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodVirtualShadowReportCompletionRootConstants.h"
@@ -418,7 +414,6 @@ set_source_files_properties(${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES} ${
 set(CLOD_RUNTIME_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/CLodHost.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/CLodCullingWorkloads.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/CLodWalkComparison.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/RenderPasses/ComputeCullingCommands.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/RenderPasses/ComputeCullingPass.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/RenderPasses/CullingPassCommon.cpp"
@@ -544,13 +539,6 @@ if(CLOD_BUILD_RUNTIME)
     if(CLOD_BUILD_RUNTIME_CORE_CHECK)
         clod_add_runtime(CLodRuntimeCoreCheck OFF OFF)
         set_target_properties(CLodRuntimeCoreCheck PROPERTIES EXCLUDE_FROM_ALL ON)
-    endif()
-    # Validation builds: the raster bucket histogram's source group validation (ORGCLOD_SOURCE_GROUP_VALIDATION) also checks
-    # each draw's mesh identity (the host's ClodHostDrawMeshIdentity) against the CLod mesh it reads. Off: the check is not
-    # compiled into the shaders, and hosts need not implement ClodHostDrawMeshIdentity.
-    option(CLOD_MESH_IDENTITY_VALIDATION "Compile the per-draw mesh identity check into CLod's source group validation shaders" OFF)
-    if(CLOD_MESH_IDENTITY_VALIDATION)
-        target_compile_definitions(CLodRuntime PRIVATE CLOD_MESH_IDENTITY_VALIDATION=1)
     endif()
 endif()
 

@@ -25,6 +25,7 @@
 #include <ORGClusterLOD/Runtime/CLodPagePool.h>
 #include <ORGClusterLOD/Runtime/CLodSceneLayouts.h>
 #include <ORGClusterLOD/CLodCache.h>
+#include <ORGClusterLOD/Runtime/CLodDiagnostics.h>
 #include <ORGClusterLOD/Runtime/CLodDiskStreaming.h>
 #include <ORGClusterLOD/Runtime/CLodRuntime.h>
 
@@ -204,14 +205,14 @@ namespace org::clod {
 		// The run of `partGroup` in the part's page `entry`; clusters: the page's CLodPageRun::clusters. False when the part's group
 		// has no such run there. Takes no lock that publication holds.
 		bool GetCLodRayTracingRun(uint32_t part, uint32_t partGroup, uint32_t entry, uint32_t clusters, org::clod::CLodRayTracingRun& out) const;
-		// The global index of a part's first group. False when there is no such part now.
-		bool GetCLodPartGroupsBase(uint32_t part, uint32_t& outGroupsBase) const;
+		// For diagnostics: whose cluster is in a page.
+		std::shared_ptr<const CLodClusterPlaces> ClusterPlaces() const;
 		void ProcessCLodDiskStreamingIO();
 		// ICLodGeometryStorage's (Runtime/CLodGeometryStorage.h).
 		void DrainCompletedCLodPageReads(std::vector<org::clod::CLodPageReadCompletion>& outCompletions);
 		void QueueCLodPageReads(std::vector<org::clod::CLodPageReadRequest> requests, std::vector<bool>& accepted);
 		void SetCLodRootPageAddress(uint32_t part, uint32_t address);
-		void WriteCLodPageMap(uint32_t part, uint32_t entry, std::span<const uint32_t> addresses);
+		void SetCLodPageAddresses(uint32_t part, uint32_t entry, std::span<const uint32_t> addresses);
 		bool IsCLodStreamingDirectStorageEnabled() const { return m_clodDiskStreaming->IsDirectStorageEnabled(); }
 		bool HasPendingCLodDirectStorageLaunches() const;
 		bool HasPendingCLodDirectStorageUploads() const;
@@ -478,6 +479,8 @@ namespace org::clod {
 		// this lock; they consume immutable geometry-buffer versions from a frame snapshot.
 		mutable std::recursive_mutex m_authoringMutex;
 		CLodGroupRangeIndex m_clodGroupRangeIndex{ 12u };
+		class PageOwners;
+		std::shared_ptr<PageOwners> m_pageOwners;
 		CLodGroupRangeIndex m_clodPartIndex{ 3u }; // The same by part number (CLodPartPageHeader::owner), one each.
 		mutable std::mutex m_clodStreamingDomainEventsMutex;
 		std::vector<org::clod::CLodStreamingDomainEvent> m_clodStreamingDomainEvents;

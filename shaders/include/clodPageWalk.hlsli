@@ -1,7 +1,7 @@
 #ifndef CLOD_PAGE_WALK_HLSLI
 #define CLOD_PAGE_WALK_HLSLI
 
-// The walk's decisions over pages (CLOD_PAGE_WALK): which leaves, portals and clusters a view draws, from the nodes, links and portals
+// The walk's decisions: which leaves, portals and clusters a view draws, from the nodes, links and portals
 // of the pages alone, and what to ask streaming for.
 //
 // One rule everywhere: clusters hide, and what they refine into draws, when their link is wanted and all its targets are in. Both sides
@@ -83,8 +83,8 @@ void CLodMarkPageUsed(uint address)
     {
         return;
     }
-    RWStructuredBuffer<uint> used = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::StreamingTouchedGroupsBits)];
-    const uint word = CLOD_USED_PAGE_BITS_FIRST_WORD + ((address & CLOD_PAGE_ADDRESS_MASK) >> 5u);
+    RWStructuredBuffer<uint> used = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::StreamingUsedPageBits)];
+    const uint word = (address & CLOD_PAGE_ADDRESS_MASK) >> 5u;
     const uint bit = 1u << (address & 31u);
     if ((used[word] & bit) == 0u)
     {
@@ -97,7 +97,7 @@ void CLodMarkPageUsed(uint address)
 void CLodAskForEntry(uint part, uint entry, CLodWalkView view, float priority)
 {
     WGTelemetryAdd(WG_COUNTER_STREAM_REQUEST_ATTEMPTS, 1u);
-    if (CLodMayRequestGroups())
+    if (CLodMayRequestPages())
     {
         CLodRequestPageLoad(CLodPageName(part, entry), view.drawRecordIndex, view.viewId, priority);
     }
@@ -107,7 +107,7 @@ void CLodAskForEntry(uint part, uint entry, CLodWalkView view, float priority)
 void CLodAskForPart(uint part, CLodMeshMetadata metadata, uint drawRecordIndex, uint viewId)
 {
     WGTelemetryAdd(WG_COUNTER_STREAM_REQUEST_ATTEMPTS, 1u);
-    if (CLodMayRequestGroups())
+    if (CLodMayRequestPages())
     {
         CLodRequestPageLoad(CLodPageName(part, 0u), drawRecordIndex, viewId, 1.0e20f);
     }

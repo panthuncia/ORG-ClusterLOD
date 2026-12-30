@@ -267,25 +267,12 @@ org::ResourceBindingToken WorkGraphCullingPass::DeclareSceneInputs(org::PassBuil
         org::clod::res::StreamingLoadRequestKeys,
         org::clod::res::StreamingLoadRequests,
         org::clod::res::StreamingLoadCounter,
-        org::clod::res::StreamingRuntimeState,
-        org::clod::res::StreamingTouchedGroupsBits);
+        org::clod::res::StreamingUsedPageBits);
     builder.ShaderResource(
         org::clod::res::MeshTemplates,
-        org::clod::res::Groups,
-        org::clod::res::Segments,
-        org::clod::res::Nodes,
-        org::clod::res::NodeSkinningInfos,
-        org::clod::res::NodeBoneIndices,
-        org::clod::res::AssemblyInstances,
-        org::clod::res::AssemblyTransforms,
-        org::clod::res::AssemblyBoneRemapIndices,
-        org::clod::res::StreamingNonResidentBits,
         org::clod::res::MeshMetadata,
-        org::clod::res::LevelInfos,
-        org::clod::res::GroupPageMap,
-        org::clod::in::view::Cameras,
-        org::clod::res::AssemblyPlacements,
-        org::clod::res::LinkTargets);
+        org::clod::res::RootPages,
+        org::clod::in::view::Cameras);
     org::clod::DeclareCLodSceneImports(builder);
     org::clod::DeclareCLodDeformationImports(builder);
     // The host's material data: the alpha tests', and with Reyes the displacement's.

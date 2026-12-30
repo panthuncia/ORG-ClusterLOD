@@ -45,7 +45,7 @@ namespace org::clod::res {
 	inline constexpr std::string_view StreamingLoadCounter = "CLod::StreamingLoadCounter";
 	inline constexpr std::string_view StreamingLoadRequestKeys = "CLod::StreamingLoadRequestKeys";
 	inline constexpr std::string_view StreamingLoadRequests = "CLod::StreamingLoadRequests";
-	inline constexpr std::string_view StreamingTouchedGroupsBits = "CLod::StreamingTouchedGroupsBits";
+	inline constexpr std::string_view StreamingUsedPageBits = "CLod::StreamingUsedPageBits";
 	inline constexpr std::string_view StreamingNonResidentBits = "CLod::StreamingNonResidentBits";
 	inline constexpr std::string_view StreamingRuntimeState = "CLod::StreamingRuntimeState";
 	// The opaque variant's visible-cluster list, its side band (transform index per entry) and its Reyes dice queue. They are

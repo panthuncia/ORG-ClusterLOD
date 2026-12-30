@@ -73,11 +73,6 @@
 #define CLOD_VIEW_BRANCH_VOXEL CLOD_WG_ENABLE_VOXEL_OUTPUT
 #endif
 
-// 1: the walk reads nodes, links and runs from the pages themselves (clodPageWalk.hlsli). 0: from the tables.
-#ifndef CLOD_PAGE_WALK
-#define CLOD_PAGE_WALK 0
-#endif
-
 #ifndef CLOD_WG_RIGID_ONLY
 #define CLOD_WG_RIGID_ONLY 0
 #endif

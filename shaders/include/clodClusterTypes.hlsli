@@ -23,7 +23,6 @@ struct VisibleCluster
     unsigned int viewID;
     unsigned int instanceID;
     unsigned int localMeshletIndex;       // page-local meshlet index
-    unsigned int groupID;
     unsigned int pageAddress;             // clodPageAddress.hlsli
     unsigned int shadowClipmapIndex;
 };

@@ -148,6 +148,7 @@ size_t CLodMeshTableBytes::Total() const {
 }
 
 CLodGeometryStore::CLodGeometryStore() {
+	m_pageOwners = std::make_shared<PageOwners>();
 	m_clodDiskStreaming = std::make_unique<org::clod::CLodDiskStreamingPipeline>(
 		static_cast<org::clod::ICLodDiskStreamingStorage&>(*this),
 		org::clod::CLodDevice(),
@@ -990,6 +991,7 @@ bool CLodGeometryStore::RegisterMeshAs(const CLodMeshRegistration& registration,
 		clodMeshMetadata.vertexByteSize = registration.vertexByteSize;
 		clodMeshMetadata.numVertices = registration.numVertices;
 		clodMeshMetadata.meshFlags = opensParts ? CLOD_MESH_FLAG_PART_PORTAL_ROOT : 0u;
+		if (requiresNodeSkinningSidecar && !asset.NodeSkinningInfos().empty()) clodMeshMetadata.meshFlags |= CLOD_MESH_FLAG_NODE_SKINNING;
 		{
 			// What it takes to know an instance selects exactly the coarsest level, without traversing it.
 			const auto& groups = asset.Groups();
@@ -1414,15 +1416,80 @@ void CLodGeometryStore::QueueCLodPageReads(std::vector<CLodPageReadRequest> requ
 	m_clodDiskStreaming->Queue(std::move(requests), accepted);
 }
 
+// Which page of which part is at an address of the pool.
+class CLodGeometryStore::PageOwners final : public CLodClusterPlaces {
+public:
+	// The pages from entry on, or none of those that were there from it on.
+	void Set(const std::shared_ptr<CLodSharedStreamingState>& state, uint32_t part, uint32_t entry, std::span<const uint32_t> addresses) {
+		std::lock_guard lock(m_mutex);
+		for (uint32_t page = 0; page < addresses.size(); ++page) {
+			const uint32_t name = CLodPackEntryName(entry + page, part);
+			if (const auto known = m_addresses.find(name); known != m_addresses.end()) {
+				if (const auto owner = m_owners.find(known->second); owner != m_owners.end() && owner->second.name == name) m_owners.erase(owner);
+				m_addresses.erase(known);
+			}
+			if (addresses[page] == 0u) continue;
+			m_addresses.emplace(name, addresses[page]);
+			m_owners[addresses[page]] = { name, state };
+		}
+	}
+
+	CLodClusterPlace Find(uint32_t pageAddress, uint32_t localMeshlet) const override {
+		Owner owner;
+		{
+			std::lock_guard lock(m_mutex);
+			const auto found = m_owners.find(pageAddress);
+			if (found == m_owners.end()) return {};
+			owner = found->second;
+		}
+		CLodClusterPlace place{ .part = CLodEntryNamePart(owner.name) };
+		const auto state = owner.state.lock();
+		if (state == nullptr) return place;
+		// A group is listed at its first page, and its pages follow each other.
+		constexpr uint32_t kMostPagesBack = 64u;
+		const uint32_t entry = CLodEntryNameEntry(owner.name);
+		for (uint32_t back = 0; back <= std::min(entry, kMostPagesBack); ++back) {
+			for (const uint32_t index : state->partPages->Groups(entry - back)) {
+				const ClusterLODGroup& group = state->groups[index];
+				if (back >= group.pageCount) continue;
+				const size_t end = std::min<size_t>(size_t{ group.firstSegment } + group.segmentCount, state->segments.size());
+				for (size_t s = group.firstSegment; s < end; ++s) {
+					const ClusterLODGroupSegment& segment = state->segments[s];
+					if (segment.pageIndex != group.pageMapBase + back || localMeshlet - segment.firstMeshletInPage >= segment.meshletCount) continue;
+					place.group = index;
+					place.groupPage = back;
+					place.depth = static_cast<uint32_t>(std::max(group.depth, 0));
+					return place;
+				}
+			}
+		}
+		return place;
+	}
+
+private:
+	struct Owner {
+		uint32_t name = 0; // CLodPackEntryName
+		std::weak_ptr<const CLodSharedStreamingState> state;
+	};
+	mutable std::mutex m_mutex;
+	std::unordered_map<uint32_t, Owner> m_owners;       // by address
+	std::unordered_map<uint32_t, uint32_t> m_addresses; // by name
+};
+
+std::shared_ptr<const CLodClusterPlaces> CLodGeometryStore::ClusterPlaces() const {
+	return m_pageOwners;
+}
+
 void CLodGeometryStore::SetCLodRootPageAddress(uint32_t part, uint32_t address) {
 	const auto state = FindPart(part);
 	if (state == nullptr || state->ownedRootPageView == nullptr) return;
 	UploadInPlace(m_clodRootPages, &address, sizeof(address), state->ownedRootPageView->GetOffset());
 }
 
-void CLodGeometryStore::WriteCLodPageMap(uint32_t part, uint32_t entry, std::span<const uint32_t> addresses) {
+void CLodGeometryStore::SetCLodPageAddresses(uint32_t part, uint32_t entry, std::span<const uint32_t> addresses) {
 	const auto state = FindPart(part);
 	if (state == nullptr || state->partPages == nullptr || state->ownedPageMapView == nullptr || entry >= state->partPages->EntryCount()) return;
+	m_pageOwners->Set(state, part, entry, addresses);
 	std::vector<GroupPageMapEntry> rows;
 	for (const uint32_t local : state->partPages->Groups(entry)) {
 		const ClusterLODGroup& group = state->groups[local];
@@ -1549,16 +1616,6 @@ bool CLodGeometryStore::GetCLodRayTracingRun(uint32_t part, uint32_t partGroup, 
 		out.groupClusters += segment.meshletCount;
 	}
 	return !out.groupOrdinals.empty() && std::ranges::find(out.groupOrdinals, UINT32_MAX) == out.groupOrdinals.end();
-}
-
-bool CLodGeometryStore::GetCLodPartGroupsBase(uint32_t part, uint32_t& outGroupsBase) const {
-	uint32_t unused = 0u;
-	const auto state = m_clodPartIndex.Find(part, unused);
-	if (state == nullptr) {
-		return false;
-	}
-	outGroupsBase = state->groupsBase;
-	return true;
 }
 
 } // namespace org::clod

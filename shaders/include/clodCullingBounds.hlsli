@@ -5,9 +5,7 @@
 
 #include "CLodShaders/include/clodCullingTelemetry.hlsli"
 #include "CLodShaders/include/clodPartAccess.hlsli"
-#if CLOD_PAGE_WALK
 #include "CLodShaders/include/clodPartPages.hlsli"
-#endif
 
 static const uint CLOD_NODE_CULL_STATIC_BIND_POSE = 0u;
 static const uint CLOD_NODE_CULL_EXPLICIT_LIVE_BOUNDS = 1u;
@@ -67,20 +65,12 @@ uint CLodResolveAnimatedNodeCullSphereForPose(
     out ClodBoundingSphere resolvedBounds)
 {
     resolvedBounds.sphere = bindSphere;
-#if CLOD_PAGE_WALK
     // nodeLocalId is the node's name (CLodNodeName).
     CLodNodeBones nodeBones;
     if (!CLodTryFindPageNodeBones(nodeLocalId, nodeBones))
         return CLOD_NODE_CULL_INVALID_FALLBACK;
     const uint boneCount = nodeBones.count;
     const uint flags = nodeBones.flags;
-#else
-    ClusterLODNodeSkinningInfo nodeInfo;
-    if (!CLodTryLoadNodeSkinningInfo(metadata, nodeLocalId, nodeInfo))
-        return CLOD_NODE_CULL_INVALID_FALLBACK;
-    const uint boneCount = CLodNodeBoneCount(nodeInfo);
-    const uint flags = CLodNodeSkinningFlags(nodeInfo);
-#endif
 	const uint fallbackFlags = CLOD_NODE_SKINNING_FLAG_OVERFLOW | CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
 	const bool hasStaticParts = flags == CLOD_NODE_SKINNING_FLAG_STATIC_PARTS;
 	if (!hasStaticParts && ((flags & ~fallbackFlags) != 0u || flags == fallbackFlags || (flags != 0u && boneCount != 0u)))
@@ -94,31 +84,12 @@ uint CLodResolveAnimatedNodeCullSphereForPose(
     const uint skinningInstanceSlot =
         ClodHostResolveAssemblySkinningSlot(
             drawRecordIndex, sourceSkinningInstanceSlot, assemblyTransformIndex);
-#if CLOD_PAGE_WALK
     if (!ClodHostIsValidSkinningSlot(skinningInstanceSlot) || boneCount > CLOD_NODE_BONE_LIMIT_HARD_MAX)
         return CLOD_NODE_CULL_INVALID_FALLBACK;
-#else
-    if (!ClodHostIsValidSkinningSlot(skinningInstanceSlot) ||
-        boneCount > min(metadata.nodeBoneLimit, CLOD_NODE_BONE_LIMIT_HARD_MAX) ||
-        nodeInfo.boneListOffset > metadata.nodeBoneIndexCount ||
-        boneCount > metadata.nodeBoneIndexCount - nodeInfo.boneListOffset)
-        return CLOD_NODE_CULL_INVALID_FALLBACK;
-
-	uint firstNodeBone = 0u;
-	if (!CLodTryFindNodeBones(metadata, nodeInfo, boneCount, firstNodeBone))
-		return CLOD_NODE_CULL_INVALID_FALLBACK;
-#endif
 	if (skinningInstanceSlot >= ClodHostSkinningInstanceCount())
 		return CLOD_NODE_CULL_INVALID_FALLBACK;
     const ClodSkinningInfo skinningInfo = ClodHostLoadSkinningInfo(skinningInstanceSlot);
 	const uint boneMatrixDimension = ClodHostBoneMatrixCount();
-#if !CLOD_PAGE_WALK
-	if (assemblyTransformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL &&
-		(assemblyTransformIndex < metadata.assemblyTransformBase ||
-		 assemblyTransformIndex - metadata.assemblyTransformBase >= metadata.assemblyTransformCount))
-		return CLOD_NODE_CULL_INVALID_FALLBACK;
-	const uint assemblyBoneRemapIndexDimension = CLodAssemblyBoneRemapIndexCount();
-#endif
 	const CLodAssemblyPlacement placement = CLodLoadAssemblyPlacement(assemblyTransformIndex);
     CLodTelemetryExplicitNodeBoneCount(boneCount);
     float3 mergedCenter = 0.0f.xxx;
@@ -127,19 +98,12 @@ uint CLodResolveAnimatedNodeCullSphereForPose(
     [loop]
     for (uint bone = 0u; bone < boneCount; ++bone)
     {
-#if CLOD_PAGE_WALK
 		const uint localJoint = CLodLoadPageNodeBone(nodeBones, bone);
-#else
-		const uint localJoint = CLodLoadNodeBone(firstNodeBone + bone);
-#endif
 		uint jointIndex = localJoint;
 		if (placement.boneRemapCount != 0u)
 		{
 			const uint remapIndex = placement.boneRemapBase + localJoint;
 			if (localJoint >= placement.boneRemapCount
-#if !CLOD_PAGE_WALK
-				|| remapIndex < placement.boneRemapBase || remapIndex >= assemblyBoneRemapIndexDimension
-#endif
 			)
 				return CLOD_NODE_CULL_INVALID_FALLBACK;
 			jointIndex = CLodLoadAssemblyBoneRemapIndex(remapIndex);

@@ -104,17 +104,6 @@ public:
         const auto make = [&](const wchar_t* entry, const char* name) {
             return org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/rayTracingSceneBuild.hlsl", entry, name));
         };
-        // ORGCLOD_SOURCE_GROUP_VALIDATION=1: the list and its CLAS compared with the group tables (clodSourceGroupValidation.hlsli).
-        const bool compared = CLodSourceGroupValidationRequested();
-        const auto makeCompared = [&](const wchar_t* entry, const char* name) {
-            std::vector<org::modules::PipelineShaderDefine> defines;
-            if (compared) defines.push_back({ L"CLOD_ENABLE_SOURCE_GROUP_VALIDATION", L"1" });
-            return org::clod::CLodPipelineService().DeclarePipeline(
-                org::modules::ComputePipeline(L"CLodShaders/rayTracingSceneBuild.hlsl", entry, name, std::move(defines)));
-        };
-        if (compared && m_stage != Stage::Tlas) {
-            builder.ShaderResource(org::clod::res::MeshMetadata, org::clod::res::Groups, org::clod::res::Segments, org::clod::res::GroupPageMap);
-        }
         auto& pipelines = bindings.pipelines;
         if (m_stage != Stage::Blas) pipelines.clear = make(L"CLodRtClearCS", "CLod.RayTracing.Clear.PSO");
         if (m_stage == Stage::Clas) {
@@ -133,14 +122,13 @@ public:
             pipelines.cacheArgs = make(L"CLodRtCacheArgsCS", "CLod.RayTracing.CacheArgs.PSO");
             pipelines.cachePack = make(L"CLodRtCachePackCS", "CLod.RayTracing.CachePack.PSO");
             pipelines.resetDraws = make(L"CLodRtResetDrawsCS", "CLod.RayTracing.ResetDraws.PSO");
-            pipelines.count = makeCompared(L"CLodRtCountCS", "CLod.RayTracing.Count.PSO");
+            pipelines.count = make(L"CLodRtCountCS", "CLod.RayTracing.Count.PSO");
         }
         else if (m_stage == Stage::Blas) {
             pipelines.allocate = make(L"CLodRtAllocateCS", "CLod.RayTracing.Allocate.PSO");
             pipelines.addCoarseConsumers = make(L"CLodRtAddCoarseConsumersCS", "CLod.RayTracing.AddCoarseConsumers.PSO");
             pipelines.allocateFinish = make(L"CLodRtAllocateFinishCS", "CLod.RayTracing.AllocateFinish.PSO");
             std::vector<org::modules::PipelineShaderDefine> placeDefines;
-            if (compared) placeDefines.push_back({ L"CLOD_ENABLE_SOURCE_GROUP_VALIDATION", L"1" });
             if (m_system->ValidatesSlabs()) placeDefines.push_back({ L"CLOD_RT_VALIDATE_SLABS", L"1" });
             pipelines.place = org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(
                 L"CLodShaders/rayTracingSceneBuild.hlsl", L"CLodRtPlaceCS", "CLod.RayTracing.Place.PSO", std::move(placeDefines)));
@@ -184,10 +172,11 @@ public:
             break;
         case Stage::Blas:
             m_system->DeclareSceneBlas(builder, bindings.transients);
-            if (compared && m_slabs) builder.ShaderResource(org::modules::ResourceGroupResolver(m_slabs));
+            if (m_system->ValidatesSlabs() && m_slabs) builder.ShaderResource(org::modules::ResourceGroupResolver(m_slabs));
             break;
         case Stage::Tlas:
             bindings.tlasInstances = m_system->DeclareSceneTlas(builder, Kept, bindings.transients);
+            if (m_slabs) builder.ShaderResource(org::modules::ResourceGroupResolver(m_slabs)); // Portal roots' transforms and placements.
             builder.ShaderResource(
                 org::clod::res::MeshTemplates,
                 org::clod::res::AssemblyPlacements,

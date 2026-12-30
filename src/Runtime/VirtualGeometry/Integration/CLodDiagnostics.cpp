@@ -109,7 +109,7 @@ namespace org::clod {
 		const VisibleCluster decoded = DecodePackedVisibleCluster(reinterpret_cast<const std::byte*>(cluster.data()));
 		description.drawRecord = decoded.instanceID;
 		description.localMeshlet = decoded.localMeshletIndex;
-		description.globalGroup = decoded.groupID;
+		if (tables.places != nullptr) description.place = tables.places->Find(decoded.pageAddress, decoded.localMeshletIndex);
 		description.voxel = (cluster[3] & kVoxelFlag) != 0u;
 
 		std::array<std::uint32_t, 2> sideBand{};
@@ -121,7 +121,7 @@ namespace org::clod {
 		return description;
 	}
 
-	CLodClusterMeshDescription DescribeCLodClusterMeshes(std::uint32_t meshTemplateIndex, std::uint32_t globalGroup, const CLodVisKeyTables& tables) {
+	CLodClusterMeshDescription DescribeCLodClusterMeshes(std::uint32_t meshTemplateIndex, std::uint32_t part, const CLodVisKeyTables& tables) {
 		CLodClusterMeshDescription description;
 		CLodMeshTemplate meshTemplate{};
 		CLodMeshMetadata metadata{};
@@ -130,10 +130,9 @@ namespace org::clod {
 			description.drawMeshIdentity = (static_cast<std::uint64_t>(metadata.meshIdentityHi) << 32u) | metadata.meshIdentityLo;
 			description.drawMaterialSlotCount = metadata.materialSlotCount;
 		}
-		CLodGpuGroup group{};
 		CLodMeshMetadata partMetadata{};
-		if (Row(tables.groups, globalGroup, group) && Row(tables.meshMetadata, group.partIndex, partMetadata)) {
-			description.partMetadata = group.partIndex;
+		if (Row(tables.meshMetadata, part, partMetadata)) {
+			description.partMetadata = part;
 			description.partMeshIdentity = (static_cast<std::uint64_t>(partMetadata.meshIdentityHi) << 32u) | partMetadata.meshIdentityLo;
 			description.partMaterialSlotCount = partMetadata.materialSlotCount;
 			description.partVertexFlags = partMetadata.vertexFlags;

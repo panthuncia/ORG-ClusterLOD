@@ -15,9 +15,6 @@
 #include "ORGModuleServices/Modules/orgRtasArgs.hlsli"
 #include "CLodShaders/include/clodRayTracingScene.hlsli"
 #include "CLodShaders/include/clodRayTracingCache.hlsli"
-#ifdef CLOD_ENABLE_SOURCE_GROUP_VALIDATION
-#include "CLodShaders/include/clodSourceGroupValidation.hlsli"
-#endif
 #include "CLodHost/clod_material_raster.hlsli"
 #include "CLodHost/clod_material_ray.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRayTracingSetupRootConstants.h"
@@ -1425,14 +1422,6 @@ uint CLodRtSceneFrame()
     return ctrl.Load(CLOD_RT_CTRL_FRAME * 4u);
 }
 
-#ifdef CLOD_ENABLE_SOURCE_GROUP_VALIDATION
-void CLodRtCountValidation(uint word, uint value)
-{
-    RWByteAddressBuffer counters = ResourceDescriptorHeap[CLOD_RT_SCENE_COUNTERS_UAV];
-    counters.InterlockedAdd(word * 4u, value);
-}
-#endif
-
 // The micromaps an alpha-tested material of this cluster can use: their identity (CLodOpacityMicromapCache.h), else 0.
 // The cluster's own material, through its palette index, as its hits and alpha tests take it. A hierarchy root's draw
 // has one PerMeshBuffer material of the many in its palette: asked for with that one, a part's run named micromaps
@@ -1547,10 +1536,6 @@ void CLodRtCountCS(uint3 id : SV_DispatchThreadID)
     RWByteAddressBuffer drawTable = ResourceDescriptorHeap[CLOD_RT_SCENE_DRAW_TABLE_UAV];
     RWStructuredBuffer<uint> clusterRows = ResourceDescriptorHeap[CLOD_RT_SCENE_CLUSTER_ROWS_UAV];
     clusterRows[id.x] = CLodRtRecordDemand(packed, draw, transformIndex);
-#ifdef CLOD_ENABLE_SOURCE_GROUP_VALIDATION
-    CLodRtCountValidation(CLOD_RT_COUNTER_VALIDATION_CHECKED, 1u);
-    if (CLodSourceGroupMismatchReasons(packed).reasons != 0u) CLodRtCountValidation(CLOD_RT_COUNTER_VALIDATION_LIST, 1u);
-#endif
 
     // A signature of which clusters this draw selected, independent of the order they were appended in. It is built
     // from the page location, so two draws agree exactly when they reference the same CLAS.
@@ -1720,15 +1705,17 @@ void CLodRtPlaceCS(uint3 id : SV_DispatchThreadID)
     RWByteAddressBuffer cacheEntries = ResourceDescriptorHeap[CLOD_RT_SCENE_CACHE_ENTRIES_UAV];
     uint stamp = 0u;
     const uint slot = CLodRtCacheFindSlot(rows, cacheEntries, CLodRtSceneFrame(), clusterRows[id.x], CLodVisibleClusterLocalMeshletIndex(packed), stamp);
-#ifdef CLOD_ENABLE_SOURCE_GROUP_VALIDATION
+#ifdef CLOD_RT_VALIDATE_SLABS
     if (slot != CLOD_RT_CACHE_INVALID) {
+        RWByteAddressBuffer counters = ResourceDescriptorHeap[CLOD_RT_SCENE_COUNTERS_UAV];
+        counters.InterlockedAdd(CLOD_RT_COUNTER_VALIDATION_CHECKED * 4u, 1u);
         // What hits decode is this cluster, and the page still holds what the CLAS was built from.
         RWStructuredBuffer<CLodRtClasInfo> clasInfo = ResourceDescriptorHeap[CLOD_RT_SCENE_CLAS_INFO_UAV];
         const CLodRtClasInfo info = clasInfo[slot];
         const uint page = CLodVisibleClusterPage(packed);
         if (info.pageAddress != page || info.localMeshlet != CLodVisibleClusterLocalMeshletIndex(packed)
             || info.contentStamp != CLodLoadPartPageHeader(CLodPageDescriptorIndex(page), CLodPageByteOffset(page)).contentStamp) {
-            CLodRtCountValidation(CLOD_RT_COUNTER_VALIDATION_CLAS, 1u);
+            counters.InterlockedAdd(CLOD_RT_COUNTER_VALIDATION_CLAS * 4u, 1u);
         }
     }
 #endif

@@ -36,7 +36,7 @@ using vsm_review::Block;
 
 constexpr uint32_t kParts = 24u, kMaxEntries = 60u, kQueryEntries = 64u, kQueryParts = kParts + 2u, kQueries = kQueryParts * kQueryEntries;
 constexpr uint32_t kFrames = 200u, kPagesPerBuffer = 512u, kPageWords = 1024u, kBuffers = 2u, kUnloadable = 0x80000000u;
-constexpr uint32_t kPartWords = sizeof(org::clod::CLodMeshMetadata) / 4u, kGroupWords = sizeof(org::clod::CLodGpuGroup) / 4u;
+constexpr uint32_t kPartWords = sizeof(org::clod::CLodMeshMetadata) / 4u;
 constexpr uint32_t kReportWords = CLOD_USE_REPORT_HEADER_WORDS + kPagesPerBuffer * kBuffers; // that the test keeps: no report can say more
 constexpr uint32_t kRestart = 0x6C0D5E01u;
 constexpr uint32_t kOuter = 12u; // parts 1 to 11 have portals into part 0 and those from 12 on
@@ -45,7 +45,7 @@ constexpr uint32_t kWalkWords = 4u, kWalkSteps = 4096u, kWalkStack = 96u;
 constexpr uint32_t kInstanceAt = 448u, kPortalAt = 512u, kDirectoryFrom = 768u, kLinksAt = 3584u;
 
 // The pool's buffers come first: their views are next to each other, two apart.
-enum Buffers : uint32_t { Pool0, Pool1, Parts, RootPages, Groups, Runtime, Marks, State, Report, Results, Reports, Walks, BufferCount };
+enum Buffers : uint32_t { Pool0, Pool1, Parts, RootPages, Runtime, Marks, State, Report, Results, Reports, Walks, BufferCount };
 
 std::string Source() {
 	const auto file = [](const char* name) {
@@ -57,7 +57,7 @@ std::string Source() {
 #define ResourceDescriptorIndex(name) (name)
 namespace CLod
 {
-    static const uint MeshMetadata = 4u, RootPages = 6u, Groups = 8u, StreamingRuntimeState = 10u;
+    static const uint MeshMetadata = 4u, RootPages = 6u, StreamingRuntimeState = 8u;
 }
 )";
 	text += file("include/generated/clodPageLayout.hlsli");
@@ -69,7 +69,7 @@ namespace CLod
 	text += file("include/clodStructs.hlsli");
 	const std::string page = file("include/clodPageAccess.hlsli"), part = file("include/clodPartAccess.hlsli");
 	text += limits_test::Between(page, "static const uint CLOD_PART_PAGE_HEADER_OFFSET", "\n") + "\n" + Block(page, "CLodPartPageHeader CLodLoadPartPageHeader(");
-	for (const char* function : { "CLodGpuGroup CLodLoadGroup(", "uint CLodStreamedGroupCount(", "uint CLodUseReportRestart(", "uint CLodGroupEntry(", "uint CLodFindPage(" })
+	for (const char* function : { "uint CLodUseReportRestart(", "uint CLodFindPage(" })
 		text += Block(part, function);
 	text += file("include/clodPartPages.hlsli");
 	text += ReadText((std::string(CLOD_SHADERS) + "../include/ORGClusterLOD/RootConstants/clodUsedPagesRootConstants.h").c_str()) + file("clodUsedPages.hlsl");
@@ -447,20 +447,16 @@ int Run(uint64_t seed) {
 			}
 			visited += walk[0];
 		}
-		frame.marks.assign((groupCount + 31u) / 32u, 0u);
+		frame.marks.assign(CLOD_USE_MAP_WORDS, 0u);
 		const uint32_t share = f % 40u < 20u ? 2u : 30u; // most, then few
 		for (uint32_t g = 0; g < groupCount; ++g) {
 			const auto [p, entry] = groups[g];
 			if (below(share) != 0u || !frame.compared[p]) continue;
-			frame.marks[g / 32u] |= 1u << (g % 32u);
-			if (parts[p].places[entry] != 0u) frame.used.insert(Address(parts[p].places[entry]));
+			if (parts[p].places[entry] == 0u) continue;
+			const uint32_t address = Address(parts[p].places[entry]);
+			frame.marks[address / 32u] |= 1u << (address % 32u);
+			frame.used.insert(address);
 		}
-	}
-	std::vector<CLodGpuGroup> groupRows(groupCount);
-	for (uint32_t g = 0; g < groupCount; ++g) {
-		groupRows[g].partIndex = groups[g].first;
-		groupRows[g].entry = static_cast<uint16_t>(groups[g].second);
-		groupRows[g].pageCount = 1u;
 	}
 	if (found == 0u || moved == 0u || taken == 0u || stale == 0u || missed == 0u || entered == 0u || zeroed == 0u) {
 		std::printf("CONTROL broken: %u pages found, %u moved, %u places used again, %u old rows to a page of another, %u parts without a root page, %u portals entered, %u pages zeroed\n", found, moved, taken,
@@ -477,24 +473,19 @@ int Run(uint64_t seed) {
 	for (const uint32_t pool : { Pool0, Pool1 }) gpu.MakeWords(pool, kPagesPerBuffer * kPageWords, 0u);
 	gpu.MakeWords(Parts, kParts * kPartWords, kPartWords);
 	gpu.MakeWords(RootPages, kParts);
-	gpu.MakeWords(Groups, groupCount * kGroupWords, kGroupWords);
 	gpu.MakeWords(Runtime, 4u, 4u);
-	gpu.MakeWords(Marks, (groupCount + 31u) / 32u);
+	gpu.MakeWords(Marks, CLOD_USE_MAP_WORDS);
 	gpu.MakeWords(State, CLOD_USE_STATE_WORDS);
 	gpu.MakeWords(Report, CLOD_USE_REPORT_HEADER_WORDS + CLOD_USE_REPORT_CAPACITY);
 	gpu.MakeWords(Results, kFrames * kQueries);
 	gpu.MakeWords(Reports, kFrames * kReportWords);
 	gpu.MakeWords(Walks, (kFrames + 1u) * kParts * kWalkWords, kWalkWords);
 	gpu.Write(Parts, words(partRows));
-	gpu.Write(Groups, words(groupRows));
 	gpu.Write(Runtime, { groupCount, kRestart, 0u, 0u });
 	const std::string source = Source();
 	const auto find = gpu.Compile("pclod_directory", "FindCSMain", source, {});
 	const std::array walking{ gpu.Compile("pclod_directory", "WalkCSMain", source, {}), gpu.Compile("pclod_directory", "FullWalkCSMain", source, {}) };
-	const std::array reporting{ gpu.Compile("pclod_directory", "BeginCSMain", source, {}), gpu.Compile("pclod_directory", "CollectCSMain", source, {}),
-		gpu.Compile("pclod_directory", "ReportCSMain", source, {}) };
-	const std::array<uint32_t, 3> dispatches{ CLOD_USE_MAP_WORDS / 64u, 1u, CLOD_USE_MAP_WORDS / 64u };
-	if (groupCount > 64u * 32u) return 2;
+	const std::array reporting{ gpu.Compile("pclod_directory", "BeginCSMain", source, {}), gpu.Compile("pclod_directory", "ReportCSMain", source, {}) };
 
 	std::vector<uint32_t> staged;
 	for (const Frame& frame : frames) {
@@ -528,7 +519,7 @@ int Run(uint64_t seed) {
 			list->CopyBufferRegion(gpu.Buffer(buffer), size_t{ word } * 4u, upload.Get(), at * 4u, data.size() * 4u);
 			at += data.size();
 		};
-		to({ Parts, Groups, Runtime }, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		to({ Parts, Runtime }, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		to({ State, Results, Walks }, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		std::array<uint32_t, limits_test::kRootConstants> constants{};
 		constants[0] = Gpu::Uav(State);
@@ -552,7 +543,7 @@ int Run(uint64_t seed) {
 				barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
 				list->ResourceBarrier(1u, &barrier);
 				list->SetPipelineState(reporting[pass].Get());
-				list->Dispatch(dispatches[pass], 1u, 1u);
+				list->Dispatch(CLOD_USE_MAP_WORDS / 64u, 1u, 1u);
 			}
 			to({ Report }, D3D12_RESOURCE_STATE_COPY_SOURCE);
 			to({ Reports }, D3D12_RESOURCE_STATE_COPY_DEST);

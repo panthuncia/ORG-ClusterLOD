@@ -1,19 +1,15 @@
-// Tells the CPU which pages of the pool the GPU uses: only what changed, so that what stays in use costs the CPU nothing. Culling sets a bit
-// for each group that a cut wants (CLodMarkGroupTouched), and the walk over pages one for each page (CLodMarkPageUsed); here the groups
-// become their pages. CLodUseReportReader reads the report.
+// Tells the CPU which pages of the pool the GPU uses: only what changed, so that what stays in use costs the CPU nothing. Culling sets a
+// bit for each page that it uses (CLodMarkPageUsed). CLodUseReportReader reads the report.
 //
-// Three dispatches, one after the other:
-//   Begin     the report's header, and this frame's map to the marked pages
-//   Collect   a bit in this frame's map for the page of each marked group, where it has one
+// Two dispatches, one after the other:
+//   Begin     the report's header, and this frame's map
 //   Report    a page that the CPU does not know as used is reported at once; one that no frame of an epoch used, at the epoch's end
 //
 // What does not fit in a report stays as it was in the map of what the CPU knows, so the next report has it.
 
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
 #include "CLodShaders/include/clodStructs.hlsli"
-#include "CLodShaders/include/clodPageAccess.hlsli"
 #include "CLodShaders/include/clodPartAccess.hlsli"
-#include "CLodShaders/include/clodPartPages.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodUsedPagesRootConstants.h"
 
 #define CLOD_USED_PAGES_THREADS 64
@@ -29,8 +25,8 @@ void BeginCSMain(uint3 thread : SV_DispatchThreadID)
     RWStructuredBuffer<uint> state = ResourceDescriptorHeap[CLOD_USED_PAGES_STATE_DESCRIPTOR_INDEX];
     if (thread.x < CLOD_USE_MAP_WORDS)
     {
-        StructuredBuffer<uint> marked = ResourceDescriptorHeap[CLOD_USED_PAGES_GROUPS_DESCRIPTOR_INDEX];
-        state[UseMapWord(CLOD_USE_MAP_NOW, thread.x)] = marked[CLOD_USED_PAGE_BITS_FIRST_WORD + thread.x];
+        StructuredBuffer<uint> marked = ResourceDescriptorHeap[CLOD_USED_PAGES_BITS_DESCRIPTOR_INDEX];
+        state[UseMapWord(CLOD_USE_MAP_NOW, thread.x)] = marked[thread.x];
     }
     if (thread.x != 0u)
     {
@@ -51,46 +47,6 @@ void BeginCSMain(uint3 thread : SV_DispatchThreadID)
     report[CLOD_USE_REPORT_SEQUENCE] = sequence;
     report[CLOD_USE_REPORT_RESTART] = wanted;
     report[3] = 0u;
-}
-
-[numthreads(CLOD_USED_PAGES_THREADS, 1, 1)]
-void CollectCSMain(uint3 thread : SV_DispatchThreadID)
-{
-    const uint groupCount = CLodStreamedGroupCount();
-    if (thread.x >= (groupCount + 31u) / 32u)
-    {
-        return;
-    }
-    StructuredBuffer<uint> marked = ResourceDescriptorHeap[CLOD_USED_PAGES_GROUPS_DESCRIPTOR_INDEX];
-    RWStructuredBuffer<uint> state = ResourceDescriptorHeap[CLOD_USED_PAGES_STATE_DESCRIPTOR_INDEX];
-    const uint bits = marked[thread.x];
-    if (bits == 0u)
-    {
-        return;
-    }
-    uint lastPart = 0xffffffffu, lastEntry = 0u;
-    [loop]
-    for (uint bit = 0u; bit < 32u; ++bit)
-    {
-        const uint groupIndex = thread.x * 32u + bit;
-        if ((bits & (1u << bit)) == 0u || groupIndex >= groupCount)
-        {
-            continue;
-        }
-        const CLodGpuGroup group = CLodLoadGroup(groupIndex);
-        // A group's neighbours are mostly in its page.
-        if (group.pageCount == 0u || (group.partIndex == lastPart && CLodGroupEntry(group) == lastEntry))
-        {
-            continue;
-        }
-        lastPart = group.partIndex;
-        lastEntry = CLodGroupEntry(group);
-        const uint address = CLodFindPage(group.partIndex, lastEntry);
-        if (address != CLOD_PAGE_NONE)
-        {
-            InterlockedOr(state[UseMapWord(CLOD_USE_MAP_NOW, address >> 5u)], 1u << (address & 31u));
-        }
-    }
 }
 
 [numthreads(CLOD_USED_PAGES_THREADS, 1, 1)]

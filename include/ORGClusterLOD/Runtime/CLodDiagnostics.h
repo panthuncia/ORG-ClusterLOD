@@ -86,13 +86,27 @@ namespace org::clod {
 
 	inline constexpr std::uint32_t kCLodDiagnosticInvalid = 0xFFFFFFFFu;
 
+	// The part and its group that a cluster is of, by the page it was drawn from: as streaming placed the pages last, which can be some
+	// frames after the draw. Any thread, and also after the geometry store that gave it (CLodGeometryStore::ClusterPlaces).
+	struct CLodClusterPlace {
+		std::uint32_t part = kCLodDiagnosticInvalid;   // the row in CLod::MeshMetadata
+		std::uint32_t group = kCLodDiagnosticInvalid;  // in the part
+		std::uint32_t groupPage = 0;                   // which of the group's pages it is in
+		std::uint32_t depth = 0;                       // the group's: 0 at the finest level
+	};
+	class CLodClusterPlaces {
+	public:
+		virtual ~CLodClusterPlaces() = default;
+		virtual CLodClusterPlace Find(std::uint32_t pageAddress, std::uint32_t localMeshlet) const = 0;
+	};
+
 	// CLod's readback tables a description walks, as raw rows (a span may be empty: that step then stops or is skipped).
 	struct CLodVisKeyTables {
 		std::span<const std::byte> visibleClusters;         // packed visible cluster records (uint4)
 		std::span<const std::byte> visibleClusterSideBand;  // uint2 per visible cluster: assembly transform, palette index
 		std::span<const std::byte> reyesDiceQueue;          // Reyes dice queue entries, for patch keys
 		std::uint32_t reyesPatchIndexBase = kCLodDiagnosticInvalid;  // key clusters at or above this are dice queue entries
-		std::span<const std::byte> groups;                  // CLodGpuGroup
+		const CLodClusterPlaces* places = nullptr;          // without it, clusters have no part and no group
 		std::span<const std::byte> meshMetadata;            // per-mesh metadata rows
 		std::span<const std::byte> meshTemplates;           // mesh template rows (CLodMeshTemplate)
 		std::span<const std::byte> materialRecords;         // host material records by slot (palette rows among them)
@@ -116,14 +130,14 @@ namespace org::clod {
 		bool voxel = false;
 		std::uint32_t drawRecord = kCLodDiagnosticInvalid;  // the host's draw record (instance) the cluster was drawn for
 		std::uint32_t localMeshlet = 0;
-		std::uint32_t globalGroup = kCLodDiagnosticInvalid;
+		CLodClusterPlace place;
 		bool hasSideBand = false;
 		std::uint32_t assemblyTransform = kCLodDiagnosticInvalid;  // side band .x
 		std::uint32_t sideBandPaletteIndex = kCLodDiagnosticInvalid;  // side band .y
 	};
 	CLodVisKeyDescription DescribeCLodVisKey(std::uint64_t key, const CLodVisKeyTables& tables);
 
-	// The meshes behind a cluster: the draw's (through its CLod offsets row) and the part owning the cluster's group (the same
+	// The meshes behind a cluster: the draw's (through its CLod offsets row) and the part that the cluster is of (the same
 	// unless an assembly portal reached it). Fields stay invalid / zero for rows the tables lack.
 	struct CLodClusterMeshDescription {
 		std::uint32_t drawMetadata = kCLodDiagnosticInvalid;
@@ -134,7 +148,7 @@ namespace org::clod {
 		std::uint32_t partMaterialSlotCount = 0;
 		std::uint32_t partVertexFlags = 0;
 	};
-	CLodClusterMeshDescription DescribeCLodClusterMeshes(std::uint32_t meshTemplateIndex, std::uint32_t globalGroup, const CLodVisKeyTables& tables);
+	CLodClusterMeshDescription DescribeCLodClusterMeshes(std::uint32_t meshTemplateIndex, std::uint32_t part, const CLodVisKeyTables& tables);
 
 	// A palette row as the host stored it (CLodMaterialPaletteEntry): the host's words, which the host names.
 	struct CLodPaletteEntryDescription {

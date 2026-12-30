@@ -672,11 +672,9 @@ std::shared_ptr<CLodStreamingGraphBinding> CLodStreamingGraphBinding::CreateShar
     binding->loadRequests = previous.loadRequests;
     binding->loadCounter = previous.loadCounter;
     binding->runtimeState = previous.runtimeState;
-    binding->usedGroupsBits = previous.usedGroupsBits;
+    binding->usedPageBits = previous.usedPageBits;
     binding->useState = previous.useState;
     binding->useReport = previous.useReport;
-    binding->sourceGroupMismatchCounter = previous.sourceGroupMismatchCounter;
-    binding->sourceGroupMismatchDetails = previous.sourceGroupMismatchDetails;
     binding->frameConstants = previous.frameConstants;
     binding->sort = previous.sort;
     return binding;
@@ -722,10 +720,10 @@ std::shared_ptr<CLodStreamingGraphBinding> CLodStreamingGraphBinding::Create() {
     binding->frameConstants = org::clod::AcquireCLodFrameConstantsBuffer();
 
     // A bit per group, cleared each frame: the groups that this frame's cuts want. The clear is its first use, so it can share memory.
-    binding->usedGroupsBits = CreateAliasedUnmaterializedStructuredBuffer(
-        CLodUsedBitsWordCount, sizeof(uint32_t), true, false, false, true);
-    binding->usedGroupsBits->SetName("CLod Used Groups Bits");
-    tagBufferUsage(binding->usedGroupsBits, "Cluster LOD streaming");
+    binding->usedPageBits = CreateAliasedUnmaterializedStructuredBuffer(
+        CLodUsedPageBitsWordCount, sizeof(uint32_t), true, false, false, true);
+    binding->usedPageBits->SetName("CLod Used Page Bits");
+    tagBufferUsage(binding->usedPageBits, "Cluster LOD streaming");
 
     // Keeps its contents between frames. What a new one holds does not matter (CLOD_USE_FLAG_RESTART).
     binding->useState = org::Buffer::CreateUnmaterializedStructuredBuffer(
@@ -737,20 +735,6 @@ std::shared_ptr<CLodStreamingGraphBinding> CLodStreamingGraphBinding::Create() {
         CLOD_USE_REPORT_HEADER_WORDS + CLOD_USE_REPORT_CAPACITY, sizeof(uint32_t), true, false, false, false);
     binding->useReport->SetName("CLod Used Pages Report");
     tagBufferUsage(binding->useReport, "Cluster LOD streaming");
-
-    binding->sourceGroupMismatchCounter = CreateAliasedUnmaterializedStructuredBuffer(2, sizeof(uint32_t), true, false, false, false);
-    binding->sourceGroupMismatchCounter->SetName("CLod Source Group Mismatch Counter");
-    tagBufferUsage(binding->sourceGroupMismatchCounter, "Cluster LOD diagnostics");
-
-    binding->sourceGroupMismatchDetails = CreateAliasedUnmaterializedStructuredBuffer(
-        CLodSourceGroupMismatchDetailCapacity,
-        sizeof(CLodSourceGroupMismatchDetail),
-        true,
-        false,
-        false,
-        false);
-    binding->sourceGroupMismatchDetails->SetName("CLod Source Group Mismatch Details");
-    tagBufferUsage(binding->sourceGroupMismatchDetails, "Cluster LOD diagnostics");
 
     // The feedback sort.
     constexpr uint32_t blockSize = 4u * 128u;
@@ -905,14 +889,12 @@ CLodStreamingSystem::CLodStreamingSystem() {
     size(CLodReadback::RequestCount, 1u, sizeof(uint32_t));
     size(CLodReadback::Requests, CLodStreamingRequestCapacity, sizeof(CLodStreamingRequest));
     size(CLodReadback::UseReport, CLOD_USE_REPORT_HEADER_WORDS + CLOD_USE_REPORT_CAPACITY, sizeof(uint32_t));
-    size(CLodReadback::SourceMismatchCount, 2u, sizeof(uint32_t));
-    size(CLodReadback::SourceMismatchDetails, CLodSourceGroupMismatchDetailCapacity, sizeof(CLodSourceGroupMismatchDetail));
 #if CLOD_WITH_VIRTUAL_SHADOWS
     size(CLodReadback::ShadowDependencyCount, 1u, sizeof(uint32_t));
     size(CLodReadback::ShadowDependencies, org::vsm::VsmPredictedPageListCapacity(), sizeof(org::vsm::VsmPredictedPage));
 #endif
-    static constexpr std::array<const char*, stagingBytes.size()> kStagingNames{ "RequestCount", "Requests", "UsedPages", "SourceGroupMismatchCounter",
-        "SourceGroupMismatchDetails", "VsmFallbackDependencyCount", "VsmFallbackDependencies" };
+    static constexpr std::array<const char*, stagingBytes.size()> kStagingNames{ "RequestCount", "Requests", "UsedPages",
+        "VsmFallbackDependencyCount", "VsmFallbackDependencies" };
     for (uint32_t i = 0; i < m_streamingReadbackRingSize; ++i) {
         ReadbackStagingSlot& slot = m_readbackStagingSlots.emplace_back();
         for (size_t which = 0; which < stagingBytes.size(); ++which) {
@@ -1494,10 +1476,10 @@ void CLodStreamingSystem::WriteStreamingTraceReport() {
 void CLodStreamingSystem::WriteOldTables(const CLodPageStreamer::Change& change) {
     const uint32_t count = change.pages.pages[change.entry].setCount;
     if (change.now == CLodPageStreamer::Published::Usable) {
-        m_geometryStorage->WriteCLodPageMap(change.part, change.entry, change.addresses);
+        m_geometryStorage->SetCLodPageAddresses(change.part, change.entry, change.addresses);
     } else {
         const std::vector<uint32_t> nowhere(change.now == CLodPageStreamer::Published::Unloadable ? 0u : count, 0u);
-        m_geometryStorage->WriteCLodPageMap(change.part, change.entry, nowhere);
+        m_geometryStorage->SetCLodPageAddresses(change.part, change.entry, nowhere);
     }
     for (const uint32_t group : change.pages.Groups(change.entry)) SetGroupResidentBit(change.groupsBase + group, change.now == CLodPageStreamer::Published::Usable);
 }
@@ -1584,7 +1566,7 @@ void CLodStreamingSystem::RegisterGraphResources(org::RenderGraph& rg, const CLo
     rg.RegisterResource(org::clod::res::StreamingLoadRequests, binding.loadRequests);
     rg.RegisterResource(org::clod::res::StreamingLoadCounter, binding.loadCounter);
     rg.RegisterResource(org::clod::res::StreamingRuntimeState, binding.runtimeState);
-    rg.RegisterResource(org::clod::res::StreamingTouchedGroupsBits, binding.usedGroupsBits);
+    rg.RegisterResource(org::clod::res::StreamingUsedPageBits, binding.usedPageBits);
 }
 
 void CLodStreamingSystem::GatherStructuralPasses(
@@ -1597,8 +1579,7 @@ void CLodStreamingSystem::GatherStructuralPasses(
 		[]() -> org::UploadInstance* { return nullptr; },
 		binding.loadCounter,
         binding.loadRequestKeys,
-		binding.usedGroupsBits,
-        binding.sourceGroupMismatchCounter,
+		binding.usedPageBits,
 		binding.runtimeState,
 		binding.frameConstants,
 		pagePoolDescriptorBase,
@@ -1712,13 +1693,11 @@ CLodStreamingTailWork CLodStreamingSystem::GatherStructuralTailPasses(
                 .PreferQueue(org::QueueKind::Graphics));
     }
 
-    // After every pass that marks a group as used, too.
-    const PagePool* const framePool = m_geometryStorage != nullptr ? m_geometryStorage->GetCLodPagePool() : nullptr;
+    // After every pass that marks a page as used, too.
     outPasses.push_back(
         org::ExternalPassDesc::Compute(
             "CLod::StreamingUsedPages",
-            std::make_shared<CLodStreamingUsedPagesPass>(binding.useState, binding.useReport, binding.usedGroupsBits,
-                framePool != nullptr ? framePool->GetSlabResourceGroup() : nullptr))
+            std::make_shared<CLodStreamingUsedPagesPass>(binding.useState, binding.useReport, binding.usedPageBits))
             .At(org::ExternalInsertPoint::End())
             .PreferQueue(org::QueueKind::Graphics));
 
@@ -1729,8 +1708,6 @@ CLodStreamingTailWork CLodStreamingSystem::GatherStructuralTailPasses(
     source(CLodReadback::RequestCount) = binding.loadCounter;
     source(CLodReadback::Requests) = binding.loadRequests;
     source(CLodReadback::UseReport) = binding.useReport;
-    source(CLodReadback::SourceMismatchCount) = binding.sourceGroupMismatchCounter;
-    source(CLodReadback::SourceMismatchDetails) = binding.sourceGroupMismatchDetails;
     source(CLodReadback::ShadowDependencyCount) = binding.virtualShadowFallbackDependencyCount;
     source(CLodReadback::ShadowDependencies) = binding.virtualShadowFallbackDependencies;
     auto readbackPass = std::make_shared<CLodStructuralStreamingReadbackCopyPass>(
@@ -2431,32 +2408,6 @@ uint64_t CLodStreamingSystem::DecodeReadbackSlots(uint64_t completedFence) {
             ++reports;
         });
 
-        uint32_t sourceGroupCounts[2] = {}; // mismatches, clusters checked
-        ReadStaging(staging(CLodReadback::SourceMismatchCount), [&](const void* mapped) { std::memcpy(sourceGroupCounts, mapped, sizeof(sourceGroupCounts)); });
-        if (sourceGroupCounts[1] != 0u) {
-            // Only the readbacks' frames are counted. Said each time the total doubles, so that a clean run shows it ran.
-            const uint64_t before = m_sourceGroupsChecked;
-            m_sourceGroupsChecked += sourceGroupCounts[1];
-            m_sourceGroupsMismatched += sourceGroupCounts[0];
-            if (std::bit_width(before) != std::bit_width(m_sourceGroupsChecked)) {
-                spdlog::info("CLod source group validation: {} clusters checked, {} disagree", m_sourceGroupsChecked,
-                    m_sourceGroupsMismatched);
-            }
-        }
-        if (sourceGroupCounts[0] != 0u) {
-            const uint32_t shown = std::min(sourceGroupCounts[0], 8u);
-            spdlog::error("CLod source group validation: {} of {} visible clusters disagree with their page, {} shown",
-                sourceGroupCounts[0], sourceGroupCounts[1], shown);
-            ReadStaging(staging(CLodReadback::SourceMismatchDetails), [&](const void* mapped) {
-                for (const CLodSourceGroupMismatchDetail& d : std::span(static_cast<const CLodSourceGroupMismatchDetail*>(mapped), shown)) {
-                    spdlog::error("  reasons={:#x} page={:#x} owner={} stamp={:08x} meshlet={} run={} runGroup={} kind={:08x}; "
-                        "group={} part={} groupsBase={} flags={:#x}; cluster={} draw={} view={} payload={:08x}",
-                        d.reasons, d.pageAddress, d.pageOwner, d.pageStamp, d.localMeshlet, d.run, d.runGroup, d.pageKind,
-                        d.group, d.groupPart, d.groupsBase, d.groupFlags, d.visibleClusterIndex, d.drawRecordIndex, d.viewId,
-                        d.payload);
-                }
-            });
-        }
         slot.state.store(ReadbackStagingSlot::State::Free, std::memory_order_release);
     }
 

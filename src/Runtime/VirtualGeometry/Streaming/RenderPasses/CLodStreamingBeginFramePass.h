@@ -18,8 +18,7 @@ struct CLodFrame;
 
 struct CLodStreamingBeginFrameBindings {
     org::modules::ModulePipeline clearUint;
-    org::DeclaredViewToken loadCounter, loadRequestKeys, usedGroupsBits, sourceMismatchCounter;
-    bool hasSourceMismatchCounter = false;
+    org::DeclaredViewToken loadCounter, loadRequestKeys, usedPageBits;
 };
 
 class CLodStreamingBeginFramePass : public org::TypedRenderGraphPass<CLodStreamingBeginFramePass,
@@ -29,8 +28,7 @@ public:
         std::function<org::UploadInstance*()> getUploadInstance,
         std::shared_ptr<org::Buffer> loadCounter,
         std::shared_ptr<org::Buffer> loadRequestKeys,
-        std::shared_ptr<org::Buffer> usedGroupsBits,
-        std::shared_ptr<org::Buffer> sourceGroupMismatchCounter,
+        std::shared_ptr<org::Buffer> usedPageBits,
         std::shared_ptr<org::Buffer> runtimeState,
         std::shared_ptr<org::Buffer> frameConstants,
         uint32_t pagePoolDescriptorBase,
@@ -49,8 +47,7 @@ public:
 private:
     std::shared_ptr<org::Buffer> m_loadCounter;
     std::shared_ptr<org::Buffer> m_loadRequestKeys;
-    std::shared_ptr<org::Buffer> m_usedGroupsBits;
-    std::shared_ptr<org::Buffer> m_sourceGroupMismatchCounter;
+    std::shared_ptr<org::Buffer> m_usedPageBits;
     std::shared_ptr<org::Buffer> m_runtimeState;
     std::shared_ptr<org::Buffer> m_frameConstants;
     uint32_t m_pagePoolDescriptorBase = 0u;

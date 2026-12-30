@@ -154,10 +154,8 @@ struct CLodRayTracingStats {
     uint32_t alphaInstances = 0;
     uint32_t ommInstances = 0;
     uint32_t ommDisabledInstances = 0;
-    // With ORGCLOD_SOURCE_GROUP_VALIDATION=1, over every frame: listed clusters compared, those whose page and tables disagree,
-    // and those whose CLAS was not of what their page holds.
+    // With ORGCLOD_RT_SLAB_VALIDATE, over every frame: placed clusters compared, and those whose CLAS was not of what their page holds.
     uint32_t validationChecked = 0;
-    uint32_t validationListMismatches = 0;
     uint32_t validationClasMismatches = 0;
     std::array<uint32_t, 16> comparison{};
     bool comparisonValid = false;
@@ -169,7 +167,7 @@ struct CLodRtPickedHit {
     uint64_t frame = 0;
     uint32_t x = 0, y = 0;     // render target pixel
     uint32_t instanceId = 0, instanceIndex = 0, clasSlot = 0, primitive = 0;
-    uint32_t drawRecord = 0, assemblyTransform = 0, globalGroup = 0, localMeshlet = 0;
+    uint32_t drawRecord = 0, assemblyTransform = 0, part = 0, partGroup = 0, localMeshlet = 0;
     uint32_t assemblyMaterialBase = 0, descriptorMaterialSlot = 0;
     bool partHasMaterialSlots = false;
     uint32_t materialSlot = 0, paletteBase = 0, paletteCount = 0;

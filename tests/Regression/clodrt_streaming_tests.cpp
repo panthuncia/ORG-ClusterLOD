@@ -243,7 +243,7 @@ public:
 	}
 	void DrainCompletedCLodPageReads(std::vector<clod::CLodPageReadCompletion>& out) override { out = std::exchange(m_completions, {}); }
 	void SetCLodRootPageAddress(uint32_t, uint32_t) override {}
-	void WriteCLodPageMap(uint32_t, uint32_t, std::span<const uint32_t>) override {}
+	void SetCLodPageAddresses(uint32_t, uint32_t, std::span<const uint32_t>) override {}
 	bool IsCLodGpuDirectReadEnabled() const override { return false; }
 	std::pair<std::size_t, std::size_t> GetPendingCLodGpuReadCounts() const override { return { 0u, 0u }; }
 	bool LaunchPendingCLodGpuReads(org::modules::FileReadFencePoint) override { return false; }

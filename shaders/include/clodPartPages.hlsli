@@ -14,8 +14,6 @@
 // A directory's name: the root page's address, and above it the directory's place in that page in 64-byte blocks.
 static const uint CLOD_DIRECTORY_NONE = 0u;
 
-// The pages that the frame used, a bit for each address, behind the bits for groups in CLod::StreamingTouchedGroupsBits.
-static const uint CLOD_USED_PAGE_BITS_FIRST_WORD = (1u << 24u) >> 5u; // CLodTouchedGroupBitsWordCount
 
 uint CLodDirectoryName(uint rootPage, uint directoryOffset)
 {

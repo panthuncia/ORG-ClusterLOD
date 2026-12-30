@@ -19,13 +19,12 @@ struct ClodCamera
 };
 struct ClodBoundingSphere { float4 sphere; };
 struct ClodMeshTemplate { uint materialSlotBase; float displacementBound; };
-struct TestCluster { uint viewId; uint drawRecordIndex; uint assemblyTransformIndex; uint groupIdPacked; uint pageAddress; };
+struct TestCluster { uint viewId; uint drawRecordIndex; uint assemblyTransformIndex; uint directory; uint pageAddress; };
 struct TestHeader { float4 bounds; };
 struct TestDescriptor { float4 bounds; uint boneCount; };
 struct TestDrawRecord { uint instanceTransformIndex; };
 #define ClodHostCameras() ResourceDescriptorHeap[0]
 #define WGTelemetryAdd(counter, value)
-#define CLOD_PAGE_WALK 1
 #define CLOD_WALK_RAYS_DONE 0x80000000u
 static const bool g_clodRaysDone = false;
 )";
@@ -34,7 +33,6 @@ static const bool g_clodRaysDone = false;
 // bone limit, 3 rigid and displaced.
 inline const char* const kScene = R"(
 bool CLodWorkGraphOcclusionEnabled() { return true; }
-uint UnpackGroupId(uint value) { return value; }
 TestDrawRecord ClodHostLoadDrawRecord(uint index) { TestDrawRecord record = { index }; return record; }
 ClodMeshTemplate ClodLoadMeshTemplateForDraw(uint index) { ClodMeshTemplate mesh = { index, index == 3u ? kDisplacementBound : 0.0f }; return mesh; }
 // Read before the templates carried the bound.

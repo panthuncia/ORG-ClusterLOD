@@ -19,9 +19,6 @@
 #include "CLodShaders/CLod/RootConstants/clodReyesResetRootConstants.h"
 #include "CLodShaders/CLod/RootConstants/clodReyesSplitRootConstants.h"
 #include "CLodShaders/CLod/RootConstants/clodReyesReplayMergeRootConstants.h"
-#ifdef CLOD_ENABLE_SOURCE_GROUP_VALIDATION
-#include "CLodShaders/include/clodSourceGroupValidation.hlsli"
-#endif
 
 struct RasterBucketsHistogramIndirectCommand
 {
@@ -499,9 +496,6 @@ void ClusterRasterBucketsHistogramCSMain(uint3 DTid : SV_DispatchThreadID)
     CLodSortTelemetryAdd(CLOD_HISTOGRAM_TELEMETRY_DESCRIPTOR_INDEX, WG_COUNTER_RASTER_SORT_HISTOGRAM_INPUTS, 1u);
     ByteAddressBuffer visibleClusters = ResourceDescriptorHeap[CLOD_HISTOGRAM_VISIBLE_CLUSTERS_BUFFER_DESCRIPTOR_INDEX];
     const uint4 packedCluster = CLodLoadVisibleClusterPacked(visibleClusters, visibleClusterReadIndex);
-#ifdef CLOD_ENABLE_SOURCE_GROUP_VALIDATION
-    CLodValidateSourceGroup(packedCluster, visibleClusterReadIndex);
-#endif
     if ((CLOD_HISTOGRAM_READ_MODE_FLAGS & CLOD_HISTOGRAM_READ_FLAG_SKIP_REYES_OWNED) != 0u &&
         CLodIsVisibleClusterOwnedByReyes(visibleClusterReadIndex, CLOD_HISTOGRAM_REYES_OWNERSHIP_BITSET_DESCRIPTOR_INDEX)) {
         CLodSortTelemetryAdd(CLOD_HISTOGRAM_TELEMETRY_DESCRIPTOR_INDEX, WG_COUNTER_RASTER_SORT_HISTOGRAM_REYES_SKIPPED, 1u);

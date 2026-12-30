@@ -37,7 +37,7 @@ public:
 	virtual void SetCLodRootPageAddress(uint32_t part, uint32_t address) = 0;
 	// Until traversal reads the directory (stage 7 of BasicRenderer docs/clod-unified-parts-plan.md): the page map entries of the groups in
 	// the pages from entry on that are used together. Zeros: they are nowhere. No addresses: they will not be loaded, for culling.
-	virtual void WriteCLodPageMap(uint32_t part, uint32_t entry, std::span<const uint32_t> addresses) = 0;
+	virtual void SetCLodPageAddresses(uint32_t part, uint32_t entry, std::span<const uint32_t> addresses) = 0;
 	// Asks for the part that a PartNamed event's number stands for. ServiceCLodParts, called once a service pass, starts the reads and
 	// registers what was read, in the background and a bounded amount each time.
 	virtual void RequestCLodPart(uint32_t, uint32_t /*priority*/) {}

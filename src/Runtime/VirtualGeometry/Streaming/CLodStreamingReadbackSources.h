@@ -13,8 +13,6 @@ enum class CLodReadback : size_t {
     RequestCount,          // 1 uint32
     Requests,              // CLodStreamingRequest
     UseReport,             // clodUsedPagesRootConstants.h
-    SourceMismatchCount,   // 2 uint32: mismatches, clusters checked
-    SourceMismatchDetails, // CLodSourceGroupMismatchDetail
     ShadowDependencyCount, // 1 uint32
     ShadowDependencies,    // org::vsm::VsmPredictedPage
     Count,

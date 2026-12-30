@@ -28,7 +28,7 @@
 #define CLOD_RT_SCENE_CLUSTER_ROWS_UAV UintRootConstant34 // uint per listed cluster: its run's row, from Count to Place.
 #define CLOD_RT_SCENE_DEMAND_UAV UintRootConstant35 // Raw: the demand bitset Count fills (CLOD_RT_DEMAND_*).
 #define CLOD_RT_SCENE_CACHE_ENTRIES_UAV UintRootConstant14 // Raw: the cache's entries.
-#define CLOD_RT_SCENE_CLAS_INFO_UAV UintRootConstant32 // Read by CLOD_ENABLE_SOURCE_GROUP_VALIDATION only.
+#define CLOD_RT_SCENE_CLAS_INFO_UAV UintRootConstant32 // Read by CLOD_RT_VALIDATE_SLABS only.
 #define CLOD_RT_SCENE_CACHE_CTRL_UAV UintRootConstant31 // Raw: the cache's control words: the frame, and what placing counts.
 #define CLOD_RT_SCENE_CLAS_ADDRESSES_UAV UintRootConstant15
 // Part portals (docs/merge_hierarchies.md): a cluster reached through a portal belongs to that placement's instance, not
@@ -383,11 +383,9 @@
 // Cumulative, never cleared: clusters whose build arguments broke the batch's limits, built empty instead, since that is
 // undefined behaviour.
 #define CLOD_RT_COUNTER_REJECTED_CLAS_ARGS 12u
-// Cumulative, with CLOD_ENABLE_SOURCE_GROUP_VALIDATION: listed clusters compared with the group tables and their CLAS with
-// their page, and how many of either disagreed.
+// Cumulative, with CLOD_RT_VALIDATE_SLABS: placed clusters whose CLAS was compared with their page, and those where it was of something else.
 #define CLOD_RT_COUNTER_VALIDATION_CHECKED 13u
-#define CLOD_RT_COUNTER_VALIDATION_LIST 14u
-#define CLOD_RT_COUNTER_VALIDATION_CLAS 15u
+#define CLOD_RT_COUNTER_VALIDATION_CLAS 14u
 #define CLOD_RT_COUNTER_WORDS 16u // Even: the readback slice puts 8-byte-aligned query data after the counters.
 
 // In the instance's BLAS entry: not an index but where to find one.

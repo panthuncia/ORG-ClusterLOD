@@ -5,9 +5,7 @@
 
 #include "CLodShaders/include/clodTraversal.hlsli"
 #include "CLodShaders/include/clodPartAccess.hlsli"
-#if CLOD_PAGE_WALK
 #include "CLodShaders/include/clodPageWalk.hlsli"
-#endif
 
 // Whether CLodAppendVoxelRasterClusterWork computes the live bounds of skinned clusters; without them the clusters pass its
 // tests. A shadow traversal kernel with both this bone loop and CLodResolveAnimatedNodeCullSphere's hangs NVIDIA GPUs (driver
@@ -27,29 +25,16 @@ void CLodAppendVoxelRasterClusterWork(
     uint drawRecordIndex,
     uint assemblyTransformIndex,
     uint viewId,
-#if CLOD_PAGE_WALK
     uint voxelPageAddress,
     CLodVoxelPageHeader voxelPageHeader,
     uint firstCluster, // these are in the page
     uint clusterCount,
     uint materialSlot,
-#else
-    uint localGroupId,
-    CLodGpuGroup voxelGroup,
-    ClusterLODGroupSegment voxelSegment,
-#endif
     float4x4 objectModelMatrix,
     float lodUniformScale,
     ClodCamera cullCamera,
     bool clusterDirtyPageCullingEnabled)
 {
-#if CLOD_PAGE_WALK
-    const uint localGroupId = 0u;
-#else
-    const uint materialSlot = voxelGroup.flags >> CLOD_GROUP_VOXEL_MATERIAL_SLOT_SHIFT;
-    const uint firstCluster = voxelSegment.firstMeshletInPage;
-    const uint clusterCount = voxelSegment.meshletCount;
-#endif
     const ClodMeshTemplate voxelTemplate = ClodLoadMeshTemplateForDraw(drawRecordIndex);
     const uint voxelPaletteIndex = CLodTemplateHasPalette(voxelTemplate)
         ? CLodAssemblyMaterialBase(assemblyTransformIndex) + materialSlot
@@ -67,16 +52,6 @@ void CLodAppendVoxelRasterClusterWork(
     }
 #endif
 
-#if !CLOD_PAGE_WALK
-    uint voxelPageAddress;
-    CLodVoxelPageHeader voxelPageHeader;
-    if (!CLodTryLoadVoxelPageForSegment(voxelGroup, voxelSegment, voxelPageAddress, voxelPageHeader))
-    {
-        WGTelemetryAdd(WG_COUNTER_VOXEL_RASTER_SEGMENT_PAGE_MISSES, 1);
-        CLodNoteVirtualShadowWorkDropped(1u);
-        return;
-    }
-#endif
     const CLodPagePlace voxelPage = CLodPagePlaceOf(voxelPageAddress);
 
     const ClodMeshTemplate voxelInstanceData = ClodLoadMeshTemplateForDraw(drawRecordIndex);
@@ -260,7 +235,6 @@ void CLodAppendVoxelRasterClusterWork(
             viewId,
             drawRecordIndex,
             pageLocalClusterIndex & 0x3FFFu,
-            localGroupId,
             voxelPageAddress,
             voxelVsmPayload);
         // A voxel group is one material: its slot, through the portal's material base, in the root's palette.
@@ -299,9 +273,7 @@ void CLodAppendVoxelRasterClusterWork(
         CLodNoteVirtualShadowWorkDropped(droppedCount);
     }
 }
-#endif
 
-#if CLOD_WG_ENABLE_VOXEL_OUTPUT && CLOD_PAGE_WALK
 // A voxel group has at most so many pages; the bound is for a page that is not what it should be.
 static const uint CLOD_WALK_MAX_LEAF_PAGES = 64u;
 
@@ -367,67 +339,6 @@ void CLodAppendVoxelRasterWorkForLeaf(
         WGTelemetryAdd(WG_COUNTER_VOXEL_RASTER_SEGMENT_PAGE_MISSES, 1);
         CLodNoteVirtualShadowWorkDropped(1u);
     }
-}
-#elif CLOD_WG_ENABLE_VOXEL_OUTPUT
-void CLodAppendVoxelRasterWorkForLeaf(
-    CLodMeshMetadata clodMeshMetadata,
-    uint drawRecordIndex,
-    uint assemblyTransformIndex,
-    uint viewId,
-    ClusterLODNode node,
-    CLodGpuGroup voxelGroup,
-    row_major matrix objectModelMatrix,
-    float lodUniformScale,
-    ClodCamera cullCamera,
-    bool dirtyPageCullingEnabled)
-{
-    if (node.range.kind == CLOD_NODE_VOXEL_LEAF)
-    {
-		const uint firstLocalSegment = node.range.indexOrOffset;
-		const int sectionRefinedGroup = int(node.range.countMinusOne) - 1;
-
-        [loop]
-        for (uint localSegment = firstLocalSegment; localSegment < voxelGroup.segmentCount; ++localSegment)
-        {
-            const uint segGlobalIndex = voxelGroup.firstSegment + localSegment;
-            const ClusterLODGroupSegment seg = CLodLoadGroupSegment(voxelGroup, localSegment);
-            if (seg.refinedGroup != sectionRefinedGroup)
-            {
-                break;
-            }
-
-            WGTelemetryAdd(WG_COUNTER_TRAVERSE_VOXEL_SEGMENT_PAGE_HITS, 1);
-            CLodAppendVoxelRasterClusterWork(
-                clodMeshMetadata,
-                drawRecordIndex,
-                assemblyTransformIndex,
-                viewId,
-                node.range.ownerGroupId,
-                voxelGroup,
-                seg,
-                objectModelMatrix,
-                lodUniformScale,
-                cullCamera,
-                dirtyPageCullingEnabled);
-        }
-        return;
-    }
-
-    const uint segGlobalIndex = node.range.indexOrOffset;
-    const ClusterLODGroupSegment seg = CLodLoadNodeSegment(node);
-    WGTelemetryAdd(WG_COUNTER_TRAVERSE_VOXEL_SEGMENT_PAGE_HITS, 1);
-    CLodAppendVoxelRasterClusterWork(
-        clodMeshMetadata,
-        drawRecordIndex,
-        assemblyTransformIndex,
-        viewId,
-        node.range.ownerGroupId,
-        voxelGroup,
-        seg,
-        objectModelMatrix,
-        lodUniformScale,
-        cullCamera,
-        dirtyPageCullingEnabled);
 }
 #endif
 

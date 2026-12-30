@@ -41,27 +41,12 @@ struct CLodMeshMetadata
 };
 
 static const uint CLOD_MESH_FLAG_PART_PORTAL_ROOT = 1u << 0;
-
-struct ClusterLODNodeSkinningInfo
-{
-    uint boneListOffset;
-    uint boneCountAndFlags;
-};
+static const uint CLOD_MESH_FLAG_NODE_SKINNING = 1u << 1; // its nodes and clusters have bone lists
 
 static const uint CLOD_NODE_SKINNING_FLAG_OVERFLOW = 1u << 0;
 static const uint CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK = 1u << 1;
 static const uint CLOD_NODE_SKINNING_FLAG_STATIC_PARTS = 1u << 2; // beside the listed bones, geometry that stays in the bind pose
 static const uint CLOD_NODE_BONE_LIMIT_HARD_MAX = 64u;
-uint CLodNodeBoneCount(ClusterLODNodeSkinningInfo info) { return info.boneCountAndFlags & 0xFFFFu; }
-uint CLodNodeSkinningFlags(ClusterLODNodeSkinningInfo info) { return info.boneCountAndFlags >> 16u; }
-
-struct CLodHierarchyLevelInfo
-{
-    uint topNode;
-    uint nodeRangeOffset;
-    uint nodeRangeCount;
-    uint pad0;
-};
 
 CLodClusterPagePrefix CLodLoadClusterPagePrefix(uint slabDescriptorIndex, uint pageByteOffset)
 {
@@ -96,16 +81,6 @@ float3 CLodLoadPagePosition(
     return asfloat(slab.Load3(addr));
 }
 
-// Runtime-filled entry: maps group-local page index to where the page is in the pool.
-struct GroupPageMapEntry
-{
-    uint pageAddress; // clodPageAddress.hlsli; CLOD_PAGE_NONE: not mapped
-    uint state;       // CLOD_PAGE_MAP_UNLOADABLE, else 0
-    uint ownerMeshMetadataIndex;
-    uint ownerPageMapBase;
-};
-// GroupPageMapEntry::state of the first, unmapped entry of a group that streaming gave up loading (ClusterLODShaderTypes.h).
-static const uint CLOD_PAGE_MAP_UNLOADABLE = 0xFFFFFFFFu;
 // A word of a part's directory (in its root page, one for each entry): the address of a page that can be read, this for one that cannot be
 // loaded, or CLOD_PAGE_NONE (ClusterLODShaderTypes.h has the same value). Entry 0 has none: the part record says where the root page is.
 static const uint CLOD_DIRECTORY_UNLOADABLE = 0x80000000u;
@@ -125,81 +100,8 @@ struct CLodStreamingRuntimeState
     uint activeGroupsBitsetWordCount;
     uint pad2;
 };
-struct ClodBounds
-{
-    float4 centerAndRadius; // xyz = center, w = radius
-    float error; // simplification error in mesh space
-};
 
-struct ClusterLODGroupSegment
-{
-    int refinedGroup; // -1 => terminal meshlets bucket
-    uint firstMeshletInPage; // page-local start meshlet index
-    uint meshletCount;
-    uint pageIndex; // mesh-local page-map index
-};
-
-// Runtime/CLodGpuTypes.h has the same layout. The builder's record (ClusterLODGroup) is another one.
-struct CLodGpuGroup
-{
-    ClodBounds bounds; // center/radius/error
-
-    uint firstMeshlet;
-    uint meshletCount;
-    uint entryAndDepth; // [0-15] the entry of the group's first page in its part (CLodGroupEntry), 0 too for a group without pages; [16-31] its depth
-
-    uint partIndex; // the CLodMeshMetadata row of the part that owns this group
-    // The group's measured geometric error channel, mesh units: bounds.error when the part has no error channels. See CLodGroupSelectionError and docs/clod-simplification-validation.md, "Stage 3".
-    float measuredGeometricError;
-    uint firstSegment;
-    uint segmentCount;
-
-    // The group's appearance error channel, mesh units: 0 when the part has no error channels.
-    float appearanceError;
-    uint flags;
-    uint pageMapBase; // first page map entry owned by this group
-    uint pageCount;   // number of group-owned page-map slots / streamable pages
-    int parentGroupId; // the parent group (-1 at the top of the part)
-    float maxParentError; // max error of any parent group that refines into this group
-    float representationError; // voxel payload quality/diagnostic error; builder uses it to derive cut boundaries
-    int branchGroupId; // shared group of a forked DAG: its voxel-branch shadow record, or -1
-};
-
-struct ClusterLODNodeRange
-{
-    uint kind; // CLOD_NODE_*
-    uint indexOrOffset; // voxel leaf: group-local section index; segment-leaf: mesh-local segment index
-                         // internal: childOffset (relative to lodNodesBase)
-    uint countMinusOne; // internal: childCountMinusOne; leaf: refinedGroup+1, or 0 for terminal, and further segments (CLodLeafRefinedGroup)
-    uint ownerGroupId;  // leaf: global group index (for page resolution + streaming)
-};
-
-struct ClusterLODTraversalMetric
-{
-    float4 cullCenterAndRadius; // xyz center (mesh space), w radius (mesh space)
-    float4 lodCenterAndRadius; // xyz center (mesh space), w radius (mesh space)
-    float maxQuadricError; // mesh-space conservative error bound for this subtree/leaf
-    // Error channels (docs/clod-simplification-validation.md, "Stage 3"): the subtree's largest measured geometric and appearance
-    // errors, mesh units. Without channels the upload sets them to maxQuadricError and 0. See CLodNodeSelectionError.
-    float maxMeasuredGeometricError;
-    float maxAppearanceError;
-    uint channelFlags;
-};
-
-struct ClusterLODNode
-{
-    ClusterLODNodeRange range;
-    ClusterLODTraversalMetric metric;
-};
-
-static const uint CLOD_NODE_INTERNAL = 0u;
-static const uint CLOD_NODE_VOXEL_LEAF = 1u;
-static const uint CLOD_NODE_SEGMENT_LEAF = 2u;
-static const uint CLOD_NODE_PORTAL = 3u;
 static const uint CLOD_ASSEMBLY_TRANSFORM_SENTINEL = 0xFFFFFFFFu;
-static const uint CLOD_ASSEMBLY_BONE_REMAP_SENTINEL = 0xFFFFFFFFu;
-static const uint CLOD_ASSEMBLY_MAX_STACK_DEPTH = 8u;
-static const uint CLOD_ASSEMBLY_INSTANCE_FLAG_PART_PORTAL = 1u << 31;
 
 struct ClusterLODAssemblyTransform
 {
@@ -208,44 +110,14 @@ struct ClusterLODAssemblyTransform
     float4 row2;
 };
 
-struct ClusterLODAssemblyInstance
-{
-    uint targetNode;
-    uint transformIndex;
-    uint flags;
-    uint stackDepth;
-};
-
 // What a placement gives the part an assembly transform places (CLodAssemblyPlacement).
 struct CLodAssemblyPlacement
 {
     uint materialBase; // first palette row of the part
-    uint boneRemapBase; // into CLod::AssemblyBoneRemapIndices
+    uint boneRemapBase; // for CLodLoadAssemblyBoneRemapIndex
     uint boneRemapCount; // 0: the part's joints are the draw's
     uint reserved;
 };
-
-struct CLodRuntimeAssemblyTransform
-{
-    float4 modelRow0;
-    float4 modelRow1;
-    float4 modelRow2;
-    float4 prevModelRow0;
-    float4 prevModelRow1;
-    float4 prevModelRow2;
-};
-
-static const uint CLOD_GROUP_FLAG_IS_VOXEL = 1u << 0;
-static const uint CLOD_GROUP_FLAG_HAS_PORTALS = 1u << 1; // ClusterLODShaderTypes.h
-static const uint CLOD_GROUP_FLAG_USED_WITH_NEXT = 1u << 3;
-static const uint CLOD_GROUP_FLAG_NO_STAND_IN = 1u << 12;
-// Forked DAGs (ClusterLODShaderTypes.h): branch-only groups, and the voxel-branch boundary records of shared groups.
-static const uint CLOD_GROUP_FLAG_BRANCH_TRIANGLE = 1u << 4;
-static const uint CLOD_GROUP_FLAG_BRANCH_VOXEL = 1u << 5;
-static const uint CLOD_GROUP_FLAG_BRANCH_SHADOW = 1u << 6;
-// Bits 7-8, 9-10 and 11 hold build diagnostics no shader reads (CLOD_GROUP_SIMPLIFY_METHOD_*, CLOD_GROUP_SIMPLIFY_VALIDATION_*,
-// CLOD_GROUP_FLAG_SIMPLIFY_REPLACED, ClusterLODShaderTypes.h).
-static const uint CLOD_GROUP_VOXEL_MATERIAL_SLOT_SHIFT = 16u; // a voxel group's material slot (ClusterLODShaderTypes.h)
 
 uint3 CLodVoxelDecodeCubeCoord(uint packedCoord)
 {

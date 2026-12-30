@@ -6,17 +6,11 @@
 #include "CLodShaders/include/clodTraversal.hlsli"
 #include "CLodShaders/include/clodPartAccess.hlsli"
 
-#if CLOD_PAGE_WALK
 #include "CLodShaders/include/clodPageWalk.hlsli"
-#endif
 
 bool CLodRunIsReplayed(CLodClusterRunRecord run)
 {
-#if CLOD_PAGE_WALK
     return CLodWorkGraphIsPhase2();
-#else
-    return UnpackGroupSourceTag(run.groupIdPacked) == CLOD_RECORD_SOURCE_REPLAY;
-#endif
 }
 
 #define CLUSTER_CULL_BUCKETS_THREADS_PER_GROUP 32
@@ -62,7 +56,7 @@ struct ReyesRasterBatchRecord
 // in a variant wave process the same number of iterations, minimizing WaveActiveMax divergence.
 #if CLOD_UNIFIED_RT
 // The ray tracing view's list, as its own culling would have written it: a packed visible cluster and its side band.
-void CLodUnifiedAppendRayTracingCluster(bool emit, CLodClusterRunRecord b, uint localMeshletIndex, uint groupId, uint paletteIndex)
+void CLodUnifiedAppendRayTracingCluster(bool emit, CLodClusterRunRecord b, uint localMeshletIndex, uint paletteIndex)
 {
     const uint4 mask = WaveActiveBallot(emit);
     const uint count = countbits(mask.x) + countbits(mask.y) + countbits(mask.z) + countbits(mask.w);
@@ -82,7 +76,7 @@ void CLodUnifiedAppendRayTracingCluster(bool emit, CLodClusterRunRecord b, uint 
     }
     globallycoherent RWByteAddressBuffer clusters = ResourceDescriptorHeap[CLOD_WG_RT_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX];
     RWStructuredBuffer<uint2> sideBand = ResourceDescriptorHeap[CLOD_WG_RT_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
-    CLodStoreVisibleClusterForShadowLayer(clusters, index, b.viewId, b.drawRecordIndex, localMeshletIndex, groupId,
+    CLodStoreVisibleClusterForShadowLayer(clusters, index, b.viewId, b.drawRecordIndex, localMeshletIndex,
         b.pageAddress, CLOD_PACKED_VISIBLE_CLUSTER_INVALID_SHADOW_CLIPMAP_INDEX, false);
     sideBand[index] = uint2(b.assemblyTransformIndex, paletteIndex);
 }
@@ -163,10 +157,8 @@ void ClusterCullBody(
     ClodCullingCamera lodCam = (ClodCullingCamera)0;
     bool cullCameraIsOrtho = false;
     bool lodCameraIsOrtho = false;
-#if CLOD_PAGE_WALK
     CLodWalkPage walkPage = (CLodWalkPage)0;
     CLodWalkView walkView = (CLodWalkView)0;
-#endif
     uint groupsBase = 0;
     uint meshVertexFlags = 0u;
     bool templateHasPalette = false;
@@ -299,35 +291,14 @@ void ClusterCullBody(
         forceLodDecision = CLodForcedLevelEnabled(clodMeshMetadata);
         g_clodUnifiedRt = !g_clodRaysDone && CLodUnifiedRtCovered(instanceData, clodMeshMetadata);
 
-#if CLOD_PAGE_WALK
         const CLodPartPageHeader partHeader = CLodLoadPartPageHeader(pageSlabDesc, pageSlabOff);
         partHasMaterialSlots = partHeader.materialSlotCount > 1u;
-        walkPage = CLodWalkPageOf(b.pageAddress, partHeader, b.groupIdPacked);
+        walkPage = CLodWalkPageOf(b.pageAddress, partHeader, b.directory);
         walkView.model = objectModelMatrix;
         walkView.scale = lodUniformScale;
         walkView.lodCam = lodCam;
         walkView.drawRecordIndex = b.drawRecordIndex;
         walkView.viewId = b.viewId;
-#else
-        groupsBase = clodMeshMetadata.groupsBase;
-
-        // Own group EOD for streaming request priority
-        {
-            const CLodGpuGroup ownGrp = CLodLoadClusterGroup(UnpackGroupId(b.groupIdPacked));
-            // Page descriptors name refined groups within their part, which a portal may have reached.
-            groupsBase = CLodLoadMeshMetadata(ownGrp.partIndex).groupsBase;
-            // Only a part with several material slots stores one in its descriptors (word 15 is the host's word otherwise).
-            partHasMaterialSlots = CLodLoadMeshMetadata(ownGrp.partIndex).materialSlotCount > 1u;
-            const float3 ownWorldCenter = mul(float4(ownGrp.bounds.centerAndRadius.xyz, 1.0f), objectModelMatrix).xyz;
-            const float ownWorldRadius = ownGrp.bounds.centerAndRadius.w * lodUniformScale;
-            ownGroupErrorOverDistance = ProjectedGeometricError(
-                ownWorldCenter, ownWorldRadius, CLodGroupSelectionError(ownGrp, lodCam), lodUniformScale,
-                lodCam.viewZ, lodCam.zNear,
-                lodCameraIsOrtho);
-        }
-
-        activeGroupScanCount = CLodStreamedGroupCount();
-#endif
     }
 
     // Meshlet loop - fixed iteration count eliminates WaveActiveMax divergence.
@@ -627,36 +598,11 @@ void ClusterCullBody(
                 // automatically; non-terminal meshlets are suppressed when
                 // the refined child boundary is still above the threshold and
                 // the refined child is resident.
-#if CLOD_PAGE_WALK
                 if (survives && !forceLodDecision &&
                     CLodWalkLinkHides(walkPage, CLodClusterCullLink(clusterCullHeader), walkView, meshletCenterWorld, meshletRadiusWorld)) {
                     survives = false;
                     WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_CONDITION2, 1);
                 }
-#else
-                if (survives && !forceLodDecision) {
-                    const int refinedGroupId =
-                        (int)(clusterCullHeader.primitiveCountAndRefinedGroup >> 16u) - 1;
-                    if (CLodRefinedChildSuppressesParent(
-                        groupsBase,
-                        (uint)refinedGroupId,
-                        refinedGroupId >= 0,
-                        objectModelMatrix,
-                        lodUniformScale,
-                        lodCam,
-                        lodCameraIsOrtho,
-                        b.drawRecordIndex,
-                        b.viewId,
-                        ownGroupErrorOverDistance,
-                        meshletCenterWorld,
-                        meshletRadiusWorld,
-                        true,
-                        true)) {
-                        survives = false;
-                        WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_CONDITION2, 1);
-                    }
-                }
-#endif
 #if CLOD_UNIFIED_RT
                 g_clodMayStream = true;
                 if (g_clodUnifiedRt && !replaySource) {
@@ -722,15 +668,9 @@ void ClusterCullBody(
                             ReplayTryAppendMeshlet(
                                 b.drawRecordIndex,
                                 b.viewId,
-#if CLOD_PAGE_WALK
-                                b.groupIdPacked,
+                                b.directory,
                                 localMeshlet,
                                 b.pageAddress | (g_clodRaysDone ? CLOD_WALK_RAYS_DONE : 0u),
-#else
-                                UnpackGroupId(b.groupIdPacked),
-                                localMeshlet,
-                                b.pageAddress,
-#endif
                                 b.assemblyTransformIndex);
                         }
                         survives = false;
@@ -746,13 +686,8 @@ void ClusterCullBody(
         }
 
         const bool contributes = active && survives;
-#if CLOD_PAGE_WALK
-        const uint visibleGroupId = 0u; // the group is in the cluster's run
-#else
-        const uint visibleGroupId = UnpackGroupId(b.groupIdPacked);
-#endif
 #if CLOD_UNIFIED_RT
-        CLodUnifiedAppendRayTracingCluster(active && unifiedRtEmit, b, localMeshletIndex, visibleGroupId, clusterPaletteIndex);
+        CLodUnifiedAppendRayTracingCluster(active && unifiedRtEmit, b, localMeshletIndex, clusterPaletteIndex);
 #endif
         uint shadowClipmapIndex = CLOD_PACKED_VISIBLE_CLUSTER_INVALID_SHADOW_CLIPMAP_INDEX;
         VsmClipmapInfo shadowClipmapInfo = (VsmClipmapInfo)0;
@@ -847,7 +782,6 @@ void ClusterCullBody(
                         b.viewId,
                         b.drawRecordIndex,
                         localMeshletIndex,
-                        visibleGroupId,
                         b.pageAddress,
                         shadowClipmapIndex,
                         hwMinPageCoord,
@@ -865,7 +799,6 @@ void ClusterCullBody(
                         b.viewId,
                         b.drawRecordIndex,
                         localMeshletIndex,
-                        visibleGroupId,
                         b.pageAddress,
                         shadowClipmapIndex,
                         dynamicShadowLayer);
@@ -961,7 +894,6 @@ void ClusterCullBody(
                             b.viewId,
                             b.drawRecordIndex,
                             localMeshletIndex,
-                            visibleGroupId,
                             b.pageAddress,
                             shadowClipmapIndex,
                             hwMinPageCoord,
@@ -979,7 +911,6 @@ void ClusterCullBody(
                             b.viewId,
                             b.drawRecordIndex,
                             localMeshletIndex,
-                            visibleGroupId,
                             b.pageAddress,
                             shadowClipmapIndex,
                             dynamicShadowLayer);
@@ -1158,7 +1089,6 @@ void ClusterCullBody(
                             b.viewId,
                             b.drawRecordIndex,
                             localMeshletIndex,
-                            visibleGroupId,
                             b.pageAddress,
                             shadowClipmapIndex,
                             hwMinPageCoord,
@@ -1176,7 +1106,6 @@ void ClusterCullBody(
                             b.viewId,
                             b.drawRecordIndex,
                             localMeshletIndex,
-                            visibleGroupId,
                             b.pageAddress,
                             shadowClipmapIndex,
                             dynamicShadowLayer);
@@ -1230,7 +1159,6 @@ void ClusterCullBody(
                         b.viewId,
                         b.drawRecordIndex,
                         localMeshletIndex,
-                        visibleGroupId,
                         b.pageAddress,
                         shadowClipmapIndex,
                         dynamicShadowLayer);
@@ -1286,7 +1214,6 @@ void ClusterCullBody(
                         b.viewId,
                         b.drawRecordIndex,
                         localMeshletIndex,
-                        visibleGroupId,
                         b.pageAddress,
                         shadowClipmapIndex,
                         dynamicShadowLayer);

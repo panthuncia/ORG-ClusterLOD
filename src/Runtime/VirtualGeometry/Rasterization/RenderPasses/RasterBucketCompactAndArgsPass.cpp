@@ -7,6 +7,7 @@
 #include <BasicTelemetry/Tracy.h>
 
 #include <ORGModuleServices/Modules/ModulePipelineService.h>
+#include <ORGModuleServices/Modules/ResourceGroupResolver.h>
 #include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGClusterLOD/Runtime/CLodFrame.h>
 #include <ORGClusterLOD/Runtime/CLodTelemetry.h>
@@ -99,6 +100,7 @@ RasterBucketCompactAndArgsBindings RasterBucketCompactAndArgsPass::Declare(org::
     builder.ShaderResource(
         org::clod::res::MeshTemplates,
         org::clod::res::AssemblyPlacements);
+    if (m_slabs) builder.ShaderResource(org::modules::ResourceGroupResolver(m_slabs));
     org::clod::DeclareCLodSceneImports(builder);
     org::clod::DeclareCLodDeformationImports(builder);
     org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialRaster });

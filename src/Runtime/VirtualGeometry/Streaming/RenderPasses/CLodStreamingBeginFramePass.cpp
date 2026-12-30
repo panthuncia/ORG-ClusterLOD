@@ -57,8 +57,7 @@ CLodStreamingBeginFramePass::CLodStreamingBeginFramePass(
     std::function<org::UploadInstance*()> getUploadInstance,
     std::shared_ptr<org::Buffer> loadCounter,
     std::shared_ptr<org::Buffer> loadRequestKeys,
-    std::shared_ptr<org::Buffer> usedGroupsBits,
-    std::shared_ptr<org::Buffer> sourceGroupMismatchCounter,
+    std::shared_ptr<org::Buffer> usedPageBits,
     std::shared_ptr<org::Buffer> runtimeState,
     std::shared_ptr<org::Buffer> frameConstants,
     uint32_t pagePoolDescriptorBase,
@@ -69,8 +68,7 @@ CLodStreamingBeginFramePass::CLodStreamingBeginFramePass(
     std::function<uint32_t()> getUseRestart)
     : m_loadCounter(std::move(loadCounter))
     , m_loadRequestKeys(std::move(loadRequestKeys))
-    , m_usedGroupsBits(std::move(usedGroupsBits))
-    , m_sourceGroupMismatchCounter(std::move(sourceGroupMismatchCounter))
+    , m_usedPageBits(std::move(usedPageBits))
     , m_runtimeState(std::move(runtimeState))
     , m_frameConstants(std::move(frameConstants))
     , m_pagePoolDescriptorBase(pagePoolDescriptorBase)
@@ -90,13 +88,9 @@ CLodStreamingBeginFrameBindings CLodStreamingBeginFramePass::Declare(org::PassBu
             L"ClearUintStructuredBufferCSMain", "CLodStreamingBeginFrameClearUint")),
         builder.UnorderedAccess(m_loadCounter),
         builder.UnorderedAccess(m_loadRequestKeys),
-        builder.UnorderedAccess(m_usedGroupsBits)};
+        builder.UnorderedAccess(m_usedPageBits)};
     builder.UnorderedAccess(m_runtimeState);
     builder.ConstantBuffer(m_frameConstants);
-    if (m_sourceGroupMismatchCounter) {
-        bindings.sourceMismatchCounter = builder.UnorderedAccess(m_sourceGroupMismatchCounter);
-        bindings.hasSourceMismatchCounter = true;
-    }
     m_clearUint = bindings.clearUint;
     return bindings;
 }
@@ -183,8 +177,7 @@ void CLodStreamingBeginFramePass::Record(const CLodStreamingBeginFrameBindings& 
         context.Commands().Dispatch((count + 63u) / 64u, 1, 1);
     };
     clear(bindings.loadCounter, 0u, 1u);
-    clear(bindings.usedGroupsBits, 0u, CLodUsedBitsWordCount);
-    if (bindings.hasSourceMismatchCounter) clear(bindings.sourceMismatchCounter, 0u, 2u);
+    clear(bindings.usedPageBits, 0u, CLodUsedPageBitsWordCount);
     clear(bindings.loadRequestKeys, 0xffffffffu, CLodStreamingRequestCapacity);
 }
 

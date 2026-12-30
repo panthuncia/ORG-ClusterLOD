@@ -16,7 +16,6 @@
 #include "Interfaces/IDynamicDeclaredResources.h"
 #include "Render/PreparedTablePublisher.h"
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
-#include "VirtualGeometry/Culling/CLodWalkComparison.h"
 #include "VirtualGeometry/Culling/RenderPasses/ComputeCullingCommands.h"
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
 
@@ -51,8 +50,8 @@ public:
 private:
     void CreateWindCache();
     void CreateFrontiers();
-    ComputeCullingPrograms DeclarePrograms(CLodWalk walk) const;
-    void ValidatePrograms(CLodWalk walk, const ComputeCullingPrograms& programs, org::BackendInstanceId device) const;
+    ComputeCullingPrograms DeclarePrograms() const;
+    void ValidatePrograms(const ComputeCullingPrograms& programs, org::BackendInstanceId device) const;
     ComputeCullingShadowViews DeclareVirtualShadow(org::PassBuilder& builder) const;
     void UpdateTraversalDepth(const org::clod::CLodFrame& frame);
     // Takes this frame's views into the view tables; returns whether what the pass declares changed.
@@ -65,7 +64,7 @@ private:
     org::clod::CullingSettingReaders m_settingReaders;
     // The phase 2 (first pass) or replay (second pass) expansion factor setting, read each frame.
     std::function<int64_t()> m_getExpansionFactor;
-    mutable std::array<std::atomic<const org::PipelineStatePayload*>, 2> m_validatedPrograms{}; // by CLodWalk
+    mutable std::atomic<const org::PipelineStatePayload*> m_validatedPrograms{};
     ComputeCullingFrontiers m_frontiers;
     ComputeCullingWindCache m_windCache;
     uint32_t m_sizedFrontierCapacity = 0u;
@@ -82,16 +81,12 @@ private:
     std::vector<uint32_t> m_zeroTelemetryScratch;
     bool m_declaredResourcesChanged = true;
 
-    std::array<std::optional<ComputeCullingPrograms>, 2> m_programs; // by CLodWalk
-    const CLodWalkMode m_walkMode = RequestedCLodWalkMode();
-    std::unique_ptr<CLodWalkComparison> m_comparison;
-    bool m_comparisonCleared = false;
+    std::optional<ComputeCullingPrograms> m_programs; // as last declared
     struct Taken {
         org::clod::CullingSettings settings;
         uint32_t cullingFlags = 0u;
         uint32_t expansionFactor = 1u;
         uint32_t rasterBucketCount = 0u;
-        CLodWalk walk = CLodWalk::Pages;
         // The first pass's workload inputs: the published indirect workloads (immutable per payload) and the views.
         const void* indirectWorkloads = nullptr;
         uint64_t viewsHash = 0u;

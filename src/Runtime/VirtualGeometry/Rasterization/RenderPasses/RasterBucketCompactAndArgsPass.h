@@ -61,6 +61,8 @@ public:
         bool runWhenComputeSWRasterEnabledOnly = false,
         uint32_t softwareRasterClustersPerGroup = 0); // CLodSoftwareRasterClustersPerGroup, with buildSoftwareRasterDispatch
 
+    // The parts' pages, which hold the transforms' material rows.
+    void SetPageSlabs(std::shared_ptr<org::ResourceGroup> slabs) { m_slabs = std::move(slabs); }
     RasterBucketCompactAndArgsBindings Declare(org::PassBuilder& builder);
     RasterBucketCompactAndArgsFrame Prepare(const RasterBucketCompactAndArgsBindings&,
         const org::PassPrepareContext& preparation) const;
@@ -90,6 +92,7 @@ private:
     std::shared_ptr<org::Buffer> m_sortedToUnsortedMappingBuffer;
     std::shared_ptr<org::Buffer> m_reyesOwnershipBitsetBuffer;
     std::shared_ptr<org::Buffer> m_telemetryBuffer;
+    std::shared_ptr<org::ResourceGroup> m_slabs;
 
     uint64_t m_maxVisibleClusters = 0;
     bool m_appendToExisting = false;

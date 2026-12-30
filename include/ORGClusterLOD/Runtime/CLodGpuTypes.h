@@ -79,6 +79,8 @@ static_assert(sizeof(CLodAssemblyPlacement) == 16, "CLodAssemblyPlacement must m
 
 // A hierarchy root: its portals open other meshes (parts) with transforms, which ray tracing places per row.
 inline constexpr uint32_t CLOD_MESH_FLAG_PART_PORTAL_ROOT = 1u << 0;
+// Its nodes and clusters have bone lists: traversal deforms their bounds.
+inline constexpr uint32_t CLOD_MESH_FLAG_NODE_SKINNING = 1u << 1;
 
 // A group as shaders read it, in global indices. The builder's record is ClusterLODGroup; CLodGeometryStore makes this from it at
 // registration.
@@ -168,7 +170,6 @@ struct VisibleCluster {
     unsigned int viewID;
     unsigned int instanceID;
     unsigned int localMeshletIndex;       // page-local meshlet index
-    unsigned int groupID;
     unsigned int pageAddress;             // PagePool::GetPageAddress
     unsigned int shadowClipmapIndex;      // Virtual shadow clipmap index, or 0xFFFFFFFF when not applicable
     unsigned int virtualShadowPayload;
@@ -235,8 +236,6 @@ inline VisibleCluster DecodePackedVisibleCluster(const std::byte* data)
     cluster.instanceID = (word0 >> PackedVisibleClusterViewBits) & PackedVisibleClusterInstanceMask;
     cluster.pageAddress = word1 & ((1u << PackedVisibleClusterPageAddressBits) - 1u);
     cluster.localMeshletIndex = word2 & ((1u << PackedVisibleClusterLocalMeshletBits) - 1u);
-    cluster.groupID = (word1 >> PackedVisibleClusterPageAddressBits) |
-        (((word2 >> PackedVisibleClusterLocalMeshletBits) & 0x1FFu) << (32u - PackedVisibleClusterPageAddressBits));
     cluster.virtualShadowPayload = word3;
 
     const uint32_t encodedClipmapIndex =

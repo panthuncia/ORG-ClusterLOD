@@ -92,16 +92,6 @@ inline constexpr float CLodReyesDiceRatePixelsDefault = 1.0f;
 inline constexpr float CLodReyesDiceRatePixelsMin = 0.125f;
 inline constexpr float CLodReyesDiceRatePixelsMax = 8.0f;
 
-// ORGCLOD_SOURCE_GROUP_VALIDATION=1: every listed cluster's page is compared with the group tables (clodSourceGroupValidation.hlsli).
-inline bool CLodSourceGroupValidationRequested()
-{
-    static const bool requested = [] {
-        const char* text = std::getenv("ORGCLOD_SOURCE_GROUP_VALIDATION");
-        return text != nullptr && text[0] == '1';
-    }();
-    return requested;
-}
-
 inline bool CLodReyesUseNormalMaps()
 {
     return !org::clod::CLodBoolSetting(CLodReyesGeometricNormalSettingName);
@@ -629,12 +619,8 @@ inline constexpr uint32_t CLodMaxViewDepthIndices = 512u;
 // worlds reach 65536 groups, so start above that rather than doubling up to it.
 inline constexpr uint32_t CLodStreamingInitialGroupCapacity = 1u << 17u;
 inline constexpr uint32_t CLodStreamingRequestCapacity = (1u << 16);
-// Groups the per-frame touched bitset covers (CLOD_TOUCHED_GROUP_BIT_GROUPS in clodTraversal.hlsli): all that a
-// link target can name.
-inline constexpr uint32_t CLodTouchedGroupBitsGroups = (1u << 24);
-inline constexpr uint32_t CLodTouchedGroupBitsWordCount = CLodTouchedGroupBitsGroups / 32u;
-// The walk over pages marks pages instead, by address, behind the groups' bits (CLOD_USED_PAGE_BITS_FIRST_WORD in clodPartPages.hlsli).
-inline constexpr uint32_t CLodUsedBitsWordCount = CLodTouchedGroupBitsWordCount + (1u << 20u) / 32u;
+// The pages that the frame used: a bit for each address in the pool (CLOD_PAGE_ADDRESS_BITS).
+inline constexpr uint32_t CLodUsedPageBitsWordCount = (1u << 20u) / 32u;
 
 constexpr uint32_t CLodBitsetWordCount(uint32_t bitCount)
 {

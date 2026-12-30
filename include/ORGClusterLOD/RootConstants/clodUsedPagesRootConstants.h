@@ -9,7 +9,7 @@
 
 #define CLOD_USED_PAGES_STATE_DESCRIPTOR_INDEX UintRootConstant0
 #define CLOD_USED_PAGES_REPORT_DESCRIPTOR_INDEX UintRootConstant1
-#define CLOD_USED_PAGES_GROUPS_DESCRIPTOR_INDEX UintRootConstant2
+#define CLOD_USED_PAGES_BITS_DESCRIPTOR_INDEX UintRootConstant2
 
 // The report: this header, then entries.
 #define CLOD_USE_REPORT_COUNT 0u    // entries wanted; those past the capacity come in a later report
