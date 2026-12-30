@@ -39,6 +39,7 @@ struct World {
 	uint32_t capacity = 0; // of each list
 	uint32_t levels = 0;
 	uint32_t expansion = 1;
+	bool raysKeepPages = false;
 
 	// The same answer for the same question, in any walk.
 	bool Says(Test test, uint32_t a, uint32_t b, uint32_t c, uint32_t d) const

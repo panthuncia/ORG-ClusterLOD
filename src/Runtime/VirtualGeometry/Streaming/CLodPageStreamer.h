@@ -103,6 +103,9 @@ public:
 	void TakeReads();
 	// Starts reads, the highest priority first: of what is always kept, and up to `budget` others.
 	void StartReads(uint32_t budget);
+	// Within the last 10 s a load found no page though the pool could not grow and all that is cold had gone. What is only nice to have in is
+	// better not in use then: use holds a page against any load.
+	bool IsShortOfPages() const { return NowMs() < m_shortUntilMs; }
 	// Tells the GPU, and onChange, what this tick changed.
 	void Publish();
 
@@ -233,6 +236,7 @@ private:
 	std::array<uint32_t, PagePool::kPageSizeClassCount> m_retiringPages{}; // streaming pages on their way to being free
 	std::array<uint32_t, PagePool::kPageSizeClassCount> m_missedPages{};   // that this tick's loads did not get
 	uint32_t m_evictions = 0; // of this tick, to make room
+	uint64_t m_shortUntilMs = 0;
 	int64_t m_idleBytes = 0;  // that LetIdleGo may evict now. Below 0 after one that took much with it
 	double m_idleBytesAt = 0.0;
 	bool m_idleLeft = false;

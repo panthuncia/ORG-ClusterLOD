@@ -1214,6 +1214,7 @@ void CLodStreamingSystem::BeginServiceTick() {
         .idleBytesPerSecond = shares && shares->Short() ? 1ull << 30u : 128ull << 20u,
         .seconds = m_seconds(),
     });
+    m_raysMayKeepPages.store(!m_streamer.IsShortOfPages() && !(shares && shares->Short()), std::memory_order_relaxed);
 }
 
 void CLodStreamingSystem::RebuildStreamingDomainFromSnapshot(ICLodGeometryStorage* meshManager) {

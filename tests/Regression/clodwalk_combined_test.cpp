@@ -9,10 +9,11 @@
 // because a sane scene hides the difference.
 //
 //   agree   raster's and rays' clusters, voxels, instances with another's clusters, what phase 2 gets and draws, the pages asked for and
-//           those kept are the same. Raster asks its camera as often as alone. The walk reads no more nodes than the two together.
+//           those kept for raster are the same. Rays keep, if they may, what a view of theirs that streams keeps, and ask for nothing. Raster asks its camera as often as alone. The walk reads no more nodes than the two together.
 //           Where levels are missing, that is reported
 //   faults  each fault of clodwalk_faults.h, put into the shaders, is noticed
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <cstdlib>
 #include <random>
@@ -76,6 +77,7 @@ public:
 		w.expansion = 1u << m_random.Below(7u);
 		w.capacity = 1u << 16u;
 		w.levels = 40u;
+		w.raysKeepPages = seed % 4u != 0u;
 
 		m_parts.resize(2u + m_random.Below(7u));
 		uint32_t place = 0u;
@@ -354,13 +356,15 @@ std::string Check(World& world, const Walk& combined, const char* rasterName, To
 {
 	const Walk& raster = Find(rasterName);
 	const Walk& rays = Find("rays");
+	const Walk& keeping = Find("rays_keeping");
 	HlslResource::outOfBounds = 0u;
-	Lists rasterFirst, rasterAll, ray, both, bothAll;
+	Lists rasterFirst, rasterAll, ray, kept, both, bothAll;
 	raster.phase1(world, rasterFirst);
 	rasterAll = rasterFirst;
 	raster.phase2(world, rasterAll);
 	rays.phase1(world, ray);
 	if (!ray.requests.empty() || std::ranges::any_of(ray.used, [](uint32_t v) { return v != 0u; })) return "the rays' own walk asks for pages";
+	keeping.phase1(world, kept);
 	combined.phase1(world, both);
 	bothAll = both;
 	raster.phase2(world, bothAll);
@@ -378,7 +382,20 @@ std::string Check(World& world, const Walk& combined, const char* rasterName, To
 			 Same("pages asked for", rasterAll.requests, bothAll.requests) }) {
 		if (!difference.empty()) return difference;
 	}
-	if (rasterAll.used != bothAll.used) return "pages kept";
+	if (!Same("", ray.rays, kept.rays).empty()) return "a rays' walk that streams lists other clusters";
+	uint32_t more = 0u;
+	for (size_t word = 0u; word < both.used.size(); ++word) {
+		const uint32_t forRays = world.raysKeepPages ? kept.used[word] : 0u;
+		if (both.used[word] != (rasterFirst.used[word] | forRays)) return "pages kept in phase 1";
+		if (bothAll.used[word] != (rasterAll.used[word] | forRays)) return "pages kept in phase 2";
+		more += static_cast<uint32_t>(std::popcount(forRays & ~rasterFirst.used[word]));
+	}
+	if (world.raysKeepPages) {
+		for (const Row& row : both.rays) {
+			if ((both.used[row[3] >> 5u] & 1u << (row[3] & 31u)) == 0u) return "a page of rays' clusters is not kept";
+		}
+	}
+	totals.used += more;
 	if (both.rasterTests != rasterFirst.rasterTests) {
 		return "raster asks its camera " + std::to_string(both.rasterTests) + " times, alone " + std::to_string(rasterFirst.rasterTests);
 	}
@@ -431,12 +448,12 @@ int Agree(World& world, uint32_t seed, uint32_t count)
 			}
 		}
 		std::printf("%s: %llu scenes, clusters %llu, voxel leaves %llu, rays %llu (%llu that raster has not), shared instances %llu, replayed %llu, drawn by "
-					"phase 2 %llu, pages asked for %llu, nodes read %llu against %llu, cut short %llu times\n",
+					"phase 2 %llu, pages asked for %llu, nodes read %llu against %llu, cut short %llu times, pages kept for rays alone %llu\n",
 			combined, totals.seeds, totals.raster, totals.voxels, totals.rays, totals.raysBelowRaster, totals.coarse, totals.replayed, totals.phase2,
-			totals.requests, totals.nodes, totals.separateNodes, totals.cutOff);
+			totals.requests, totals.nodes, totals.separateNodes, totals.cutOff, totals.used);
 		const bool voxels = std::string(combined) == "both_voxels";
 		if (totals.raster == 0u || totals.rays == 0u || totals.raysBelowRaster == 0u || totals.coarse == 0u || totals.replayed == 0u || totals.phase2 == 0u ||
-			totals.requests == 0u || totals.cutOff == 0u || totals.tooLarge * 50u > totals.seeds || (voxels && totals.voxels == 0u)) {
+			totals.requests == 0u || totals.cutOff == 0u || totals.used == 0u || totals.tooLarge * 50u > totals.seeds || (voxels && totals.voxels == 0u)) {
 			std::printf("BROKEN: the scenes leave something out\n");
 			return 2;
 		}

@@ -29,6 +29,8 @@ CullingSettingReaders::CullingSettingReaders(const CullingPassConfig& config)
     : predictiveInvalidation([] { return false; })
 #endif
     , frustumCulling(org::clod::CLodBoolSettingGetter(CLodFrustumCullingSettingName))
+    , raysKeepPages([unified = config.unifiedRayTracing, wanted = org::clod::CLodBoolSettingGetter(CLodRaysKeepPagesSettingName),
+                        may = config.raysMayKeepPages] { return unified && wanted() && (!may || may()); })
     , softwareRasterThreshold(org::clod::CLodIntSettingGetter(config.UsesVirtualShadowOutput()
         ? CLodVirtualShadowSoftwareRasterDiameterThresholdSettingName
         : CLodSoftwareRasterDiameterThresholdSettingName))
@@ -43,6 +45,7 @@ CullingSettings ReadCullingSettings(const CullingSettingReaders& readers, uint32
     // Every culling pass reads these every frame: by getters made with the pass.
     result.predictiveInvalidation = readers.predictiveInvalidation();
     result.frustumCulling = readers.frustumCulling();
+    result.raysKeepPages = readers.raysKeepPages();
     result.softwareRasterThreshold = std::min(static_cast<uint32_t>(readers.softwareRasterThreshold()), 0xFFFFu);
     result.forcedTraversalDepth = static_cast<uint32_t>(readers.forcedTraversalDepth());
     result.receiverSubpageMode = maskReceiverSubpageMode;
@@ -63,6 +66,7 @@ uint32_t BuildCullingFlags(const CullingPassConfig& config, const CullingSetting
             flags |= CLOD_WG_FLAG_VSM_RECEIVER_SUBPAGE_MASK;
     }
     if (!settings.frustumCulling) flags |= CLOD_WG_FLAG_DISABLE_FRUSTUM_CULLING;
+    if (settings.raysKeepPages) flags |= CLOD_WG_FLAG_RAYS_KEEP_PAGES;
     if (config.rayTracingView) {
         flags |= CLOD_WG_FLAG_DISABLE_FRUSTUM_CULLING;
         flags &= ~CLOD_WG_FLAG_OCCLUSION_ENABLED;

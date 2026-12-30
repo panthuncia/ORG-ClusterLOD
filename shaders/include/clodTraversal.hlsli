@@ -233,8 +233,8 @@ CLodWalkFor CLodWalkPurposes()
 #endif
 }
 
-// Whether what is wanted for these asks for pages that are not in, and keeps those that are. Raster decides what streams in;
-// rays take what is there, unless they replace it.
+// Whether what is wanted for these asks for pages that are not in. Raster decides what streams in; rays take what is there, unless they
+// replace it.
 bool CLodWalkAsks(CLodWalkFor wanted)
 {
 #if !CLOD_RT_VIEW
@@ -243,6 +243,17 @@ bool CLodWalkAsks(CLodWalkFor wanted)
     return wanted.rays;
 #else
     return false;
+#endif
+}
+
+// Whether pages that are in count as used for these. In a walk for both, rays keep what they use though they ask for nothing: what is off
+// screen stays then, and a turn of the camera reads nothing again. Not while memory is short (CLodStreamingSystem::RaysMayKeepPages).
+bool CLodWalkKeeps(CLodWalkFor wanted)
+{
+#if CLOD_UNIFIED_RT
+    return wanted.raster || (wanted.rays && (CLOD_WG_FLAGS & CLOD_WG_FLAG_RAYS_KEEP_PAGES) != 0u);
+#else
+    return CLodWalkAsks(wanted);
 #endif
 }
 

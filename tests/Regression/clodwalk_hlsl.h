@@ -173,6 +173,11 @@ inline void InterlockedAdd(uint& at, uint v, uint& old)
 	at += v;
 }
 inline void InterlockedOr(uint& at, uint v) { at |= v; }
+inline void InterlockedOr(uint& at, uint v, uint& old)
+{
+	old = at;
+	at |= v;
+}
 
 struct HlslHeapEntry {
 	std::vector<uint>* words;

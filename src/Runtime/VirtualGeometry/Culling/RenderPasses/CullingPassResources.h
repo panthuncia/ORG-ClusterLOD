@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -49,6 +50,8 @@ struct CullingPassConfig {
     bool unifiedRayTracing = false;
     std::shared_ptr<org::Buffer> rtVisibleClusters, rtVisibleClusterTransformIndices, rtVisibleClustersCounter;
     uint32_t rtVisibleClusterCapacity = 0u;
+    // With unifiedRayTracing: CLodStreamingSystem::RaysMayKeepPages. Empty: they may.
+    std::function<bool()> raysMayKeepPages;
     // CLodExtensionOptions::occlusionCulling: per-view depth occlusion is on (UsesPerViewDepthOcclusion outputs only).
     bool occlusionCulling = false;
 

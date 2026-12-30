@@ -28,6 +28,7 @@ struct CullingSettings {
     bool telemetry = false;
     bool predictiveInvalidation = false;
     bool frustumCulling = true;
+    bool raysKeepPages = false;
     uint32_t softwareRasterThreshold = 0u;
     uint32_t forcedTraversalDepth = 0u;
     uint32_t receiverSubpageMode = CLodReceiverSubpageModeOff;
@@ -39,6 +40,7 @@ struct CullingSettingReaders {
     explicit CullingSettingReaders(const CullingPassConfig& config);
     std::function<bool()> predictiveInvalidation;
     std::function<bool()> frustumCulling;
+    std::function<bool()> raysKeepPages;
     std::function<int64_t()> softwareRasterThreshold;
     std::function<int64_t()> forcedTraversalDepth;
 };

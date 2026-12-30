@@ -1130,6 +1130,11 @@ public:
 		}
 		text += ", " + std::to_string(portalGroupsIn) + " of " + std::to_string(portalGroups) + " link groups open";
 		if (coarsest != 0u) return "the coarsest groups of every mesh in, got " + std::to_string(coarsest) + " missing";
+		// Contract (CLodPageStreamer::IsShortOfPages): what was read and finds no page in a full pool says so, and nothing does where all is in.
+		const uint32_t refused = Streamer().GetFigures().ready;
+		text += ", " + std::to_string(refused) + " loads without a page";
+		if (refused != 0u && !Streamer().IsShortOfPages()) return "short of pages, got not short with " + text;
+		if (resident == before.size() && Streamer().IsShortOfPages()) return "not short of pages with all in, got short with " + text;
 		if (!changes.empty()) {
 			uint32_t total = 0;
 			for (const auto& [_, count] : changes) total += count;

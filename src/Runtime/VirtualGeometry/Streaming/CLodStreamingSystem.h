@@ -81,6 +81,10 @@ public:
     // are kept in, and what a page waits for follows the voxel branch while it is active. Applied by the streaming service.
     void SetActiveBranches(uint32_t branches) noexcept { m_requestedActiveBranches.store(branches, std::memory_order_release); }
 
+    // Whether pages that only rays use may count as used (CLOD_WG_FLAG_RAYS_KEEP_PAGES). Not while the pool or the host is short of memory:
+    // they are idle then, so they go before anything that raster uses, and after what was idle before. On any thread.
+    bool RaysMayKeepPages() const noexcept { return m_raysMayKeepPages.load(std::memory_order_relaxed); }
+
     void SetPriorityMode(CLodPriorityMode mode) { m_priorityMode = mode; }
     CLodPriorityMode GetPriorityMode() const { return m_priorityMode; }
 
@@ -203,6 +207,7 @@ private:
     std::shared_ptr<org::services::memory::MemoryShares::Client> m_memoryClient; // of the host's shares, if it has any
     uint64_t m_idlePageMs = 60000u; // CLodPageStreamer::Tick::idleMs, while memory is not short. ORGCLOD_PAGE_IDLE_SECONDS
     CLodUseReportReader m_useReports;
+    std::atomic<bool> m_raysMayKeepPages{ true };
     uint64_t m_streamingTick = 0u;
     std::function<double()> m_seconds = [start = std::chrono::steady_clock::now()] {
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();

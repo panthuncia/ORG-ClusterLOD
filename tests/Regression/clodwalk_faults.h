@@ -44,6 +44,10 @@ inline constexpr Fault kFaults[] = {
 	{ "voxels are drawn where raster is done", "computeCulling.hlsl", "            if (!leaf.drawsFor.raster)\n", "            if (false)\n" },
 	{ "a parent judges a leaf by bounds that raster has not", "computeCulling.hlsl", "childFor.raster && !(childIsLeaf && CLodWalkBoundariesDiffer(child))",
 		"childFor.raster" },
+	{ "rays keep nothing", "include/clodTraversal.hlsli", "(CLOD_WG_FLAGS & CLOD_WG_FLAG_RAYS_KEEP_PAGES) != 0u", "false" },
+	{ "a leaf's page is kept for raster alone", "include/clodPageWalk.hlsli", "CLodWalkAsks(draws), CLodWalkKeeps(draws), missing);",
+		"CLodWalkAsks(draws), draws.raster, missing);" },
+	{ "a portal's page is kept for raster alone", "include/clodPageWalk.hlsli", "    if (CLodWalkKeeps(portal.openFor))", "    if (portal.openFor.raster)" },
 	{ "levels that are missing are not reported", "computeCulling.hlsl", "    CLodNoteTraversalDropped(nodeCounter[0]);\n", "" },
 };
 

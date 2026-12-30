@@ -21,6 +21,7 @@ namespace {
 // How long a page must have been idle to make room for another: once the pool cannot grow, or rather than refusing a load. Before that it is Tick::idleMs.
 constexpr uint64_t kColdMs = 500u;
 constexpr uint64_t kWarmMs = 130u;
+constexpr uint64_t kShortForMs = 10000u; // IsShortOfPages
 // Of a pause between ticks, what counts for how much LetIdleGo may evict; and its most evictions a tick.
 constexpr double kMostIdleSeconds = 0.1;
 constexpr uint32_t kMostIdleEvictions = 32u;
@@ -578,6 +579,7 @@ uint32_t CLodPageStreamer::TakeStreamingPage(uint32_t sizeClass, bool& tooSmall)
 	if (m_pool->CanGrow() || coming) return PagePool::kNoPage;
 	// At the limit another class gives a slab. Meanwhile pages go that are only warm, never ones in use: refusing keeps what is coarser,
 	// evicting would go back and forth.
+	m_shortUntilMs = NowMs() + kShortForMs;
 	(void)m_pool->MoveSlabTo(sizeClass);
 	(void)EvictIdle(sizeClass, kWarmMs, budgetSpent);
 	return PagePool::kNoPage;

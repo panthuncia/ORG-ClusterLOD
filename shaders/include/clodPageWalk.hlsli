@@ -11,7 +11,8 @@
 // Rays draw only what a CLAS can be built of. For them clusters hide only behind a link all of whose targets are such.
 //
 // A walk for raster and rays asks every question for both (CLodWalkFor): raster in its branch, rays in the triangles', each by its own
-// metric. Where a link, bounds or a page are the same for both they are read once. Only raster asks for pages then (CLodWalkAsks).
+// metric. Where a link, bounds or a page are the same for both they are read once. Only raster asks for pages then (CLodWalkAsks); what is
+// in is kept for either (CLodWalkKeeps).
 
 #include "CLodShaders/include/clodTraversal.hlsli"
 #include "CLodShaders/include/clodPartPages.hlsli"
@@ -141,7 +142,9 @@ void CLodMarkPageUsed(uint address)
     const uint bit = 1u << (address & 31u);
     if ((used[word] & bit) == 0u)
     {
-        InterlockedOr(used[word], bit);
+        uint before = 0u;
+        InterlockedOr(used[word], bit, before);
+        CLodCountListed(CLOD_LISTED_KEPT_PAGES, (before & bit) == 0u ? 1u : 0u);
     }
 #endif
 }
@@ -171,15 +174,15 @@ struct CLodWalkMissing
     bool unloadable; // it will never come
 };
 
-// Whether an entry of a part is in. asks: request it if it isn't. noteUse: with asks, keep it if it is.
+// Whether an entry of a part is in. asks: request it if it isn't. keeps: it counts as used if it is.
 bool CLodEntryUsable(
-    uint directory, uint part, uint entry, CLodWalkView view, float priority, bool asks, bool noteUse, inout CLodWalkMissing missing)
+    uint directory, uint part, uint entry, CLodWalkView view, float priority, bool asks, bool keeps, inout CLodWalkMissing missing)
 {
     const uint word = CLodDirectoryWord(directory, entry);
     if ((word & CLOD_PAGE_ADDRESS_MASK) != CLOD_PAGE_NONE)
     {
         WGTelemetryAdd(WG_COUNTER_STREAM_RESIDENT_HITS, 1u);
-        if (asks && noteUse)
+        if (keeps)
         {
             CLodMarkPageUsed(word);
         }
@@ -229,9 +232,9 @@ CLodWalkLink CLodWalkLinkOf(uint name, bool forRaster)
     return link;
 }
 
-// Whether every page that a link needs is in. asks, noteUse: as in CLodEntryUsable.
+// Whether every page that a link needs is in. asks, keeps: as in CLodEntryUsable.
 bool CLodLinkUsable(
-    CLodWalkPage page, CLodWalkLink link, CLodWalkView view, float priority, bool asks, bool noteUse, inout CLodWalkMissing missing)
+    CLodWalkPage page, CLodWalkLink link, CLodWalkView view, float priority, bool asks, bool keeps, inout CLodWalkMissing missing)
 {
     bool usable = true;
     [loop]
@@ -267,7 +270,7 @@ bool CLodLinkUsable(
                 continue;
             }
         }
-        if (!CLodEntryUsable(directory, part, CLodLinkWordEntry(word), view, priority, asks, noteUse, missing))
+        if (!CLodEntryUsable(directory, part, CLodLinkWordEntry(word), view, priority, asks, keeps, missing))
         {
             usable = false;
         }
@@ -293,9 +296,9 @@ CLodWalkFor CLodWalkRound(uint round, bool apart, CLodWalkFor asked)
     return CLodWalkForOf(false, asked.rays && apart && asked.raster);
 }
 
-// CLodLinkUsable for each of those asked.
+// CLodLinkUsable for each of those asked. The targets are kept.
 CLodWalkFor CLodWalkLinkUsable(
-    CLodWalkPage page, uint name, CLodWalkView view, float priority, bool noteUse, CLodWalkFor asked, inout CLodWalkMissing missing)
+    CLodWalkPage page, uint name, CLodWalkView view, float priority, CLodWalkFor asked, inout CLodWalkMissing missing)
 {
     CLodWalkFor usable = CLodWalkForOf(false, false);
     const bool apart = CLodWalkLinksDiffer(name);
@@ -308,7 +311,7 @@ CLodWalkFor CLodWalkLinkUsable(
             break;
         }
         const bool allIn =
-            CLodLinkUsable(page, CLodWalkLinkOf(name, now.raster), view, priority, CLodWalkAsks(now), noteUse, missing);
+            CLodLinkUsable(page, CLodWalkLinkOf(name, now.raster), view, priority, CLodWalkAsks(now), CLodWalkKeeps(now), missing);
         usable.raster = usable.raster || (now.raster && allIn);
         usable.rays = usable.rays || (now.rays && allIn);
     }
@@ -498,7 +501,7 @@ CLodWalkPortal CLodWalkOpenPortal(CLodPageNode node, uint nodeName, CLodPartPage
         }
         const CLodWalkLink link = CLodWalkLinkOf(record.link, now.raster);
         CLodWalkMissing missing = (CLodWalkMissing)0;
-        const bool targetsIn = CLodLinkUsable(page, link, view, priority, CLodWalkAsks(now), true, missing);
+        const bool targetsIn = CLodLinkUsable(page, link, view, priority, CLodWalkAsks(now), CLodWalkKeeps(now), missing);
 
         // The clusters that stand for it have to be in too: without them something coarser is drawn, which hides for their group alone.
         // Rays that go through at any distance have none.
@@ -525,7 +528,7 @@ CLodWalkPortal CLodWalkOpenPortal(CLodPageNode node, uint nodeName, CLodPartPage
         return portal;
     }
 
-    if (CLodWalkAsks(portal.openFor))
+    if (CLodWalkKeeps(portal.openFor))
     {
         CLodMarkPageUsed(nodeName);
     }
@@ -603,12 +606,12 @@ CLodWalkLeaf CLodWalkPrepareLeaf(
     const CLodRunAddress run = { node.target };
     CLodWalkMissing missing = (CLodWalkMissing)0;
     const bool runIn =
-        CLodEntryUsable(page.directory, page.owner, CLodRunAddressEntry(run), view, priority, CLodWalkAsks(draws), true, missing);
+        CLodEntryUsable(page.directory, page.owner, CLodRunAddressEntry(run), view, priority, CLodWalkAsks(draws), CLodWalkKeeps(draws), missing);
     // The clusters it replaces hide once all of its set are in.
     const uint member = CLodPageNodeMemberLink(node);
     if (member != 0u)
     {
-        draws = CLodWalkLinkUsable(page, member, view, priority, true, draws, missing);
+        draws = CLodWalkLinkUsable(page, member, view, priority, draws, missing);
     }
     if (!runIn || !CLodWalkForAny(draws))
     {

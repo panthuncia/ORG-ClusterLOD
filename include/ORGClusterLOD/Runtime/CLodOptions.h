@@ -70,6 +70,7 @@ enum class CLodTransparencyMode : uint8_t {
 inline constexpr const char* CLodSoftwareRasterModeSettingName = "clodSoftwareRasterMode";
 inline constexpr const char* CLodCullingBackendSettingName = "clodCullingBackend";
 inline constexpr const char* CLodUnifiedCullingSettingName = "clodUnifiedCulling";
+inline constexpr const char* CLodRaysKeepPagesSettingName = "clodRaysKeepPages";
 inline constexpr const char* CLodSoftwareRasterModeNames[] = {
     "Disabled",
     "Compute",
