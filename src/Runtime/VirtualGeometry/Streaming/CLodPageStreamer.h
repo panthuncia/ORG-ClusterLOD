@@ -57,13 +57,16 @@ public:
 	// Forgets everything, and tells the storage and onChange that no page is there. The pool is reset: nothing on the GPU may read it any more.
 	void Clear();
 
-	// uploadBatch: the one that uploads go with from now on. arrivedBatch: it and all before it have. quietTicks: how long after a batch arrived a
-	// frame may still use what it took away.
+	// uploadBatch: the one that uploads go with from now on. arrivedBatch: it and all before it have, on the GPU. The frames' counts are the
+	// host's (CLodFrameProgress), read after arrivedBatch: what a batch took away may be used by the frames submitted until it arrived and by the
+	// one after them, which may be recorded already. Ticks say nothing of that: any number of them can fall into one frame.
 	struct Tick {
 		uint64_t number = 0;
 		uint64_t uploadBatch = 1;
 		uint64_t arrivedBatch = 0;
-		uint32_t quietTicks = 5;
+		uint64_t framesSubmitted = 0;
+		uint64_t framesFinished = 0;
+		uint32_t requestFrames = 10; // how many frames a page that is ready waits for room without a request
 		uint32_t mostEvictions = 64; // that make room for requests
 		// How long a page stays that nothing needs, and how fast such pages go then. Less and faster when memory is short.
 		uint64_t idleMs = 60000;
@@ -168,7 +171,8 @@ private:
 		uint32_t priority = 0;
 		uint32_t load = 0;    // counts the loads, so that one that was given up is not taken for the next
 		uint64_t batch = 0;   // that its contents went with
-		uint64_t lastRequest = 0;
+		uint64_t lastRequest = 0;      // the tick
+		uint64_t lastRequestFrame = 0; // the frames submitted then
 		uint32_t lastPriority = 0;    // the highest it was asked for with in that tick, and what it waits for with it
 		uint32_t directoryOffset = 0; // a root page's
 	};
@@ -197,7 +201,7 @@ private:
 	struct Retiring {
 		uint32_t poolPage = PagePool::kNoPage; // none: the number of a part that was forgotten
 		uint64_t batch = 0;
-		uint64_t freeTick = 0; // 0: the batch has not arrived
+		std::optional<uint64_t> lastFrame; // that may use it, known once the batch has arrived
 		uint32_t part = 0;
 	};
 	using QueueKey = std::pair<uint32_t, Slot>; // the highest priority first

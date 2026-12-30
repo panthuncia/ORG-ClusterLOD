@@ -1202,12 +1202,17 @@ void CLodStreamingSystem::BeginServiceTick() {
     const CLodPageStreamer::Figures loads = m_streamer.GetFigures();
     const uint32_t underWay = loads.queued + loads.reading + loads.ready + loads.uploading;
     const auto* const shares = HostMemoryShares();
+    // In this order: a frame submitted before the batch arrived must be among those counted.
+    const uint64_t arrivedBatch = ArrivedUploadBatch();
+    const CLodFrameProgress frames = CLodHostFrameProgress();
     m_streamer.BeginTick({
         .number = m_streamingTick,
         .uploadBatch = m_nextUploadBatchId.load(std::memory_order_relaxed) + 1u,
-        .arrivedBatch = ArrivedUploadBatch(),
+        .arrivedBatch = arrivedBatch,
+        .framesSubmitted = frames.submitted,
+        .framesFinished = frames.finished,
         // As long as a readback can take, and two more.
-        .quietTicks = m_streamingReadbackRingSize + 2u,
+        .requestFrames = m_streamingReadbackRingSize + 2u,
         .mostEvictions = std::max({ 32u, std::clamp(m_streamingCpuUploadBudgetRequests / 8u, 16u, 512u), std::clamp(underWay / 16u, 16u, 512u) }),
         .idleMs = shares ? std::min(m_idlePageMs, shares->IdleMs()) : m_idlePageMs,
         // A loading burst's worth when others wait for the memory.

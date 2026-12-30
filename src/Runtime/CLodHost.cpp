@@ -169,6 +169,7 @@ namespace org::clod {
 		if (!services.taskRunner) missing += " taskRunner";
 		if (!services.device) missing += " device";
 		if (!services.publishedState) missing += " publishedState";
+		if (!services.frameProgress) missing += " frameProgress";
 		if (!services.rasterBucketTraits) missing += " rasterBucketTraits";
 		if (services.moduleHost) {
 			installed->pipelines = services.moduleHost->GetService<modules::IModulePipelineService>();
@@ -191,6 +192,7 @@ namespace org::clod {
 	}
 
 	bool CLodHostServicesInstalled() { return TryInstalled() != nullptr; }
+	CLodFrameProgress CLodHostFrameProgress() { return Required().services.frameProgress(); }
 
 	const CLodHostServices& InstalledCLodHostServices() { return Required().services; }
 

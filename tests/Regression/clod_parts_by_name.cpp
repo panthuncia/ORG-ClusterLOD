@@ -199,6 +199,7 @@ void InstallHost(rhi::Device device) {
 	services.taskRunner = g_tasks;
 	services.device = [device] { return device; };
 	services.publishedState = std::make_shared<NoPublishedState>();
+	services.frameProgress = [] { return clod::CLodFrameProgress{}; };
 	services.rasterBucketTraits = [](uint32_t) { return 0u; };
 	clod::InstallCLodHostServices(std::move(services));
 }
@@ -654,17 +655,22 @@ public:
 		m_storage.onGone = [this](uint32_t part) { PartGone(part); };
 		StartStreaming();
 	}
-	uint32_t returns = 0, reused = 0, resets = 0, checks = 0, released = 0, waited = 0;
+	uint32_t returns = 0, reused = 0, resets = 0, checks = 0, released = 0, waited = 0, held = 0;
 
 	std::string Play(uint32_t steps, bool toTheEnd) {
 		for (uint32_t step = 0; step < steps && m_run.error.empty(); ++step) {
+			if (step % 64u == 0u) m_pace = static_cast<Pace>(Below(4u));
 			switch (Below(12u)) {
 			case 0: Register(); break;
 			case 1:
 			case 2: Show(); break;
 			case 3: Hide(); break;
-			case 4: Submit(); break;
-			case 5: EndFrame(); break;
+			case 4:
+				if (m_pace != Pace::NoFrames) Submit();
+				break;
+			case 5:
+				if (m_pace != Pace::NoFrames && (m_pace != Pace::LongFrames || Below(8u) == 0u)) EndFrame();
+				break;
 			case 6:
 			case 7: g_tasks->RunOne(m_random); break;
 			case 8:
@@ -673,7 +679,9 @@ public:
 			case 9:
 				if (Below(30u) == 0u) Settle();
 				break;
-			default: Tick(); break;
+			default:
+				for (uint32_t ticks = m_pace == Pace::Even ? 1u : 1u + Below(16u); ticks != 0u; --ticks) Tick();
+				break;
 			}
 		}
 		if (!toTheEnd || !m_run.error.empty()) return m_run.error; // and all goes as it is
@@ -690,6 +698,8 @@ public:
 	}
 
 private:
+	// Ticks and frames have nothing to do with each other: the first come with every wake of the service, the others as the GPU is done.
+	enum class Pace : uint32_t { Even, ManyTicks, LongFrames, NoFrames };
 	struct Mesh {
 		bool isRoot = false;
 		uint32_t index = 0;
@@ -712,8 +722,16 @@ private:
 		size_t mesh = 0;
 		uint32_t row = 0;
 	};
+	// What a frame read from the directory, and may use until it is over.
+	struct Held {
+		std::string name;
+		uint32_t address = 0;
+		std::pair<const void*, uint64_t> place;
+		uint64_t content = 0;
+	};
 	struct Frame {
 		std::vector<Drawn> drawn;
+		std::vector<Held> held;
 		std::vector<CLodMeshMetadata> rows; // as published when it was submitted
 		std::vector<Leaving> releases;      // once it is over
 	};
@@ -818,8 +836,15 @@ private:
 
 	// ---- Frames
 
+	// The last frame is recorded until the next one begins, or its end is waited for. The host counts it as submitted only then.
+	void CloseFrame() {
+		if (std::exchange(m_recording, false)) ++m_framesSubmitted;
+	}
+	uint64_t LastFrameBegun() const { return m_framesSubmitted + (m_recording ? 1u : 0u); }
 	void Submit() {
 		if (m_frames.size() >= 3u) return;
+		CloseFrame();
+		m_recording = true;
 		Frame frame;
 		frame.rows = m_run.Rows<CLodMeshMetadata>(res::MeshMetadata);
 		CLodStreamingDomainSnapshot snapshot;
@@ -833,9 +858,32 @@ private:
 			frame.drawn.push_back({ NameOf(mesh), mesh.part, mesh.isRoot ? mesh.index : ~0u, mesh.isRoot ? mesh.index : ~0u, streamed->references, mesh.ready });
 		}
 		m_frames.push_back(std::move(frame));
+		Hold(m_frames.back());
+	}
+	void Hold(Frame& frame) {
+		const auto hold = [&](uint32_t part, const std::string& name) {
+			const uint32_t word = m_words[part];
+			if (word == 0u || word == CLOD_DIRECTORY_UNLOADABLE || std::ranges::any_of(frame.held, [&](const Held& each) { return each.address == word; })) return;
+			const auto place = Places().find(word);
+			const auto content = place != Places().end() ? m_contents.find(place->second) : m_contents.end();
+			if (content == m_contents.end()) Expect(false, "a page where a root page's word leads");
+			else frame.held.push_back({ name, word, place->second, content->second.content });
+		};
+		for (const Drawn& drawn : frame.drawn) {
+			hold(drawn.part, drawn.name);
+			if (drawn.references == nullptr) continue;
+			for (const CLodPartReference& reference : *drawn.references) hold(reference.part, std::format("part {}", reference.part));
+		}
 	}
 	// The GPU reads at any time until the frame is over.
 	void Look(const Frame& frame) {
+		for (const Held& each : frame.held) {
+			++held;
+			const auto place = Places().find(each.address);
+			Expect(place != Places().end() && place->second == each.place, std::format("the memory of a page of '{}' there while a frame may read it", each.name));
+			const auto content = m_contents.find(each.place);
+			Expect(content != m_contents.end() && content->second.content == each.content, std::format("a page of '{}' as it was while a frame may read it", each.name));
+		}
 		for (const Drawn& drawn : frame.drawn) {
 			++checks;
 			Expect(StoreRun::Loaded(frame.rows.at(drawn.part)), "a row for a mesh that is drawn");
@@ -877,9 +925,11 @@ private:
 	}
 	void EndFrame() {
 		if (m_frames.empty()) return;
+		if (m_frames.size() == 1u) CloseFrame();
 		Look(m_frames.front());
 		const Frame frame = std::move(m_frames.front());
 		m_frames.pop_front();
+		++m_framesFinished;
 		for (const Leaving& leaving : frame.releases) Release(leaving);
 	}
 
@@ -899,7 +949,11 @@ private:
 			}
 			uint64_t hash = 1469598103934665603ull;
 			for (size_t i = 0; i < bytes; ++i) hash = (hash ^ static_cast<uint8_t>(static_cast<const std::byte*>(data)[i])) * 1099511628211ull;
-			m_batch.push_back({ .part = *part, .place = { target.pinned.get(), offset }, .content = hash });
+			const std::pair<const void*, uint64_t> place{ target.pinned.get(), offset };
+			for (const Frame& frame : m_frames) {
+				for (const Held& each : frame.held) Expect(each.place != place, std::format("no page given out again that a frame may read: it was one of '{}', and is one of part {} now", each.name, *part));
+			}
+			m_batch.push_back({ .part = *part, .place = place, .content = hash });
 		});
 		m_streamer.Attach(&m_storage);
 		m_fullReset = true;
@@ -919,6 +973,7 @@ private:
 		m_words.resize(kMaxCLodParts, 0u);
 		Expect(std::ranges::all_of(m_words, [](uint32_t word) { return word == 0u || word == CLOD_DIRECTORY_UNLOADABLE; }), "no page to be found once streaming has stopped");
 		m_contents.clear();
+		m_wordTaken.clear();
 		m_late.clear();
 		for (Mesh& mesh : m_meshes) {
 			mesh.ready = false;
@@ -928,8 +983,10 @@ private:
 	}
 	void Arrive() {
 		for (const Upload& upload : m_batches.front()) {
-			if (upload.rootWord) m_words.at(upload.part) = upload.value;
-			else if (upload.place.first != nullptr) m_contents[upload.place] = { upload.part, upload.content };
+			if (upload.rootWord) {
+				if (upload.value == 0u && m_words.at(upload.part) != 0u) m_wordTaken[upload.part] = LastFrameBegun();
+				m_words.at(upload.part) = upload.value;
+			} else if (upload.place.first != nullptr) m_contents[upload.place] = { upload.part, upload.content };
 		}
 		m_batches.pop_front();
 		++m_arrived;
@@ -966,6 +1023,10 @@ private:
 		Expect(m_forgotten.erase(part) == 1u, "a number gone after it was forgotten");
 		m_goneParts.insert(part);
 		Expect(m_words.at(part) == 0u || m_stopping, "no page under a number that is gone");
+		if (const auto taken = m_wordTaken.find(part); taken != m_wordTaken.end()) {
+			Expect(m_stopping || taken->second <= m_framesFinished, "no number gone before the frames are over that may have found a page under it");
+			m_wordTaken.erase(taken);
+		}
 		for (const Frame& frame : m_frames) {
 			for (const Drawn& drawn : frame.drawn) {
 				Expect(drawn.part != part && (drawn.references == nullptr || !std::ranges::contains(*drawn.references, part, &CLodPartReference::part)), "no number gone that a frame can name");
@@ -975,8 +1036,13 @@ private:
 	void Tick(double seconds = 0.016) {
 		m_places.reset();
 		while (!m_batches.empty() && Below(3u) != 0u) Arrive();
+		for (Frame& frame : m_frames) {
+			if (Below(4u) == 0u) Hold(frame);
+		}
+		m_places.reset();
 		m_seconds += seconds;
-		m_streamer.BeginTick({ .number = ++m_tick, .uploadBatch = m_sealed + 1u, .arrivedBatch = m_arrived, .quietTicks = 4u, .idleMs = m_idleMs, .seconds = m_seconds });
+		m_streamer.BeginTick({ .number = ++m_tick, .uploadBatch = m_sealed + 1u, .arrivedBatch = m_arrived, .framesSubmitted = m_framesSubmitted, .framesFinished = m_framesFinished,
+			.requestFrames = 4u, .idleMs = m_idleMs, .seconds = m_seconds });
 		TakeEvents();
 		std::erase_if(m_late, [&](const auto& request) {
 			if (request.first > m_tick) return false;
@@ -1005,6 +1071,10 @@ private:
 		for (uint32_t round = 0; round < 2000u && m_run.error.empty(); ++round) {
 			if (round > 100u) std::this_thread::sleep_for(std::chrono::milliseconds(1)); // the pool gets its memory from another thread
 			while (g_tasks->RunOne(m_random)) {}
+			if (m_frames.empty()) { // one that draws nothing
+				++m_framesSubmitted;
+				++m_framesFinished;
+			}
 			Tick();
 			const auto figures = m_streamer.GetFigures();
 			if (round > 30u && m_late.empty() && m_batches.empty() && m_forgotten.empty() && figures.queued + figures.reading + figures.ready + figures.uploading + figures.retiringPages == 0u &&
@@ -1093,6 +1163,10 @@ private:
 	std::optional<std::map<uint32_t, std::pair<const void*, uint64_t>>> m_places; // by address, in this tick
 	std::vector<Upload> m_batch;
 	std::deque<std::vector<Upload>> m_batches;
+	std::map<uint32_t, uint64_t> m_wordTaken; // by number: the last frame begun when its root page's word was cleared
+	Pace m_pace = Pace::Even;
+	bool m_recording = false; // the last of m_frames
+	uint64_t m_framesSubmitted = 0, m_framesFinished = 0;
 	uint64_t m_sealed = 0, m_arrived = 0, m_tick = 0;
 	double m_seconds = 1.0;
 	bool m_fullReset = true, m_stopping = false;
@@ -1108,7 +1182,7 @@ int RunLife(uint64_t first, uint32_t count, bool faulty) {
 		}
 	}
 	int failures = 0;
-	uint64_t returns = 0, reused = 0, resets = 0, checks = 0, released = 0, waited = 0;
+	uint64_t returns = 0, reused = 0, resets = 0, checks = 0, released = 0, waited = 0, held = 0;
 	const auto begin = std::chrono::steady_clock::now();
 	uint32_t cases = 0;
 	for (uint64_t seed = first; seed < first + count && failures < 3; ++seed, ++cases) {
@@ -1116,14 +1190,14 @@ int RunLife(uint64_t first, uint32_t count, bool faulty) {
 		org::DeletionManager::GetInstance().DrainAll(); // what the case before left: no queue runs
 		LifeRun run(seed, reference, faulty);
 		const std::string error = run.Play(200u + static_cast<uint32_t>(seed * 7919u % 2500u), seed % 4u != 0u);
-		returns += run.returns, reused += run.reused, resets += run.resets, checks += run.checks, released += run.released, waited += run.waited;
+		returns += run.returns, reused += run.reused, resets += run.resets, checks += run.checks, released += run.released, waited += run.waited, held += run.held;
 		if (error.empty()) continue;
 		++failures;
 		std::printf("BUG clod-life: expected %s [seed %llu]\n", error.c_str(), static_cast<unsigned long long>(seed));
 	}
-	std::printf("life: %u cases, %d failures; %llu templates released, %llu meshes came back, %llu under a number that was another's, %llu resets, %llu looks, %llu times not ready\n", cases, failures,
+	std::printf("life: %u cases, %d failures; %llu templates released, %llu meshes came back, %llu under a number that was another's, %llu resets, %llu looks, %llu pages held by frames, %llu times not ready\n", cases, failures,
 		static_cast<unsigned long long>(released), static_cast<unsigned long long>(returns), static_cast<unsigned long long>(reused), static_cast<unsigned long long>(resets),
-		static_cast<unsigned long long>(checks), static_cast<unsigned long long>(waited));
+		static_cast<unsigned long long>(checks), static_cast<unsigned long long>(held), static_cast<unsigned long long>(waited));
 	if (failures == 0 && cases >= 20u && (returns == 0u || reused == 0u || resets == 0u)) {
 		std::puts("CONTROL FAILED: expected returns, numbers used again, and resets");
 		return kBroken;

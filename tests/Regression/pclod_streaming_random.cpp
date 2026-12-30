@@ -179,6 +179,8 @@ public:
 	modules::ModuleCommandSignature DeclareCommandSignature(const modules::CommandSignatureDesc&) override { return {}; }
 };
 
+std::atomic<uint64_t> g_framesSubmitted = 0; // one with every tick; three are in flight
+
 class NoFrames final : public clod::ICLodFrameSource {
 public:
 	std::shared_ptr<const clod::CLodFrame> ReadBuildSeed() const override { return nullptr; }
@@ -216,6 +218,7 @@ void InstallHost(rhi::Device device) {
 	services.taskRunner = std::make_shared<NoTasks>();
 	services.device = [device] { return device; };
 	services.publishedState = std::make_shared<NoPublishedState>();
+	services.frameProgress = [] { return clod::CLodFrameProgress{ g_framesSubmitted, g_framesSubmitted - std::min<uint64_t>(g_framesSubmitted, 3u) }; };
 	services.rasterBucketTraits = [](uint32_t) { return 0u; };
 	clod::InstallCLodHostServices(std::move(services));
 }
@@ -377,6 +380,7 @@ public:
 	// A tick of the disk: reads end in any order.
 	void Tick() {
 		++m_ticks;
+		++g_framesSubmitted;
 		for (auto it = m_reads.begin(); it != m_reads.end();) {
 			if (it->second.ticks > 0u) {
 				--it->second.ticks;

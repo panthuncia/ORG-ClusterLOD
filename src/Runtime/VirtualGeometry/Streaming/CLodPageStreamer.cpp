@@ -80,11 +80,11 @@ void CLodPageStreamer::BeginTick(const Tick& tick) {
 	m_missedPages = {};
 	m_pool->SetUploadBatch(tick.uploadBatch);
 	for (Retiring& retiring : m_retiring) {
-		if (retiring.freeTick != 0u) continue;
+		if (retiring.lastFrame) continue;
 		if (retiring.batch > tick.arrivedBatch) break;
-		retiring.freeTick = tick.number + tick.quietTicks;
+		retiring.lastFrame = tick.framesSubmitted + 1u;
 	}
-	while (!m_retiring.empty() && m_retiring.front().freeTick != 0u && tick.number >= m_retiring.front().freeTick) {
+	while (!m_retiring.empty() && m_retiring.front().lastFrame && *m_retiring.front().lastFrame <= tick.framesFinished) {
 		const Retiring free = m_retiring.front();
 		m_retiring.pop_front();
 		if (free.poolPage != PagePool::kNoPage) {
@@ -354,6 +354,7 @@ bool CLodPageStreamer::Load(Slot slot, uint32_t priority, uint64_t decodedNs) {
 	Page& page = m_pages[slot];
 	page.lastPriority = page.lastRequest == m_tick.number ? std::max(page.lastPriority, priority) : priority;
 	page.lastRequest = m_tick.number;
+	page.lastRequestFrame = m_tick.framesSubmitted;
 	if (m_residency.IsIn(slot)) return false;
 	if (trace != nullptr) trace->Requested(slot, NameOf(slot), priority, decodedNs);
 	if (m_residency.StateOf(slot) == CLodPageResidency::State::Absent) {
@@ -494,7 +495,7 @@ void CLodPageStreamer::TakeReads() {
 	for (const auto& [_, slot] : order) (void)Place(slot);
 	// What no view has asked for since does not wait for room.
 	for (const auto& [_, slot] : order) {
-		if (m_pages[slot].step == Step::Ready && !m_residency.IsKept(slot) && m_tick.number > m_pages[slot].lastRequest + m_tick.quietTicks) GiveUp(slot);
+		if (m_pages[slot].step == Step::Ready && !m_residency.IsKept(slot) && m_tick.framesSubmitted > m_pages[slot].lastRequestFrame + m_tick.requestFrames) GiveUp(slot);
 	}
 }
 
@@ -518,9 +519,10 @@ bool CLodPageStreamer::Place(Slot slot) {
 		}
 		// Went, or could not be read, since the request.
 		for (const Slot on : absent) {
-			const uint64_t lastRequest = m_pages[slot].lastRequest;
+			const uint64_t lastRequest = m_pages[slot].lastRequest, lastRequestFrame = m_pages[slot].lastRequestFrame;
 			(void)Load(on, OneHigher(m_pages[slot].priority), 0u);
 			m_pages[on].lastRequest = lastRequest;
+			m_pages[on].lastRequestFrame = lastRequestFrame;
 		}
 	}
 	if (waits) {
@@ -731,7 +733,7 @@ void CLodPageStreamer::Retire(Slot slot, uint64_t batch) {
 		m_slotOfPoolPage[poolPage] = kNone;
 		m_slotOfAddress[m_pool->GetPageAddress(poolPage)] = kNone;
 		if (!m_pool->IsPinned(poolPage)) ++m_retiringPages[m_pool->GetPageSizeClassIndex(poolPage)];
-		m_retiring.push_back({ poolPage, batch, 0u });
+		m_retiring.push_back({ .poolPage = poolPage, .batch = batch });
 	}
 }
 
