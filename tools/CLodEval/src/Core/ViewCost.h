@@ -34,7 +34,7 @@ class ViewCostMeasurer {
 public:
 	ViewCostMeasurer(const CachedMesh& root);
 
-	ViewCost Measure(const DirectX::XMFLOAT3& eye, float pixelWorld, float threshold, bool checkEdges) const;
+	ViewCost Measure(const DirectX::XMFLOAT3& eye, float pixelWorld, float threshold, bool checkEdges, uint32_t skippedGroupFlags = 0u) const;
 	const std::vector<std::string>& Problems() const { return m_problems; }
 
 private:

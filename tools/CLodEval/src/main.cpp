@@ -74,7 +74,7 @@ constexpr const char* kUsage = R"(CLodEval: measure CLod hierarchies.
       Describe merge-hierarchy roots: the merge tree by level, portals and parts, and what each cut draws.
   CLodEval merge-census <cache tree> --out prefix [--threads N] [--reach-cut 440] [--branch triangle|voxel]
       Every merge root in a tree through hierarchy.merge, in parallel: results files, one row per root, totals and worst roots.
-  CLodEval view-cost <mesh.clodmeta> --eye x,y,z [--eye ...] [--threshold 1] [--open-edges] [--json]
+  CLodEval view-cost <mesh.clodmeta> --eye x,y,z [--eye ...] [--threshold 1] [--branch triangle|voxel] [--open-edges] [--json]
       What a part and the parts it opens draw from a point at 1080 lines and 60 degrees, all around, nothing culled; and with
       --open-edges, whether the drawn surface is closed (cracks between levels or pieces).
   CLodEval parts-census <cache tree> --out rows.csv [--threads N]
@@ -1107,11 +1107,18 @@ int CommandViewCost(const Arguments& arguments)
 	for (const std::string& problem : measurer.Problems()) std::cerr << problem << '\n';
 	const float threshold = arguments.Has("--threshold") ? std::stof(arguments.Value("--threshold")) : 1.0f;
 	const float pixelWorld = 2.0f * std::tan(DirectX::XMConvertToRadians(30.0f)) / 1080.0f;
+	// Without a branch, the groups of both: a view draws one of them.
+	uint32_t skipped = 0u;
+	if (arguments.Has("--branch")) {
+		const std::string branch = arguments.Value("--branch");
+		if (branch != "triangle" && branch != "voxel") throw std::runtime_error("--branch needs triangle or voxel");
+		skipped = CLOD_GROUP_FLAG_BRANCH_SHADOW | (branch == "voxel" ? CLOD_GROUP_FLAG_BRANCH_TRIANGLE : CLOD_GROUP_FLAG_BRANCH_VOXEL);
+	}
 	nlohmann::json all = nlohmann::json::array();
 	for (const std::string& text : arguments.Values("--eye")) {
 		DirectX::XMFLOAT3 eye{};
 		if (std::sscanf(text.c_str(), "%f,%f,%f", &eye.x, &eye.y, &eye.z) != 3) throw std::runtime_error("--eye needs x,y,z");
-		const ViewCost cost = measurer.Measure(eye, pixelWorld, threshold, arguments.Has("--open-edges"));
+		const ViewCost cost = measurer.Measure(eye, pixelWorld, threshold, arguments.Has("--open-edges"), skipped);
 		if (arguments.Has("--json")) {
 			all.push_back({ { "eye", text }, { "triangles", cost.triangles }, { "clusters", cost.clusters }, { "mergedTriangles", cost.mergedTriangles },
 				{ "openedPortals", cost.openedPortals }, { "groups", cost.groups }, { "pages", cost.pages }, { "pageBytes", cost.pageBytes },

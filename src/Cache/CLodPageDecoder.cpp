@@ -361,6 +361,12 @@ DirectX::XMFLOAT3 TrianglePage::Color(const TriangleMeshlet& meshlet, uint32_t v
 	return DirectX::XMFLOAT3((word & 0xFFu) / 255.0f, ((word >> 8u) & 0xFFu) / 255.0f, ((word >> 16u) & 0xFFu) / 255.0f);
 }
 
+std::pair<std::array<uint32_t, 8>, std::array<float, 8>> TrianglePage::Influences(const TriangleMeshlet& meshlet, uint32_t vertexIndex) const
+{
+	const size_t offset = (static_cast<size_t>(meshlet.descriptor.vertexAttributeOffset) + vertexIndex) * 32u;
+	return { Load<std::array<uint32_t, 8>>(m_page, m_header.jointArrayOffset + offset), Load<std::array<float, 8>>(m_page, m_header.weightArrayOffset + offset) };
+}
+
 std::vector<PageStream> TrianglePage::Streams() const
 {
 	// In the format's order. An offset of 0 means the section is absent.

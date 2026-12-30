@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include <spdlog/spdlog.h>
 
 #include <ORGClusterLOD/CLodPartView.h>
 #include <ORGClusterLOD/CLodCache.h>
@@ -218,6 +219,11 @@ static ClusterLODMergeCut ExtractCut(const ClusterLODPrebuiltData& data, const s
 				g.normals.push_back(page.HasNormals() ? page.Normal(meshlet, v) : DirectX::XMFLOAT3(0, 0, 1));
 				g.uvs.push_back(page.Attribute(meshletIndex, meshlet, 0u, v));
 				g.colors.push_back(page.Color(meshlet, v));
+				if (page.HasSkinning()) {
+					const auto [joints, weights] = page.Influences(meshlet, v);
+					g.influences.resize(g.positions.size());
+					g.influences.back() = { joints, weights };
+				}
 			}
 			// Every cluster names its palette slot in descriptor word 15 (ClusterLODClustering; 0 for a mesh without slots): its
 			// triangles keep it, as the part-local slot a merge offsets by the item's material base.
@@ -368,14 +374,18 @@ static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> p
 		const ClusterLODPrebuiltData& mesh = *parts[p].tables;
 		if (mesh.groups.empty() || mesh.nodes.empty()) throw std::runtime_error("ClusterLOD assembly: a part has no CLod hierarchy");
 		const bool skinned = std::ranges::any_of(mesh.nodeSkinningInfos, [](const ClusterLODNodeSkinningInfo& info) { return info.boneCount != 0u || info.flags != 0u; });
-		described[p].info = DescribeClusterLODMergePart(mesh, skinned);
+		described[p].info = DescribeClusterLODMergePart(mesh, skinned && settings.joints.empty());
 		described[p].voxels = std::ranges::any_of(mesh.groups, [](const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u; });
 		for (uint32_t number = 0; number < parts[p].pageCount && described[p].info.valid; ++number) {
 			const std::span<const std::byte> bytes = parts[p].page(number);
 			CLodCache::TrianglePage page;
 			if (CLodCache::GetPageKind(bytes) != CLodCache::PageKind::Triangle || !CLodCache::TrianglePage::Parse(bytes, page)) continue;
-			if (page.AttributeSetCount() > 1u || !page.HasNormals()) described[p].info.valid = false;
+			if ((page.AttributeSetCount() > 1u && !settings.firstUvSetOnly) || !page.HasNormals()) {
+				described[p].info.valid = false;
+				described[p].info.reason = page.HasNormals() ? "more than one UV set" : "no normals";
+			}
 		}
+		if (!described[p].info.valid) spdlog::info("ClusterLOD assembly: placements of part {} do not merge: {}", settings.externalParts[p].primPath, described[p].info.reason);
 	}
 
 	std::vector<ClusterLODMergeGeometry> geometries;
@@ -415,7 +425,7 @@ static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> p
 			boneRemaps.push_back(spec.boneRemapIndices);
 		}
 		// Geometry is a cut of the whole part.
-		item.keepOpen = !part.info.valid || !spec.boneRemapIndices.empty() || spec.rootNode != part.info.topNode ? 1u : 0u;
+		item.keepOpen = !part.info.valid || (!spec.boneRemapIndices.empty() && settings.joints.empty()) || spec.rootNode != part.info.topNode ? 1u : 0u;
 		if (item.keepOpen == 0u) {
 			const float entry = ClusterLODMergeEntryError(settings, part.info.radius, item.partToHierarchy);
 			item.geometry = cut(spec.partIndex, CLOD_BRANCH_TRIANGLE, entry);

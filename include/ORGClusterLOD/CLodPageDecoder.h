@@ -10,6 +10,7 @@
 #include <cstring>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <ORGClusterLOD/CLodPartView.h>
@@ -110,6 +111,9 @@ public:
 	// The component count of a meshlet's `attributeSet` (org::clod::AttributeSetData::components: 1 or 2; 0 when the page has fewer sets).
 	uint32_t AttributeComponents(uint32_t meshletIndex, uint32_t attributeSet) const;
 	DirectX::XMFLOAT3 Color(const TriangleMeshlet& meshlet, uint32_t vertexIndex) const;
+	bool HasSkinning() const { return (m_header.attributeMask & (CLOD_PAGE_ATTRIBUTE_JOINTS | CLOD_PAGE_ATTRIBUTE_WEIGHTS)) == (CLOD_PAGE_ATTRIBUTE_JOINTS | CLOD_PAGE_ATTRIBUTE_WEIGHTS); }
+	// A vertex's eight joints, of the page's own skeleton, and their weights (HasSkinning).
+	std::pair<std::array<uint32_t, 8>, std::array<float, 8>> Influences(const TriangleMeshlet& meshlet, uint32_t vertexIndex) const;
 	// Stage 6 step 2: whether some cluster of the page has a UV remap block, and a cluster's block (ClusterLODUvRemap.h; empty
 	// when it has none). Parse validates every block against its cluster.
 	bool HasUvRemap() const { return (m_header.attributeMask & CLOD_PAGE_ATTRIBUTE_UV_REMAP) != 0u; }
