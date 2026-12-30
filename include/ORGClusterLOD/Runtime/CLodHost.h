@@ -21,6 +21,7 @@ namespace org::modules {
 	struct PipelineShaderDefine;
 }
 namespace org::runtime { class IDescriptorService; }
+namespace org::services::memory { class MemoryShares; }
 namespace org { class RenderPass; class RenderPassBuilder; }
 
 // What CLod's runtime asks of its host, in one object the host installs before CLod runs (CLodHostServices), and the accessors
@@ -91,6 +92,9 @@ namespace org::clod {
 		// The descriptor service CLod allocates its own exact views from (ray tracing's TLAS view): the one the host's graphs
 		// bind, so the views index the heap its shaders read. Required for ray tracing.
 		std::shared_ptr<org::runtime::IDescriptorService> descriptors;
+		// The process's memory shares, which the host updates. The page pool and the ray tracing caches report what they hold there and let idle
+		// contents go sooner when memory is short. Empty: they keep idle contents for a fixed time.
+		std::shared_ptr<org::services::memory::MemoryShares> memoryShares;
 		// Debug defines the host adds to one of CLod's pipelines, by the pipeline's name ("CLod.ReyesPatchRaster.PSO"): telemetry
 		// blocks in the host's implementations of CLod's shader interfaces, or CLod's own debug blocks the host reads back. Read
 		// each time the pipeline is declared, so a debug setting takes effect at the next graph build. Empty: none.

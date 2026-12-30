@@ -1154,11 +1154,17 @@ void CLodRayTracingSystem::UpdateSlabs() {
     BT_ZONE_SCOPE("CLodRT::UpdateSlabs");
     using Pool = org::services::memory::SlabPool;
     const uint64_t tick = uint64_t(m_frame) + 1u; // 0 is a table never written.
+    if (!m_shares && CLodHostServicesInstalled() && InstalledCLodHostServices().memoryShares) {
+        m_shares = InstalledCLodHostServices().memoryShares;
+        m_clasClient = m_shares->Register({ .name = "ray tracing clusters" });
+        m_blasClient = m_shares->Register({ .name = "BLAS cache" });
+        m_ommClient = m_shares->Register({ .name = "micromaps" });
+    }
     // The budget moves slowly, and asking for it costs a call into the driver.
     if (m_slabMemoryQueried == 0u || tick - m_slabMemoryQueried >= 30u) {
         m_slabMemoryQueried = tick;
         rhi::VideoMemoryInfo memory{};
-        m_slabMemoryShort = rhi::IsOk(m_device.QueryVideoMemoryInfo(0u, rhi::MemorySegmentGroup::Local, memory)) && memory.budgetBytes != 0u
+        m_slabMemoryShort = m_shares ? m_shares->Short() : rhi::IsOk(m_device.QueryVideoMemoryInfo(0u, rhi::MemorySegmentGroup::Local, memory)) && memory.budgetBytes != 0u
             && memory.currentUsageBytes > memory.budgetBytes / 20u * 19u;
     }
     // What the frames until a new slab arrives can build, at the size this scene's CLAS have, and what the counted frame took itself.
@@ -1170,17 +1176,20 @@ void CLodRayTracingSystem::UpdateSlabs() {
 
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     if (m_idleFrames == 0u || tick - m_idleFramesFromTick >= kIdleFramesEvery) {
-        const double rate = m_idleFrames == 0u ? 60.0 : double(tick - m_idleFramesFromTick) / std::max(seconds - m_idleFramesFrom, 1e-3);
-        m_idleFrames = std::clamp(static_cast<uint32_t>(m_idleSeconds * rate), 2u * kIdleFramesEvery, 30000u) / kIdleFramesEvery * kIdleFramesEvery;
+        m_frameRate = m_idleFrames == 0u ? 60.0 : double(tick - m_idleFramesFromTick) / std::max(seconds - m_idleFramesFrom, 1e-3);
         m_idleFramesFrom = seconds;
         m_idleFramesFromTick = tick;
     }
+    // Sooner than the setting when the shares say so, in finer steps and down to about a second.
+    const double idleSeconds = m_shares ? std::min(m_idleSeconds, double(m_shares->IdleMs()) / 1000.0) : m_idleSeconds;
+    const uint32_t step = idleSeconds < m_idleSeconds ? 64u : kIdleFramesEvery;
+    m_idleFrames = std::clamp(static_cast<uint32_t>(idleSeconds * m_frameRate), 2u * step, 30000u) / step * step;
 
     m_slabWords.fill(0u);
     m_slabWords[CLOD_RT_SLAB_IDLE_FRAMES] = m_idleFrames;
     m_slabWords[CLOD_RT_SLAB_TICK] = static_cast<uint32_t>(tick);
     m_slabWords[CLOD_RT_SLAB_FLAGS] = (m_clasSlabs->StateOf(0u) == Pool::State::Kept ? CLOD_RT_SLAB_FLAG_TRANSIENT : 0u)
-        | (m_clasSlabs->Full() ? CLOD_RT_SLAB_FLAG_FULL : 0u) | (m_slabMemoryShort || m_slabStress ? CLOD_RT_SLAB_FLAG_SHORT : 0u)
+        | (m_clasSlabs->Full() ? CLOD_RT_SLAB_FLAG_FULL : 0u) | ((m_slabMemoryShort && !m_shares) || m_slabStress ? CLOD_RT_SLAB_FLAG_SHORT : 0u)
         | (m_clasSlabs->Draining() ? CLOD_RT_SLAB_FLAG_DRAINING : 0u);
     m_slabWords[CLOD_RT_SLAB_CLAS_PAGES] = static_cast<uint32_t>(m_clasSlabs->SlabBytes() / kPageBytes);
     m_slabWords[CLOD_RT_SLAB_CLAS_COUNT] = m_clasSlabs->SlabCount();
@@ -1206,6 +1215,17 @@ void CLodRayTracingSystem::UpdateSlabs() {
     }
     m_stats.clasMappedBytes = m_clasSlabs->Buffer().Figures().mappedBytes;
     if (m_bcSlabs) UpdateBlasSlabs(tick, seconds);
+    if (m_shares) {
+        const auto report = [](auto& client, const org::SlabBuffer& buffer, uint64_t idleBytes) {
+            const org::SlabFigures figures = buffer.Figures();
+            client->Report({ .held = figures.mappedBytes + figures.mappingBytes + figures.retiringBytes, .leaving = figures.retiringBytes, .idle = idleBytes });
+        };
+        report(m_clasClient, m_clasSlabs->Buffer(), m_stats.clasIdleBytes);
+        // Kept for a few frames only.
+        if (m_bcSlabs) report(m_blasClient, m_bcSlabs->Buffer(), 0u);
+        // They go with the clusters they belong to.
+        if (m_ommPoolsReady) report(m_ommClient, m_ommArraySlabs->Buffer(), 0u);
+    }
 }
 
 void CLodRayTracingSystem::UpdateBlasSlabs(uint64_t tick, double seconds) {

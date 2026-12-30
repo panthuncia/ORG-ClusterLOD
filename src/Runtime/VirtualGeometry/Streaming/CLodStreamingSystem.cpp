@@ -89,6 +89,10 @@ uint32_t EnvironmentLimit(const char* name, uint32_t otherwise, uint32_t most) {
     return value != 0ul ? static_cast<uint32_t>(std::min<unsigned long>(value, most)) : otherwise;
 }
 
+org::services::memory::MemoryShares* HostMemoryShares() {
+    return org::clod::CLodHostServicesInstalled() ? org::clod::InstalledCLodHostServices().memoryShares.get() : nullptr;
+}
+
 // Shows visit(const void*) a buffer that the GPU has written.
 template <class Visit>
 void ReadStaging(const std::shared_ptr<org::Buffer>& buffer, Visit&& visit) {
@@ -1306,6 +1310,7 @@ void CLodStreamingSystem::BeginServiceTick() {
     m_trace.BeginTick(++m_streamingTick);
     const CLodPageStreamer::Figures loads = m_streamer.GetFigures();
     const uint32_t underWay = loads.queued + loads.reading + loads.ready + loads.uploading;
+    const auto* const shares = HostMemoryShares();
     m_streamer.BeginTick({
         .number = m_streamingTick,
         .uploadBatch = m_nextUploadBatchId.load(std::memory_order_relaxed) + 1u,
@@ -1313,7 +1318,9 @@ void CLodStreamingSystem::BeginServiceTick() {
         // As long as a readback can take, and two more.
         .quietTicks = m_streamingReadbackRingSize + 2u,
         .mostEvictions = std::max({ 32u, std::clamp(m_streamingCpuUploadBudgetRequests / 8u, 16u, 512u), std::clamp(underWay / 16u, 16u, 512u) }),
-        .idleMs = m_idlePageMs,
+        .idleMs = shares ? std::min(m_idlePageMs, shares->IdleMs()) : m_idlePageMs,
+        // A loading burst's worth when others wait for the memory.
+        .idleBytesPerSecond = shares && shares->Short() ? 1ull << 30u : 128ull << 20u,
         .seconds = m_seconds(),
     });
 }
@@ -1433,6 +1440,11 @@ void CLodStreamingSystem::MovePages() {
     m_uploadStream->EndBulkUpload();
     m_streamer.StartReads(ReadBudget(m_streamingCpuUploadBudgetRequests));
     m_streamer.LetIdleGo();
+    if (auto* const shares = HostMemoryShares()) {
+        if (!m_memoryClient) m_memoryClient = shares->Register({ .name = "geometry pages" });
+        const PagePool::MemoryUse& use = m_geometryStorage->GetCLodPagePool()->GetMemoryUse();
+        m_memoryClient->Report({ .held = use.held, .leaving = use.leaving, .idle = use.cold, .busy = m_streamer.HasIdleToLetGo() });
+    }
     m_geometryStorage->ProcessCLodDiskStreamingIO();
     m_streamer.Publish();
 }

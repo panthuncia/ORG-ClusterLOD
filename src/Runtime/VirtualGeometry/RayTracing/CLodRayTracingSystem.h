@@ -18,6 +18,7 @@
 #include <ORGClusterLOD/RootConstants/clodRayTracingSetupRootConstants.h>
 #include <ORGClusterLOD/Runtime/CLodRayTracing.h>
 #include <ORGClusterLOD/Runtime/CLodResourceNames.h>
+#include <ORGModuleServices/Memory/MemoryShares.h>
 #include <ORGModuleServices/Memory/SlabPool.h>
 #include <ORGModuleServices/Memory/SlabRanges.h>
 #include <ORGModuleServices/Modules/RecordHelpers.h>
@@ -340,6 +341,10 @@ private:
     std::array<uint32_t, CLOD_RT_SLAB_TABLE_WORDS> m_slabWords{};
     uint32_t m_firstCachePage = 0; // The transient arenas are before it.
     uint64_t m_slabsCountedAt = 0; // The update whose table the last counts read back were made with, + 1.
+    // What the caches hold, for the host's shares, if it has any.
+    std::shared_ptr<org::services::memory::MemoryShares> m_shares;
+    std::shared_ptr<org::services::memory::MemoryShares::Client> m_clasClient, m_blasClient, m_ommClient;
+    double m_frameRate = 0; // Of late.
     double m_idleSeconds = 0;
     uint32_t m_idleFrames = 0; // kIdleSeconds at the frame rate of late.
     double m_idleFramesFrom = 0; // When that count began, and at which update.

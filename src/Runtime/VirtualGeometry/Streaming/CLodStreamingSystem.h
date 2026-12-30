@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <ORGClusterLOD/Runtime/CLodGeometryStorage.h>
+#include <ORGModuleServices/Memory/MemoryShares.h>
 #include <ORGClusterLOD/Runtime/CLodRuntime.h>
 #include "Render/RenderGraph/RenderGraphExtension.h"
 namespace org { class RenderGraph; class ExternalClient; }
@@ -248,6 +249,7 @@ private:
 
     CLodStreamingTrace m_trace;
     CLodPageStreamer m_streamer;
+    std::shared_ptr<org::services::memory::MemoryShares::Client> m_memoryClient; // of the host's shares, if it has any
     uint64_t m_idlePageMs = 60000u; // CLodPageStreamer::Tick::idleMs, while memory is not short. ORGCLOD_PAGE_IDLE_SECONDS
     CLodUseReportReader m_useReports;
     uint64_t m_streamingTick = 0u;

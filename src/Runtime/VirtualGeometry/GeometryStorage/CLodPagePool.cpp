@@ -225,12 +225,25 @@ const PagePool::Changes& PagePool::Update(const Tick& tick) {
 
 void PagePool::UpdateFigures() {
 	std::array<uint64_t, 2> slabs{}, pages{};
+	std::array<uint32_t, kPageSizeClassCount> empty{}; // open slabs without a page
 	m_classUsed = {};
+	m_memoryUse = {};
 	for (const Slab& slab : m_slabs) {
 		if (slab.state == SlabPool::State::None) continue;
 		slabs[RoleIndex(slab.role)] += slab.role == Role::Pinned ? m_config.pinnedSlabSize : m_config.slabSize;
 		pages[RoleIndex(slab.role)] += uint64_t{ slab.used } * m_config.pageSizes[slab.classIndex];
 		if (slab.used != 0u) m_classUsed[RoleIndex(slab.role)][slab.classIndex] = true;
+		m_memoryUse.cold += uint64_t{ slab.cold } * m_config.pageSizes[slab.classIndex];
+		if (slab.role != Role::Streaming || slab.used != 0u) continue;
+		if (slab.state == SlabPool::State::Closing) m_memoryUse.leaving += m_config.slabSize;
+		else ++empty[slab.classIndex];
+	}
+	// A class keeps room for its next pages, which can be a slab. The other empty ones close once they stayed empty.
+	for (const uint32_t count : empty) m_memoryUse.leaving += uint64_t{ count > 1u ? count - 1u : 0u } * m_config.slabSize;
+	for (const Pool& pool : m_pools) {
+		const auto memory = pool.slabs->Buffer().Figures();
+		m_memoryUse.held += memory.mappedBytes + memory.mappingBytes + memory.retiringBytes;
+		m_memoryUse.leaving += memory.retiringBytes;
 	}
 	for (size_t role = 0; role < 2u; ++role) {
 		m_slabBytes[role].store(slabs[role], std::memory_order_relaxed);

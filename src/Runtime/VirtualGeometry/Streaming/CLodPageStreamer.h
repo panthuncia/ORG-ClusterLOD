@@ -97,6 +97,8 @@ public:
 	void MoveSlabs();
 	// Pages that were idle for Tick::idleMs go, the longest idle first, also when there is room: their slabs become empty and give back their memory.
 	void LetIdleGo();
+	// There are more of them than LetIdleGo let go so far.
+	bool HasIdleToLetGo() const { return m_idleLeft; }
 	// Takes what was read, and gives it pages as far as there are any.
 	void TakeReads();
 	// Starts reads, the highest priority first: of what is always kept, and up to `budget` others.
@@ -235,6 +237,7 @@ private:
 	uint32_t m_evictions = 0; // of this tick, to make room
 	int64_t m_idleBytes = 0;  // that LetIdleGo may evict now. Below 0 after one that took much with it
 	double m_idleBytesAt = 0.0;
+	bool m_idleLeft = false;
 	std::array<uint64_t, 60> m_recentTicksMs{}; // when each of the last ticks was, by its number
 	uint32_t m_reading = 0;
 	uint32_t m_uploads = 0;

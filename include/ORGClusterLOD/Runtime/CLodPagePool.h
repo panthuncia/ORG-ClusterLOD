@@ -94,6 +94,15 @@ public:
 	uint64_t GetGeneralSlabBytes() const { return m_slabBytes[0].load(std::memory_order_relaxed); }
 	uint64_t GetGeneralPageBytes() const { return m_pageBytes[0].load(std::memory_order_relaxed); }
 
+	// The worker's thread. For the process's memory shares: what the slabs take of the device, of that what is empty and on its way back, and the
+	// pages that are cold.
+	struct MemoryUse {
+		uint64_t held = 0;
+		uint64_t leaving = 0;
+		uint64_t cold = 0;
+	};
+	const MemoryUse& GetMemoryUse() const { return m_memoryUse; }
+
 	PagePool() : PagePool(Config{}) {}
 	explicit PagePool(const Config& config);
 	~PagePool();
@@ -263,6 +272,7 @@ private:
 	Traffic m_traffic;
 	std::array<std::atomic<uint64_t>, 2> m_slabBytes{};
 	std::array<std::atomic<uint64_t>, 2> m_pageBytes{};
+	MemoryUse m_memoryUse;
 
 	// The streaming worker opens and closes slabs while other threads (graph declaration, ray-tracing refresh) ask where a page is. Guards
 	// where slabs are and which page IDs they have; the counts and free lists are the worker's.

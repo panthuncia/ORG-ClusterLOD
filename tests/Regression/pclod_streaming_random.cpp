@@ -1777,6 +1777,7 @@ std::string CaseIdle(uint64_t seed, std::string& text) {
 	rest.merge(addressesOf(30u, 60u));
 	used = rest;
 	const double firstIdle = seconds;
+	if (pool.GetMemoryUse().cold != 0u) return "nothing cold while all is in use";
 	const auto wait = [&](double until) { while (seconds < until) tick(); };
 	const uint64_t before = pool.GetTraffic().evictedBytes.load();
 	const double secondIdle = std::min(20.0, static_cast<double>(idleMs) / 1000.0 - 3.0);
@@ -1806,6 +1807,7 @@ std::string CaseIdle(uint64_t seed, std::string& text) {
 	uint32_t idle = 0;
 	for (uint32_t c = 0; c < clod::PagePool::kPageSizeClassCount; ++c) idle += streamer.Residency().IdleCount(c);
 	if (idle != 0u) return "no idle page left, got " + std::to_string(idle);
+	if (const auto& figures = pool.GetMemoryUse(); figures.cold != 0u || figures.held < pool.GetGeneralSlabBytes() || figures.leaving > figures.held) return "figures of its memory that agree";
 	if (const std::string error = streamer.FindError(); !error.empty()) return "a streamer that agrees with itself, got " + error;
 	// What stays is what the one part uses, in at most a slab of each class more than it fills.
 	const uint64_t leftSlabs = pool.GetGeneralSlabBytes(), leftPages = pool.GetGeneralPageBytes();

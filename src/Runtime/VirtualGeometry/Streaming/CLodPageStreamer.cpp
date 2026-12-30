@@ -613,13 +613,18 @@ void CLodPageStreamer::LetIdleGo() {
 	m_idleBytes = std::min(m_idleBytes + static_cast<int64_t>(passed * pace), static_cast<int64_t>(kMostIdleSeconds * pace));
 	// Whatever the limit is, not what one of the last ticks still used.
 	const uint64_t recent = m_recentTicksMs[(m_tick.number + 1u) % m_recentTicksMs.size()];
-	for (uint32_t evictions = 0u; m_idleBytes > 0 && evictions < kMostIdleEvictions; ++evictions) {
+	m_idleLeft = false;
+	for (uint32_t evictions = 0u;; ++evictions) {
 		Slot oldest = kNone;
 		for (uint32_t sizeClass = 0; sizeClass < PagePool::kPageSizeClassCount; ++sizeClass) {
 			const Slot each = m_residency.OldestIdle(sizeClass);
 			if (each != kNone && (oldest == kNone || m_residency.IdleSince(each) < m_residency.IdleSince(oldest))) oldest = each;
 		}
 		if (oldest == kNone || m_residency.IdleSince(oldest) >= recent || NowMs() < m_residency.IdleSince(oldest) + m_tick.idleMs) return;
+		if (m_idleBytes <= 0 || evictions == kMostIdleEvictions) {
+			m_idleLeft = true;
+			return;
+		}
 		m_idleBytes -= static_cast<int64_t>(Evict(FirstOf(oldest)));
 	}
 }
