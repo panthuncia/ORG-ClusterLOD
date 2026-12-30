@@ -82,7 +82,7 @@ struct CLodPageReadCompletion {
 struct CLodStreamedPart {
 	uint32_t part = 0; // its CLodMeshMetadata row
 	std::shared_ptr<const CLodPartPages> pages; // null for a mesh without a cache file: nothing of it streams
-	bool keepBase = false;                 // something draws the part itself, so its base stays in
+	bool keepBase = false;                 // something draws the part itself, or did since it came into use: its base stays in
 	uint32_t activation = 0;               // another one whenever the part was activated anew (ICLodGeometryStorage::SetCLodPartBaseIn)
 	// Pages to read before a view asks, at the lowest priority: what the portals into meshes embedded in this one need to open.
 	struct EarlyPage {

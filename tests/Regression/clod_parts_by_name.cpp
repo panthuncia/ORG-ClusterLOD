@@ -697,6 +697,39 @@ public:
 		return m_run.error;
 	}
 
+	// A part that a template draws and a portal opens, when the template goes: the view still sees it through the portal.
+	std::string PlayPortalKeepsBase() {
+		m_idleMs = 1000000u; // no one reports what is used
+		const auto take = [&](bool isRoot, uint32_t index) -> size_t {
+			Mesh mesh{ .isRoot = isRoot, .index = index };
+			if (!isRoot) mesh.asset = std::make_shared<CLodMeshAsset>(CLodCacheLoader::TryLoadPrebuilt(PartIdentity(index)));
+			else if (auto cached = CLodCache::TryLoadMergedMesh(RootKey(index))) mesh.asset = std::make_shared<CLodMeshAsset>(std::optional(std::move(cached->prebuiltData)));
+			Expect(mesh.asset != nullptr && m_run.Register(mesh.asset, {}), "a mesh registered");
+			if (!m_run.error.empty()) return 0u;
+			mesh.registered = true;
+			mesh.part = *m_run.store.PartOf(mesh.asset.get());
+			CLodStaticTemplateDesc desc;
+			desc.asset = mesh.asset.get();
+			mesh.templates.push_back(m_run.store.CreateStaticTemplates({ &desc, 1u })[0].meshTemplateIndex);
+			m_meshes.push_back(std::move(mesh));
+			return m_meshes.size() - 1u;
+		};
+		const size_t part = take(false, 0u);
+		take(true, kRoots - 1u); // it opens every part
+		Quiet();
+		if (!m_run.error.empty()) return m_run.error;
+		const uint32_t number = m_meshes[part].part;
+		Expect(Usable(number), "the base of a part that is drawn in");
+		m_run.store.ReleaseStaticTemplates(m_meshes[part].templates);
+		m_meshes[part].templates.clear();
+		Expect(Forget(m_meshes[part]), "a mesh forgotten that a portal still opens");
+		for (uint32_t tick = 0; tick < 40u; ++tick) {
+			Tick();
+			Expect(Usable(number), "the base of a part in while a portal opens it, also when its own template has gone");
+		}
+		return m_run.error;
+	}
+
 private:
 	// Ticks and frames have nothing to do with each other: the first come with every wake of the service, the others as the GPU is done.
 	enum class Pace : uint32_t { Even, ManyTicks, LongFrames, NoFrames };
@@ -1182,6 +1215,13 @@ int RunLife(uint64_t first, uint32_t count, bool faulty) {
 		}
 	}
 	int failures = 0;
+	if (!faulty) {
+		LifeRun run(first, reference, false);
+		if (const std::string error = run.PlayPortalKeepsBase(); !error.empty()) {
+			++failures;
+			std::printf("BUG clod-life: expected %s [portal keeps base]\n", error.c_str());
+		}
+	}
 	uint64_t returns = 0, reused = 0, resets = 0, checks = 0, released = 0, waited = 0, held = 0;
 	const auto begin = std::chrono::steady_clock::now();
 	uint32_t cases = 0;

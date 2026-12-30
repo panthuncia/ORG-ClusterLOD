@@ -262,11 +262,13 @@ namespace org::clod {
 			bool skinned = false;
 			bool hasVoxels = false;
 			uint32_t meshlets = 0; // of all its groups
-			// Who uses it. Its pages can be asked for while anything does. Its base is kept for templates only: a mesh that is reached through
-			// portals alone is loaded for the groups they open from.
+			// Who uses it. Its pages can be asked for while anything does.
 			uint32_t templates = 0;  // that draw the mesh itself
 			uint32_t portalUses = 0; // templates of the roots whose portals open it
 			bool IsActive() const { return templates + portalUses != 0u; }
+			// Not for a mesh that is only reached through portals: it is loaded for the groups they open from. But what a template brought in stays
+			// until nothing uses the mesh: a view may see it through a portal that has no stand-in.
+			bool keepsBase = false;
 			// Who names it. It is registered as long as someone does.
 			bool hasHostMesh = false;
 			uint32_t namedParts = 0;  // PortalPart::mesh

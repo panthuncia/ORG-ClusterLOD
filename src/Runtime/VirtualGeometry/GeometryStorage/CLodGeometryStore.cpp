@@ -381,10 +381,10 @@ void CLodGeometryStore::PrepareContainers(std::span<const std::shared_ptr<CLodMe
 }
 
 void CLodGeometryStore::PublishUses(const std::shared_ptr<CLodSharedStreamingState>& mesh, bool wasActive, bool keptBase) {
-	const bool keepsBase = mesh->templates != 0u;
 	if (!mesh->IsActive()) {
+		mesh->keepsBase = false;
 		if (wasActive) PublishCLodStreamingDomainEventForSharedState(CLodStreamingDomainEventKind::PartDeactivated, mesh);
-	} else if (!wasActive || keepsBase != keptBase) {
+	} else if (!wasActive || mesh->keepsBase != keptBase) {
 		++mesh->activation;
 		PublishCLodStreamingDomainEventForSharedState(CLodStreamingDomainEventKind::PartActivated, mesh);
 	}
@@ -395,13 +395,14 @@ void CLodGeometryStore::AddTemplate(uint32_t meshTemplateIndex, const std::share
 	m_activeMeshletCount += mesh->meshlets;
 	++m_templatesByDepth[mesh->maxTraversalDepth];
 	PublishMaxTraversalDepth();
-	const bool wasActive = mesh->IsActive(), keptBase = mesh->templates != 0u;
+	const bool wasActive = mesh->IsActive(), keptBase = mesh->keepsBase;
 	++mesh->templates;
+	mesh->keepsBase = true;
 	PublishUses(mesh, wasActive, keptBase);
 	for (const auto& part : mesh->portalParts) {
 		const bool partWasActive = part->IsActive();
 		++part->portalUses;
-		PublishUses(part, partWasActive, part->templates != 0u);
+		PublishUses(part, partWasActive, part->keepsBase);
 	}
 }
 
@@ -415,7 +416,7 @@ void CLodGeometryStore::RemoveTemplate(uint32_t meshTemplateIndex) {
 	PublishMaxTraversalDepth();
 	for (const auto& part : mesh->portalParts) {
 		--part->portalUses;
-		PublishUses(part, true, part->templates != 0u);
+		PublishUses(part, true, part->keepsBase);
 	}
 	--mesh->templates;
 	PublishUses(mesh, true, true);
@@ -797,7 +798,7 @@ CLodStreamedPart CLodGeometryStore::StreamedPart(const CLodSharedStreamingState&
 	CLodStreamedPart part;
 	part.part = state.clodMeshMetadataIndex;
 	part.pages = StreamedPages(state);
-	part.keepBase = state.templates != 0u;
+	part.keepBase = state.keepsBase;
 	part.activation = state.activation;
 	if (part.keepBase && part.pages != nullptr) part.earlyPages = state.earlyPages;
 	part.references = state.references;

@@ -296,7 +296,7 @@ void CLodGeometryStore::PartRegistered(PortalPart& part) {
 		++state->openingRoots;
 		state->portalUses += root->templates;
 	}
-	PublishUses(state, wasActive, state->templates != 0u);
+	PublishUses(state, wasActive, state->keepsBase);
 }
 
 bool CLodGeometryStore::AdoptLoadedPart(const CLodMeshRegistration& registration) {
