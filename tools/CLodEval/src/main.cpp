@@ -89,6 +89,7 @@ constexpr const char* kUsage = R"(CLodEval: measure CLod hierarchies.
   CLodEval view-root <root.clodmeta|directory> [--size 1920x1080] [--script steps.json]
       Open the viewer on a merge-hierarchy root and the parts its portals open, from the cache tree alone.
   CLodEval voxel-fidelity <cache.clodmeta|directory> --out rows.csv
+  CLodEval voxel-samples <cache.clodmeta> --cells cells.csv --triangles triangles.csv
       Per voxel group: how much of the source surface its cells cover, and how surface-like that source is.
   CLodEval analyze-cache <cache.clodmeta|directory> --out results.jsonl [--analyzer id ...] [--asset name] [--branch triangle|voxel]
       Run analyzers on caches that did not come from a suite.
@@ -134,7 +135,7 @@ Arguments ParseArguments(int argc, char** argv)
 {
 	static const std::vector<std::string> kFlags = { "--force", "--json", "--all", "--reuse-builds", "--open-edges" };
 	static const std::vector<std::string> kValued = {
-		"--variant", "--workspace", "--filter", "--analyzer", "--group", "--out", "--asset", "--threshold", "--budget", "--cache-tool", "--size", "--script", "--parts",
+		"--variant", "--workspace", "--filter", "--analyzer", "--group", "--cells", "--triangles", "--out", "--asset", "--threshold", "--budget", "--cache-tool", "--size", "--script", "--parts",
 		"--threads", "--groups", "--reach-cut", "--branch", "--meshes", "--metric", "--top", "--tag", "--baseline", "--eye" };
 	Arguments arguments;
 	for (int index = 2; index < argc; ++index) {
@@ -376,7 +377,7 @@ int CommandForkCensus(const Arguments& arguments)
 	static constexpr float kCuts[] = { 0.5f, 2.0f, 8.0f, 32.0f, 128.0f, 512.0f };
 	constexpr size_t kCutCount = std::size(kCuts);
 	struct Row {
-		bool opened = false, forked = false;
+		bool opened = false, forked = false, voxels = false;
 		std::string name;
 		uint32_t groups = 0, triangleOnly = 0, voxelOnly = 0, shadows = 0;
 		uint64_t triangles[kCutCount]{}, voxelTriangles[kCutCount]{}, voxelCubes[kCutCount]{};
@@ -415,6 +416,7 @@ int CommandForkCensus(const Arguments& arguments)
 			Row& row = rows[index];
 			row.opened = true;
 			row.forked = mesh->IsForked();
+			row.voxels = std::ranges::any_of(mesh->Part().Groups(), [](const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u; });
 			if (!row.forked) continue;
 			row.name = mesh->Prebuilt().cacheSource.sourceIdentifier + " " + mesh->Name();
 			for (const ClusterLODGroup& group : mesh->Part().Groups()) {
@@ -443,9 +445,10 @@ int CommandForkCensus(const Arguments& arguments)
 	csv << "path,mesh,groups,triangle_only,voxel_only,shadows";
 	for (const float cut : kCuts) csv << std::format(",tris_{0:g},voxel_tris_{0:g},voxel_cubes_{0:g}", cut);
 	csv << '\n';
-	uint64_t opened = 0, forked = 0, sum[3][kCutCount]{};
+	uint64_t opened = 0, forked = 0, voxels = 0, sum[3][kCutCount]{};
 	for (const Row& row : rows) {
 		opened += row.opened ? 1u : 0u;
+		voxels += row.voxels ? 1u : 0u;
 		if (!row.forked) continue;
 		++forked;
 		std::string name = row.name;
@@ -459,7 +462,7 @@ int CommandForkCensus(const Arguments& arguments)
 		}
 		csv << '\n';
 	}
-	std::cout << std::format("{} caches, {} forked ({:.1f} s) -> {}\n", opened, forked,
+	std::cout << std::format("{} caches, {} with voxels, {} forked ({:.1f} s) -> {}\n", opened, voxels, forked,
 		std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(), arguments.Value("--out"));
 	std::cout << "      cut   triangle branch   voxel branch: triangles + cubes\n";
 	for (size_t c = 0; c < kCutCount; ++c) {
@@ -1217,6 +1220,78 @@ int CommandVoxelFidelity(const Arguments& arguments)
 	return kExitOk;
 }
 
+// What each voxel cell of a mesh draws (its place, UV and opacity) and the source triangles with their UVs, for holding them against
+// the material's textures (scripts/voxel_texture_check.py), which this tool does not know.
+int CommandVoxelSamples(const Arguments& arguments)
+{
+	if (arguments.positional.size() != 1u || !arguments.Has("--cells") || !arguments.Has("--triangles")) {
+		throw std::runtime_error("voxel-samples needs a cache file, --cells and --triangles");
+	}
+	std::string error;
+	const std::unique_ptr<CachedMesh> mesh = CachedMesh::Open(arguments.positional.front(), error);
+	if (!mesh) {
+		std::cerr << error << '\n';
+		return kExitError;
+	}
+	std::ofstream cells(arguments.Value("--cells")), triangles(arguments.Value("--triangles"));
+	cells << "group,depth,leave_error,width,x,y,z,u,v,opacity,uv_density_u,uv_density_v\n";
+	triangles << "x0,y0,z0,u0,v0,x1,y1,z1,u1,v1,x2,y2,z2,u2,v2\n";
+	const CLodPartView part = mesh->Part();
+	for (uint32_t groupIndex = 0; groupIndex < part.Groups().size(); ++groupIndex) {
+		const ClusterLODGroup& group = part.Groups()[groupIndex];
+		for (uint32_t segmentIndex = group.firstSegment; segmentIndex < group.firstSegment + group.segmentCount; ++segmentIndex) {
+			const ClusterLODGroupSegment& segment = part.Segments()[segmentIndex];
+			uint32_t meshPage = 0;
+			if (segment.meshletCount == 0u || !CLodCache::ResolveSegmentMeshPage(mesh->Prebuilt(), groupIndex, segment, meshPage)) {
+				continue;
+			}
+			if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u) {
+				CLodCache::TrianglePage page;
+				if (segment.refinedGroup >= 0 || !CLodCache::TrianglePage::Parse(mesh->Page(meshPage), page)) {
+					continue;
+				}
+				for (uint32_t meshletIndex = segment.firstMeshletInPage; meshletIndex < segment.firstMeshletInPage + segment.meshletCount && meshletIndex < page.MeshletCount(); ++meshletIndex) {
+					const CLodCache::TriangleMeshlet meshlet = page.Meshlet(meshletIndex);
+					for (uint32_t triangle = 0; triangle < meshlet.triangleCount; ++triangle) {
+						const std::array<uint8_t, 3> corners = page.Triangle(meshlet, triangle);
+						for (uint32_t corner = 0; corner < 3u; ++corner) {
+							const DirectX::XMFLOAT3 position = page.Position(meshlet, corners[corner]);
+							const DirectX::XMFLOAT2 uv = page.Attribute(meshletIndex, meshlet, 0u, corners[corner]);
+							triangles << std::format("{},{},{},{},{}{}", position.x, position.y, position.z, uv.x, uv.y, corner == 2u ? '\n' : ',');
+						}
+					}
+				}
+				continue;
+			}
+			CLodCache::VoxelPage page;
+			if (!CLodCache::VoxelPage::Parse(mesh->Page(meshPage), page)) {
+				continue;
+			}
+			for (uint32_t clusterIndex = segment.firstMeshletInPage; clusterIndex < segment.firstMeshletInPage + segment.meshletCount && clusterIndex < page.ClusterCount(); ++clusterIndex) {
+				const CLodVoxelClusterRecord cluster = page.Cluster(clusterIndex);
+				const DirectX::XMFLOAT4 grid = cluster.aabbMinAndVoxelWidth;
+				for (uint32_t cubeIndex = cluster.firstCube; cubeIndex < cluster.firstCube + cluster.cubeCount && cubeIndex < page.CubeCount(); ++cubeIndex) {
+					const CLodVoxelCubeRecord cube = page.Cube(cubeIndex);
+					uint32_t attribute = cube.firstAttribute;
+					for (uint32_t cell = 0; cell < 64u; ++cell) {
+						if (((cube.occupancyMask >> cell) & 1u) == 0u) {
+							continue;
+						}
+						const CLodVoxelAttributeSample sample = page.Attribute(attribute++);
+						const auto place = [&](uint32_t shift, uint32_t axis) {
+							return static_cast<float>(((cube.cubeCoord >> shift) & 0x3FFu) * 4u + ((cell >> (2u * axis)) & 3u)) * grid.w;
+						};
+						cells << std::format("{},{},{},{},{},{},{},{},{},{},{},{}\n", groupIndex, group.depth, group.bounds.error, grid.w,
+							grid.x + place(0u, 0u), grid.y + place(10u, 1u), grid.z + place(20u, 2u), sample.uv.x, sample.uv.y, sample.opacity,
+							cluster.uvDensity.x, cluster.uvDensity.y);
+					}
+				}
+			}
+		}
+	}
+	return kExitOk;
+}
+
 int CommandAnalyzeCache(const Arguments& arguments)
 {
 	if (arguments.positional.empty() || !arguments.Has("--out")) {
@@ -1495,6 +1570,9 @@ int Run(int argc, char** argv)
 	}
 	if (command == "voxel-fidelity") {
 		return CommandVoxelFidelity(arguments);
+	}
+	if (command == "voxel-samples") {
+		return CommandVoxelSamples(arguments);
 	}
 	if (command == "compare") {
 		return CommandCompare(arguments);
