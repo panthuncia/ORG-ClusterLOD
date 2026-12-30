@@ -532,7 +532,7 @@ int TestPoolGrowth() {
 		return taken;
 	};
 	// The first page of the first slab is left out: address 0.
-	if (const uint32_t taken = fill(Role::Streaming, 4u, 20u); taken != 6u * 16u - 1u) return fail("the streaming limit is not reached, or passed", taken);
+	if (const uint32_t taken = fill(Role::Streaming, 7u, 20u); taken != 6u * 16u - 1u) return fail("the streaming limit is not reached, or passed", taken);
 	if (const uint32_t taken = fill(Role::Pinned, 0u, 20u); taken != 4u * 256u) return fail("the pinned limit is not reached, or passed", taken);
 	if (pool.CanGrow() || pool.GetGeneralSlabBytes() != 6u * kMiB || pool.GetPinnedSlabBytes() != 4u * kMiB) return fail("a full pool still grows", 0u);
 	for (const uint32_t page : pages) pool.GivePage(page);
@@ -561,8 +561,8 @@ int TestPoolCost() {
 		clod::PagePool pool(config);
 		std::vector<uint32_t> taken;
 		for (uint32_t classIndex = 0u; classIndex < clod::PagePool::kPageSizeClassCount; ++classIndex) {
-			pool.Want(Role::Streaming, classIndex, 20ull * config.slabSize); // seven times 20 of 144 slabs
-			pool.Want(Role::Pinned, classIndex, 18ull * config.pinnedSlabSize);
+			pool.Want(Role::Streaming, classIndex, 11ull * config.slabSize); // of 144 slabs
+			pool.Want(Role::Pinned, classIndex, 10ull * config.pinnedSlabSize);
 		}
 		pool.Update({});
 		fakeslabs::Settle(pool);

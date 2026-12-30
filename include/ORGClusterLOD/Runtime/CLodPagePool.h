@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -19,6 +20,7 @@
 #include "Resources/ResourceGroup.h"
 #include "Render/Runtime/UploadTypes.h"
 #include <ORGClusterLOD/Runtime/CLodGpuTypes.h>
+#include <ORGClusterLOD/Runtime/CLodPageClasses.h>
 #include <ORGModuleServices/Memory/SlabPool.h>
 
 namespace org::clod {
@@ -37,7 +39,7 @@ namespace org::clod {
 // owner, use) is its own; the pool keeps a count per slab, changed as pages come, go and cool, so nothing here visits the pages of a slab.
 class PagePool {
 public:
-	static constexpr uint32_t kPageSizeClassCount = 7u;
+	static constexpr uint32_t kPageSizeClassCount = kPageClassCount;
 	static constexpr uint32_t kMaxBuffers = 4u;
 	static constexpr uint32_t kPageAddressBits = 20u;       // CLOD_PAGE_ADDRESS_BITS
 	static constexpr uint32_t kPageAddressOffsetBits = 18u; // CLOD_PAGE_ADDRESS_OFFSET_BITS
@@ -48,10 +50,18 @@ public:
 	// Whose slabs: pages that streaming may evict, or pages that stay.
 	enum class Role : uint8_t { Streaming, Pinned };
 
+	static constexpr uint32_t kAllClasses = (1u << kPageSizeClassCount) - 1u;
+	static constexpr uint32_t PowersOfTwo(const std::array<uint32_t, kPageSizeClassCount>& pageSizes) {
+		uint32_t classes = 0u;
+		for (uint32_t c = 0u; c < kPageSizeClassCount; ++c) classes |= std::has_single_bit(pageSizes[c]) ? 1u << c : 0u;
+		return classes;
+	}
+
 	struct Config {
-		std::array<uint32_t, kPageSizeClassCount> pageSizes{
-			4 * 1024, 8 * 1024, 16 * 1024, 32 * 1024, 64 * 1024, 128 * 1024, 256 * 1024
-		};
+		std::array<uint32_t, kPageSizeClassCount> pageSizes = kPageClassBytes; // ascending
+		// The classes that pages of a role get, a bit each. Streaming slabs are large, and one more part-filled slab for each more class would take
+		// what the closer fit gives.
+		std::array<uint32_t, 2> classes{ PowersOfTwo(kPageClassBytes), kAllClasses };
 		// The unit in which memory comes, goes and changes class. Small, because every class has slabs of its own.
 		uint32_t slabSize = 16 * 1024 * 1024;
 		uint32_t pinnedSlabSize = 4 * 1024 * 1024;
@@ -144,8 +154,8 @@ public:
 	uint64_t GetPageSize() const { return m_config.pageSizes.back(); }
 	uint32_t GetPageSize(uint32_t globalPageID) const;
 	uint32_t GetPageSizeClassIndex(uint32_t globalPageID) const;
-	uint32_t SelectPageSize(uint64_t payloadBytes) const;
-	uint32_t SelectPageSizeClassIndex(uint64_t payloadBytes) const;
+	// The class of a page with that many bytes. A table's answer, however many classes there are.
+	uint32_t SelectPageSizeClassIndex(Role role, uint64_t payloadBytes) const;
 	static constexpr uint32_t GetPageSizeClassCount() { return kPageSizeClassCount; }
 	uint32_t GetClassPageSize(uint32_t classIndex) const { return m_config.pageSizes[classIndex]; }
 
@@ -253,6 +263,11 @@ private:
 		uint64_t wanted = 0;               // since the last Update
 		uint64_t taken = 0, takenBefore = 0; // in this stretch of time and in the one before
 	};
+	// Whole pages: the rest of a slab is no room.
+	uint64_t SlabCapacity(Role role, uint32_t classIndex) const {
+		const uint32_t slabBytes = role == Role::Pinned ? m_config.pinnedSlabSize : m_config.slabSize, pageSize = m_config.pageSizes[classIndex];
+		return slabBytes / pageSize * uint64_t{ pageSize };
+	}
 	static constexpr size_t RoleIndex(Role role) { return static_cast<size_t>(role); }
 
 	void MakePool(Role role, uint64_t bytes);
@@ -269,6 +284,7 @@ private:
 	std::pair<uint32_t, uint32_t> AcquirePageIds(uint32_t count);
 
 	Config m_config;
+	std::array<std::vector<uint8_t>, 2> m_classOfSteps; // by role: of a page of so many 4 KiB steps, less one
 	Traffic m_traffic;
 	std::array<std::atomic<uint64_t>, 2> m_slabBytes{};
 	std::array<std::atomic<uint64_t>, 2> m_pageBytes{};

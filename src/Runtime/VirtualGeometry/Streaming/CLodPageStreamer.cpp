@@ -609,10 +609,11 @@ bool CLodPageStreamer::TakePages(Slot slot, std::vector<uint32_t>& pages) {
 	pages.clear();
 	const uint32_t count = SetCount(slot);
 	const bool pinned = m_residency.IsKept(slot);
+	const PagePool::Role role = pinned ? PagePool::Role::Pinned : PagePool::Role::Streaming;
 	bool tooSmall = pinned;
 	for (uint32_t i = 0; i < count; ++i) {
-		const uint32_t sizeClass = m_pool->SelectPageSizeClassIndex(m_residency.PageOf(slot + i).bytes);
-		const uint32_t page = pinned ? m_pool->TakePage(PagePool::Role::Pinned, sizeClass) : TakeStreamingPage(sizeClass, tooSmall);
+		const uint32_t sizeClass = m_pool->SelectPageSizeClassIndex(role, m_residency.PageOf(slot + i).bytes);
+		const uint32_t page = pinned ? m_pool->TakePage(role, sizeClass) : TakeStreamingPage(sizeClass, tooSmall);
 		if (page == PagePool::kNoPage) break;
 		pages.push_back(page);
 	}
@@ -622,8 +623,8 @@ bool CLodPageStreamer::TakePages(Slot slot, std::vector<uint32_t>& pages) {
 		pages.clear();
 		// All that the set needs, not only the page that was missing.
 		for (uint32_t i = 0; i < count && tooSmall; ++i) {
-			const uint32_t sizeClass = m_pool->SelectPageSizeClassIndex(m_residency.PageOf(slot + i).bytes);
-			m_pool->Want(pinned ? PagePool::Role::Pinned : PagePool::Role::Streaming, sizeClass, m_pool->GetClassPageSize(sizeClass));
+			const uint32_t sizeClass = m_pool->SelectPageSizeClassIndex(role, m_residency.PageOf(slot + i).bytes);
+			m_pool->Want(role, sizeClass, m_pool->GetClassPageSize(sizeClass));
 		}
 		return false;
 	}
@@ -947,7 +948,10 @@ std::string CLodPageStreamer::FindError() const {
 	for (Slot slot = 0; slot < m_residency.SlotEnd(); ++slot) {
 		if (!m_residency.IsPage(slot) || m_residency.EntryOf(slot) >= m_residency.PagesOfSlot(slot).EntryCount()) continue;
 		const Page& page = m_pages[slot];
-		if (m_pages[FirstOf(slot)].missedTick == m_tick.number) missed += m_pool->GetClassPageSize(m_pool->SelectPageSizeClassIndex(m_residency.PageOf(slot).bytes));
+		if (m_pages[FirstOf(slot)].missedTick == m_tick.number) {
+			const PagePool::Role role = m_residency.IsKept(FirstOf(slot)) ? PagePool::Role::Pinned : PagePool::Role::Streaming;
+			missed += m_pool->GetClassPageSize(m_pool->SelectPageSizeClassIndex(role, m_residency.PageOf(slot).bytes));
+		}
 		const Slot first = FirstOf(slot), root = slot - m_residency.EntryOf(slot);
 		const State state = m_residency.StateOf(first);
 		const auto name = [&] { return Describe(NameOf(slot)); };
