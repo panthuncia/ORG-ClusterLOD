@@ -241,7 +241,7 @@ void CLodPageResidency::SetCold(Slot page, bool cold) {
 
 void CLodPageResidency::AdvanceCold(uint64_t now) {
 	for (IdleList& list : m_idle) {
-		while (list.firstWarm != kNone && now >= m_slots[list.firstWarm].idleSince + coldTicks) {
+		while (list.firstWarm != kNone && now >= m_slots[list.firstWarm].idleSince + coldAfter) {
 			const Slot page = list.firstWarm;
 			list.firstWarm = m_slots[page].next;
 			SetCold(page, true);

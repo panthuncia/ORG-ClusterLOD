@@ -72,6 +72,7 @@ struct ClodrtExpose {
 	template struct ClodrtExpose<tag, &org::clod::CLodStreamingSystem::member>
 
 using ClodrtSystem = org::clod::CLodStreamingSystem;
+CLODRT_EXPOSE(ClodrtSeconds, m_seconds, std::function<double()> ClodrtSystem::*);
 CLODRT_EXPOSE(ClodrtServiceWork, RunStreamingServiceWork, void (ClodrtSystem::*)());
 CLODRT_EXPOSE(ClodrtIsResident, IsGroupResident, bool (ClodrtSystem::*)(uint32_t) const);
 CLODRT_EXPOSE(ClodrtUploadStream, m_uploadStream, std::unique_ptr<org::clod::CLodUploadStream> ClodrtSystem::*);
@@ -273,6 +274,7 @@ public:
 
 	// A pass of the service. What it uploads is on the GPU once FinishUploads says so.
 	void Tick() {
+		system.*Get(ClodrtSeconds{}) = [ticks = ++m_ticks] { return ticks / 120.0; };
 		(system.*Get(ClodrtServiceWork{}))();
 		fakeslabs::Settle(*storage.GetCLodPagePool());
 	}
@@ -308,6 +310,7 @@ public:
 
 private:
 	uint64_t m_submitted = 0;
+	uint32_t m_ticks = 0;
 };
 
 // ---- F1

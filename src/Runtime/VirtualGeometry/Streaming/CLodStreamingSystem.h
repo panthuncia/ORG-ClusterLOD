@@ -250,7 +250,9 @@ private:
     CLodPageStreamer m_streamer;
     CLodUseReportReader m_useReports;
     uint64_t m_streamingTick = 0u;
-    std::chrono::steady_clock::time_point m_streamingStart = std::chrono::steady_clock::now();
+    std::function<double()> m_seconds = [start = std::chrono::steady_clock::now()] {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    };
     uint64_t m_prevTotalStreamedBytes = 0u;
     uint32_t m_decodedRequestsThisTick = 0u;
     uint32_t m_begunLoadsThisTick = 0u;

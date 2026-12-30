@@ -6,7 +6,7 @@
 //   contents and owner, in one upload batch  ->  the page's word in its part's directory, in a later one  ->  the GPU may read the page
 //   word 0, in a batch                       ->  that batch has arrived, and some ticks later             ->  the pool's page is free
 //
-// A page's word is the only place that says where it is (a root page's is CLodMeshMetadata::rootPageAddress). What else follows from it, the caller
+// A page's word is the only place that says where it is (a root page's is in CLod::RootPages). What else follows from it, the caller
 // is told as a change (onChange).
 //
 // Nothing here visits all pages, groups or parts in a tick: the work follows requests, reads, reports of use and pages that come or go.
@@ -156,6 +156,8 @@ private:
 		uint32_t lastPriority = 0;    // the highest it was asked for with in that tick, and what it waits for with it
 		uint32_t directoryOffset = 0; // a root page's
 	};
+	// How long a page is idle is a matter of time: how often ticks come depends on the frame rate and on what else runs.
+	uint64_t NowMs() const { return static_cast<uint64_t>(m_tick.seconds * 1000.0); }
 	struct Part {
 		CLodStreamedPart info;
 		uint32_t reading = 0;
@@ -195,7 +197,7 @@ private:
 	bool Place(Slot slot);
 	bool TakePages(Slot slot, std::vector<uint32_t>& pages);
 	uint32_t TakeStreamingPage(uint32_t sizeClass, bool& tooSmall);
-	uint32_t EvictIdle(uint32_t sizeClass, uint64_t idleTicks, bool& budgetSpent);
+	uint32_t EvictIdle(uint32_t sizeClass, uint64_t idleMs, bool& budgetSpent);
 	void Evict(Slot slot);
 	void TakePoolPage(Slot page, uint32_t poolPage);
 	void Retire(Slot slot, uint64_t batch);

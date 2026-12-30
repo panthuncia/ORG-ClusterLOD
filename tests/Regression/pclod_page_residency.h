@@ -221,7 +221,7 @@ struct PageResidencyModel {
 			}
 		}
 		for (Slot slot = 0; slot < residency.SlotEnd(); ++slot) {
-			if (cold.contains(slot) && (!residency.IsPage(slot) || residency.IdleSince(slot) + residency.coldTicks > now)) return "a page is cold too early";
+			if (cold.contains(slot) && (!residency.IsPage(slot) || residency.IdleSince(slot) + residency.coldAfter > now)) return "a page is cold too early";
 		}
 		return {};
 	}

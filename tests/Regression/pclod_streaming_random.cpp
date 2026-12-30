@@ -98,6 +98,7 @@ struct PclodExpose {
 
 using PclodSystem = org::clod::CLodStreamingSystem;
 using PclodBatchQueue = org::clod::BoundedSpscQueue<std::shared_ptr<org::clod::CLodUploadBatch>, 16>;
+PCLOD_EXPOSE(PclodSeconds, m_seconds, std::function<double()> PclodSystem::*);
 PCLOD_EXPOSE(PclodServiceWork, RunStreamingServiceWork, void (PclodSystem::*)());
 PCLOD_EXPOSE(PclodIsResident, IsGroupResident, bool (PclodSystem::*)(uint32_t) const);
 PCLOD_EXPOSE(PclodUploadStream, m_uploadStream, std::unique_ptr<org::clod::CLodUploadStream> PclodSystem::*);
@@ -124,6 +125,7 @@ using namespace org::clod;
 constexpr int kPass = 0, kBug = 1, kBroken = 2;
 constexpr int kMaxFailures = 10;
 constexpr double kSecondsPerProperty = 14.0; // stops early on a slow machine; the count reached is printed
+constexpr double kSecondsPerTick = 1.0 / 120.0; // of the services under test
 
 struct Random {
 	uint64_t state;
@@ -1024,6 +1026,7 @@ public:
 		storage.writeStraight = [this](uint32_t page, std::span<const std::byte> bytes) { return gpu.WriteStraight(page, bytes); };
 		system.SetGeometryStorage(&storage);
 		system.*Get(PclodUploadStream{}) = std::make_unique<clod::CLodUploadStream>(256u * 1024u);
+		system.*Get(PclodSeconds{}) = [this] { return tick * kSecondsPerTick; };
 		system.*Get(PclodRequestBudget{}) = [budget = scene.budget] { return static_cast<int64_t>(budget); };
 	}
 

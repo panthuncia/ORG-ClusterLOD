@@ -1312,7 +1312,7 @@ void CLodStreamingSystem::BeginServiceTick() {
         // As long as a readback can take, and two more.
         .quietTicks = m_streamingReadbackRingSize + 2u,
         .mostEvictions = std::max({ 32u, std::clamp(m_streamingCpuUploadBudgetRequests / 8u, 16u, 512u), std::clamp(underWay / 16u, 16u, 512u) }),
-        .seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_streamingStart).count(),
+        .seconds = m_seconds(),
     });
 }
 

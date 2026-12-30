@@ -40,9 +40,9 @@ public:
 		ChangeKind kind = ChangeKind::Usable;
 	};
 
-	// Told of each page of a set when it has been idle for coldTicks, and when it stops being so.
+	// Told of each page of a set when it has been idle for coldAfter, in the unit of every now here, and when it stops being so.
 	std::function<void(Slot page, bool cold)> onCold;
-	uint64_t coldTicks = 60u;
+	uint64_t coldAfter = 60u;
 
 	// branches: the CLOD_BRANCH_* that views take. A page of a forked part waits for what it refines from in the voxel branch while that is taken.
 	void AddPart(uint32_t part, std::shared_ptr<const CLodPartPages> pages, uint32_t branches);

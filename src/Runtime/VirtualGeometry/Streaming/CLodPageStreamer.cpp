@@ -18,9 +18,9 @@ namespace org::clod {
 namespace {
 
 // How long a page must have been idle to go: before the pool grows, once it cannot, or rather than refusing a load.
-constexpr uint64_t kStaleTicks = 3600u;
-constexpr uint64_t kColdTicks = 60u;
-constexpr uint64_t kWarmTicks = 16u;
+constexpr uint64_t kStaleMs = 60000u;
+constexpr uint64_t kColdMs = 500u;
+constexpr uint64_t kWarmMs = 130u;
 
 uint64_t SteadyMs() {
 	return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -37,7 +37,7 @@ void CLodPageStreamer::Attach(ICLodGeometryStorage* storage) {
 	m_pool = pool;
 	m_slotOfAddress.assign(size_t{ 1 } << PagePool::kPageAddressBits, kNone);
 	m_usedAddress.assign(m_slotOfAddress.size(), false);
-	m_residency.coldTicks = kColdTicks;
+	m_residency.coldAfter = kColdMs;
 	m_residency.onCold = [this](Slot page, bool cold) {
 		if (m_pages[page].poolPage != PagePool::kNoPage) m_pool->SetPageCold(m_pages[page].poolPage, cold);
 	};
@@ -75,7 +75,7 @@ void CLodPageStreamer::BeginTick(const Tick& tick) {
 		m_retiring.pop_front();
 	}
 	Arrived();
-	m_residency.AdvanceCold(tick.number);
+	m_residency.AdvanceCold(NowMs());
 }
 
 // ---- Parts
@@ -165,7 +165,7 @@ void CLodPageStreamer::KeepBase(uint32_t part, bool keep) {
 	const CLodPartPages& pages = *m_residency.PagesOf(part);
 	const Slot root = m_residency.Find(part, 0u);
 	const auto set = [&](Slot slot, bool wanted) {
-		if (m_residency.IsKept(slot) != wanted) m_residency.Keep(slot, wanted, m_tick.number);
+		if (m_residency.IsKept(slot) != wanted) m_residency.Keep(slot, wanted, NowMs());
 		if (wanted) m_missingKept.push_back(slot);
 		// Pinned storage is for what is kept: there nothing is ever idle.
 		else if (m_pages[slot].pinned && m_residency.IsIn(slot)) Evict(slot);
@@ -177,7 +177,7 @@ void CLodPageStreamer::KeepBase(uint32_t part, bool keep) {
 void CLodPageStreamer::SetBranches(uint32_t branches) {
 	if (std::exchange(m_branches, branches) == branches) return;
 	for (const auto& [number, part] : m_parts) {
-		m_residency.SetBranches(number, branches, m_tick.number);
+		m_residency.SetBranches(number, branches, NowMs());
 		if (!part.leaving) KeepBase(number, part.info.keepBase);
 	}
 }
@@ -284,7 +284,7 @@ bool CLodPageStreamer::Load(Slot slot, uint32_t priority, uint64_t decodedNs) {
 	if (m_residency.IsIn(slot)) return false;
 	if (trace != nullptr) trace->Requested(slot, NameOf(slot), priority, decodedNs);
 	if (m_residency.StateOf(slot) == CLodPageResidency::State::Absent) {
-		m_residency.BeginLoad(slot, m_tick.number);
+		m_residency.BeginLoad(slot, NowMs());
 		page.step = Step::Queued;
 		page.priority = priority;
 		m_queue.insert(KeyOf(priority, slot));
@@ -317,7 +317,7 @@ void CLodPageStreamer::GiveUp(Slot slot) {
 	if (page.step == Step::Uploading) --m_uploads;
 	page.step = Step::None;
 	++page.load;
-	m_residency.CancelLoad(slot, m_tick.number);
+	m_residency.CancelLoad(slot, NowMs());
 	if (trace != nullptr) trace->Ended(slot);
 	if (m_residency.IsKept(slot)) m_missingKept.push_back(slot);
 }
@@ -516,9 +516,9 @@ void CLodPageStreamer::Arrived() {
 			classes.push_back(page.pinned ? CLodPageResidency::kNoClass : static_cast<uint8_t>(m_pool->GetPageSizeClassIndex(poolPage)));
 			leaving |= m_pool->IsPageLeaving(poolPage);
 		}
-		m_residency.Arrive(done.slot, classes, m_tick.number);
+		m_residency.Arrive(done.slot, classes, NowMs());
 		for (Slot each = done.slot; each < done.slot + count; ++each) {
-			if (m_usedAddress[m_pool->GetPageAddress(m_pages[each].poolPage)]) m_residency.AddUse(done.slot, m_tick.number);
+			if (m_usedAddress[m_pool->GetPageAddress(m_pages[each].poolPage)]) m_residency.AddUse(done.slot, NowMs());
 		}
 		if (leaving) m_leavingArrivals.push_back(done.slot);
 		// Something stopped keeping it while it was on its way.
@@ -576,22 +576,22 @@ uint32_t CLodPageStreamer::TakeStreamingPage(uint32_t sizeClass, bool& tooSmall)
 	// While the pool may still grow, only what nothing came back to for long: evicting a page that a turn of the camera brings back costs a
 	// read, a free slab costs nothing.
 	bool budgetSpent = false;
-	if (EvictIdle(sizeClass, m_pool->CanGrow() ? kStaleTicks : kColdTicks, budgetSpent) != 0u || budgetSpent) return PagePool::kNoPage;
+	if (EvictIdle(sizeClass, m_pool->CanGrow() ? kStaleMs : kColdMs, budgetSpent) != 0u || budgetSpent) return PagePool::kNoPage;
 	// All that this class would evict is in use: it needs more pages.
 	tooSmall = true;
 	if (m_pool->CanGrow() || coming) return PagePool::kNoPage;
 	// At the limit another class gives a slab. Meanwhile pages go that are only warm, never ones in use: refusing keeps what is coarser,
 	// evicting would go back and forth.
 	(void)m_pool->MoveSlabTo(sizeClass);
-	(void)EvictIdle(sizeClass, kWarmTicks, budgetSpent);
+	(void)EvictIdle(sizeClass, kWarmMs, budgetSpent);
 	return PagePool::kNoPage;
 }
 
-uint32_t CLodPageStreamer::EvictIdle(uint32_t sizeClass, uint64_t idleTicks, bool& budgetSpent) {
+uint32_t CLodPageStreamer::EvictIdle(uint32_t sizeClass, uint64_t idleMs, bool& budgetSpent) {
 	uint32_t evicted = 0u;
 	while (m_retiringPages[sizeClass] < m_missedPages[sizeClass]) {
 		const Slot oldest = m_residency.OldestIdle(sizeClass);
-		if (oldest == kNone || m_tick.number < m_residency.IdleSince(oldest) + idleTicks) break;
+		if (oldest == kNone || NowMs() < m_residency.IdleSince(oldest) + idleMs) break;
 		if (m_evictions >= m_tick.mostEvictions) {
 			budgetSpent = true;
 			break;
@@ -606,7 +606,7 @@ uint32_t CLodPageStreamer::EvictIdle(uint32_t sizeClass, uint64_t idleTicks, boo
 void CLodPageStreamer::Evict(Slot slot) {
 	std::vector<Slot> gone = std::move(m_goneScratch);
 	gone.clear();
-	m_residency.Evict(slot, m_tick.number, gone);
+	m_residency.Evict(slot, NowMs(), gone);
 	const uint64_t now = SteadyMs();
 	for (const Slot each : gone) {
 		PagePool::Traffic& traffic = m_pool->GetTraffic();
@@ -645,7 +645,7 @@ void CLodPageStreamer::MoveSlabs() {
 	PagePool::Tick tick{ .seconds = m_tick.seconds, .arrivedUploads = m_tick.arrivedBatch };
 	for (uint32_t sizeClass = 0; sizeClass < PagePool::kPageSizeClassCount; ++sizeClass) {
 		const Slot oldest = m_residency.OldestIdle(sizeClass);
-		tick.ahead[sizeClass] = oldest == kNone || m_tick.number < m_residency.IdleSince(oldest) + kStaleTicks;
+		tick.ahead[sizeClass] = oldest == kNone || NowMs() < m_residency.IdleSince(oldest) + kStaleMs;
 	}
 	const PagePool::Changes& changes = m_pool->Update(tick);
 	m_goneSlabs = changes.gone;
@@ -704,8 +704,8 @@ void CLodPageStreamer::SetUsed(uint32_t address, bool used) {
 	}
 	const Slot page = m_slotOfAddress[address];
 	if (page == kNone || !m_residency.IsIn(FirstOf(page))) return; // counted when it is in
-	if (used) m_residency.AddUse(FirstOf(page), m_tick.number);
-	else m_residency.RemoveUse(FirstOf(page), m_tick.number);
+	if (used) m_residency.AddUse(FirstOf(page), NowMs());
+	else m_residency.RemoveUse(FirstOf(page), NowMs());
 }
 
 void CLodPageStreamer::ForgetUse() {
