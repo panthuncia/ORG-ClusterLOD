@@ -464,7 +464,7 @@ int TestPortalPartSnapshot() {
 	}
 
 	// A mesh drawn by an instance of its own instead of a template: the same parts, for as long as something draws it.
-	const auto draw = [&](uint32_t row) { return store.TrackInstance(row, root.get(), store.ActivateMesh(root.get()).wasInactive); };
+	const auto draw = [&](uint32_t row) { return store.TrackInstance(row, root.get()); };
 	if (!draw(1u)) return kBroken;
 	store.UntrackInstance(templates[0].meshTemplateIndex);
 	store.GetCLodStreamingDomainSnapshot(snapshot);

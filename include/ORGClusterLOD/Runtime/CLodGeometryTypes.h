@@ -106,7 +106,7 @@ struct CLodStreamingDomainSnapshot {
 
 enum class CLodStreamingDomainEventKind : uint8_t {
 	SharedMeshAdded,
-	PartActivated,   // something draws the part, or can reach it: its pages may be asked for
+	PartActivated,   // something draws the part, or can reach it: its pages may be asked for. Again when CLodStreamedPart::keepBase changes
 	PartDeactivated,
 	FullReset,
 	// A part that portals open, but that is not loaded, has its number (standInPart) and no pages: what asks for its root page asks for the

@@ -29,7 +29,7 @@ namespace org::clod {
 		// The source skinning slot (the host deformation interface may redirect it), kCLodNoSkinSlot when rigid.
 		uint32_t skinningInstanceSlot = 0xFFFFFFFFu;
 		// The mesh's CLod::MeshMetadata row. The geometry store fills it (CreateStaticTemplates, or the host from
-		// ActivateMesh for the rows it adds).
+		// PartOf for the rows it adds).
 		uint32_t clodMeshMetadataIndex = 0u;
 		CLodBoundingSphere boundingSphere = {};
 		// How far deformation can grow the mesh past boundingSphere (at least 1 when it deforms).

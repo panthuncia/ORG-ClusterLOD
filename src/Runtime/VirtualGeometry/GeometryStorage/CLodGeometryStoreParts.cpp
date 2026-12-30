@@ -251,16 +251,14 @@ bool CLodGeometryStore::LinkPortalParts(const CLodMeshRegistration& registration
 
 void CLodGeometryStore::PartRegistered(PortalPart& part) {
 	const auto& state = part.state;
-	const bool wasInactive = state->activeInstanceCount == 0u;
+	const bool wasActive = state->IsActive();
 	for (const auto& waiting : part.waitingRoots) {
 		const auto root = waiting.lock();
 		if (root == nullptr) continue;
 		root->portalParts.push_back(state);
-		state->activeInstanceCount += root->portalActivations;
+		state->portalUses += root->templates;
 	}
-	if (wasInactive && state->activeInstanceCount != 0u) {
-		PublishCLodStreamingDomainEventForSharedState(CLodStreamingDomainEventKind::PartActivated, state);
-	}
+	PublishUses(state, wasActive, state->templates != 0u);
 }
 
 bool CLodGeometryStore::AdoptLoadedPart(const CLodMeshRegistration& registration) {

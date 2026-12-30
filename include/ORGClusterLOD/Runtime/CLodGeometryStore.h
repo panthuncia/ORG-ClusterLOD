@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -96,12 +97,6 @@ namespace org::clod {
 		bool pendingResources = false;  // the tables are growing: retry later
 	};
 
-	// A drawn asset's CLod facts for a template that draws it (dynamic instances).
-	struct CLodMeshActivation {
-		uint32_t clodMeshMetadataIndex = 0;
-		bool registered = false;
-		bool wasInactive = false;
-	};
 
 	// A part that a root named and that has its groups now.
 	struct CLodAttachedPart {
@@ -132,8 +127,8 @@ namespace org::clod {
 		// nothing of it, and the asset keeps its CPU hierarchy.
 		bool RegisterMesh(const CLodMeshRegistration& registration);
 		bool IsMeshRegistered(const CLodMeshAsset* asset) const;
-		// The sum of the asset's meshlets, 0 when it is not registered.
-		uint32_t RegisteredMeshletCount(const CLodMeshAsset* asset) const;
+		// The asset's CLodMeshMetadata row, for a template row that draws it; none when it is not registered.
+		std::optional<uint32_t> PartOf(const CLodMeshAsset* asset) const;
 
 		// Bulk registration's capacity: false (and growth requested) when the tables can't take bytes yet.
 		bool CanAllocate(const CLodMeshTableBytes& bytes) const;
@@ -143,8 +138,10 @@ namespace org::clod {
 		// Resolves the cache containers of assets about to be registered, off the registration path. Any thread.
 		void PrepareContainers(std::span<const std::shared_ptr<CLodMeshAsset>> assets);
 
-		// Static templates (live as long as the store). The caller holds AuthoringMutex().
+		// Static templates, which live until they are released. The caller holds AuthoringMutex().
 		std::vector<CLodTemplateRegistration> CreateStaticTemplates(std::span<const CLodStaticTemplateDesc> descs);
+		// Their rows are used again at once: no frame that draws with them may be left. A mesh that nothing else draws may lose its base then.
+		void ReleaseStaticTemplates(std::span<const uint32_t> meshTemplateIndices);
 		// Writes a template's whole row again (CLodMeshTemplate, clodMeshMetadataIndex included). Any thread.
 		void WriteTemplateRow(uint32_t meshTemplateIndex, const CLodMeshTemplate& row);
 
@@ -152,13 +149,10 @@ namespace org::clod {
 		std::unique_ptr<org::BufferView> AddTemplateRow(const CLodMeshTemplate& row);
 		void UpdateTemplateRow(std::unique_ptr<org::BufferView>& view, CLodMeshTemplate& row);
 		void ReleaseTemplateRow(const org::BufferView* view);
-		// Counts one more template drawing asset (its streaming becomes active with the first).
-		CLodMeshActivation ActivateMesh(const CLodMeshAsset* asset);
-		// Streams the asset's groups for the template at meshTemplateIndex until UntrackInstance. False when the asset has
-		// no groups to stream (nothing to untrack).
-		bool TrackInstance(uint32_t meshTemplateIndex, const CLodMeshAsset* asset, bool wasInactive);
+		// The template at meshTemplateIndex draws the asset until UntrackInstance. False when it is not registered: there is nothing to untrack.
+		bool TrackInstance(uint32_t meshTemplateIndex, const CLodMeshAsset* asset);
 		void UntrackInstance(uint32_t meshTemplateIndex);
-		void AddActiveMeshlets(int64_t meshlets) { m_activeMeshletCount += static_cast<uint64_t>(meshlets); }
+		// Of all templates.
 		uint64_t GetActiveMeshletCount() const { return m_activeMeshletCount; }
 
 		// Tables, for the host's graph and publication. PublishedTables() is in publication order.
@@ -248,15 +242,15 @@ namespace org::clod {
 			uint32_t vertexFlags = 0;
 			bool skinned = false;
 			bool hasVoxels = false;
-			uint32_t activeInstanceCount = 0;
-			// Whether the base is pinned: something draws the mesh itself, or did since its range became active. A mesh that only
-			// portals enter is loaded for the groups they open from.
-			bool basePinned = false;
+			uint32_t meshlets = 0; // of all its groups
+			// Who uses it. Its pages can be asked for while anything does. Its base is kept for templates only: a mesh that is reached through
+			// portals alone is loaded for the groups they open from.
+			uint32_t templates = 0;  // that draw the mesh itself
+			uint32_t portalUses = 0; // templates of the roots whose portals open it
+			bool IsActive() const { return templates + portalUses != 0u; }
 			// The other meshes its portals open. They are only reached through what draws this one, which keeps them active, so that they
-			// can stream. It does not pin them.
+			// can stream.
 			std::vector<std::shared_ptr<CLodSharedStreamingState>> portalParts;
-			// How many templates keep portalParts active: what a part that is loaded later starts with.
-			uint32_t portalActivations = 0;
 
 			// Copies of hierarchy data needed at streaming-apply time.
 			// (The asset releases its CPU copies after setup via ReleaseHierarchyCpuData.)
@@ -277,11 +271,6 @@ namespace org::clod {
 			std::shared_ptr<CLodSharedStreamingState> streaming;
 		};
 
-		struct CLodStreamingInstanceState {
-			uint32_t meshTemplateIndex = 0;
-			uint32_t groupCount = 0;
-			std::shared_ptr<CLodSharedStreamingState> sharedMeshState;
-		};
 
 		struct PreparedCLodContainer {
 			std::weak_ptr<CLodMeshAsset> asset;
@@ -292,10 +281,12 @@ namespace org::clod {
 
 		const RegisteredMesh* FindRegisteredMesh(const CLodMeshAsset* asset) const;
 		std::shared_ptr<CLodSharedStreamingState> FindSharedState(const CLodMeshAsset* asset) const;
-		void RaiseActiveMaxTraversalDepth(uint32_t meshTraversalDepth);
-		// One more, or one fewer, template that draws the mesh.
-		void ActivatePortalParts(CLodSharedStreamingState& mesh);
-		void DeactivatePortalParts(CLodSharedStreamingState& mesh);
+		// One more, or one fewer, template that draws the mesh: at meshTemplateIndex.
+		void AddTemplate(uint32_t meshTemplateIndex, const std::shared_ptr<CLodSharedStreamingState>& mesh);
+		void RemoveTemplate(uint32_t meshTemplateIndex);
+		// Tells the streaming system what the mesh's uses are now, if that is something else for it.
+		void PublishUses(const std::shared_ptr<CLodSharedStreamingState>& mesh, bool wasActive, bool keptBase);
+		void PublishMaxTraversalDepth();
 
 		// Parts by name (CLodGeometryStoreParts.cpp). All of these with AuthoringMutex() held, unless they say otherwise.
 		// Finds or names the parts that the root's portals open (outMissing: those to wait for), and what the portals into its embedded
@@ -329,7 +320,8 @@ namespace org::clod {
 		std::mutex m_preparedCLodContainersMutex;
 		std::unordered_map<const CLodMeshAsset*, PreparedCLodContainer> m_preparedCLodContainers;
 
-		std::unordered_map<uint32_t, CLodStreamingInstanceState> m_clodStreamingStateByTemplate;
+		std::unordered_map<uint32_t, std::shared_ptr<CLodSharedStreamingState>> m_meshOfTemplate; // by template row
+		std::map<uint32_t, uint32_t> m_templatesByDepth; // how many templates draw meshes of each traversal depth
 		// By CLodMeshAsset::Id: an entry stays when its asset is freed, and a new asset may get the freed one's address.
 		std::unordered_map<uint64_t, RegisteredMesh> m_registeredMeshes;
 		// Serializes the mutable authoring registry. Render consumers never acquire
@@ -377,7 +369,6 @@ namespace org::clod {
 
 		void PublishCLodStreamingDomainEvent(org::clod::CLodStreamingDomainEvent event);
 		void PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind kind, const std::shared_ptr<CLodSharedStreamingState>& sharedState);
-		void RecomputeCLodActiveMaxTraversalDepth();
 
 		// Page pool for CLod streaming
 		std::shared_ptr<PagePool> m_clodPagePool;

@@ -97,10 +97,8 @@ void CLodPageStreamer::AddPart(const CLodStreamedPart& part) {
 		Leave(part.part);
 		AddPart(part);
 	} else {
-		if (part.keepBase) {
-			found->second.info.keepBase = true;
-			KeepBase(part.part, true);
-		}
+		if (part.keepBase || found->second.info.keepBase) KeepBase(part.part, part.keepBase);
+		found->second.info.keepBase = part.keepBase;
 		m_earlyPages.append_range(part.earlyPages);
 	}
 }
