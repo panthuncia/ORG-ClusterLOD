@@ -1,7 +1,5 @@
 #include "VirtualGeometry/Streaming/CLodStreamingSystem.h"
 #include "Render/RenderGraph/RenderGraph.h"
-#include "VirtualGeometry/Streaming/CLodStreamingInternals.h"
-#include "VirtualGeometry/Streaming/CLodStreamingTraceInternals.h"
 #include <ORGClusterLOD/Runtime/CLodAnchors.h>
 
 #include <algorithm>
@@ -13,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <format>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -28,6 +27,7 @@
 #include <ORGClusterLOD/Runtime/CLodGeometryStore.h>
 #include "VirtualGeometry/Streaming/RenderPasses/CLodStreamingBeginFramePass.h"
 #include "VirtualGeometry/Streaming/RenderPasses/CLodStreamingFeedbackSortPass.h"
+#include "VirtualGeometry/Streaming/RenderPasses/CLodStreamingUsedPagesPass.h"
 #include "VirtualGeometry/Streaming/CLodStreamingReadbackSources.h"
 #include "VirtualGeometry/Streaming/RenderPasses/CLodDirectStorageLaunchPass.h"
 #include "Render/Runtime/ExternalSignalReservation.h"
@@ -77,9 +77,35 @@ bool HostHoldsCLodStreamingReadbacks()
     return suppressed;
 }
 
+// Whether a variable is set to a number from 1 to `most`.
+bool EnvironmentAsks(const char* name, char most) {
+    const char* text = std::getenv(name);
+    return text != nullptr && text[0] >= '1' && text[0] <= most;
+}
 
+uint32_t EnvironmentLimit(const char* name, uint32_t otherwise, uint32_t most) {
+    const char* text = std::getenv(name);
+    const unsigned long value = text != nullptr && text[0] != 0 ? std::strtoul(text, nullptr, 10) : 0ul;
+    return value != 0ul ? static_cast<uint32_t>(std::min<unsigned long>(value, most)) : otherwise;
+}
 
+// Shows visit(const void*) a buffer that the GPU has written.
+template <class Visit>
+void ReadStaging(const std::shared_ptr<org::Buffer>& buffer, Visit&& visit) {
+    if (!buffer) return;
+    auto resource = buffer->GetAPIResource();
+    void* mapped = nullptr;
+    resource.Map(&mapped);
+    if (mapped == nullptr) return;
+    visit(static_cast<const void*>(mapped));
+    resource.Unmap(0, 0);
+}
 
+uint32_t ReadStagedCount(const std::shared_ptr<org::Buffer>& buffer, uint32_t most) {
+    uint32_t count = 0u;
+    ReadStaging(buffer, [&](const void* mapped) { std::memcpy(&count, mapped, sizeof(count)); });
+    return std::min(count, most);
+}
 
 }
 
@@ -444,15 +470,8 @@ namespace {
     };
 
     struct CLodStreamingReadbackSnapshot {
-        CLodStreamingReadbackSources inputs;
-        std::shared_ptr<org::Buffer> counterStaging;
-        std::shared_ptr<org::Buffer> requestsStaging;
-        std::shared_ptr<org::Buffer> usedGroupsCounterStaging;
-        std::shared_ptr<org::Buffer> usedGroupsBufferStaging;
-        std::shared_ptr<org::Buffer> sourceGroupMismatchCounterStaging;
-        std::shared_ptr<org::Buffer> sourceGroupMismatchDetailsStaging;
-        std::shared_ptr<org::Buffer> virtualShadowDependencyCountStaging;
-        std::shared_ptr<org::Buffer> virtualShadowDependenciesStaging;
+        CLodReadbackBuffers sources;
+        CLodReadbackBuffers staging;
         uint32_t selectedSlot = UINT32_MAX;
     };
 
@@ -516,25 +535,11 @@ namespace {
             const bool armed = m_tryAcquireSnapshot && m_tryAcquireSnapshot(nextSnapshot);
             std::vector<uint64_t> nextKey;
             if (armed) {
-                nextKey = {
-                    nextSnapshot.inputs.counterSource ? nextSnapshot.inputs.counterSource->GetGlobalResourceID() : 0ull,
-                    nextSnapshot.inputs.requestsSource ? nextSnapshot.inputs.requestsSource->GetGlobalResourceID() : 0ull,
-                    nextSnapshot.inputs.usedGroupsCounterSource ? nextSnapshot.inputs.usedGroupsCounterSource->GetGlobalResourceID() : 0ull,
-                    nextSnapshot.inputs.usedGroupsBufferSource ? nextSnapshot.inputs.usedGroupsBufferSource->GetGlobalResourceID() : 0ull,
-                    nextSnapshot.inputs.sourceGroupMismatchCounterSource ? nextSnapshot.inputs.sourceGroupMismatchCounterSource->GetGlobalResourceID() : 0ull,
-                    nextSnapshot.inputs.sourceGroupMismatchDetailsSource ? nextSnapshot.inputs.sourceGroupMismatchDetailsSource->GetGlobalResourceID() : 0ull,
-                    nextSnapshot.counterStaging ? nextSnapshot.counterStaging->GetGlobalResourceID() : 0ull,
-                    nextSnapshot.requestsStaging ? nextSnapshot.requestsStaging->GetGlobalResourceID() : 0ull,
-                    nextSnapshot.usedGroupsCounterStaging ? nextSnapshot.usedGroupsCounterStaging->GetGlobalResourceID() : 0ull,
-                    nextSnapshot.usedGroupsBufferStaging ? nextSnapshot.usedGroupsBufferStaging->GetGlobalResourceID() : 0ull,
-                    nextSnapshot.sourceGroupMismatchCounterStaging ? nextSnapshot.sourceGroupMismatchCounterStaging->GetGlobalResourceID() : 0ull,
-                    nextSnapshot.sourceGroupMismatchDetailsStaging ? nextSnapshot.sourceGroupMismatchDetailsStaging->GetGlobalResourceID() : 0ull,
-                    nextSnapshot.inputs.virtualShadowDependencyCountSource ? nextSnapshot.inputs.virtualShadowDependencyCountSource->GetGlobalResourceID() : 0ull,
-                    nextSnapshot.inputs.virtualShadowDependenciesSource ? nextSnapshot.inputs.virtualShadowDependenciesSource->GetGlobalResourceID() : 0ull,
-                    nextSnapshot.virtualShadowDependencyCountStaging ? nextSnapshot.virtualShadowDependencyCountStaging->GetGlobalResourceID() : 0ull,
-                    nextSnapshot.virtualShadowDependenciesStaging ? nextSnapshot.virtualShadowDependenciesStaging->GetGlobalResourceID() : 0ull,
-                    nextSnapshot.selectedSlot,
-                };
+                for (size_t i = 0; i < nextSnapshot.sources.size(); ++i) {
+                    nextKey.push_back(nextSnapshot.sources[i] ? nextSnapshot.sources[i]->GetGlobalResourceID() : 0ull);
+                    nextKey.push_back(nextSnapshot.staging[i] ? nextSnapshot.staging[i]->GetGlobalResourceID() : 0ull);
+                }
+                nextKey.push_back(nextSnapshot.selectedSlot);
             }
 
             const bool changed = !m_initialized || nextKey != m_snapshotKey;
@@ -547,28 +552,14 @@ namespace {
 
         bool RequiresPassRebindAfterDeclarationRefresh() const noexcept override { return false; }
         void Declare(org::PassBuilder& builder) {
-            DeclareCopy(builder, m_snapshot.counterStaging, m_snapshot.inputs.counterSource);
-            DeclareCopy(builder, m_snapshot.requestsStaging, m_snapshot.inputs.requestsSource);
-            DeclareCopy(builder, m_snapshot.usedGroupsCounterStaging, m_snapshot.inputs.usedGroupsCounterSource);
-            DeclareCopy(builder, m_snapshot.usedGroupsBufferStaging, m_snapshot.inputs.usedGroupsBufferSource);
-            DeclareCopy(builder, m_snapshot.sourceGroupMismatchCounterStaging, m_snapshot.inputs.sourceGroupMismatchCounterSource);
-            DeclareCopy(builder, m_snapshot.sourceGroupMismatchDetailsStaging, m_snapshot.inputs.sourceGroupMismatchDetailsSource);
-            DeclareCopy(builder, m_snapshot.virtualShadowDependencyCountStaging, m_snapshot.inputs.virtualShadowDependencyCountSource);
-            DeclareCopy(builder, m_snapshot.virtualShadowDependenciesStaging, m_snapshot.inputs.virtualShadowDependenciesSource);
+            for (size_t i = 0; i < m_snapshot.sources.size(); ++i) DeclareCopy(builder, m_snapshot.staging[i], m_snapshot.sources[i]);
             builder.PreferQueue(org::QueueKind::Graphics);
         }
 
         CLodStructuralReadbackFrameData Prepare(const org::PassPrepareContext& preparation) {
             CLodStructuralReadbackFrameData frame;
             if (!m_armed || !m_completeSnapshot) return frame;
-            CaptureCopy(frame, preparation, m_snapshot.counterStaging, m_snapshot.inputs.counterSource);
-            CaptureCopy(frame, preparation, m_snapshot.requestsStaging, m_snapshot.inputs.requestsSource);
-            CaptureCopy(frame, preparation, m_snapshot.usedGroupsCounterStaging, m_snapshot.inputs.usedGroupsCounterSource);
-            CaptureCopy(frame, preparation, m_snapshot.usedGroupsBufferStaging, m_snapshot.inputs.usedGroupsBufferSource);
-            CaptureCopy(frame, preparation, m_snapshot.sourceGroupMismatchCounterStaging, m_snapshot.inputs.sourceGroupMismatchCounterSource);
-            CaptureCopy(frame, preparation, m_snapshot.sourceGroupMismatchDetailsStaging, m_snapshot.inputs.sourceGroupMismatchDetailsSource);
-            CaptureCopy(frame, preparation, m_snapshot.virtualShadowDependencyCountStaging, m_snapshot.inputs.virtualShadowDependencyCountSource);
-            CaptureCopy(frame, preparation, m_snapshot.virtualShadowDependenciesStaging, m_snapshot.inputs.virtualShadowDependenciesSource);
+            for (size_t i = 0; i < m_snapshot.sources.size(); ++i) CaptureCopy(frame, preparation, m_snapshot.staging[i], m_snapshot.sources[i]);
             const uint32_t selectedSlot = m_snapshot.selectedSlot;
             org::PassReturn ret = m_completeSnapshot(selectedSlot);
             if (ret.fence && ret.fenceValue) {
@@ -609,14 +600,7 @@ namespace {
                 accesses.push_back({staging.get(), {}, copyDest});
                 copies.push_back({staging->GetAPIResource().GetHandle(), source->GetAPIResource().GetHandle(), bytes});
             };
-            add(snapshot.counterStaging, snapshot.inputs.counterSource);
-            add(snapshot.requestsStaging, snapshot.inputs.requestsSource);
-            add(snapshot.usedGroupsCounterStaging, snapshot.inputs.usedGroupsCounterSource);
-            add(snapshot.usedGroupsBufferStaging, snapshot.inputs.usedGroupsBufferSource);
-            add(snapshot.sourceGroupMismatchCounterStaging, snapshot.inputs.sourceGroupMismatchCounterSource);
-            add(snapshot.sourceGroupMismatchDetailsStaging, snapshot.inputs.sourceGroupMismatchDetailsSource);
-            add(snapshot.virtualShadowDependencyCountStaging, snapshot.inputs.virtualShadowDependencyCountSource);
-            add(snapshot.virtualShadowDependenciesStaging, snapshot.inputs.virtualShadowDependenciesSource);
+            for (size_t i = 0; i < snapshot.sources.size(); ++i) add(snapshot.staging[i], snapshot.sources[i]);
             const auto selectedSlot = snapshot.selectedSlot;
             const auto completed = m_completeSnapshot(selectedSlot);
             if (!completed.fence || !completed.fenceValue) {
@@ -684,9 +668,9 @@ std::shared_ptr<CLodStreamingGraphBinding> CLodStreamingGraphBinding::CreateShar
     binding->loadRequests = previous.loadRequests;
     binding->loadCounter = previous.loadCounter;
     binding->runtimeState = previous.runtimeState;
-    binding->usedGroupsCounter = previous.usedGroupsCounter;
-    binding->usedGroupsBuffer = previous.usedGroupsBuffer;
     binding->usedGroupsBits = previous.usedGroupsBits;
+    binding->useState = previous.useState;
+    binding->useReport = previous.useReport;
     binding->sourceGroupMismatchCounter = previous.sourceGroupMismatchCounter;
     binding->sourceGroupMismatchDetails = previous.sourceGroupMismatchDetails;
     binding->frameConstants = previous.frameConstants;
@@ -733,26 +717,22 @@ std::shared_ptr<CLodStreamingGraphBinding> CLodStreamingGraphBinding::Create() {
 
     binding->frameConstants = org::clod::AcquireCLodFrameConstantsBuffer();
 
-    binding->usedGroupsCounter = CreateAliasedUnmaterializedStructuredBuffer(1, sizeof(uint32_t), true, false, false, false);
-    binding->usedGroupsCounter->SetName("CLod Used Groups Counter");
-    tagBufferUsage(binding->usedGroupsCounter, "Cluster LOD streaming");
-
-    binding->usedGroupsBuffer = CreateAliasedUnmaterializedStructuredBuffer(
-        CLodUsedGroupsCapacity,
-        sizeof(uint32_t),
-        true,
-        false,
-        false,
-        false);
-    binding->usedGroupsBuffer->SetName("CLod Used Groups Buffer");
-    tagBufferUsage(binding->usedGroupsBuffer, "Cluster LOD streaming");
-
-    // A bit per group, cleared each frame: a group is appended to the used list only by its first touch that frame. The
-    // clear is its first use, so it can share memory.
+    // A bit per group, cleared each frame: the groups that this frame's cuts want. The clear is its first use, so it can share memory.
     binding->usedGroupsBits = CreateAliasedUnmaterializedStructuredBuffer(
         CLodTouchedGroupBitsWordCount, sizeof(uint32_t), true, false, false, true);
     binding->usedGroupsBits->SetName("CLod Used Groups Bits");
     tagBufferUsage(binding->usedGroupsBits, "Cluster LOD streaming");
+
+    // Keeps its contents between frames. What a new one holds does not matter (CLOD_USE_FLAG_RESTART).
+    binding->useState = org::Buffer::CreateUnmaterializedStructuredBuffer(
+        rhi::ContentLifetime::Persistent, CLOD_USE_STATE_WORDS, sizeof(uint32_t), true, false, false, rhi::HeapType::DeviceLocal);
+    binding->useState->SetName("CLod Used Pages State");
+    tagBufferUsage(binding->useState, "Cluster LOD streaming");
+
+    binding->useReport = CreateAliasedUnmaterializedStructuredBuffer(
+        CLOD_USE_REPORT_HEADER_WORDS + CLOD_USE_REPORT_CAPACITY, sizeof(uint32_t), true, false, false, false);
+    binding->useReport->SetName("CLod Used Pages Report");
+    tagBufferUsage(binding->useReport, "Cluster LOD streaming");
 
     binding->sourceGroupMismatchCounter = CreateAliasedUnmaterializedStructuredBuffer(2, sizeof(uint32_t), true, false, false, false);
     binding->sourceGroupMismatchCounter->SetName("CLod Source Group Mismatch Counter");
@@ -872,42 +852,14 @@ CLodStreamingSystem::CLodStreamingSystem() {
 
     m_streamingNonResidentBitsCpu.assign(CLodBitsetWordCount(m_streamingStorageGroupCapacity), ~0u);
     m_streamingNonResidentBitsDirtyWordFlags.assign(m_streamingNonResidentBitsCpu.size(), 0u);
-    m_streamingActiveGroupsBitsCpu.assign(CLodBitsetWordCount(m_streamingStorageGroupCapacity), 0u);
-    m_streamingPinnedGroupsBitsCpu.assign(CLodBitsetWordCount(m_streamingStorageGroupCapacity), 0u);
-    m_streamingResidencyInitializedBitsCpu.assign(CLodBitsetWordCount(m_streamingStorageGroupCapacity), 0u);
-    m_groupLastUsedTick.assign(m_streamingStorageGroupCapacity, 0u);
-    m_recentlyUsedGroupTrackedCpu.assign(m_streamingStorageGroupCapacity, 0u);
-    m_streamingRequestStateByGroup.assign(m_streamingStorageGroupCapacity, StreamingRequestState::None);
-    m_pendingLoadPriorityByGroup.assign(m_streamingStorageGroupCapacity, 0u);
-    m_pendingStreamingRequestHeapIndexByGroup.assign(m_streamingStorageGroupCapacity, UINT32_MAX);
-    m_pendingStreamingRequestGenerationByGroup.assign(m_streamingStorageGroupCapacity, 0u);
-    m_readyStreamingCompletionRetryQueuedByGroup.assign(
-        m_streamingStorageGroupCapacity, 0u);
-    m_readyStreamingCompletionPageCreditWaitQueuedByGroup.assign(
-        m_streamingStorageGroupCapacity, 0u);
-    m_readyStreamingCompletionWaitPageByGroup.assign(
-        m_streamingStorageGroupCapacity, UINT32_MAX);
-    m_readyStreamingCompletionWaitKeyByGroup.assign(
-        m_streamingStorageGroupCapacity, kInvalidCLodMeshPageKey);
-    m_readyStreamingCompletionWaitGenerationByGroup.assign(
-        m_streamingStorageGroupCapacity, 0u);
-    m_readyStreamingCompletionWaitParentByGroup.assign(
-        m_streamingStorageGroupCapacity, UINT32_MAX);
-    m_readyStreamingCompletionWaitParentGenerationByGroup.assign(
-        m_streamingStorageGroupCapacity, 0u);
-    m_usedGroupsBitsCpu.assign(CLodBitsetWordCount(m_streamingStorageGroupCapacity), 0u);
-    m_parentGroupsByGroup.assign(m_streamingStorageGroupCapacity, nullptr);
-    m_waitingForPagesRequestIndexByGroup.assign(m_streamingStorageGroupCapacity, UINT32_MAX);
-#if CLOD_WITH_VIRTUAL_SHADOWS
-    m_virtualShadowDependencyBucketIndexByGroup.assign(m_streamingStorageGroupCapacity, -1);
-    m_virtualShadowResidencyGenerationByGroup.assign(m_streamingStorageGroupCapacity, 1u);
-    m_virtualShadowBatchSourceGenerationByGroup.assign(m_streamingStorageGroupCapacity, 0u);
-    m_virtualShadowBatchSourceChainOffsetByGroup.assign(m_streamingStorageGroupCapacity, 0u);
-    m_virtualShadowBatchSourceChainCountByGroup.assign(m_streamingStorageGroupCapacity, 0u);
-#endif
-    m_streamingDiagnosticsByGroup.resize(m_streamingStorageGroupCapacity);
+    m_streamer.trace = &m_trace;
+    m_streamer.onChange = [this](const CLodPageStreamer::Change& change) {
+        WriteOldTables(change);
+        const uint32_t page = CLodPackEntryName(change.entry, change.part);
+        if (change.now == CLodPageStreamer::Published::Usable) QueueVirtualShadowUpgradeForPromotion(page);
+        else if (change.before == CLodPageStreamer::Published::Usable) DropVirtualShadowDependencies(page);
+    };
     MarkStreamingNonResidentBitsDirtyAll();
-    MarkStreamingActiveGroupsBitsDirty();
 
     // Shadow-page dependencies are transient: unlike load requests, a
     // dropped frame may never be regenerated after its page becomes
@@ -943,52 +895,27 @@ CLodStreamingSystem::CLodStreamingSystem() {
         }
     }
 
-    const uint64_t counterStagingBytes = sizeof(uint32_t);
-    const uint64_t requestsStagingBytes = static_cast<uint64_t>(CLodStreamingRequestCapacity) * sizeof(CLodStreamingRequest);
-    const uint64_t usedGroupsCounterStagingBytes = sizeof(uint32_t);
-    const uint64_t usedGroupsBufferStagingBytes = static_cast<uint64_t>(CLodUsedGroupsCapacity) * sizeof(uint32_t);
+    std::array<uint64_t, static_cast<size_t>(CLodReadback::Count)> stagingBytes{};
+    const auto size = [&](CLodReadback which, uint64_t count, size_t stride) { stagingBytes[static_cast<size_t>(which)] = count * stride; };
+    size(CLodReadback::RequestCount, 1u, sizeof(uint32_t));
+    size(CLodReadback::Requests, CLodStreamingRequestCapacity, sizeof(CLodStreamingRequest));
+    size(CLodReadback::UseReport, CLOD_USE_REPORT_HEADER_WORDS + CLOD_USE_REPORT_CAPACITY, sizeof(uint32_t));
+    size(CLodReadback::SourceMismatchCount, 2u, sizeof(uint32_t));
+    size(CLodReadback::SourceMismatchDetails, CLodSourceGroupMismatchDetailCapacity, sizeof(CLodSourceGroupMismatchDetail));
 #if CLOD_WITH_VIRTUAL_SHADOWS
-    const uint64_t virtualShadowDependencyCountStagingBytes = sizeof(uint32_t);
-    const uint64_t virtualShadowDependenciesStagingBytes =
-        static_cast<uint64_t>(org::vsm::VsmPredictedPageListCapacity()) *
-        sizeof(org::vsm::VsmPredictedPage);
+    size(CLodReadback::ShadowDependencyCount, 1u, sizeof(uint32_t));
+    size(CLodReadback::ShadowDependencies, org::vsm::VsmPredictedPageListCapacity(), sizeof(org::vsm::VsmPredictedPage));
 #endif
-    m_readbackStagingSlots.resize(m_streamingReadbackRingSize);
+    static constexpr std::array<const char*, stagingBytes.size()> kStagingNames{ "RequestCount", "Requests", "UsedPages", "SourceGroupMismatchCounter",
+        "SourceGroupMismatchDetails", "VsmFallbackDependencyCount", "VsmFallbackDependencies" };
     for (uint32_t i = 0; i < m_streamingReadbackRingSize; ++i) {
-        auto& slot = m_readbackStagingSlots[i];
-        slot.counterStaging = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, counterStagingBytes);
-        slot.counterStaging->SetName(("CLodReadbackCounter_" + std::to_string(i)).c_str());
-        tagBufferUsage(slot.counterStaging, "Cluster LOD streaming readback");
-        slot.requestsStaging = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, requestsStagingBytes);
-        slot.requestsStaging->SetName(("CLodReadbackRequests_" + std::to_string(i)).c_str());
-        tagBufferUsage(slot.requestsStaging, "Cluster LOD streaming readback");
-        slot.usedGroupsCounterStaging = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, usedGroupsCounterStagingBytes);
-        slot.usedGroupsCounterStaging->SetName(("CLodReadbackUsedGroupsCounter_" + std::to_string(i)).c_str());
-        tagBufferUsage(slot.usedGroupsCounterStaging, "Cluster LOD streaming readback");
-        slot.usedGroupsBufferStaging = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, usedGroupsBufferStagingBytes);
-        slot.usedGroupsBufferStaging->SetName(("CLodReadbackUsedGroupsBuffer_" + std::to_string(i)).c_str());
-        tagBufferUsage(slot.usedGroupsBufferStaging, "Cluster LOD streaming readback");
-        const uint64_t sourceGroupMismatchCounterStagingBytes = 2u * sizeof(uint32_t);
-        const uint64_t sourceGroupMismatchDetailsStagingBytes =
-            static_cast<uint64_t>(CLodSourceGroupMismatchDetailCapacity) * sizeof(CLodSourceGroupMismatchDetail);
-        slot.sourceGroupMismatchCounterStaging = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, sourceGroupMismatchCounterStagingBytes);
-        slot.sourceGroupMismatchCounterStaging->SetName(("CLodReadbackSourceGroupMismatchCounter_" + std::to_string(i)).c_str());
-        tagBufferUsage(slot.sourceGroupMismatchCounterStaging, "Cluster LOD diagnostics readback");
-        slot.sourceGroupMismatchDetailsStaging = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, sourceGroupMismatchDetailsStagingBytes);
-        slot.sourceGroupMismatchDetailsStaging->SetName(("CLodReadbackSourceGroupMismatchDetails_" + std::to_string(i)).c_str());
-        tagBufferUsage(slot.sourceGroupMismatchDetailsStaging, "Cluster LOD diagnostics readback");
-#if CLOD_WITH_VIRTUAL_SHADOWS
-        slot.virtualShadowDependencyCountStaging =
-            org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, virtualShadowDependencyCountStagingBytes);
-        slot.virtualShadowDependencyCountStaging->SetName(
-            ("CLodReadbackVsmFallbackDependencyCount_" + std::to_string(i)).c_str());
-        tagBufferUsage(slot.virtualShadowDependencyCountStaging, "Cluster LOD virtual shadow dependency readback");
-        slot.virtualShadowDependenciesStaging =
-            org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, virtualShadowDependenciesStagingBytes);
-        slot.virtualShadowDependenciesStaging->SetName(
-            ("CLodReadbackVsmFallbackDependencies_" + std::to_string(i)).c_str());
-        tagBufferUsage(slot.virtualShadowDependenciesStaging, "Cluster LOD virtual shadow dependency readback");
-#endif
+        ReadbackStagingSlot& slot = m_readbackStagingSlots.emplace_back();
+        for (size_t which = 0; which < stagingBytes.size(); ++which) {
+            if (stagingBytes[which] == 0u) continue;
+            slot.staging[which] = org::Buffer::CreateShared(rhi::ContentLifetime::Transient, rhi::HeapType::Readback, stagingBytes[which]);
+            slot.staging[which]->SetName(std::format("CLodReadback{}_{}", kStagingNames[which], i).c_str());
+            tagBufferUsage(slot.staging[which], "Cluster LOD streaming readback");
+        }
     }
 
     StartStreamingService();
@@ -1015,8 +942,9 @@ void CLodStreamingSystem::DetachGraph(const CLodStreamingGraphBinding* binding) 
 }
 
 void CLodStreamingSystem::DiscardGraphReadbacks() {
-    m_decodedReadbackBatch.clear();
-    m_decodedUsedGroupsBatch.clear();
+    m_decodedRequests.clear();
+    m_decodedUseReports.clear();
+    m_useReports.Restart();
     for (auto& slot : m_readbackStagingSlots) {
         slot.state.store(ReadbackStagingSlot::State::Free, std::memory_order_relaxed);
         slot.fenceValue = 0;
@@ -1041,7 +969,7 @@ void CLodStreamingSystem::Shutdown() {
         }
     }
     StopStreamingService();
-    WriteStreamingRequestTraceReport();
+    WriteStreamingTraceReport();
 
     // Destruction transfers streaming ownership back to MeshManager/PagePool.
     // A render-graph registry reset does not: the same streaming system remains
@@ -1064,7 +992,7 @@ void CLodStreamingSystem::AttachGraph(std::shared_ptr<CLodStreamingGraphBinding>
         ClearStreamingUploadFunction(meshManager);
     }
 
-    // The CPU domain, page ownership, resident groups, LRU, pending disk work and upload batches are not the graph's and
+    // The CPU domain, the pages, pending disk work and upload batches are not the graph's and
     // carry over. The old binding stays alive in the old graph's passes until that graph retires.
     m_binding = std::move(binding);
     m_parallelSortAvailable = m_binding->sort.keyScratch != nullptr;
@@ -1084,7 +1012,7 @@ void CLodStreamingSystem::AttachGraph(std::shared_ptr<CLodStreamingGraphBinding>
         }
     }
     MarkStreamingNonResidentBitsDirtyAll();
-    MarkStreamingActiveGroupsBitsDirty();
+    m_activeGroupSnapshotPending = true;
     m_publishedActiveGroupScanCount = 0u;
     m_activeGroupsSnapshotQueue.Reset();
     m_retainedActiveGroupsSnapshot.reset();
@@ -1098,7 +1026,7 @@ void CLodStreamingSystem::AttachGraph(std::shared_ptr<CLodStreamingGraphBinding>
     if (!m_uploadStream) {
         m_uploadStream = std::make_unique<CLodUploadStream>();
     }
-    if (meshManager != nullptr && m_pageLruInitialized) {
+    if (meshManager != nullptr) {
         InstallStreamingUploadFunction(meshManager);
     }
     m_streamingServiceEpoch.fetch_add(1u, std::memory_order_release);
@@ -1125,174 +1053,18 @@ void CLodStreamingSystem::ResetStreamingStateForShutdown() {
     m_retainedUploadBatch.reset();
     m_outstandingUploadBatches.clear();
 
-    // Evict ALL resident groups so MeshManager clears groupResidentFlags
-    // and wipes GroupPageMap entries. Without this, the GPU reads stale
-    // entries with freed-page references after rebuild.
-    std::vector<uint32_t> ownedGroups;
-    ownedGroups.reserve(m_groupOwnedPages.size());
-    for (const auto& [groupIndex, _] : m_groupOwnedPages) {
-        ownedGroups.push_back(groupIndex);
-    }
-    for (uint32_t groupIndex : ownedGroups) {
-        if (meshManager != nullptr && IsGroupResident(groupIndex)) {
-            meshManager->EvictCLodGroupResidency(groupIndex, true);
-        }
-        ReleaseOwnedPagesForGroup(groupIndex, meshManager);
+    // Full extension shutdown happens only after Renderer::StallPipeline, so no command list can still reference the pages: they go
+    // at once, without the delay that eviction has.
+    spdlog::info("CLod streaming shutdown: {:.1f} MiB of streaming pages allocated since start, {} ticks",
+        static_cast<double>(m_streamer.StreamedBytes()) / 1048576.0, m_streamingTick);
+    if (m_streamer.IsAttached()) {
+        // Without the upload function that went above, what this says to the storage only changes its own copies.
+        m_streamer.Clear();
     }
 
-    if (meshManager != nullptr) {
-        for (const auto& [_, pages] : m_preAllocatedPagesByGroup) {
-            ReleasePreAllocatedPages(pages, meshManager);
-        }
-
-		// Full extension shutdown happens only after Renderer::StallPipeline, so no
-		// command list can still reference these pages. Release pinned resident and
-		// retiring pages directly instead of putting them through the normal
-		// frame-delayed retirement path: the latter is cleared just below and used to
-		// strand every pinned page whenever a recipe replacement recreated CLod.
-		spdlog::info("CLod streaming shutdown: {:.1f} MiB of streaming pages allocated since start, {} ticks",
-			static_cast<double>(m_streamedPageBytesTotal) / 1048576.0, m_streamingDiagnosticTick);
-		if (PagePool* pool = meshManager->GetCLodPagePool()) {
-			pool->Reset();
-		}
-    }
-
-    m_pendingStreamingRequests.clear();
-    for (CLodPageLRU& lru : m_pageLrus) {
-        lru.Clear();
-    }
-    m_pageOwnerGroup.clear();
-    m_pageOwnerSegment.clear();
-    m_pageOwnerMeshPageKey.clear();
-    m_pageReuseRequiresNonResidentEpoch.clear();
-    m_pageReuseNonResidentQueuedTick.clear();
-    m_pageReuseUploadFenceValue.clear();
-    m_retiringPhysicalPages.clear();
-    m_retiringPagesAwaitingUploadFence.clear();
-    m_pageResidentGroups.clear();
-    m_pageProtectedUpdate.clear();
-    m_pagesProtectedThisUpdate.clear();
-    m_pagesProtectedLastUpdate.clear();
-    m_pageCold.clear();
-    m_pageRetiringCounted.clear();
-    m_retiringPagesByClass = {};
-    m_missedPagesByClass = {};
-    m_coolingPages.clear();
-    m_leavingPages.clear();
-    m_waitingPinnedGroups.clear();
-    m_waitingPinnedBytes = {};
-    m_pageRetireAfterTick.clear();
-    m_pageRetirePinned.clear();
-    m_pagePinnedStorage.clear();
-    m_groupOwnedPages.clear();
-    m_groupOwnedMeshPageKeys.clear();
-    m_groupCommittedPageMaps.clear();
-    m_residentMeshPageToPhysicalPage.clear();
-    m_evictedMeshPageMs.clear();
-    m_residentMeshPageRefCounts.clear();
-    m_pendingMeshPageToPhysicalPage.clear();
-    m_pendingMeshPageRefCounts.clear();
-    m_pendingResidencyUploadFenceByGroup.clear();
-    m_residencyGroupsAwaitingUploadFence.clear();
-    for (uint32_t word : m_protectedGroupWordsScratch) {
-        if (word < m_protectedGroupsBitsScratch.size()) {
-            m_protectedGroupsBitsScratch[word] = 0u;
-        }
-    }
-    m_protectedGroupWordsScratch.clear();
-    ClearPrefetchedChildLayouts();
-    m_preAllocatedPagesByGroup.clear();
-    m_readyStreamingCompletionsByGroup.clear();
-    m_readyStreamingCompletionRetryGroups.clear();
-    m_readyStreamingCompletionPageCreditWaitGroups.clear();
-    m_readyStreamingCompletionPageCreditWaitCursor = 0u;
-    m_readyStreamingCompletionBytes = 0u;
-    m_peakReadyStreamingCompletionBytes = 0u;
-    m_peakReadyStreamingCompletionCount = 0u;
-    std::fill(
-        m_readyStreamingCompletionRetryQueuedByGroup.begin(),
-        m_readyStreamingCompletionRetryQueuedByGroup.end(),
-        0u);
-    std::fill(
-        m_readyStreamingCompletionPageCreditWaitQueuedByGroup.begin(),
-        m_readyStreamingCompletionPageCreditWaitQueuedByGroup.end(),
-        0u);
-    std::fill(
-        m_readyStreamingCompletionWaitPageByGroup.begin(),
-        m_readyStreamingCompletionWaitPageByGroup.end(),
-        UINT32_MAX);
-    std::fill(
-        m_readyStreamingCompletionWaitKeyByGroup.begin(),
-        m_readyStreamingCompletionWaitKeyByGroup.end(),
-        kInvalidCLodMeshPageKey);
-    m_readyStreamingCompletionWaitersByPage.clear();
-    m_readyStreamingCompletionWaitersByParent.clear();
-    std::fill(
-        m_readyStreamingCompletionWaitParentByGroup.begin(),
-        m_readyStreamingCompletionWaitParentByGroup.end(),
-        UINT32_MAX);
-    m_pendingResidencyCommitGroups.clear();
-    m_groupsUsingPinnedStorage.clear();
-    ForgetGroupLoadFailures(0u, UINT32_MAX);
-    m_usedGroupsWordsCpu.clear();
-    m_recentlyUsedGroupsCpu.clear();
-    ForgetParentGroups();
-    m_pageLruInitialized = false;
     m_streamingResidentGroupsCount = 0u;
     std::fill(m_streamingNonResidentBitsCpu.begin(), m_streamingNonResidentBitsCpu.end(), ~0u);
-    std::fill(m_streamingNonResidentBitsDirtyWordFlags.begin(), m_streamingNonResidentBitsDirtyWordFlags.end(), 0u);
-    m_streamingNonResidentBitsDirtyWords.clear();
-    m_streamingNonResidentBitsDirtyWordCursor = 0u;
-    m_streamingNonResidentBitsDirtyWordsSorted = true;
-    std::fill(m_streamingActiveGroupsBitsCpu.begin(), m_streamingActiveGroupsBitsCpu.end(), 0u);
-    std::fill(m_streamingPinnedGroupsBitsCpu.begin(), m_streamingPinnedGroupsBitsCpu.end(), 0u);
-    std::fill(m_streamingResidencyInitializedBitsCpu.begin(), m_streamingResidencyInitializedBitsCpu.end(), 0u);
-    std::fill(m_groupLastUsedTick.begin(), m_groupLastUsedTick.end(), 0u);
-    std::fill(
-        m_recentlyUsedGroupTrackedCpu.begin(),
-        m_recentlyUsedGroupTrackedCpu.end(),
-        0u);
-    std::fill(m_streamingRequestStateByGroup.begin(), m_streamingRequestStateByGroup.end(), StreamingRequestState::None);
-    std::fill(m_pendingLoadPriorityByGroup.begin(), m_pendingLoadPriorityByGroup.end(), 0u);
-    std::fill(m_pendingStreamingRequestHeapIndexByGroup.begin(), m_pendingStreamingRequestHeapIndexByGroup.end(), UINT32_MAX);
-    std::fill(m_pendingStreamingRequestGenerationByGroup.begin(), m_pendingStreamingRequestGenerationByGroup.end(), 0u);
-    std::fill(m_streamingDiagnosticsByGroup.begin(), m_streamingDiagnosticsByGroup.end(), StreamingDiagnosticsRecord{});
-    m_activeStreamingDiagnosticGroups.clear();
-    std::fill(m_activeStreamingDiagnosticListed.begin(), m_activeStreamingDiagnosticListed.end(), 0u);
-    m_streamingDiagnosticsDecodedRequestsThisFrame = 0u;
-    m_streamingDiagnosticsQueuedLoadRequestsThisFrame = 0u;
-    m_streamingDiagnosticsDuplicateRequestsThisFrame = 0u;
-    m_streamingDiagnosticsPreallocationDeferralsThisFrame = 0u;
-    m_streamingDiagnosticsPromotionDeferralsThisFrame = 0u;
-    m_streamingDiagnosticsCompletionSuccessThisFrame = 0u;
-    m_streamingDiagnosticsCompletionFailedThisFrame = 0u;
-    m_streamingDiagnosticsUploadQueuedGroupsThisFrame = 0u;
-    m_streamingDiagnosticsUploadQueuedBytesThisFrame = 0u;
-    m_streamingDiagnosticsRequestToUploadSamplesThisFrame = 0u;
-    m_streamingDiagnosticsRequestToUploadSumThisFrame = 0u;
-    m_streamingDiagnosticsRequestToUploadWorstThisFrame = 0u;
-    m_streamingDiagnosticsRequestToUploadWorstGroupThisFrame = 0u;
-    m_streamingDiagnosticsRequestToResidentSamplesThisFrame = 0u;
-    m_streamingDiagnosticsRequestToResidentSumThisFrame = 0u;
-    m_streamingDiagnosticsRequestToResidentWorstThisFrame = 0u;
-    m_streamingDiagnosticsRequestToResidentWorstGroupThisFrame = 0u;
-    m_streamingDiagnosticsDiskQueueToCompleteSamplesThisFrame = 0u;
-    m_streamingDiagnosticsDiskQueueToCompleteSumThisFrame = 0u;
-    m_streamingDiagnosticsDiskQueueToCompleteWorstThisFrame = 0u;
-    m_streamingDiagnosticsUploadToResidentSamplesThisFrame = 0u;
-    m_streamingDiagnosticsUploadToResidentSumThisFrame = 0u;
-    m_streamingDiagnosticsUploadToResidentWorstThisFrame = 0u;
-    m_streamingDiagnosticsCommitToResidentSamplesThisFrame = 0u;
-    m_streamingDiagnosticsCommitToResidentSumThisFrame = 0u;
-    m_streamingDiagnosticsCommitToResidentWorstThisFrame = 0u;
-    m_streamingRequestsInProgressCount = 0u;
-    m_pendingStreamingRequestCount = 0u;
-    m_streamingDiagnosticTick = 0;
-    m_streamingResidencyMutationEpoch = 0;
-    m_streamingNonResidentBitsQueuedEpoch = 0;
-    m_streamingNonResidentBitsQueuedTick = 0;
-    m_streamingNonResidentBitsUploadFenceEpoch = 0;
-    m_streamingNonResidentBitsUploadFenceValue = 0;
+    m_streamingTick = 0;
     m_streamingActiveGroupScanCount = 0u;
     for (auto& storage : m_residencyStorages) {
         if (!storage.published) {
@@ -1301,31 +1073,14 @@ void CLodStreamingSystem::ResetStreamingStateForShutdown() {
         }
     }
     MarkStreamingNonResidentBitsDirtyAll();
-    MarkStreamingActiveGroupsBitsDirty();
+    m_activeGroupSnapshotPending = true;
     m_publishedActiveGroupScanCount = 0u;
     m_activeGroupsSnapshotQueue.Reset();
     m_retainedActiveGroupsSnapshot.reset();
     m_streamingServicePublishedGeneration = 0;
     m_streamingDomainEventScratch.clear();
-    m_childGroupsScratch.clear();
-    m_lastStreamingDomainEventGeneration = 0;
     m_streamingDomainFullResetPending = true;
-
-    // Discard any stale decoded readback data from the scheduler drain.
-    m_decodedReadbackBatch.clear();
-    m_decodedUsedGroupsBatch.clear();
-
-    // Clear in-flight flags so the scheduler drain doesn't process stale readback data.
-    {
-        for (auto& slot : m_readbackStagingSlots) {
-        slot.state.store(ReadbackStagingSlot::State::Free, std::memory_order_relaxed);
-            slot.fenceValue = 0;
-        }
-        m_readbackStagingCursor = 0;
-    }
-    m_streamingReadbackDiscardedFenceCounter.store(
-        m_streamingReadbackFenceCounter.load(std::memory_order_acquire),
-        std::memory_order_release);
+    DiscardGraphReadbacks();
     m_streamingServiceEpoch.fetch_add(1u, std::memory_order_release);
     m_streamingServiceEpoch.notify_one();
 }
@@ -1448,26 +1203,26 @@ void CLodStreamingSystem::PublishStreamingFrameWorkForFrame() {
 void CLodStreamingSystem::PublishActiveGroupSnapshot() {
     if (m_retainedActiveGroupsSnapshot) {
         if (!m_activeGroupsSnapshotQueue.TryPush(std::move(*m_retainedActiveGroupsSnapshot))) {
-            if (m_streamingActiveGroupsBitsUploadPending) {
+            if (m_activeGroupSnapshotPending) {
                 const uint32_t capacity =
                     m_streamingGpuStorageGroupCapacity.load(std::memory_order_acquire);
                 m_retainedActiveGroupsSnapshot->activeGroupScanCount =
                     std::min(m_streamingActiveGroupScanCount, capacity);
                 m_retainedActiveGroupsSnapshot->generation = ++m_streamingServicePublishedGeneration;
-                m_streamingActiveGroupsBitsUploadPending = false;
+                m_activeGroupSnapshotPending = false;
             }
             return;
         }
         m_retainedActiveGroupsSnapshot.reset();
     }
-    if (!m_streamingActiveGroupsBitsUploadPending) return;
+    if (!m_activeGroupSnapshotPending) return;
 
     CLodActiveGroupsSnapshot snapshot;
     snapshot.activeGroupScanCount = std::min(
         m_streamingActiveGroupScanCount,
         m_streamingGpuStorageGroupCapacity.load(std::memory_order_acquire));
     snapshot.generation = ++m_streamingServicePublishedGeneration;
-    m_streamingActiveGroupsBitsUploadPending = false;
+    m_activeGroupSnapshotPending = false;
     if (!m_activeGroupsSnapshotQueue.TryPush(std::move(snapshot))) {
         // Latest-value traffic is deliberately coalesced. This retained value
         // is replaced below on the next dirty publication if the queue remains full.
@@ -1476,11 +1231,11 @@ void CLodStreamingSystem::PublishActiveGroupSnapshot() {
     TracyPlot("CLodStreaming.ActiveSnapshotDepth", static_cast<int64_t>(m_activeGroupsSnapshotQueue.Depth()));
 }
 
+// ---- The service
+
 void CLodStreamingSystem::RunStreamingServiceWork() {
     ZoneScopedN("CLodStreamingSystem::RunStreamingServiceWork");
     const auto serviceBegin = std::chrono::steady_clock::now();
-    uint64_t domainUs = 0, readbackUs = 0, requestsUs = 0;
-    uint64_t shadowUs = 0, residencyUploadUs = 0, finalizeUs = 0;
     const auto measure = [](uint64_t& elapsed, auto&& operation) {
         const auto begin = std::chrono::steady_clock::now();
         operation();
@@ -1495,68 +1250,316 @@ void CLodStreamingSystem::RunStreamingServiceWork() {
         return; // lossless backpressure: do not accept more completions yet
     }
     ObserveUploadBatchTickets();
-    if (m_retainedUploadBatch) return;
-    ICLodGeometryStorage* meshManager = nullptr;
-    {
-        ZoneScopedN("CLodStreamingSystem::RunStreamingServiceWork::GetMeshManager");
-        meshManager = m_geometryStorage;
-    }
-    if (m_uploadStream == nullptr) {
+    if (m_retainedUploadBatch || m_uploadStream == nullptr || m_geometryStorage == nullptr || m_geometryStorage->GetCLodPagePool() == nullptr) {
         return;
     }
     // Geometry cuts wait for a published bitset covering their group tables;
     // grow to whatever capacity they have asked for.
-    if (meshManager != nullptr) {
-        if (const auto storages = meshManager->GetCLodResidencyStorages()) {
-            EnsureStreamingStorageCapacity(storages->RequestedCapacity());
-        }
+    if (const auto storages = m_geometryStorage->GetCLodResidencyStorages()) {
+        EnsureStreamingStorageCapacity(storages->RequestedCapacity());
     }
 
-    {
-        ZoneScopedN("CLodStreamingSystem::RunStreamingServiceWork::ProcessStreamingDomainEvents");
-        measure(domainUs, [this] { ProcessStreamingDomainEvents(); });
-    }
-    if (meshManager != nullptr) {
-        {
-            ZoneScopedN("CLodStreamingSystem::RunStreamingServiceWork::PollCompletedReadbackSlots");
-            measure(readbackUs, [this] { PollCompletedReadbackSlots(); });
-        }
-        meshManager->ServiceCLodParts();
-        {
-            ZoneScopedN("CLodStreamingSystem::RunStreamingServiceWork::ProcessStreamingRequestsBudgeted");
-            measure(requestsUs, [this] { ProcessStreamingRequestsBudgeted(); });
-        }
-    }
-    {
-        ZoneScopedN("CLodStreamingSystem::RunStreamingServiceWork::PublishVirtualShadowUpgradeUpload");
-        measure(shadowUs, [this] { PublishVirtualShadowUpgradeUpload(); });
-    }
-    {
-        ZoneScopedN("CLodStreamingSystem::RunStreamingServiceWork::QueuePendingNonResidentBitsUpload");
-        measure(residencyUploadUs, [this] { QueuePendingNonResidentBitsUpload(); });
-    }
+    uint64_t beginUs = 0, domainUs = 0, readbackUs = 0, pagesUs = 0;
+    uint64_t shadowUs = 0, residencyUploadUs = 0, finalizeUs = 0;
+    measure(beginUs, [this] { BeginServiceTick(); });
+    measure(domainUs, [this] { ProcessStreamingDomainEvents(); });
+    measure(readbackUs, [this] { ProcessReadbacks(); });
+    m_geometryStorage->ServiceCLodParts();
+    measure(pagesUs, [this] { MovePages(); });
+    measure(shadowUs, [this] { PublishVirtualShadowUpgradeUpload(); });
+    measure(residencyUploadUs, [this] { QueuePendingNonResidentBitsUpload(); });
     measure(finalizeUs, [this] {
         SealStreamingUploadBatch();
         PublishActiveGroupSnapshot();
+        PublishServiceStats();
     });
-
-    {
-        ZoneScopedN("CLodStreamingSystem::RunStreamingServiceWork::PublishTelemetry");
-        TracyPlot("CLodStreaming.Service.PendingDecodedGroups", static_cast<int64_t>(m_readbackBatchScratch.size()));
-        TracyPlot("CLodStreaming.Service.PendingCpuRequests", static_cast<int64_t>(m_pendingStreamingRequestCount));
-    }
 
     const auto totalUs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - serviceBegin).count());
+    if (org::clod::CLodTelemetryEnabled()) {
+        org::clod::CLodRecord("CLod.Streaming.Tick", totalUs * 1000u);
+        org::clod::CLodRecord("CLod.Streaming.Tick.Use", readbackUs * 1000u);
+        org::clod::CLodRecord("CLod.Streaming.Tick.Pages", pagesUs * 1000u);
+    }
+    ValidateGoneSlabs();
+    ValidateResidency();
+    LogPagePoolUse();
+
     const uint64_t nowMs = ClodDiagNowMs();
     if (totalUs > 4000u && nowMs - m_streamingLastLongSliceDiagnosticMs >= 5000u) {
         m_streamingLastLongSliceDiagnosticMs = nowMs;
         spdlog::warn(
-            "CLod scheduler slice {}us: domain={} readback={} requests={} shadow={} residency_upload={} finalize={} pending_cpu={}",
-            totalUs, domainUs, readbackUs, requestsUs, shadowUs, residencyUploadUs, finalizeUs,
-            m_pendingStreamingRequestCount);
+            "CLod scheduler slice {}us: begin={} domain={} readback={} pages={} shadow={} residency_upload={} finalize={} queued={}",
+            totalUs, beginUs, domainUs, readbackUs, pagesUs, shadowUs, residencyUploadUs, finalizeUs, m_streamer.GetFigures().queued);
     }
+}
 
+void CLodStreamingSystem::BeginServiceTick() {
+    ZoneScopedN("CLodStreamingSystem::BeginServiceTick");
+    if (!m_streamer.IsAttached()) {
+        m_streamer.Attach(m_geometryStorage);
+        InstallStreamingUploadFunction(m_geometryStorage);
+    }
+    m_streamingCpuUploadBudgetRequests = std::max(static_cast<uint32_t>(m_getStreamingCpuUploadBudgetRequests()), 1u);
+    m_streamer.sumPriorities = m_priorityMode == CLodPriorityMode::Sum;
+    m_trace.BeginTick(++m_streamingTick);
+    const CLodPageStreamer::Figures loads = m_streamer.GetFigures();
+    const uint32_t underWay = loads.queued + loads.reading + loads.ready + loads.uploading;
+    m_streamer.BeginTick({
+        .number = m_streamingTick,
+        .uploadBatch = m_nextUploadBatchId.load(std::memory_order_relaxed) + 1u,
+        .arrivedBatch = ArrivedUploadBatch(),
+        // As long as a readback can take, and two more.
+        .quietTicks = m_streamingReadbackRingSize + 2u,
+        .mostEvictions = std::max({ 32u, std::clamp(m_streamingCpuUploadBudgetRequests / 8u, 16u, 512u), std::clamp(underWay / 16u, 16u, 512u) }),
+        .seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_streamingStart).count(),
+    });
+}
+
+void CLodStreamingSystem::RebuildStreamingDomainFromSnapshot(ICLodGeometryStorage* meshManager) {
+    ZoneScopedN("CLodStreamingSystem::RebuildStreamingDomainFromSnapshot");
+    org::clod::CLodStreamingDomainSnapshot snapshot{};
+    meshManager->GetCLodStreamingDomainSnapshot(snapshot);
+    EnsureStreamingStorageCapacity(snapshot.maxGroupIndex);
+    m_streamingActiveGroupScanCount = snapshot.maxGroupIndex;
+    m_streamer.SetParts(snapshot.streamedParts, snapshot.parts);
+    m_activeGroupSnapshotPending = true;
+    MarkStreamingNonResidentBitsDirtyAll();
+    TracyPlot("CLodStreaming.Domain.FallbackFullReset", static_cast<int64_t>(1));
+}
+
+void CLodStreamingSystem::ProcessStreamingDomainEvents() {
+    ZoneScopedN("CLodStreamingSystem::ProcessStreamingDomainEvents");
+    ICLodGeometryStorage* const meshManager = m_geometryStorage;
+    // A view mode change (a graph rebuild) can change which branches of forked DAGs are drawn, and with them what is kept and what
+    // pages wait for.
+    const uint32_t branches = m_requestedActiveBranches.load(std::memory_order_acquire);
+    if (m_streamingDomainFullResetPending || branches != m_streamer.Branches()) {
+        meshManager->SetCLodActiveBranches(branches);
+        m_streamer.SetBranches(branches);
+        spdlog::info("CLod streaming: active branches {} (triangle={} voxel={})", branches, (branches & 1u) != 0u, (branches & 2u) != 0u);
+    }
+    if (std::exchange(m_streamingDomainFullResetPending, false)) RebuildStreamingDomainFromSnapshot(meshManager);
+
+    uint64_t eventGeneration = 0;
+    meshManager->DrainCLodStreamingDomainEvents(m_streamingDomainEventScratch, eventGeneration);
+    for (const auto& event : m_streamingDomainEventScratch) {
+        using Kind = org::clod::CLodStreamingDomainEventKind;
+        if (event.kind == Kind::FullReset) {
+            spdlog::warn("CLod streaming: processing full domain reset fallback event");
+            ClearVirtualShadowUpgradeState();
+            RebuildStreamingDomainFromSnapshot(meshManager);
+            continue;
+        }
+        const uint32_t rangeEnd = event.groupsBase + event.groupCount;
+        EnsureStreamingStorageCapacity(rangeEnd);
+        if (rangeEnd > m_streamingActiveGroupScanCount) {
+            m_streamingActiveGroupScanCount = rangeEnd;
+            m_activeGroupSnapshotPending = true;
+        }
+        switch (event.kind) {
+        case Kind::ActiveRangeAdded:
+            m_streamer.AddPart(event.streamed);
+            break;
+        case Kind::ActiveRangeRemoved:
+            m_streamer.RemovePart(event.streamed.part);
+            break;
+        case Kind::PartNamed:
+            m_streamer.NamePart(event.standInPart);
+            break;
+        case Kind::PartLoaded:
+            m_streamer.PartLoaded(event.standInPart, event.loadedPart, event.priority);
+            // Shadow pages drawn without the part are drawn again, and then wait for its pages.
+            QueueVirtualShadowUpgradeForPromotion(CLodPackEntryName(0u, event.standInPart));
+            break;
+        case Kind::PartFailed:
+            m_streamer.PartFailed(event.standInPart);
+            break;
+        default:
+            break;
+        }
+    }
+    m_streamingDomainEventScratch.clear();
+    m_streamer.RequestEarlyPages();
+}
+
+void CLodStreamingSystem::ProcessReadbacks() {
+    ZoneScopedN("CLodStreamingSystem::ProcessReadbacks");
+    uint32_t useChanges = 0u;
+    for (const std::vector<uint32_t>& report : m_decodedUseReports) useChanges += m_useReports.Read(report, m_streamer);
+    m_decodedUseReports.clear();
+
+    for (const CLodDecodedRequest& request : m_decodedRequests) {
+        // The GPU asks for an unloadable page as long as it is in view: such a request is answered, not outstanding.
+        if (m_streamer.IsUnloadable(request.page)) continue;
+        ++m_decodedRequestsThisTick;
+        m_begunLoadsThisTick += m_streamer.Request(request.page, request.priority, request.decodedNs);
+    }
+    m_decodedRequests.clear();
+    TracyPlot("CLodStreaming.Service.UseChanges", static_cast<int64_t>(useChanges));
+    TracyPlot("CLodStreaming.Service.UseReportGaps", static_cast<int64_t>(m_useReports.Gaps()));
+}
+
+void CLodStreamingSystem::LaunchArmedDirectStorageReads() {
+    const uint64_t armed = m_directStorageArmedLaunchFenceValue.load(std::memory_order_acquire);
+    if (armed == 0u) return;
+    ZoneScopedN("CLodStreamingSystem::LaunchArmedDirectStorageReads");
+    // Not waited for: each frame asks for another pass. The reads that are armed stay as they are, the rest goes on.
+    if (m_directStorageLaunchFenceHandle.GetCompletedValue() < armed) return;
+    m_geometryStorage->LaunchPendingCLodGpuReads(org::modules::FileReadFencePoint{ m_directStorageLaunchFenceHandle, armed });
+    m_directStorageArmedLaunchFenceValue.store(0u, std::memory_order_release);
+}
+
+// How many reads may start: no more than a pass takes, than the disk's queue has room for, and than what is read and not placed leaves.
+uint32_t CLodStreamingSystem::ReadBudget(uint32_t requestBudget) const {
+    // Each pass has fixed costs, so a small cap bounds throughput: 32 held a radius-100 load at a third of what 500 does.
+    static const uint32_t passLimit = EnvironmentLimit("ORGCLOD_STREAMING_PASS_REQUESTS", 4096u, 4096u);
+    static const uint32_t stagedLimit = EnvironmentLimit("ORGCLOD_STAGED_PAYLOAD_GROUP_LIMIT", 1536u, 65536u);
+    const org::clod::CLodStreamingDebugStats io = m_geometryStorage->GetCLodStreamingDebugStats();
+    const auto left = [](uint32_t limit, uint32_t taken) { return limit > taken ? limit - taken : 0u; };
+    const uint32_t staged = io.queuedOrInFlightReads + m_streamer.GetFigures().ready;
+    return std::min({ requestBudget, passLimit, left(std::max(io.ioAdmissionTarget, 1u), io.queuedOrInFlightReads), left(stagedLimit, staged) });
+}
+
+void CLodStreamingSystem::MovePages() {
+    ZoneScopedN("CLodStreamingSystem::MovePages");
+    LaunchArmedDirectStorageReads();
+    m_streamer.MoveSlabs();
+    m_geometryStorage->ProcessCLodDiskStreamingIO();
+    m_uploadStream->BeginBulkUpload();
+    m_streamer.TakeReads();
+    m_uploadStream->EndBulkUpload();
+    m_streamer.StartReads(ReadBudget(m_streamingCpuUploadBudgetRequests));
+    m_geometryStorage->ProcessCLodDiskStreamingIO();
+    m_streamer.Publish();
+}
+
+void CLodStreamingSystem::PublishServiceStats() {
+    ZoneScopedN("CLodStreamingSystem::PublishServiceStats");
+    const org::clod::CLodStreamingDebugStats io = m_geometryStorage->GetCLodStreamingDebugStats();
+    const CLodPageStreamer::Figures pages = m_streamer.GetFigures();
+    if (io.pendingDirectStorageLaunches != 0u) m_directStorageLaunchRequested.store(true, std::memory_order_release);
+    const PagePool& pool = *m_geometryStorage->GetCLodPagePool();
+    CLodStreamingOperationStats stats{};
+    m_trace.TakeFigures(stats);
+    stats.decodedRequests = std::exchange(m_decodedRequestsThisTick, 0u);
+    stats.queuedLoadRequests = std::exchange(m_begunLoadsThisTick, 0u);
+    stats.loadRequested = stats.loadUnique = stats.queuedLoadRequests;
+    stats.loadFailed = stats.completionFailed;
+    stats.pendingCpuRequests = stats.pendingCpuHeapRequests = pages.queued;
+    stats.inProgressRequests = pages.queued + pages.reading + pages.ready + pages.uploading;
+    stats.diskIoRequests = pages.reading;
+    stats.readyCompletions = stats.waitingForPagesRequests = pages.ready;
+    stats.pendingCommitGroups = pages.uploading;
+    stats.residentGroups = m_streamingResidentGroupsCount;
+    stats.residentAllocations = pages.usablePages;
+    stats.residentAllocationBytes = pool.GetGeneralPageBytes() + pool.GetPinnedPageBytes();
+    stats.queuedRequests = io.queuedRequests;
+    stats.queuedOrInFlightGroups = io.queuedOrInFlightReads;
+    stats.dispatchedOrInFlightGroups = io.dispatchedOrInFlightReads;
+    stats.completedResults = io.completedResults;
+    stats.pendingDirectStorageLaunches = io.pendingDirectStorageLaunches;
+    stats.pendingDirectStorageUploads = io.pendingDirectStorageUploads;
+    stats.completedResultBytes = io.completedResultBytes;
+    stats.streamedBytesThisFrame = m_streamer.StreamedBytes() - std::exchange(m_prevTotalStreamedBytes, m_streamer.StreamedBytes());
+    PublishCLodStreamingOperationStats(stats);
+    TracyPlot("CLodStreaming.Service.PendingCpuRequests", static_cast<int64_t>(pages.queued));
+    TracyPlot("CLodStreaming.Service.UsedPages", static_cast<int64_t>(pages.usedPages));
+}
+
+void CLodStreamingSystem::WriteStreamingTraceReport() {
+    if (!m_trace.WantsTimes()) return;
+    const CLodPageStreamer::Figures pages = m_streamer.GetFigures();
+    m_trace.WriteReport(nlohmann::json{ { "queued", pages.queued }, { "reading", pages.reading }, { "ready", pages.ready }, { "ready_bytes", pages.readyBytes },
+        { "uploading", pages.uploading }, { "usable_pages", pages.usablePages }, { "ticks", m_streamingTick } }.dump());
+}
+
+// ---- What traversal reads until stage 7
+
+void CLodStreamingSystem::WriteOldTables(const CLodPageStreamer::Change& change) {
+    const uint32_t count = change.pages.pages[change.entry].setCount;
+    if (change.now == CLodPageStreamer::Published::Usable) {
+        m_geometryStorage->WriteCLodPageMap(change.part, change.entry, change.addresses);
+    } else {
+        const std::vector<uint32_t> nowhere(change.now == CLodPageStreamer::Published::Unloadable ? 0u : count, 0u);
+        m_geometryStorage->WriteCLodPageMap(change.part, change.entry, nowhere);
+    }
+    for (const uint32_t group : change.pages.Groups(change.entry)) SetGroupResidentBit(change.groupsBase + group, change.now == CLodPageStreamer::Published::Usable);
+}
+
+bool CLodStreamingSystem::IsGroupResident(uint32_t groupIndex) const {
+    const uint32_t word = BitWordAddress(groupIndex);
+    return word < m_streamingNonResidentBitsCpu.size() && (m_streamingNonResidentBitsCpu[word] & BitMask(groupIndex)) == 0u;
+}
+
+void CLodStreamingSystem::SetGroupResidentBit(uint32_t groupIndex, bool resident) {
+    const uint32_t word = BitWordAddress(groupIndex);
+    if (word >= m_streamingNonResidentBitsCpu.size() || IsGroupResident(groupIndex) == resident) return;
+    m_streamingNonResidentBitsCpu[word] ^= BitMask(groupIndex);
+    if (resident) ++m_streamingResidentGroupsCount;
+    else --m_streamingResidentGroupsCount;
+    MarkStreamingNonResidentBitsDirtyWord(word);
+}
+
+// ---- Checks on request
+
+void CLodStreamingSystem::LogPagePoolUse() {
+    static const bool enabled = EnvironmentAsks("ORGCLOD_PAGE_POOL_USE", '1');
+    constexpr uint64_t kPoolUseLogTicks = 600u;
+    if (!enabled || m_streamingTick % kPoolUseLogTicks != 0u) return;
+    const PagePool& pool = *m_geometryStorage->GetCLodPagePool();
+    std::string text;
+    for (uint32_t index = 0u; index < PagePool::GetPageSizeClassCount(); ++index) {
+        const auto use = pool.GetClassUse(PagePool::Role::Streaming, index);
+        const auto pinned = pool.GetClassUse(PagePool::Role::Pinned, index);
+        text += std::format("{}{} KiB: {} slabs, {} of {} pages taken, {} of those cold, pinned {} slabs, {} of {} pages", index == 0u ? "" : "; ",
+            pool.GetClassPageSize(index) / 1024u, use.slabs, use.used, use.pages, use.cold, pinned.slabs, pinned.used, pinned.pages);
+    }
+    if (text == m_lastPoolUse) return;
+    spdlog::info("CLod page pool use at tick {}: {}", m_streamingTick, text);
+    m_lastPoolUse = std::move(text);
+}
+
+void CLodStreamingSystem::ValidateGoneSlabs() {
+    static const bool enabled = EnvironmentAsks("ORGCLOD_PAGE_SLAB_VALIDATE", '2');
+    if (!enabled || m_streamer.GoneSlabs().empty()) return;
+    const uint32_t wrong = m_streamer.CountPagesIn(m_streamer.GoneSlabs());
+    if (wrong != 0u) spdlog::error("CLod page pool: {} pages are in {} slabs that went (tick {})", wrong, m_streamer.GoneSlabs().size(), m_streamingTick);
+    else spdlog::info("CLod page pool: {} slabs went at tick {}, no page is in them", m_streamer.GoneSlabs().size(), m_streamingTick);
+}
+
+void CLodStreamingSystem::ValidateResidency() {
+    static const bool enabled = EnvironmentAsks("ORGCLOD_STREAMING_VALIDATE", '1');
+    if (!enabled) return;
+    ZoneScopedN("CLodStreamingSystem::ValidateResidency");
+    const auto report = [&](const std::string& what) {
+        if (m_residencyViolationCount++ < 32u) spdlog::error("CLod streaming invariant: {} (tick {})", what, m_streamingTick);
+    };
+    if (const std::string error = m_streamer.FindError(); !error.empty()) report(error);
+    uint32_t resident = 0u;
+    std::vector<uint32_t> parents;
+    m_streamer.ForEachPart([&](uint32_t part, const CLodStreamedPart& info) {
+        for (uint32_t entry = 0u; entry < info.pages->EntryCount(); ++entry) {
+            const bool usable = m_streamer.IsPublished(CLodPackEntryName(entry, part));
+            for (const uint32_t local : info.pages->Groups(entry)) {
+                const uint32_t group = info.groupsBase + local;
+                if (IsGroupResident(group) != usable) {
+                    report(std::format("group {}'s bit says {}, its page otherwise: {}", group, usable ? "absent" : "resident", m_streamer.Describe(CLodPackEntryName(entry, part))));
+                }
+                if (!usable) continue;
+                ++resident;
+                parents.clear();
+                m_geometryStorage->GetCLodParentGroups(group, parents);
+                for (const uint32_t parent : parents) {
+                    if (!IsGroupResident(parent)) report(std::format("group {} is resident without group {}, one of its {} coarser groups", group, parent, parents.size()));
+                }
+            }
+        }
+    });
+    if (resident != m_streamingResidentGroupsCount) report(std::format("{} groups have their bit, {} are in", m_streamingResidentGroupsCount, resident));
+    if (m_streamingTick % 1200u == 0u) {
+        spdlog::info("CLod streaming: residency validated at tick {}, {} violations so far", m_streamingTick, m_residencyViolationCount);
+    }
 }
 
 void CLodStreamingSystem::RegisterGraphResources(org::RenderGraph& rg, const CLodStreamingGraphBinding& binding) {
@@ -1566,8 +1569,6 @@ void CLodStreamingSystem::RegisterGraphResources(org::RenderGraph& rg, const CLo
     rg.RegisterResource(org::clod::res::StreamingLoadRequests, binding.loadRequests);
     rg.RegisterResource(org::clod::res::StreamingLoadCounter, binding.loadCounter);
     rg.RegisterResource(org::clod::res::StreamingRuntimeState, binding.runtimeState);
-    rg.RegisterResource(org::clod::res::StreamingTouchedGroupsCounter, binding.usedGroupsCounter);
-    rg.RegisterResource(org::clod::res::StreamingTouchedGroups, binding.usedGroupsBuffer);
     rg.RegisterResource(org::clod::res::StreamingTouchedGroupsBits, binding.usedGroupsBits);
 }
 
@@ -1581,7 +1582,6 @@ void CLodStreamingSystem::GatherStructuralPasses(
 		[]() -> org::UploadInstance* { return nullptr; },
 		binding.loadCounter,
         binding.loadRequestKeys,
-		binding.usedGroupsCounter,
 		binding.usedGroupsBits,
         binding.sourceGroupMismatchCounter,
 		binding.runtimeState,
@@ -1604,7 +1604,8 @@ void CLodStreamingSystem::GatherStructuralPasses(
         },
         [this]() {
             RequestStreamingFrameWork();
-        });
+        },
+        [this]() { return m_useReports.RestartNumber(); });
 
     auto streamingBeginPassDesc = org::ExternalPassDesc::Compute(
         "CLod::StreamingBeginFramePass",
@@ -1696,17 +1697,27 @@ CLodStreamingTailWork CLodStreamingSystem::GatherStructuralTailPasses(
                 .PreferQueue(org::QueueKind::Graphics));
     }
 
+    // After every pass that marks a group as used, too.
+    const PagePool* const framePool = m_geometryStorage != nullptr ? m_geometryStorage->GetCLodPagePool() : nullptr;
+    outPasses.push_back(
+        org::ExternalPassDesc::Compute(
+            "CLod::StreamingUsedPages",
+            std::make_shared<CLodStreamingUsedPagesPass>(binding.useState, binding.useReport, binding.usedGroupsBits,
+                framePool != nullptr ? framePool->GetSlabResourceGroup() : nullptr))
+            .At(org::ExternalInsertPoint::End())
+            .PreferQueue(org::QueueKind::Graphics));
+
     // The readback copies this graph's feedback: the binding's buffers, captured. The shadow variant recorded its fallback dependency list in its PrepareForBuild,
     // which runs before any gather.
-    CLodStreamingReadbackSources readbackSources{};
-    readbackSources.counterSource = binding.loadCounter;
-    readbackSources.requestsSource = binding.loadRequests;
-    readbackSources.usedGroupsCounterSource = binding.usedGroupsCounter;
-    readbackSources.usedGroupsBufferSource = binding.usedGroupsBuffer;
-    readbackSources.sourceGroupMismatchCounterSource = binding.sourceGroupMismatchCounter;
-    readbackSources.sourceGroupMismatchDetailsSource = binding.sourceGroupMismatchDetails;
-    readbackSources.virtualShadowDependencyCountSource = binding.virtualShadowFallbackDependencyCount;
-    readbackSources.virtualShadowDependenciesSource = binding.virtualShadowFallbackDependencies;
+    CLodReadbackBuffers readbackSources{};
+    const auto source = [&](CLodReadback which) -> std::shared_ptr<org::Buffer>& { return readbackSources[static_cast<size_t>(which)]; };
+    source(CLodReadback::RequestCount) = binding.loadCounter;
+    source(CLodReadback::Requests) = binding.loadRequests;
+    source(CLodReadback::UseReport) = binding.useReport;
+    source(CLodReadback::SourceMismatchCount) = binding.sourceGroupMismatchCounter;
+    source(CLodReadback::SourceMismatchDetails) = binding.sourceGroupMismatchDetails;
+    source(CLodReadback::ShadowDependencyCount) = binding.virtualShadowFallbackDependencyCount;
+    source(CLodReadback::ShadowDependencies) = binding.virtualShadowFallbackDependencies;
     auto readbackPass = std::make_shared<CLodStructuralStreamingReadbackCopyPass>(
         [this, readbackSources](CLodStreamingReadbackSnapshot& snapshot) -> bool {
             if (HostHoldsCLodStreamingReadbacks()) {
@@ -1752,17 +1763,8 @@ CLodStreamingTailWork CLodStreamingSystem::GatherStructuralTailPasses(
             selected.fenceValue = 0;
 
             auto& slot = m_readbackStagingSlots[selectedSlot];
-            snapshot.inputs = readbackSources;
-            snapshot.counterStaging = slot.counterStaging;
-            snapshot.requestsStaging = slot.requestsStaging;
-            snapshot.usedGroupsCounterStaging = slot.usedGroupsCounterStaging;
-            snapshot.usedGroupsBufferStaging = slot.usedGroupsBufferStaging;
-            snapshot.sourceGroupMismatchCounterStaging = slot.sourceGroupMismatchCounterStaging;
-            snapshot.sourceGroupMismatchDetailsStaging = slot.sourceGroupMismatchDetailsStaging;
-            snapshot.virtualShadowDependencyCountStaging =
-                slot.virtualShadowDependencyCountStaging;
-            snapshot.virtualShadowDependenciesStaging =
-                slot.virtualShadowDependenciesStaging;
+            snapshot.sources = readbackSources;
+            snapshot.staging = slot.staging;
             snapshot.selectedSlot = selectedSlot;
             return true;
         },
@@ -1871,14 +1873,6 @@ void CLodStreamingSystem::SubmitExternalWork(org::ExternalClient& client, const 
     PublishStreamingFrameWorkForFrame();
 }
 
-uint32_t CLodStreamingSystem::BitWordAddress(uint32_t key) {
-    return key >> 5u;
-}
-
-uint32_t CLodStreamingSystem::BitMask(uint32_t key) {
-    return 1u << (key & 31u);
-}
-
 void CLodStreamingSystem::MarkStreamingNonResidentBitsDirtyWord(uint32_t wordAddress) {
     if (wordAddress >= m_streamingNonResidentBitsCpu.size()) {
         return;
@@ -1897,22 +1891,16 @@ void CLodStreamingSystem::MarkStreamingNonResidentBitsDirtyWord(uint32_t wordAdd
     }
 
     if (!m_streamingNonResidentBitsUploadPending) {
-        m_streamingNonResidentBitsDirtyBegin = wordAddress;
-        m_streamingNonResidentBitsDirtyEnd = wordAddress + 1u;
         m_streamingNonResidentBitsUploadPending = true;
         return;
     }
 
-    m_streamingNonResidentBitsDirtyBegin = std::min(m_streamingNonResidentBitsDirtyBegin, wordAddress);
-    m_streamingNonResidentBitsDirtyEnd = std::max(m_streamingNonResidentBitsDirtyEnd, wordAddress + 1u);
 }
 
 void CLodStreamingSystem::MarkStreamingNonResidentBitsDirtyAll() {
     const auto wordCount = static_cast<uint32_t>(m_streamingNonResidentBitsCpu.size());
     if (wordCount == 0u) {
         m_streamingNonResidentBitsUploadPending = false;
-        m_streamingNonResidentBitsDirtyBegin = 0u;
-        m_streamingNonResidentBitsDirtyEnd = 0u;
         m_streamingNonResidentBitsDirtyWords.clear();
         m_streamingNonResidentBitsDirtyWordCursor = 0u;
         m_streamingNonResidentBitsDirtyWordFlags.clear();
@@ -1929,8 +1917,6 @@ void CLodStreamingSystem::MarkStreamingNonResidentBitsDirtyAll() {
         0u);
     m_streamingNonResidentBitsDirtyWordsSorted = true;
     m_streamingNonResidentBitsUploadPending = true;
-    m_streamingNonResidentBitsDirtyBegin = 0u;
-    m_streamingNonResidentBitsDirtyEnd = wordCount;
 }
 
 bool CLodStreamingSystem::TryConsumeStreamingNonResidentBitsUpload(
@@ -1950,8 +1936,6 @@ bool CLodStreamingSystem::TryConsumeStreamingNonResidentBitsUpload(
     const uint32_t validWordCount = std::min(gpuWordCount, cpuWordCount);
     if (validWordCount == 0u) {
         m_streamingNonResidentBitsUploadPending = false;
-        m_streamingNonResidentBitsDirtyBegin = 0u;
-        m_streamingNonResidentBitsDirtyEnd = 0u;
         m_streamingNonResidentBitsDirtyWords.clear();
         m_streamingNonResidentBitsDirtyWordCursor = 0u;
         return false;
@@ -1992,8 +1976,6 @@ bool CLodStreamingSystem::TryConsumeStreamingNonResidentBitsUpload(
     if (beginIndex >= m_streamingNonResidentBitsDirtyWords.size() ||
         m_streamingNonResidentBitsDirtyWords[beginIndex] >= validWordCount) {
         m_streamingNonResidentBitsUploadPending = false;
-        m_streamingNonResidentBitsDirtyBegin = 0u;
-        m_streamingNonResidentBitsDirtyEnd = 0u;
         for (uint32_t word : m_streamingNonResidentBitsDirtyWords) {
             if (word < m_streamingNonResidentBitsDirtyWordFlags.size()) {
                 m_streamingNonResidentBitsDirtyWordFlags[word] = 0u;
@@ -2042,17 +2024,9 @@ bool CLodStreamingSystem::TryConsumeStreamingNonResidentBitsUpload(
     if (m_streamingNonResidentBitsDirtyWordCursor >= m_streamingNonResidentBitsDirtyWords.size()) {
         m_streamingNonResidentBitsDirtyWords.clear();
         m_streamingNonResidentBitsDirtyWordCursor = 0u;
-        m_streamingNonResidentBitsDirtyBegin = 0u;
-        m_streamingNonResidentBitsDirtyEnd = 0u;
         m_streamingNonResidentBitsUploadPending = false;
-        RecordNonResidentBitsUploadQueued();
     }
     else {
-        const uint32_t nextWord = m_streamingNonResidentBitsDirtyWords[m_streamingNonResidentBitsDirtyWordCursor];
-        m_streamingNonResidentBitsDirtyBegin = nextWord;
-        m_streamingNonResidentBitsDirtyEnd = std::min<uint32_t>(
-            validWordCount,
-            m_streamingNonResidentBitsDirtyWords.back() + 1u);
         m_streamingNonResidentBitsUploadPending = true;
     }
 
@@ -2061,216 +2035,6 @@ bool CLodStreamingSystem::TryConsumeStreamingNonResidentBitsUpload(
         "CLodStreaming.NonResidentBits.PendingWords",
         static_cast<int64_t>(m_streamingNonResidentBitsDirtyWords.size() - m_streamingNonResidentBitsDirtyWordCursor));
     return !outBits.empty();
-}
-
-void CLodStreamingSystem::MarkStreamingActiveGroupsBitsDirty() {
-    m_streamingActiveGroupsBitsUploadPending = true;
-}
-
-uint32_t CLodStreamingSystem::UnpackStreamingRequestPriority(const CLodStreamingRequest& req) {
-    return (req.viewId >> 16u) & 0xFFFFu;
-}
-
-bool CLodStreamingSystem::IsGroupPinned(uint32_t groupIndex) const {
-    const uint32_t wordAddress = BitWordAddress(groupIndex);
-    if (wordAddress >= m_streamingPinnedGroupsBitsCpu.size()) {
-        return false;
-    }
-
-    return (m_streamingPinnedGroupsBitsCpu[wordAddress] & BitMask(groupIndex)) != 0u;
-}
-
-bool CLodStreamingSystem::IsGroupActive(uint32_t groupIndex) const {
-    const uint32_t wordAddress = BitWordAddress(groupIndex);
-    if (wordAddress >= m_streamingActiveGroupsBitsCpu.size()) {
-        return false;
-    }
-
-    return (m_streamingActiveGroupsBitsCpu[wordAddress] & BitMask(groupIndex)) != 0u;
-}
-
-bool CLodStreamingSystem::IsGroupResident(uint32_t groupIndex) const {
-    const uint32_t wordAddress = BitWordAddress(groupIndex);
-    if (wordAddress >= m_streamingNonResidentBitsCpu.size()) {
-        return false;
-    }
-
-    return (m_streamingNonResidentBitsCpu[wordAddress] & BitMask(groupIndex)) == 0u;
-}
-
-bool CLodStreamingSystem::SetGroupResidentBit(uint32_t groupIndex, bool resident) {
-    const uint32_t wordAddress = BitWordAddress(groupIndex);
-    if (wordAddress >= m_streamingNonResidentBitsCpu.size()) {
-        return false;
-    }
-
-    const uint32_t bitMask = BitMask(groupIndex);
-    const bool wasResident = (m_streamingNonResidentBitsCpu[wordAddress] & bitMask) == 0u;
-    if (wasResident == resident) {
-        return false;
-    }
-
-    ++m_streamingResidencyMutationEpoch;
-    if (resident) {
-        m_streamingNonResidentBitsCpu[wordAddress] &= ~bitMask;
-        ++m_streamingResidentGroupsCount;
-    } else {
-        m_streamingNonResidentBitsCpu[wordAddress] |= bitMask;
-        if (m_streamingResidentGroupsCount > 0u) {
-            --m_streamingResidentGroupsCount;
-        }
-#if CLOD_WITH_VIRTUAL_SHADOWS
-        if (groupIndex >= m_virtualShadowResidencyGenerationByGroup.size()) {
-            m_virtualShadowResidencyGenerationByGroup.resize(
-                static_cast<size_t>(groupIndex) + 1u,
-                1u);
-        }
-        ++m_virtualShadowResidencyGenerationByGroup[groupIndex];
-        if (m_virtualShadowResidencyGenerationByGroup[groupIndex] == 0u) {
-            m_virtualShadowResidencyGenerationByGroup[groupIndex] = 1u;
-        }
-        auto dependencies =
-            RemoveVirtualShadowDependencyBucket(groupIndex);
-        if (!dependencies.empty()) {
-            m_virtualShadowUpgradeStats.clearedDependencies +=
-                dependencies.size();
-            dependencies.clear();
-            if (m_virtualShadowDependencyBucketPool.size() < 256u) {
-                m_virtualShadowDependencyBucketPool.push_back(
-                    std::move(dependencies));
-            }
-        }
-#endif
-    }
-    MarkStreamingNonResidentBitsDirtyWord(wordAddress);
-    spdlog::debug(
-        "CLod streaming invariant: residency bit cpu-change group={} resident={} epoch={} tick={} dirtyWords=[{}, {})",
-        groupIndex,
-        resident,
-        m_streamingResidencyMutationEpoch,
-        m_streamingDiagnosticTick,
-        m_streamingNonResidentBitsDirtyBegin,
-        m_streamingNonResidentBitsDirtyEnd);
-    return true;
-}
-
-bool CLodStreamingSystem::UsesPinnedStorage(uint32_t groupIndex) const {
-    return m_groupsUsingPinnedStorage.count(groupIndex) != 0u;
-}
-
-bool CLodStreamingSystem::HoldsPinnedPage(uint32_t groupIndex) const {
-    const auto pagesIt = m_groupOwnedPages.find(groupIndex);
-    return pagesIt != m_groupOwnedPages.end() &&
-        std::any_of(pagesIt->second.begin(), pagesIt->second.end(), [this](uint32_t page) { return IsPhysicalPagePinnedStorage(page); });
-}
-
-void CLodStreamingSystem::InitializePageLru(ICLodGeometryStorage* meshManager) {
-    ZoneScopedN("CLodStreamingSystem::InitializePageLru");
-
-    if (m_pageLruInitialized || !meshManager) return;
-
-    auto* pool = meshManager->GetCLodPagePool();
-    if (!pool) return;
-
-    const uint32_t totalPages = pool->GetTotalPageCount();
-
-    m_pageOwnerGroup.assign(totalPages, -1);
-    m_pageOwnerSegment.resize(totalPages, 0u);
-    m_pageState.assign(totalPages, CLodPhysicalPageState::Free);
-    m_pageRetireAfterTick.assign(totalPages, 0u);
-    m_pageRetirePinned.assign(totalPages, 0u);
-    m_pagePinnedStorage.assign(totalPages, 0u);
-    m_pageReuseRequiresNonResidentEpoch.assign(totalPages, 0u);
-    m_pageReuseNonResidentQueuedTick.assign(totalPages, 0u);
-    m_pageReuseUploadFenceValue.assign(totalPages, 0u);
-    m_retiringPhysicalPages.clear();
-    m_retiringPagesAwaitingUploadFence.clear();
-    m_pendingPageOwnerGroup.assign(totalPages, ~0u);
-    m_pendingPageOwnerSegment.assign(totalPages, 0u);
-    m_pageOwnerMeshPageKey.assign(totalPages, kInvalidCLodMeshPageKey);
-    m_pageResidentGroups.clear();
-    m_pageResidentGroups.resize(totalPages);
-    m_readyStreamingCompletionWaitersByPage.clear();
-    m_readyStreamingCompletionWaitersByPage.resize(totalPages);
-    m_pageProtectedUpdate.assign(totalPages, 0u);
-    m_pageCold.assign(totalPages, 0u);
-    m_pageRetiringCounted.assign(totalPages, 0u);
-    m_pageLastUseTick.assign(totalPages, 0u);
-
-    m_pageLruInitialized = true;
-
-    // Route PagePool uploads through the serial-drain-owned CLod upload stream.
-    InstallStreamingUploadFunction(meshManager);
-}
-
-CLodPageLRU& CLodStreamingSystem::PageLruForPage(uint32_t page) {
-    ICLodGeometryStorage* meshManager = m_geometryStorage;
-    PagePool* pool = meshManager != nullptr ? meshManager->GetCLodPagePool() : nullptr;
-    return m_pageLrus[pool != nullptr ? pool->GetPageSizeClassIndex(page) : 0u];
-}
-
-const CLodPageLRU& CLodStreamingSystem::PageLruForPage(uint32_t page) const {
-    ICLodGeometryStorage* meshManager = m_geometryStorage;
-    PagePool* pool = meshManager != nullptr ? meshManager->GetCLodPagePool() : nullptr;
-    return m_pageLrus[pool != nullptr ? pool->GetPageSizeClassIndex(page) : 0u];
-}
-
-uint32_t CLodStreamingSystem::TotalPageLruSize() const {
-    uint32_t total = 0u;
-    for (const CLodPageLRU& lru : m_pageLrus) {
-        total += lru.Size();
-    }
-    return total;
-}
-
-void CLodStreamingSystem::EnsurePageTrackingCapacity(ICLodGeometryStorage* meshManager) {
-    if (meshManager == nullptr) {
-        return;
-    }
-
-    auto* pool = meshManager->GetCLodPagePool();
-    if (pool == nullptr) {
-        return;
-    }
-
-    const uint32_t totalPages = pool->GetTotalPageCount();
-    if (m_pageOwnerGroup.size() < totalPages) {
-        m_pageOwnerGroup.resize(totalPages, -1);
-        m_pageOwnerSegment.resize(totalPages, 0u);
-        m_pageState.resize(totalPages, CLodPhysicalPageState::Free);
-        m_pageRetireAfterTick.resize(totalPages, 0u);
-        m_pageRetirePinned.resize(totalPages, 0u);
-        m_pagePinnedStorage.resize(totalPages, 0u);
-        m_pageReuseRequiresNonResidentEpoch.resize(totalPages, 0u);
-        m_pageReuseNonResidentQueuedTick.resize(totalPages, 0u);
-        m_pageReuseUploadFenceValue.resize(totalPages, 0u);
-        m_pendingPageOwnerGroup.resize(totalPages, ~0u);
-        m_pendingPageOwnerSegment.resize(totalPages, 0u);
-        m_pageOwnerMeshPageKey.resize(totalPages, kInvalidCLodMeshPageKey);
-        m_pageResidentGroups.resize(totalPages);
-        m_readyStreamingCompletionWaitersByPage.resize(totalPages);
-        m_pageProtectedUpdate.resize(totalPages, 0u);
-        m_pageCold.resize(totalPages, 0u);
-        m_pageRetiringCounted.resize(totalPages, 0u);
-        m_pageLastUseTick.resize(totalPages, 0u);
-    }
-}
-
-void CLodStreamingSystem::ReleaseOwnedPagesForGroup(uint32_t groupIndex, ICLodGeometryStorage* meshManager) {
-    ReleaseGroupResidency(groupIndex, meshManager, false);
-}
-
-uint64_t CLodStreamingSystem::StreamingUploadVisibilityDelayTicks() const {
-    return static_cast<uint64_t>(m_streamingReadbackRingSize + 2u);
-}
-
-void CLodStreamingSystem::RecordNonResidentBitsUploadQueued() {
-    m_streamingNonResidentBitsQueuedEpoch = m_streamingResidencyMutationEpoch;
-    m_streamingNonResidentBitsQueuedTick = m_streamingDiagnosticTick;
-    spdlog::debug(
-        "CLod streaming invariant: queued nonresident-bit upload epoch={} tick={}",
-        m_streamingNonResidentBitsQueuedEpoch,
-        m_streamingNonResidentBitsQueuedTick);
 }
 
 void CLodStreamingSystem::QueuePendingNonResidentBitsUpload() {
@@ -2339,281 +2103,6 @@ void CLodStreamingSystem::QueuePendingNonResidentBitsUpload() {
     TracyPlot("CLodStreaming.NonResidentBits.WorkerUploadWords", static_cast<int64_t>(uploadedWords));
 }
 
-void CLodStreamingSystem::LogPageOverwriteInvariant(
-    uint32_t page,
-    uint32_t newGroupIndex,
-    uint32_t segmentIndex,
-    uint64_t meshPageKey,
-    const char* reason) const {
-    if (page == ~0u || page >= m_pageState.size()) {
-        return;
-    }
-
-    const uint64_t requiredEpoch = page < m_pageReuseRequiresNonResidentEpoch.size()
-        ? m_pageReuseRequiresNonResidentEpoch[page]
-        : 0u;
-    const uint64_t queuedTick = page < m_pageReuseNonResidentQueuedTick.size()
-        ? m_pageReuseNonResidentQueuedTick[page]
-        : 0u;
-    const uint64_t delayTicks = StreamingUploadVisibilityDelayTicks();
-    const bool nonResidentUploadNotQueued =
-        requiredEpoch != 0u && requiredEpoch > m_streamingNonResidentBitsQueuedEpoch;
-    const bool pageMayStillBeVisibleToTraversal =
-        queuedTick != 0u && m_streamingDiagnosticTick <= queuedTick + delayTicks;
-    const bool hasResidentGroups =
-        page < m_pageResidentGroups.size() && !m_pageResidentGroups[page].empty();
-    const bool pendingOwnerConflict =
-        page < m_pendingPageOwnerGroup.size() &&
-        m_pendingPageOwnerGroup[page] != ~0u &&
-        m_pendingPageOwnerGroup[page] != newGroupIndex;
-
-    if (!nonResidentUploadNotQueued &&
-        !pageMayStillBeVisibleToTraversal &&
-        !hasResidentGroups &&
-        !pendingOwnerConflict) {
-        return;
-    }
-
-    spdlog::debug(
-        "CLod streaming invariant violation? overwriting page before old users are provably hidden: reason={} newGroup={} seg={} page={} key={} state={} ownerGroup={} residentGroups={} pendingOwner={} requiredNonResidentEpoch={} queuedNonResidentEpoch={} retireQueuedTick={} currentTick={} visibilityDelay={}",
-        reason != nullptr ? reason : "unknown",
-        newGroupIndex,
-        segmentIndex,
-        page,
-        meshPageKey,
-        static_cast<uint32_t>(m_pageState[page]),
-        page < m_pageOwnerGroup.size() ? m_pageOwnerGroup[page] : -1,
-        page < m_pageResidentGroups.size() ? static_cast<uint32_t>(m_pageResidentGroups[page].size()) : 0u,
-        page < m_pendingPageOwnerGroup.size() ? m_pendingPageOwnerGroup[page] : UINT32_MAX,
-        requiredEpoch,
-        m_streamingNonResidentBitsQueuedEpoch,
-        queuedTick,
-        m_streamingDiagnosticTick,
-        delayTicks);
-}
-
-void CLodStreamingSystem::PrefetchChildGroupLayouts(uint32_t parentGroupIndex, ICLodGeometryStorage* meshManager) {
-    if (meshManager == nullptr) {
-        return;
-    }
-
-    m_childGroupsScratch.clear();
-    meshManager->GetCLodChildGroups(parentGroupIndex, m_childGroupsScratch);
-    if (m_childGroupsScratch.empty()) {
-        return;
-    }
-
-    EvictPrefetchedChildLayoutsForOwner(parentGroupIndex);
-
-    std::vector<uint32_t> insertedChildren;
-    insertedChildren.reserve(m_childGroupsScratch.size());
-
-    for (uint32_t childGroupIndex : m_childGroupsScratch) {
-        CLodCache::GroupPayloadLayoutMetadata layout;
-        std::string message;
-        if (!meshManager->TryGetCLodGroupPayloadLayout(childGroupIndex, layout, &message) || !layout.IsValid()) {
-            spdlog::debug(
-                "CLod streaming: child header prefetch miss for parent {} child {}: {}",
-                parentGroupIndex,
-                childGroupIndex,
-                message.empty() ? "layout unavailable" : message);
-            continue;
-        }
-
-        CachedChildGroupLayout cachedLayout{};
-        cachedLayout.ownerGroupIndex = parentGroupIndex;
-        cachedLayout.layout = std::move(layout);
-        m_prefetchedChildLayoutsByGroup[childGroupIndex] = std::move(cachedLayout);
-        insertedChildren.push_back(childGroupIndex);
-    }
-
-    if (!insertedChildren.empty()) {
-        m_prefetchedChildLayoutKeysByOwner[parentGroupIndex] = std::move(insertedChildren);
-    }
-}
-
-void CLodStreamingSystem::InstallPrefetchedChildGroupLayouts(
-    uint32_t parentGroupIndex,
-    std::vector<org::clod::CLodPrefetchedChildLayout>&& prefetchedLayouts) {
-    if (prefetchedLayouts.empty()) {
-        return;
-    }
-
-    EvictPrefetchedChildLayoutsForOwner(parentGroupIndex);
-
-    std::vector<uint32_t> insertedChildren;
-    insertedChildren.reserve(prefetchedLayouts.size());
-
-    for (auto& prefetchedLayout : prefetchedLayouts) {
-        if (!prefetchedLayout.layout.IsValid()) {
-            continue;
-        }
-
-        const uint32_t childGroupIndex = prefetchedLayout.groupGlobalIndex;
-        CachedChildGroupLayout cachedLayout{};
-        cachedLayout.ownerGroupIndex = parentGroupIndex;
-        cachedLayout.layout = std::move(prefetchedLayout.layout);
-        m_prefetchedChildLayoutsByGroup[childGroupIndex] = std::move(cachedLayout);
-        insertedChildren.push_back(childGroupIndex);
-    }
-
-    if (!insertedChildren.empty()) {
-        m_prefetchedChildLayoutKeysByOwner[parentGroupIndex] = std::move(insertedChildren);
-    }
-}
-
-void CLodStreamingSystem::EvictPrefetchedChildLayoutsForOwner(uint32_t ownerGroupIndex) {
-    auto ownerIt = m_prefetchedChildLayoutKeysByOwner.find(ownerGroupIndex);
-    if (ownerIt == m_prefetchedChildLayoutKeysByOwner.end()) {
-        return;
-    }
-
-    for (uint32_t childGroupIndex : ownerIt->second) {
-        auto layoutIt = m_prefetchedChildLayoutsByGroup.find(childGroupIndex);
-        if (layoutIt != m_prefetchedChildLayoutsByGroup.end() && layoutIt->second.ownerGroupIndex == ownerGroupIndex) {
-            m_prefetchedChildLayoutsByGroup.erase(layoutIt);
-        }
-    }
-
-    m_prefetchedChildLayoutKeysByOwner.erase(ownerIt);
-}
-
-void CLodStreamingSystem::ClearPrefetchedChildLayouts() {
-    m_prefetchedChildLayoutsByGroup.clear();
-    m_prefetchedChildLayoutKeysByOwner.clear();
-}
-
-void CLodStreamingSystem::AccumulateStreamingDiagnostics(CLodStreamingOperationStats& stats) {
-    stats.duplicateRequests = m_streamingDiagnosticsDuplicateRequestsThisFrame;
-    stats.preallocationDeferrals = m_streamingDiagnosticsPreallocationDeferralsThisFrame;
-    stats.promotionDeferrals = m_streamingDiagnosticsPromotionDeferralsThisFrame;
-    stats.completionSuccess = m_streamingDiagnosticsCompletionSuccessThisFrame;
-    stats.completionFailed = m_streamingDiagnosticsCompletionFailedThisFrame;
-    stats.uploadQueuedGroups = m_streamingDiagnosticsUploadQueuedGroupsThisFrame;
-    stats.uploadQueuedBytes = m_streamingDiagnosticsUploadQueuedBytesThisFrame;
-    stats.requestToUploadSamples = m_streamingDiagnosticsRequestToUploadSamplesThisFrame;
-    stats.requestToUploadAvgTicks = stats.requestToUploadSamples != 0u
-        ? static_cast<uint32_t>(m_streamingDiagnosticsRequestToUploadSumThisFrame / stats.requestToUploadSamples)
-        : 0u;
-    stats.requestToUploadWorstTicks = m_streamingDiagnosticsRequestToUploadWorstThisFrame;
-    stats.requestToUploadWorstGroup = m_streamingDiagnosticsRequestToUploadWorstGroupThisFrame;
-    stats.requestToResidentSamples = m_streamingDiagnosticsRequestToResidentSamplesThisFrame;
-    stats.requestToResidentAvgTicks = stats.requestToResidentSamples != 0u
-        ? static_cast<uint32_t>(m_streamingDiagnosticsRequestToResidentSumThisFrame / stats.requestToResidentSamples)
-        : 0u;
-    stats.requestToResidentWorstTicks = m_streamingDiagnosticsRequestToResidentWorstThisFrame;
-    stats.requestToResidentWorstGroup = m_streamingDiagnosticsRequestToResidentWorstGroupThisFrame;
-    stats.diskQueueToCompleteAvgTicks = m_streamingDiagnosticsDiskQueueToCompleteSamplesThisFrame != 0u
-        ? static_cast<uint32_t>(m_streamingDiagnosticsDiskQueueToCompleteSumThisFrame / m_streamingDiagnosticsDiskQueueToCompleteSamplesThisFrame)
-        : 0u;
-    stats.diskQueueToCompleteWorstTicks = m_streamingDiagnosticsDiskQueueToCompleteWorstThisFrame;
-    stats.uploadToResidentAvgTicks = m_streamingDiagnosticsUploadToResidentSamplesThisFrame != 0u
-        ? static_cast<uint32_t>(m_streamingDiagnosticsUploadToResidentSumThisFrame / m_streamingDiagnosticsUploadToResidentSamplesThisFrame)
-        : 0u;
-    stats.uploadToResidentWorstTicks = m_streamingDiagnosticsUploadToResidentWorstThisFrame;
-    stats.commitToResidentAvgTicks = m_streamingDiagnosticsCommitToResidentSamplesThisFrame != 0u
-        ? static_cast<uint32_t>(m_streamingDiagnosticsCommitToResidentSumThisFrame / m_streamingDiagnosticsCommitToResidentSamplesThisFrame)
-        : 0u;
-    stats.commitToResidentWorstTicks = m_streamingDiagnosticsCommitToResidentWorstThisFrame;
-
-    uint32_t diskIoCount = 0u;
-    // Only groups activated since their last reset can be active; drop the ones that no longer are.
-    size_t keptActive = 0u;
-    for (const uint32_t groupIndex : m_activeStreamingDiagnosticGroups) {
-        if (groupIndex >= m_streamingDiagnosticsByGroup.size() || !m_streamingDiagnosticsByGroup[groupIndex].active) {
-            if (groupIndex < m_activeStreamingDiagnosticListed.size()) m_activeStreamingDiagnosticListed[groupIndex] = 0u;
-            continue;
-        }
-        m_activeStreamingDiagnosticGroups[keptActive++] = groupIndex;
-        const auto& diag = m_streamingDiagnosticsByGroup[groupIndex];
-        if (diag.cpuQueuedTick != 0u && diag.diskQueuedTick == 0u) {
-            const uint32_t age = static_cast<uint32_t>(
-                std::min<uint64_t>(m_streamingDiagnosticTick - diag.cpuQueuedTick, UINT32_MAX));
-            if (age > stats.pendingCpuMaxAgeTicks) {
-                stats.pendingCpuMaxAgeTicks = age;
-                stats.pendingCpuMaxAgeGroup = groupIndex;
-            }
-        }
-        if (diag.diskQueuedTick != 0u && diag.diskCompletedTick == 0u) {
-            ++diskIoCount;
-            const uint32_t age = static_cast<uint32_t>(
-                std::min<uint64_t>(m_streamingDiagnosticTick - diag.diskQueuedTick, UINT32_MAX));
-            if (age > stats.diskIoMaxAgeTicks) {
-                stats.diskIoMaxAgeTicks = age;
-                stats.diskIoMaxAgeGroup = groupIndex;
-            }
-        }
-        if (diag.commitQueuedTick != 0u) {
-            const uint32_t age = static_cast<uint32_t>(
-                std::min<uint64_t>(m_streamingDiagnosticTick - diag.commitQueuedTick, UINT32_MAX));
-            if (age > stats.pendingCommitMaxAgeTicks) {
-                stats.pendingCommitMaxAgeTicks = age;
-                stats.pendingCommitMaxAgeGroup = groupIndex;
-            }
-        }
-    }
-    m_activeStreamingDiagnosticGroups.resize(keptActive);
-    stats.pendingCpuRequests = m_pendingStreamingRequestCount;
-    stats.pendingCpuHeapRequests = static_cast<uint32_t>(m_pendingStreamingRequests.size());
-    stats.waitingForPagesRequests = m_waitingForPagesRequestCount;
-    stats.inProgressRequests = m_streamingRequestsInProgressCount;
-    stats.diskIoRequests = diskIoCount;
-    stats.pendingCommitGroups = static_cast<uint32_t>(m_pendingResidencyCommitGroups.size());
-    stats.readyCompletions = static_cast<uint32_t>(m_readyStreamingCompletionsByGroup.size());
-
-    for (const PendingStreamingRequest& pending : m_pendingStreamingRequests) {
-        const uint32_t groupIndex = pending.request.groupGlobalIndex;
-        if (groupIndex >= m_streamingDiagnosticsByGroup.size()) {
-            continue;
-        }
-        const auto& diag = m_streamingDiagnosticsByGroup[groupIndex];
-        if (!diag.active) {
-            continue;
-        }
-        const uint64_t queuedTick = diag.cpuQueuedTick != 0u ? diag.cpuQueuedTick : diag.firstRequestTick;
-        const uint32_t age = static_cast<uint32_t>(
-            std::min<uint64_t>(m_streamingDiagnosticTick - queuedTick, UINT32_MAX));
-        if (age > stats.pendingCpuMaxAgeTicks) {
-            stats.pendingCpuMaxAgeTicks = age;
-            stats.pendingCpuMaxAgeGroup = groupIndex;
-        }
-    }
-
-    constexpr uint32_t kOutlierTicks = 180u;
-    const bool hasOutlier =
-        stats.requestToResidentWorstTicks >= kOutlierTicks ||
-        stats.pendingCpuMaxAgeTicks >= kOutlierTicks ||
-        stats.diskIoMaxAgeTicks >= kOutlierTicks ||
-        stats.pendingCommitMaxAgeTicks >= kOutlierTicks;
-    if (hasOutlier &&
-        (m_streamingDiagnosticsLastOutlierLogTick == 0u ||
-            m_streamingDiagnosticTick >= m_streamingDiagnosticsLastOutlierLogTick + 120u)) {
-        m_streamingDiagnosticsLastOutlierLogTick = m_streamingDiagnosticTick;
-        spdlog::debug(
-            "CLod streaming latency diag[tick={}]: req->resident worst={} group={} samples={} req->upload worst={} group={} pendingCpuMax={} group={} diskIoMax={} group={} commitMax={} group={} pendingCpu={} inProgress={} diskIo={} pendingCommit={} readyCompletions={} preallocDeferrals={} promotionDeferrals={}",
-            m_streamingDiagnosticTick,
-            stats.requestToResidentWorstTicks,
-            stats.requestToResidentWorstGroup,
-            stats.requestToResidentSamples,
-            stats.requestToUploadWorstTicks,
-            stats.requestToUploadWorstGroup,
-            stats.pendingCpuMaxAgeTicks,
-            stats.pendingCpuMaxAgeGroup,
-            stats.diskIoMaxAgeTicks,
-            stats.diskIoMaxAgeGroup,
-            stats.pendingCommitMaxAgeTicks,
-            stats.pendingCommitMaxAgeGroup,
-            stats.pendingCpuRequests,
-            stats.inProgressRequests,
-            stats.diskIoRequests,
-            stats.pendingCommitGroups,
-            stats.readyCompletions,
-            stats.preallocationDeferrals,
-            stats.promotionDeferrals);
-    }
-
-}
-
 void CLodStreamingSystem::EnsureStreamingStorageCapacity(uint32_t requiredGroupCount) {
     if (requiredGroupCount <= m_streamingStorageGroupCapacity) {
         return;
@@ -2624,42 +2113,11 @@ void CLodStreamingSystem::EnsureStreamingStorageCapacity(uint32_t requiredGroupC
 
     m_streamingNonResidentBitsCpu.resize(newWordCount, ~0u);
     m_streamingNonResidentBitsDirtyWordFlags.resize(newWordCount, 0u);
-    m_streamingActiveGroupsBitsCpu.resize(newWordCount, 0u);
-    m_streamingPinnedGroupsBitsCpu.resize(newWordCount, 0u);
-    m_streamingResidencyInitializedBitsCpu.resize(newWordCount, 0u);
-    m_usedGroupsBitsCpu.resize(newWordCount, 0u);
-    m_parentGroupsByGroup.resize(newCapacity, nullptr);
-#if CLOD_WITH_VIRTUAL_SHADOWS
-    m_virtualShadowDependencyBucketIndexByGroup.resize(newCapacity, -1);
-    m_virtualShadowResidencyGenerationByGroup.resize(newCapacity, 1u);
-    m_virtualShadowBatchSourceGenerationByGroup.resize(newCapacity, 0u);
-    m_virtualShadowBatchSourceChainOffsetByGroup.resize(newCapacity, 0u);
-    m_virtualShadowBatchSourceChainCountByGroup.resize(newCapacity, 0u);
-#endif
-    m_groupLastUsedTick.resize(newCapacity, 0u);
-    m_recentlyUsedGroupTrackedCpu.resize(newCapacity, 0u);
-    m_streamingRequestStateByGroup.resize(newCapacity, StreamingRequestState::None);
-    m_pendingLoadPriorityByGroup.resize(newCapacity, 0u);
-    m_pendingStreamingRequestHeapIndexByGroup.resize(newCapacity, UINT32_MAX);
-    m_pendingStreamingRequestGenerationByGroup.resize(newCapacity, 0u);
-    m_waitingForPagesRequestIndexByGroup.resize(newCapacity, UINT32_MAX);
-    m_readyStreamingCompletionRetryQueuedByGroup.resize(newCapacity, 0u);
-    m_readyStreamingCompletionPageCreditWaitQueuedByGroup.resize(
-        newCapacity, 0u);
-    m_readyStreamingCompletionWaitPageByGroup.resize(newCapacity, UINT32_MAX);
-    m_readyStreamingCompletionWaitKeyByGroup.resize(
-        newCapacity, kInvalidCLodMeshPageKey);
-    m_readyStreamingCompletionWaitGenerationByGroup.resize(newCapacity, 0u);
-    m_readyStreamingCompletionWaitParentByGroup.resize(
-        newCapacity, UINT32_MAX);
-    m_readyStreamingCompletionWaitParentGenerationByGroup.resize(
-        newCapacity, 0u);
-    EnsureStreamingDiagnosticsCapacity(newCapacity);
     m_streamingStorageGroupCapacity = newCapacity;
     // Existing storages keep their (still exact) contents; the new one is filled
     // from the grown mirror by the next worker upload.
     CreateResidencyStorage(newCapacity);
-    MarkStreamingActiveGroupsBitsDirty();
+    m_activeGroupSnapshotPending = true;
 }
 
 void CLodStreamingSystem::CreateResidencyStorage(uint32_t capacity) {
@@ -2708,78 +2166,6 @@ uint32_t CLodStreamingSystem::BoundResidencyCapacity(const org::clod::CLodFrame&
     return buffer ? static_cast<uint32_t>(buffer->GetSize() / sizeof(uint32_t)) * 32u : 0u;
 }
 
-void CLodStreamingSystem::InitializeActiveRange(
-    ICLodGeometryStorage* meshManager,
-    uint32_t begin,
-    uint32_t count,
-    uint32_t& initializedGroups,
-    uint32_t& queuedPinnedGroups) {
-    if (meshManager == nullptr) {
-        return;
-    }
-
-    const uint32_t end = std::min(begin + count, m_streamingStorageGroupCapacity);
-    for (uint32_t groupIndex = begin; groupIndex < end; ++groupIndex) {
-        const uint32_t word = BitWordAddress(groupIndex);
-        if (word >= m_streamingResidencyInitializedBitsCpu.size()) {
-            continue;
-        }
-        const uint32_t mask = BitMask(groupIndex);
-        if ((m_streamingActiveGroupsBitsCpu[word] & mask) == 0u ||
-            (m_streamingResidencyInitializedBitsCpu[word] & mask) != 0u) {
-            continue;
-        }
-        m_streamingResidencyInitializedBitsCpu[word] |= mask;
-        ++initializedGroups;
-
-        const bool pinned = word < m_streamingPinnedGroupsBitsCpu.size()
-            && (m_streamingPinnedGroupsBitsCpu[word] & mask) != 0u;
-        // A load under way when the range went and came back carries on with the pages it has.
-        if (!pinned || IsStreamingRequestInProgress(groupIndex)) {
-            SetGroupResidentBit(groupIndex, false);
-            continue;
-        }
-
-        const org::clod::CLodGroupStreamingInfo info = meshManager->GetCLodGroupStreamingInfo(groupIndex);
-        PreAllocatedPages preAlloc{};
-        if (info.valid && info.pageCount > 0u) {
-            preAlloc = PreAllocatePagesForGroup(groupIndex, info, meshManager);
-            if (preAlloc.segmentCount == 0u) {
-                SetGroupResidentBit(groupIndex, false);
-                m_streamingResidencyInitializedBitsCpu[word] &= ~mask;
-                m_waitingPinnedGroups.push_back({ groupIndex, m_pinnedShortfall });
-                for (size_t index = 0; index < m_pinnedShortfall.size(); ++index) m_waitingPinnedBytes[index] += m_pinnedShortfall[index];
-                continue;
-            }
-            preAlloc.requestGeneration = groupIndex < m_pendingStreamingRequestGenerationByGroup.size()
-                ? m_pendingStreamingRequestGenerationByGroup[groupIndex]
-                : 0u;
-            m_preAllocatedPagesByGroup[groupIndex] = preAlloc;
-        }
-
-        const bool queued = meshManager->QueueCLodGroupDiskIO(
-            groupIndex,
-            preAlloc.segmentNeedsFetch,
-            preAlloc.pagesBySegment);
-        if (queued) {
-            ++queuedPinnedGroups;
-            MarkStreamingRequestDiskIo(groupIndex);
-            SetGroupResidentBit(groupIndex, false);
-        } else {
-            if (preAlloc.segmentCount != 0u) {
-                ReleasePreAllocatedPages(preAlloc, meshManager);
-                m_preAllocatedPagesByGroup.erase(groupIndex);
-            }
-            if (info.valid && info.pageCount == 0u) {
-                SetGroupResidentBit(groupIndex, true);
-            } else {
-                SetGroupResidentBit(groupIndex, false);
-                m_streamingResidencyInitializedBitsCpu[word] &= ~mask;
-            }
-        }
-    }
-}
-
 bool CLodStreamingSystem::PublishRetainedUploadBatch() {
     if (!m_retainedUploadBatch) return true;
     if (!m_uploadBatchQueue.TryPush(m_retainedUploadBatch)) {
@@ -2808,10 +2194,7 @@ void CLodStreamingSystem::SealStreamingUploadBatch() {
 
     auto batch = m_uploadStream->Seal(
         m_uploadBatchGeneration,
-        m_nextUploadBatchId.fetch_add(1, std::memory_order_relaxed) + 1u,
-        m_residencyGroupsAwaitingUploadFence,
-        m_retiringPagesAwaitingUploadFence,
-        m_streamingNonResidentBitsQueuedEpoch);
+        m_nextUploadBatchId.fetch_add(1, std::memory_order_relaxed) + 1u);
     if (!batch) return;
 
     for (auto& storage : m_residencyStorages) {
@@ -2839,9 +2222,7 @@ void CLodStreamingSystem::ObserveUploadBatchTickets() {
         const auto& batch = m_outstandingUploadBatches[i];
         CLodUploadTicket& ticket = *batch->ticket;
         auto state = ticket.state.load(std::memory_order_acquire);
-        if (state == CLodUploadTicketState::Submitted && CLodRequestTraceEnabled()) {
-            for (const uint32_t groupIndex : batch->affectedGroups) RecordStreamingUploadSubmitted(groupIndex); // keeps the first time
-        }
+        if (state == CLodUploadTicketState::Submitted) m_streamer.NoteSubmitted(ticket.batchId); // the trace keeps the first time
         if (state == CLodUploadTicketState::Submitted && ticket.outcomeKnown.load(std::memory_order_acquire)) {
             const uint64_t fenceValue = ticket.completionValue.load(std::memory_order_acquire);
             if (fenceValue != 0u && completed >= fenceValue) {
@@ -2873,7 +2254,7 @@ void CLodStreamingSystem::ObserveUploadBatchTickets() {
     }
 
     // A batch's effects count once it, every batch before it and those that hold bytes it gave up have arrived: the residency epoch
-    // promises every earlier bit, and a promoted group's pages may have come with an earlier batch.
+    // promises every earlier bit, and a page's contents may have come with an earlier batch than its word.
     size_t arrived = 0u;
     uint64_t newestNeeded = 0u;
     for (size_t i = 0; i < m_outstandingUploadBatches.size(); ++i) {
@@ -2883,7 +2264,7 @@ void CLodStreamingSystem::ObserveUploadBatchTickets() {
         if (batch->ticket->batchId >= newestNeeded) arrived = i + 1u;
     }
     for (size_t i = 0; i < arrived; ++i) {
-        ApplyArrivedUploadBatch(*m_outstandingUploadBatches[i], completed);
+        PublishFilledResidencyStorages(m_outstandingUploadBatches[i]->ticket->batchId);
         if (m_uploadStream) m_uploadStream->Recycle(m_outstandingUploadBatches[i]);
     }
     m_outstandingUploadBatches.erase(m_outstandingUploadBatches.begin(), m_outstandingUploadBatches.begin() + static_cast<std::ptrdiff_t>(arrived));
@@ -2893,43 +2274,10 @@ void CLodStreamingSystem::ObserveUploadBatchTickets() {
     TracyPlot("CLodAsyncUpload.ReplayedBatches", static_cast<int64_t>(m_replayedUploadBatchCount));
 }
 
-// completedFenceValue: the upload timeline's value now. The batch's own is reached, and one that was submitted again has a later one.
-void CLodStreamingSystem::ApplyArrivedUploadBatch(const CLodUploadBatch& batch, uint64_t completedFenceValue) {
-    if (batch.nonResidentEpoch > m_streamingNonResidentBitsUploadFenceEpoch) {
-        m_streamingNonResidentBitsUploadFenceEpoch = batch.nonResidentEpoch;
-        m_streamingNonResidentBitsUploadFenceValue = completedFenceValue;
-    }
-    for (const uint32_t groupIndex : batch.affectedGroups) {
-        // The group can have been released since the batch was sealed, and committed again with other pages.
-        const auto committedIt = m_groupCommittedPageMaps.find(groupIndex);
-        if (m_pendingResidencyCommitGroups.contains(groupIndex) &&
-            committedIt != m_groupCommittedPageMaps.end() &&
-            batch.ticket->batchId > committedIt->second.lastSealedUploadBatchId) {
-            m_pendingResidencyUploadFenceByGroup.insert_or_assign(groupIndex, completedFenceValue);
-        }
-    }
-    // Whether the page needs no later batch.
-    const auto releasePage = [&](uint32_t page) {
-        if (page >= m_pageState.size() || page >= m_pageReuseUploadFenceValue.size() ||
-            m_pageState[page] != CLodPhysicalPageState::Retiring ||
-            m_pageReuseUploadFenceValue[page] != 0u) {
-            return true;
-        }
-        const uint64_t requiredEpoch = page < m_pageReuseRequiresNonResidentEpoch.size()
-            ? m_pageReuseRequiresNonResidentEpoch[page]
-            : 0u;
-        if (requiredEpoch > m_streamingNonResidentBitsUploadFenceEpoch) return false;
-        m_pageReuseUploadFenceValue[page] = completedFenceValue;
-        return true;
-    };
-    // Those no batch has taken yet, first: the bits of a page retired while this batch was under way can have been in it.
-    std::erase_if(m_retiringPagesAwaitingUploadFence, releasePage);
-    for (const uint32_t page : batch.retiringPages) {
-        if (!releasePage(page)) m_retiringPagesAwaitingUploadFence.push_back(page);
-    }
-    PublishFilledResidencyStorages(batch.ticket->batchId);
+uint64_t CLodStreamingSystem::ArrivedUploadBatch() const {
+    return m_outstandingUploadBatches.empty() ? m_nextUploadBatchId.load(std::memory_order_relaxed)
+                                              : m_outstandingUploadBatches.front()->ticket->batchId - 1u;
 }
-
 
 void CLodStreamingSystem::ScheduleStreamingDrain() {
     if (m_streamingServiceStop.load(std::memory_order_acquire) || !m_streamingTaskScope) return;
@@ -2984,298 +2332,7 @@ void CLodStreamingSystem::StreamingDrainTask(const org::clod::CLodTaskContext& c
         }
 
         if (readbackReady) {
-            // Submitted slots are published by the graph thread with release;
-            // this worker is their sole decoder and returns them to Free.
-            {
-                ZoneScopedN("CLodStreamingWorker::DecodeReadbackSlots");
-
-                std::vector<DecodedStreamingRequest> decodedRequests;
-                std::vector<uint32_t> sumSeenGroups;
-                std::vector<uint32_t> decodedUsedGroups;
-                bool decodedAnyCompletedSlot = false;
-                const bool sortedFeedback = m_parallelSortAvailable;
-#if CLOD_WITH_VIRTUAL_SHADOWS
-                m_virtualShadowReadbackBatchScratch.clear();
-#endif
-
-                auto beginDecodeGeneration = [](uint32_t& generation, std::vector<uint32_t>& seen) {
-                    ++generation;
-                    if (generation == 0u) {
-                        generation = 1u;
-                        std::fill(seen.begin(), seen.end(), 0u);
-                    }
-                };
-
-                beginDecodeGeneration(m_decodeSeenGeneration, m_decodeSeenGenerationByGroup);
-                beginDecodeGeneration(m_decodeUsedSeenGeneration, m_decodeUsedSeenGenerationByGroup);
-
-                for (auto& slot : m_readbackStagingSlots) {
-                    if (slot.state.load(std::memory_order_acquire) != ReadbackStagingSlot::State::Submitted ||
-                        slot.fenceValue == 0 || slot.fenceValue > decodeTarget ||
-                        !slot.outcomeKnown.load(std::memory_order_acquire)) {
-                        continue;
-                    }
-                    if (slot.failed && slot.failed->load(std::memory_order_acquire)) {
-                        // Queued behind the submission thread and failed there: nothing was copied. The slot is freed, as when
-                        // Submit throws.
-                        spdlog::error("CLod streaming readback submission failed on the submission thread");
-                        auto submittedState = ReadbackStagingSlot::State::Submitted;
-                        slot.state.compare_exchange_strong(submittedState, ReadbackStagingSlot::State::Free,
-                            std::memory_order_acq_rel, std::memory_order_acquire);
-                        continue;
-                    }
-                    auto expected = ReadbackStagingSlot::State::Submitted;
-                    if (!slot.state.compare_exchange_strong(
-                            expected, ReadbackStagingSlot::State::Decoding,
-                            std::memory_order_acq_rel, std::memory_order_acquire)) {
-                        continue;
-                    }
-                    decodedAnyCompletedSlot = true;
-                    const uint64_t slotDecodeNs =
-                        CLodRequestTraceEnabled()
-                        ? CLodRequestTraceNowNs()
-                        : 0u;
-
-#if CLOD_WITH_VIRTUAL_SHADOWS
-                    uint32_t virtualShadowDependencyCount = 0u;
-                    if (slot.virtualShadowDependencyCountStaging) {
-                        auto apiResource =
-                            slot.virtualShadowDependencyCountStaging->GetAPIResource();
-                        void* mapped = nullptr;
-                        apiResource.Map(&mapped);
-                        if (mapped) {
-                            std::memcpy(
-                                &virtualShadowDependencyCount,
-                                mapped,
-                                sizeof(uint32_t));
-                            apiResource.Unmap(0, 0);
-                        }
-                    }
-                    virtualShadowDependencyCount = std::min<uint32_t>(
-                        virtualShadowDependencyCount,
-                        org::vsm::VsmPredictedPageListCapacity());
-                    if (virtualShadowDependencyCount > 0u &&
-                        slot.virtualShadowDependenciesStaging) {
-                        auto apiResource =
-                            slot.virtualShadowDependenciesStaging->GetAPIResource();
-                        void* mapped = nullptr;
-                        apiResource.Map(&mapped);
-                        if (mapped) {
-                            const auto* dependencies =
-                                static_cast<const org::vsm::VsmPredictedPage*>(mapped);
-                            m_virtualShadowReadbackBatchScratch.insert(
-                                m_virtualShadowReadbackBatchScratch.end(),
-                                dependencies,
-                                dependencies +
-                                    virtualShadowDependencyCount);
-                            apiResource.Unmap(0, 0);
-                        }
-                    }
-#endif
-
-                    // Map and read the load counter
-                    uint32_t requestCount = 0;
-                    {
-                        auto apiResource = slot.counterStaging->GetAPIResource();
-                        void* mapped = nullptr;
-                        apiResource.Map(&mapped);
-                        if (mapped) {
-                            std::memcpy(&requestCount, mapped, sizeof(uint32_t));
-                            apiResource.Unmap(0, 0);
-                        }
-                    }
-                    requestCount = std::min<uint32_t>(requestCount, CLodStreamingRequestCapacity);
-
-                    if (requestCount > 0 && slot.requestsStaging) {
-                        auto apiResource = slot.requestsStaging->GetAPIResource();
-                        void* mapped = nullptr;
-                        apiResource.Map(&mapped);
-                        if (mapped) {
-                            const auto* requests = static_cast<const CLodStreamingRequest*>(mapped);
-                            for (uint32_t i = 0; i < requestCount; ++i) {
-                                const uint32_t groupIndex = requests[i].groupGlobalIndex;
-                                const uint32_t priority = UnpackStreamingRequestPriority(requests[i]);
-                                if (groupIndex >= m_decodeSeenGenerationByGroup.size()) {
-                                    const size_t newSize = static_cast<size_t>(groupIndex) + 1u;
-                                    m_decodeSeenGenerationByGroup.resize(newSize, 0u);
-                                    m_decodePriorityAccumByGroup.resize(newSize, 0u);
-                                    m_decodeFirstSeenNsByGroup.resize(
-                                        newSize,
-                                        0u);
-                                }
-
-                                if (m_priorityMode == CLodPriorityMode::Sum || !sortedFeedback) {
-                                    if (m_decodeSeenGenerationByGroup[groupIndex] != m_decodeSeenGeneration) {
-                                        m_decodeSeenGenerationByGroup[groupIndex] = m_decodeSeenGeneration;
-                                        m_decodePriorityAccumByGroup[groupIndex] = priority;
-                                        m_decodeFirstSeenNsByGroup[groupIndex] =
-                                            slotDecodeNs;
-                                        sumSeenGroups.push_back(groupIndex);
-                                    }
-                                    else if (m_priorityMode == CLodPriorityMode::Sum) {
-                                        m_decodePriorityAccumByGroup[groupIndex] += priority;
-                                    }
-                                    else {
-                                        m_decodePriorityAccumByGroup[groupIndex] = std::max(m_decodePriorityAccumByGroup[groupIndex], priority);
-                                    }
-                                }
-                                else if (m_decodeSeenGenerationByGroup[groupIndex] != m_decodeSeenGeneration) {
-                                    // Sorted feedback is highest-priority first, so the first occurrence wins.
-                                    m_decodeSeenGenerationByGroup[groupIndex] = m_decodeSeenGeneration;
-                                    decodedRequests.push_back(
-                                        DecodedStreamingRequest{
-                                            groupIndex,
-                                            priority,
-                                            slotDecodeNs});
-                                }
-                            }
-                            apiResource.Unmap(0, 0);
-                        }
-                    }
-
-                    // Read the used-groups append buffer (GPU-reported visible groups for LRU touch).
-                    uint32_t usedGroupsCount = 0;
-                    if (slot.usedGroupsCounterStaging) {
-                        auto apiResource = slot.usedGroupsCounterStaging->GetAPIResource();
-                        void* mapped = nullptr;
-                        apiResource.Map(&mapped);
-                        if (mapped) {
-                            std::memcpy(&usedGroupsCount, mapped, sizeof(uint32_t));
-                            apiResource.Unmap(0, 0);
-                        }
-                    }
-                    if (usedGroupsCount > CLodUsedGroupsCapacity) {
-                        // Groups past the list read as unused, and their pages can be evicted while in use.
-                        static std::atomic<uint64_t> lastOverflowLogNs{ 0u };
-                        const uint64_t nowNs = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
-                        uint64_t lastNs = lastOverflowLogNs.load(std::memory_order_relaxed);
-                        if (nowNs - lastNs > 5'000'000'000ull && lastOverflowLogNs.compare_exchange_strong(lastNs, nowNs)) {
-                            spdlog::warn("CLod streaming: {} groups touched this frame, past the used-group list's {}; the rest may be evicted while in use",
-                                usedGroupsCount, CLodUsedGroupsCapacity);
-                        }
-                    }
-                    usedGroupsCount = std::min<uint32_t>(usedGroupsCount, CLodUsedGroupsCapacity);
-
-                    if (usedGroupsCount > 0 && slot.usedGroupsBufferStaging) {
-                        auto apiResource = slot.usedGroupsBufferStaging->GetAPIResource();
-                        void* mapped = nullptr;
-                        apiResource.Map(&mapped);
-                        if (mapped) {
-                            const auto* usedGroups = static_cast<const uint32_t*>(mapped);
-                            for (uint32_t i = 0; i < usedGroupsCount; ++i) {
-                                const uint32_t groupIndex = usedGroups[i];
-                                if (groupIndex >= m_decodeUsedSeenGenerationByGroup.size()) {
-                                    m_decodeUsedSeenGenerationByGroup.resize(static_cast<size_t>(groupIndex) + 1u, 0u);
-                                }
-                                if (m_decodeUsedSeenGenerationByGroup[groupIndex] != m_decodeUsedSeenGeneration) {
-                                    m_decodeUsedSeenGenerationByGroup[groupIndex] = m_decodeUsedSeenGeneration;
-                                    decodedUsedGroups.push_back(groupIndex);
-                                }
-                            }
-                            apiResource.Unmap(0, 0);
-                        }
-                    }
-
-                    uint32_t sourceGroupCounts[2] = {}; // mismatches, clusters checked
-                    if (slot.sourceGroupMismatchCounterStaging) {
-                        auto apiResource = slot.sourceGroupMismatchCounterStaging->GetAPIResource();
-                        void* mapped = nullptr;
-                        apiResource.Map(&mapped);
-                        if (mapped) {
-                            std::memcpy(sourceGroupCounts, mapped, sizeof(sourceGroupCounts));
-                            apiResource.Unmap(0, 0);
-                        }
-                    }
-                    if (sourceGroupCounts[1] != 0u) {
-                        // Only the readbacks' frames are counted. Said each time the total doubles, so that a clean run shows it ran.
-                        const uint64_t before = m_sourceGroupsChecked;
-                        m_sourceGroupsChecked += sourceGroupCounts[1];
-                        m_sourceGroupsMismatched += sourceGroupCounts[0];
-                        if (std::bit_width(before) != std::bit_width(m_sourceGroupsChecked)) {
-                            spdlog::info("CLod source group validation: {} clusters checked, {} disagree", m_sourceGroupsChecked,
-                                m_sourceGroupsMismatched);
-                        }
-                    }
-
-                    if (sourceGroupCounts[0] != 0u && slot.sourceGroupMismatchDetailsStaging) {
-                        const uint32_t shown = std::min(sourceGroupCounts[0], 8u);
-                        spdlog::error("CLod source group validation: {} of {} visible clusters disagree with their page, {} shown",
-                            sourceGroupCounts[0], sourceGroupCounts[1], shown);
-                        auto apiResource = slot.sourceGroupMismatchDetailsStaging->GetAPIResource();
-                        void* mapped = nullptr;
-                        apiResource.Map(&mapped);
-                        if (mapped) {
-                            const auto* details = static_cast<const CLodSourceGroupMismatchDetail*>(mapped);
-                            for (uint32_t i = 0; i < shown; ++i) {
-                                const CLodSourceGroupMismatchDetail& d = details[i];
-                                spdlog::error("  reasons={:#x} page={:#x} owner={} stamp={:08x} meshlet={} run={} runGroup={} kind={:08x}; "
-                                    "group={} part={} groupsBase={} flags={:#x}; cluster={} draw={} view={} payload={:08x}",
-                                    d.reasons, d.pageAddress, d.pageOwner, d.pageStamp, d.localMeshlet, d.run, d.runGroup, d.pageKind,
-                                    d.group, d.groupPart, d.groupsBase, d.groupFlags, d.visibleClusterIndex, d.drawRecordIndex, d.viewId,
-                                    d.payload);
-                            }
-                            apiResource.Unmap(0, 0);
-                        }
-                    }
-
-                    slot.state.store(ReadbackStagingSlot::State::Free, std::memory_order_release);
-                }
-
-#if CLOD_WITH_VIRTUAL_SHADOWS
-                RecordVirtualShadowUpgradeDependencies(
-                    m_virtualShadowReadbackBatchScratch);
-                const size_t decodedVirtualShadowDependencies = m_virtualShadowReadbackBatchScratch.size();
-#else
-                const size_t decodedVirtualShadowDependencies = 0u;
-#endif
-
-                if (!sumSeenGroups.empty()) {
-                    decodedRequests.reserve(decodedRequests.size() + sumSeenGroups.size());
-                    for (uint32_t groupIndex : sumSeenGroups) {
-                        decodedRequests.push_back(
-                            DecodedStreamingRequest{
-                                groupIndex,
-                                m_decodePriorityAccumByGroup[groupIndex],
-                                m_decodeFirstSeenNsByGroup[groupIndex]});
-                    }
-                    std::sort(
-                        decodedRequests.begin(),
-                        decodedRequests.end(),
-                        [](const auto& a, const auto& b) {
-                            return a.priority > b.priority;
-                        });
-                }
-
-                {
-                    m_decodedReadbackBatch.reserve(m_decodedReadbackBatch.size() + decodedRequests.size());
-                    if (decodedAnyCompletedSlot) {
-                        ++m_decodedUsedGroupsSampleGeneration;
-                        m_decodedUsedGroupsBatch.clear();
-                    }
-                    m_decodedUsedGroupsBatch.reserve(m_decodedUsedGroupsBatch.size() + decodedUsedGroups.size());
-
-                    // Push cross-slot deduplicated results for the streaming service.
-                    for (const auto& decoded : decodedRequests) {
-                        m_decodedReadbackBatch.push_back(decoded);
-                    }
-                    for (const uint32_t g : decodedUsedGroups) {
-                        m_decodedUsedGroupsBatch.push_back(g);
-                    }
-                }
-
-                if (!decodedRequests.empty() || !decodedUsedGroups.empty() ||
-                    decodedVirtualShadowDependencies != 0u) {
-                    RequestStreamingFrameWork();
-                }
-
-                TracyPlot("CLodStreaming.Worker.DecodedRequests", static_cast<int64_t>(decodedRequests.size()));
-                TracyPlot("CLodStreaming.Worker.DecodedUsedGroups", static_cast<int64_t>(decodedUsedGroups.size()));
-                TracyPlot(
-                    "CLodStreaming.Worker.DecodedVsmDependencies",
-                    static_cast<int64_t>(decodedVirtualShadowDependencies));
-            }
-
-            lastProcessed = decodeTarget;
+            lastProcessed = DecodeReadbackSlots(decodeTarget);
         }
 
         const uint64_t latestEpoch = m_streamingServiceEpoch.load(std::memory_order_acquire);
@@ -3289,486 +2346,112 @@ void CLodStreamingSystem::StreamingDrainTask(const org::clod::CLodTaskContext& c
         finishDrain();
 }
 
-void CLodStreamingSystem::ProcessStreamingRequestsBudgeted() {
-    ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted");
-
-    {
-        ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::RefreshBudget");
-        m_streamingCpuUploadBudgetRequests = std::max(static_cast<uint32_t>(m_getStreamingCpuUploadBudgetRequests()), 1u);
-    }
-    // The configured admission ceiling (clodStreamingCpuUploadBudgetRequests, 500 by
-    // default) is also the per-pass budget. Each pass carries fixed bookkeeping (page
-    // protection, maintenance, stats), so a smaller cap bounds throughput: the former
-    // 32 held a radius-100 load at about 3.3k groups/s, against about 10k at 500.
-    // ORGCLOD_STREAMING_PASS_REQUESTS caps it further.
-    static const uint32_t passRequestCap = [] {
-        const char* text = std::getenv("ORGCLOD_STREAMING_PASS_REQUESTS");
-        const unsigned long value = text != nullptr && text[0] != '\0' ? std::strtoul(text, nullptr, 10) : 0ul;
-        return value != 0ul ? static_cast<uint32_t>(std::min<unsigned long>(value, 4096ul)) : 4096u;
-    }();
-    const uint32_t budget = std::min<uint32_t>(m_streamingCpuUploadBudgetRequests, passRequestCap);
-    {
-        ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::ConfigureEvictionBudget");
-        m_pagePopEvictionsThisUpdate = 0u;
-        const uint32_t requestScaledEvictionBudget = std::clamp<uint32_t>(budget / 8u, 16u, 512u);
-        const uint32_t backlogScaledEvictionBudget =
-            std::clamp<uint32_t>(m_streamingRequestsInProgressCount / 16u, 16u, 512u);
-        m_pagePopEvictionBudgetThisUpdate = std::max<uint32_t>(
-            32u,
-            std::max(requestScaledEvictionBudget, backlogScaledEvictionBudget));
-    }
-    CLodStreamingOperationStats frameStats{};
-
-    ICLodGeometryStorage* meshManager = nullptr;
-    {
-        ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::GetMeshManager");
-        meshManager = m_geometryStorage;
-    }
-
-    const uint64_t armedDirectStorageFence =
-        m_directStorageArmedLaunchFenceValue.load(std::memory_order_acquire);
-    if (meshManager != nullptr && armedDirectStorageFence != 0) {
-        ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::PollDirectStorageLaunchFence");
-        const uint64_t armedFenceValue = armedDirectStorageFence;
-        const uint64_t completedFenceValue = m_directStorageLaunchFenceHandle.GetCompletedValue();
-        TracyPlot(
-            "CLodStreaming.DirectStorageLaunchFencePending",
-            static_cast<int64_t>(completedFenceValue < armedFenceValue ? 1 : 0));
-        if (completedFenceValue < armedFenceValue) {
-            // Do not block this worker for the render queue. The per-frame
-            // publisher will request another service tick after the signal.
-            // Keep the armed launch set frozen, but continue servicing CPU
-            // completions, page retirement, and unrelated uploads.
-        }
-        else {
-            ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::LaunchArmedDirectStorageBatch");
-            meshManager->LaunchPendingCLodGpuReads(
-                org::modules::FileReadFencePoint{ m_directStorageLaunchFenceHandle, armedFenceValue });
-            m_directStorageArmedLaunchFenceValue.store(0u, std::memory_order_release);
+// The slots are taken in the order the GPU wrote them: a use report says what changed since the one before.
+uint64_t CLodStreamingSystem::DecodeReadbackSlots(uint64_t completedFence) {
+    ZoneScopedN("CLodStreamingWorker::DecodeReadbackSlots");
+    std::vector<ReadbackStagingSlot*> slots;
+    for (ReadbackStagingSlot& slot : m_readbackStagingSlots) {
+        if (slot.state.load(std::memory_order_acquire) == ReadbackStagingSlot::State::Submitted && slot.fenceValue != 0u && slot.fenceValue <= completedFence) {
+            slots.push_back(&slot);
         }
     }
-
-    if (meshManager != nullptr) {
-        ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::StreamingMaintenance");
-        {
-            ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::StreamingMaintenance::InitializePageLru");
-            InitializePageLru(meshManager);
+    std::ranges::sort(slots, {}, &ReadbackStagingSlot::fenceValue);
+    size_t requests = 0u, dependencies = 0u, reports = 0u;
+#if CLOD_WITH_VIRTUAL_SHADOWS
+    m_virtualShadowReadbackBatchScratch.clear();
+#endif
+    for (ReadbackStagingSlot* const each : slots) {
+        ReadbackStagingSlot& slot = *each;
+        if (!slot.outcomeKnown.load(std::memory_order_acquire)) {
+            completedFence = slot.fenceValue - 1u; // it and those behind it come next time
+            break;
         }
-        {
-            ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::StreamingMaintenance::DrainRetiredPhysicalPages");
-            DrainRetiredPhysicalPages(meshManager);
+        auto expected = ReadbackStagingSlot::State::Submitted;
+        if (slot.failed && slot.failed->load(std::memory_order_acquire)) {
+            // Queued behind the submission thread and failed there: nothing was copied. The slot is freed, as when Submit throws.
+            spdlog::error("CLod streaming readback submission failed on the submission thread");
+            slot.state.compare_exchange_strong(expected, ReadbackStagingSlot::State::Free, std::memory_order_acq_rel, std::memory_order_acquire);
+            continue;
         }
-        {
-            ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::StreamingMaintenance::RequeueWaitingForPagesRequests");
-            RequeueWaitingForPagesRequests(std::max<uint32_t>(budget, 64u));
+        if (!slot.state.compare_exchange_strong(expected, ReadbackStagingSlot::State::Decoding, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            continue;
         }
-        {
-            ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::StreamingMaintenance::CommitPendingResidencyPromotions");
-            CommitPendingResidencyPromotions(meshManager);
+        const auto staging = [&](CLodReadback which) -> const std::shared_ptr<org::Buffer>& { return slot.staging[static_cast<size_t>(which)]; };
+        const uint64_t decodedNs = m_trace.Now();
+
+#if CLOD_WITH_VIRTUAL_SHADOWS
+        if (const uint32_t count = ReadStagedCount(staging(CLodReadback::ShadowDependencyCount), org::vsm::VsmPredictedPageListCapacity()); count != 0u) {
+            ReadStaging(staging(CLodReadback::ShadowDependencies), [&](const void* mapped) {
+                const auto* first = static_cast<const org::vsm::VsmPredictedPage*>(mapped);
+                m_virtualShadowReadbackBatchScratch.insert(m_virtualShadowReadbackBatchScratch.end(), first, first + count);
+                dependencies += count;
+            });
         }
-        {
-            ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::StreamingMaintenance::ProcessDiskStreamingIO");
-            {
-                ZoneScopedN("CLodStreamingWorker::ProcessDiskStreamingIO");
-                meshManager->ProcessCLodDiskStreamingIO();
-            }
-        }
-        WakeReadyPageCreditWaiters(CLodPageCreditRetryBudget());
-        {
-            ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::StreamingMaintenance::ApplyDiskStreamingCompletions");
-            ApplyDiskStreamingCompletions(meshManager);
-        }
-        PruneStaleReadyStreamingCompletions(
-            std::max<uint32_t>(budget, 256u));
-        LogStuckReadyStreamingCompletions();
-        {
-            ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::StreamingMaintenance::ReconcileStaleDiskIoRequests");
-            ReconcileStaleDiskIoRequests(meshManager);
-        }
-    }
+#endif
 
-    {
-        ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::ProtectReferencedPages");
-        TracyPlot("CLodStreaming.Protection.UsedGroupWords", static_cast<int64_t>(m_usedGroupsWordsCpu.size()));
-        TracyPlot("CLodStreaming.Protection.OwnedGroups", static_cast<int64_t>(m_groupOwnedPages.size()));
-        TracyPlot("CLodStreaming.Protection.PreallocatedGroups", static_cast<int64_t>(m_preAllocatedPagesByGroup.size()));
-        TracyPlot("CLodStreaming.Protection.PendingCommitGroups", static_cast<int64_t>(m_pendingResidencyCommitGroups.size()));
-        {
-            ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::ProtectReferencedPages::Reset");
-            BeginPageProtectionUpdate();
-        }
-        if (meshManager != nullptr) {
-            AdvancePageSlabs(meshManager);
-        }
-        {
-            ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::ProtectReferencedPages::UsedGroups");
-            const bool recordCpuTiming = org::clod::CLodTelemetryEnabled();
-            const uint64_t timingStartNs =
-                recordCpuTiming ? basic_telemetry::NowNs() : 0u;
-            for (uint32_t wordIndex : m_usedGroupsWordsCpu) {
-                if (wordIndex >= m_usedGroupsBitsCpu.size()) {
-                    continue;
-                }
-                uint32_t bits = m_usedGroupsBitsCpu[wordIndex];
-                while (bits != 0u) {
-                    const uint32_t bit = static_cast<uint32_t>(std::countr_zero(bits));
-                    bits &= bits - 1u;
-                    ProtectGroupAndAncestors((wordIndex << 5u) | bit);
-                }
-            }
-            if (recordCpuTiming) {
-                org::clod::CLodRecord(
-                    "CLod.Bookkeeping.ProtectReferencedPages.UsedGroups",
-                    basic_telemetry::NowNs() - timingStartNs);
-            }
-        }
-        {
-            ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::ProtectReferencedPages::RecentlyUsedOwnedGroups");
-            const bool recordCpuTiming = org::clod::CLodTelemetryEnabled();
-            const uint64_t timingStartNs =
-                recordCpuTiming ? basic_telemetry::NowNs() : 0u;
-            const uint64_t protectedUsedWindow = static_cast<uint64_t>(std::max<uint32_t>(m_streamingReadbackRingSize, 1u) + 1u);
-            size_t retainedGroupCount = 0u;
-            for (const uint32_t groupIndex : m_recentlyUsedGroupsCpu) {
-                const bool remainsRecent =
-                    groupIndex < m_groupLastUsedTick.size() &&
-                    m_groupLastUsedTick[groupIndex] != 0u &&
-                    m_streamingDiagnosticTick <=
-                        m_groupLastUsedTick[groupIndex] + protectedUsedWindow;
-                if (!remainsRecent) {
-                    if (groupIndex < m_recentlyUsedGroupTrackedCpu.size()) {
-                        m_recentlyUsedGroupTrackedCpu[groupIndex] = 0u;
-                    }
-                    continue;
-                }
-
-                m_recentlyUsedGroupsCpu[retainedGroupCount++] = groupIndex;
-                const uint32_t protectedWord = BitWordAddress(groupIndex);
-                if (protectedWord < m_protectedGroupsBitsScratch.size() &&
-                    (m_protectedGroupsBitsScratch[protectedWord] &
-                        BitMask(groupIndex)) != 0u) {
-                    continue;
-                }
-                if (m_groupOwnedPages.contains(groupIndex)) {
-                    ProtectGroupAndAncestors(groupIndex);
-                }
-            }
-            m_recentlyUsedGroupsCpu.resize(retainedGroupCount);
-            if (recordCpuTiming) {
-                org::clod::CLodRecord(
-                    "CLod.Bookkeeping.ProtectReferencedPages.RecentlyUsedOwnedGroups",
-                    basic_telemetry::NowNs() - timingStartNs);
-            }
-        }
-        {
-            ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::ProtectReferencedPages::PreallocatedGroups");
-            for (const auto& [groupIndex, _] : m_preAllocatedPagesByGroup) {
-                ProtectGroupAndAncestors(groupIndex);
-            }
-        }
-        {
-            ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::ProtectReferencedPages::PendingCommitGroups");
-            for (uint32_t groupIndex : m_pendingResidencyCommitGroups) {
-                ProtectGroupAndAncestors(groupIndex);
-            }
-        }
-    }
-
-    auto* pool = meshManager ? meshManager->GetCLodPagePool() : nullptr;
-    const uint64_t pageSize = pool ? pool->GetPageSize() : 0u;
-    uint32_t admissionBudget = budget;
-    if (meshManager != nullptr) {
-        const auto admissionStats = meshManager->GetCLodStreamingDebugStats();
-        m_streamingIoAdmissionDepth = std::max<uint32_t>(
-            admissionStats.ioAdmissionTarget, 1u);
-        m_streamingIoWorkerCount = admissionStats.ioWorkerCount;
-        m_streamingIoTaskBatchSize = admissionStats.ioTaskBatchSize;
-        admissionBudget =
-            admissionStats.queuedOrInFlightGroups < m_streamingIoAdmissionDepth
-            ? std::min<uint32_t>(
-                budget,
-                m_streamingIoAdmissionDepth -
-                    admissionStats.queuedOrInFlightGroups)
-            : 0u;
-        const uint32_t stagedPayloadGroups =
-            static_cast<uint32_t>(
-                m_readyStreamingCompletionsByGroup.size());
-        const uint32_t outstandingPayloadCredits =
-            admissionStats.queuedOrInFlightGroups +
-            stagedPayloadGroups;
-        const uint32_t stagedPayloadLimit =
-            CLodStagedPayloadGroupLimit();
-        admissionBudget =
-            outstandingPayloadCredits < stagedPayloadLimit
-            ? std::min<uint32_t>(
-                  admissionBudget,
-                  stagedPayloadLimit - outstandingPayloadCredits)
-            : 0u;
-        TracyPlot(
-            "CLodStreaming.Service.IoAdmissionBudget",
-            static_cast<int64_t>(admissionBudget));
-    }
-
-    struct QueuedStreamingCandidate {
-        uint32_t groupIndex = 0u;
-        org::clod::CLodGroupDiskIOBatchRequest request;
-    };
-    std::vector<QueuedStreamingCandidate> diskIoBatch;
-    diskIoBatch.reserve(admissionBudget);
-
-    uint32_t processed = 0;
-    {
-        ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::SelectAndPrepareRequests");
-        {
-            ZoneScopedN("CLodStreamingWorker::SelectAndPrepareRequests");
-            while (processed < admissionBudget && !m_pendingStreamingRequests.empty()) {
-            PendingStreamingRequest pending{};
-            {
-                ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::PopPendingRequest");
-                if (!PopHighestPriorityPendingStreamingRequest(pending)) {
-                    break;
-                }
-            }
-
-            const uint32_t groupIndex = pending.request.groupGlobalIndex;
-            const uint32_t priority = pending.priority;
-            ProtectGroupAndAncestors(groupIndex);
-            {
-                ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::ValidatePendingRequest");
-                if (groupIndex >= m_streamingStorageGroupCapacity) {
-                    EnsureStreamingStorageCapacity(groupIndex + 1u);
-                }
-
-                if (groupIndex >= m_streamingRequestStateByGroup.size()
-                    || m_streamingRequestStateByGroup[groupIndex] != StreamingRequestState::PendingCpu
-                    || priority != GetPendingLoadPriority(groupIndex)
-                    || groupIndex >= m_pendingStreamingRequestGenerationByGroup.size()
-                    || pending.generation != m_pendingStreamingRequestGenerationByGroup[groupIndex]) {
-                    if (groupIndex < m_streamingRequestStateByGroup.size()
-                        && m_streamingRequestStateByGroup[groupIndex] == StreamingRequestState::PendingCpu
-                        && groupIndex < m_pendingStreamingRequestHeapIndexByGroup.size()
-                        && m_pendingStreamingRequestHeapIndexByGroup[groupIndex] == UINT32_MAX) {
-                        ClearStreamingRequestInProgress(groupIndex);
-                        ClearPendingLoadPriority(groupIndex);
-                    }
-                    continue;
-                }
-            }
-
-            // Load path
-            frameStats.loadRequested++;
-            frameStats.loadUnique++;
-
-            {
-                ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::ActiveResidentChecks");
-                // Skip groups that are no longer in the active domain.
-                if (!IsGroupActive(groupIndex)) {
-                    ClearStreamingRequestInProgress(groupIndex);
-                    ClearPendingLoadPriority(groupIndex);
-                    processed++;
-                    continue;
-                }
-
-                if (IsGroupResident(groupIndex)) {
-                    TouchGroupPages(groupIndex);
-                    ClearStreamingRequestInProgress(groupIndex);
-                    ClearPendingLoadPriority(groupIndex);
-                    processed++;
-                    continue;
-                }
-            }
-
-            if (meshManager == nullptr) {
-                ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::CpuFallbackCommit");
-                if (SetGroupResidentBit(groupIndex, true)) {
-                    frameStats.loadApplied++;
-                }
-                ClearStreamingRequestInProgress(groupIndex);
-                ClearPendingLoadPriority(groupIndex);
-                processed++;
-                continue;
-            }
-
-            {
-                ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::BuildDiskIoCandidate");
-                const CLodCache::GroupPayloadLayoutMetadata* prefetchedLayout = nullptr;
-                auto paIt = m_preAllocatedPagesByGroup.find(groupIndex);
-                const bool allocatePagesAfterCpuRead =
-                    !IsGroupPinned(groupIndex);
-                if (!allocatePagesAfterCpuRead &&
-                    paIt == m_preAllocatedPagesByGroup.end()) {
-                    const auto info = meshManager->GetCLodGroupStreamingInfo(groupIndex);
-                    const uint32_t expectedPageCount = info.valid ? info.pageCount : 1u;
-                    PreAllocatedPages preAlloc{};
-                    if (expectedPageCount > 0u) {
-                        ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::BuildDiskIoCandidate::PreAllocatePages");
-                        preAlloc = PreAllocatePagesForGroup(groupIndex, info, meshManager);
-                        preAlloc.requestGeneration = groupIndex < m_pendingStreamingRequestGenerationByGroup.size()
-                            ? m_pendingStreamingRequestGenerationByGroup[groupIndex]
-                            : 0u;
-                        if (preAlloc.segmentCount == 0u) {
-                            if (groupIndex < m_streamingDiagnosticsByGroup.size()) {
-                                ++m_streamingDiagnosticsByGroup[groupIndex].preallocationDeferrals;
-                            }
-                            ++m_streamingDiagnosticsPreallocationDeferralsThisFrame;
-                            const uint32_t wordAddress = BitWordAddress(groupIndex);
-                            const uint32_t bitMask = BitMask(groupIndex);
-                            if (wordAddress < m_streamingPinnedGroupsBitsCpu.size() &&
-                                (m_streamingPinnedGroupsBitsCpu[wordAddress] & bitMask) != 0u) {
-                                m_streamingResidencyInitializedBitsCpu[wordAddress] &= ~bitMask;
-                            }
-                            if (pool != nullptr) {
-                                for (uint32_t index = 0u; index < m_pinnedShortfall.size(); ++index)
-                                    pool->Want(PagePool::Role::Pinned, index, m_pinnedShortfall[index]);
-                            }
-                            ParkStreamingRequestWaitingForPages(pending);
-                            processed++;
+        if (const uint32_t count = ReadStagedCount(staging(CLodReadback::RequestCount), CLodStreamingRequestCapacity); count != 0u) {
+            ReadStaging(staging(CLodReadback::Requests), [&](const void* mapped) {
+                // Many groups are in one page, and views ask for the same. The sum of the priorities needs all.
+                const bool all = m_priorityMode == CLodPriorityMode::Sum;
+                std::unordered_map<uint32_t, size_t> known;
+                for (const CLodStreamingRequest& request : std::span(static_cast<const CLodStreamingRequest*>(mapped), count)) {
+                    const CLodDecodedRequest decoded{ request.page, UnpackStreamingRequestPriority(request), decodedNs };
+                    if (!all) {
+                        const auto [it, isNew] = known.try_emplace(decoded.page, m_decodedRequests.size());
+                        if (!isNew) {
+                            CLodDecodedRequest& first = m_decodedRequests[it->second];
+                            first.priority = std::max(first.priority, decoded.priority);
                             continue;
                         }
                     }
-                    paIt = m_preAllocatedPagesByGroup.emplace(groupIndex, std::move(preAlloc)).first;
+                    m_decodedRequests.push_back(decoded);
                 }
+            });
+            requests += count;
+        }
 
-                auto prefetchedIt = m_prefetchedChildLayoutsByGroup.find(groupIndex);
-                if (prefetchedIt != m_prefetchedChildLayoutsByGroup.end() && prefetchedIt->second.layout.IsValid()) {
-                    prefetchedLayout = &prefetchedIt->second.layout;
-                    spdlog::debug(
-                        "CLod streaming: queueing group {} with prefetched child header metadata from owner {}",
-                        groupIndex,
-                        prefetchedIt->second.ownerGroupIndex);
-                }
+        ReadStaging(staging(CLodReadback::UseReport), [&](const void* mapped) {
+            const std::span words(static_cast<const uint32_t*>(mapped), size_t{ CLOD_USE_REPORT_HEADER_WORDS } + CLOD_USE_REPORT_CAPACITY);
+            m_decodedUseReports.emplace_back(words.begin(), words.begin() + CLOD_USE_REPORT_HEADER_WORDS + CLodUseReportReader::EntryCount(words));
+            ++reports;
+        });
 
-                QueuedStreamingCandidate candidate{};
-                candidate.groupIndex = groupIndex;
-                candidate.request.groupGlobalIndex = groupIndex;
-                candidate.request.deferCpuPayloadCopy =
-                    allocatePagesAfterCpuRead;
-                if (!allocatePagesAfterCpuRead) {
-                    candidate.request.segmentNeedsFetch =
-                        paIt->second.segmentNeedsFetch;
-                    candidate.request.preAllocatedPages =
-                        paIt->second.pagesBySegment;
-                }
-                candidate.request.priority = priority;
-                if (prefetchedLayout != nullptr && prefetchedLayout->IsValid()) {
-                    candidate.request.prefetchedLayout = *prefetchedLayout;
-                }
-                if (!allocatePagesAfterCpuRead &&
-                    meshManager->IsCLodGpuDirectReadEnabled()) {
-                    meshManager->GetCLodChildGroups(groupIndex, candidate.request.childLayoutPrefetchGroups);
-                }
-                diskIoBatch.push_back(std::move(candidate));
-            }
-
-            processed++;
+        uint32_t sourceGroupCounts[2] = {}; // mismatches, clusters checked
+        ReadStaging(staging(CLodReadback::SourceMismatchCount), [&](const void* mapped) { std::memcpy(sourceGroupCounts, mapped, sizeof(sourceGroupCounts)); });
+        if (sourceGroupCounts[1] != 0u) {
+            // Only the readbacks' frames are counted. Said each time the total doubles, so that a clean run shows it ran.
+            const uint64_t before = m_sourceGroupsChecked;
+            m_sourceGroupsChecked += sourceGroupCounts[1];
+            m_sourceGroupsMismatched += sourceGroupCounts[0];
+            if (std::bit_width(before) != std::bit_width(m_sourceGroupsChecked)) {
+                spdlog::info("CLod source group validation: {} clusters checked, {} disagree", m_sourceGroupsChecked,
+                    m_sourceGroupsMismatched);
             }
         }
-    }
-
-    if (meshManager != nullptr && !diskIoBatch.empty()) {
-        ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::QueueDiskIoBatch");
-        {
-            ZoneScopedN("CLodStreamingWorker::QueueDiskIoBatch");
-            TracyPlot("CLodStreaming.Service.DiskIoBatchSize", static_cast<int64_t>(diskIoBatch.size()));
-
-            std::vector<org::clod::CLodGroupDiskIOBatchRequest> batchRequests;
-            {
-                ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::QueueDiskIoBatch::BuildRequests");
-                batchRequests.reserve(diskIoBatch.size());
-                for (const auto& candidate : diskIoBatch) {
-                    batchRequests.push_back(candidate.request);
+        if (sourceGroupCounts[0] != 0u) {
+            const uint32_t shown = std::min(sourceGroupCounts[0], 8u);
+            spdlog::error("CLod source group validation: {} of {} visible clusters disagree with their page, {} shown",
+                sourceGroupCounts[0], sourceGroupCounts[1], shown);
+            ReadStaging(staging(CLodReadback::SourceMismatchDetails), [&](const void* mapped) {
+                for (const CLodSourceGroupMismatchDetail& d : std::span(static_cast<const CLodSourceGroupMismatchDetail*>(mapped), shown)) {
+                    spdlog::error("  reasons={:#x} page={:#x} owner={} stamp={:08x} meshlet={} run={} runGroup={} kind={:08x}; "
+                        "group={} part={} groupsBase={} flags={:#x}; cluster={} draw={} view={} payload={:08x}",
+                        d.reasons, d.pageAddress, d.pageOwner, d.pageStamp, d.localMeshlet, d.run, d.runGroup, d.pageKind,
+                        d.group, d.groupPart, d.groupsBase, d.groupFlags, d.visibleClusterIndex, d.drawRecordIndex, d.viewId,
+                        d.payload);
                 }
-            }
-
-            std::vector<bool> queuedByRequest;
-            {
-                ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::QueueDiskIoBatch::Submit");
-                meshManager->QueueCLodGroupDiskIOBatch(batchRequests, &queuedByRequest);
-            }
-
-            {
-                ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::QueueDiskIoBatch::ApplyResults");
-                for (uint32_t i = 0; i < static_cast<uint32_t>(diskIoBatch.size()); ++i) {
-                    const uint32_t groupIndex = diskIoBatch[i].groupIndex;
-                    const bool queued = i < queuedByRequest.size() && queuedByRequest[i];
-                    if (queued) {
-                        MarkStreamingRequestDiskIo(groupIndex);
-                        continue;
-                    }
-
-                    frameStats.loadFailed++;
-                    auto paIt = m_preAllocatedPagesByGroup.find(groupIndex);
-                    if (paIt != m_preAllocatedPagesByGroup.end()) {
-                        ReleasePreAllocatedPages(paIt->second, meshManager);
-                        m_preAllocatedPagesByGroup.erase(paIt);
-                    }
-                    ClearStreamingRequestInProgress(groupIndex);
-                    ClearPendingLoadPriority(groupIndex);
-                }
-
-            }
-            {
-                ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::QueueDiskIoBatch::DispatchQueuedIo");
-                meshManager->ProcessCLodDiskStreamingIO();
-            }
+            });
         }
+        slot.state.store(ReadbackStagingSlot::State::Free, std::memory_order_release);
     }
 
-    if (meshManager != nullptr) {
-        ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::CollectDebugStats");
-        const auto debugStats = meshManager->GetCLodStreamingDebugStats();
-        frameStats.decodedRequests = m_streamingDiagnosticsDecodedRequestsThisFrame;
-        frameStats.queuedLoadRequests = m_streamingDiagnosticsQueuedLoadRequestsThisFrame;
-        frameStats.residentGroups = debugStats.residentGroups;
-        frameStats.residentAllocations = debugStats.residentAllocations;
-        frameStats.queuedRequests = debugStats.queuedRequests;
-        frameStats.queuedOrInFlightGroups = debugStats.queuedOrInFlightGroups;
-        frameStats.dispatchedOrInFlightGroups = debugStats.dispatchedOrInFlightGroups;
-        frameStats.completedResults = debugStats.completedResults;
-        frameStats.pendingDirectStorageLaunches = debugStats.pendingDirectStorageLaunches;
-        frameStats.pendingDirectStorageUploads = debugStats.pendingDirectStorageUploads;
-        frameStats.residentAllocationBytes = debugStats.residentAllocationBytes;
-        frameStats.completedResultBytes = debugStats.completedResultBytes;
-        if (debugStats.pendingDirectStorageLaunches != 0u) {
-            m_directStorageLaunchRequested.store(true, std::memory_order_release);
-        }
-        frameStats.streamedBytesThisFrame = debugStats.totalStreamedBytes - m_prevTotalStreamedBytes;
-        m_prevTotalStreamedBytes = debugStats.totalStreamedBytes;
-    }
-
-    {
-        ZoneScopedN("CLodStreamingSystem::ProcessStreamingRequestsBudgeted::PublishStats");
-        ValidateResidency(meshManager);
-        LogPagePoolUse(meshManager);
-        AccumulateStreamingDiagnostics(frameStats);
-        PublishCLodStreamingOperationStats(frameStats);
-        m_streamingDiagnosticsDecodedRequestsThisFrame = 0u;
-        m_streamingDiagnosticsQueuedLoadRequestsThisFrame = 0u;
-        m_streamingDiagnosticsDuplicateRequestsThisFrame = 0u;
-        m_streamingDiagnosticsPreallocationDeferralsThisFrame = 0u;
-        m_streamingDiagnosticsPromotionDeferralsThisFrame = 0u;
-        m_streamingDiagnosticsCompletionSuccessThisFrame = 0u;
-        m_streamingDiagnosticsCompletionFailedThisFrame = 0u;
-        m_streamingDiagnosticsUploadQueuedGroupsThisFrame = 0u;
-        m_streamingDiagnosticsUploadQueuedBytesThisFrame = 0u;
-        m_streamingDiagnosticsRequestToUploadSamplesThisFrame = 0u;
-        m_streamingDiagnosticsRequestToUploadSumThisFrame = 0u;
-        m_streamingDiagnosticsRequestToUploadWorstThisFrame = 0u;
-        m_streamingDiagnosticsRequestToUploadWorstGroupThisFrame = 0u;
-        m_streamingDiagnosticsRequestToResidentSamplesThisFrame = 0u;
-        m_streamingDiagnosticsRequestToResidentSumThisFrame = 0u;
-        m_streamingDiagnosticsRequestToResidentWorstThisFrame = 0u;
-        m_streamingDiagnosticsRequestToResidentWorstGroupThisFrame = 0u;
-        m_streamingDiagnosticsDiskQueueToCompleteSamplesThisFrame = 0u;
-        m_streamingDiagnosticsDiskQueueToCompleteSumThisFrame = 0u;
-        m_streamingDiagnosticsDiskQueueToCompleteWorstThisFrame = 0u;
-        m_streamingDiagnosticsUploadToResidentSamplesThisFrame = 0u;
-        m_streamingDiagnosticsUploadToResidentSumThisFrame = 0u;
-        m_streamingDiagnosticsUploadToResidentWorstThisFrame = 0u;
-        m_streamingDiagnosticsCommitToResidentSamplesThisFrame = 0u;
-        m_streamingDiagnosticsCommitToResidentSumThisFrame = 0u;
-        m_streamingDiagnosticsCommitToResidentWorstThisFrame = 0u;
-    }
+#if CLOD_WITH_VIRTUAL_SHADOWS
+    RecordVirtualShadowUpgradeDependencies(m_virtualShadowReadbackBatchScratch);
+#endif
+    if (requests != 0u || dependencies != 0u || reports != 0u) RequestStreamingFrameWork();
+    TracyPlot("CLodStreaming.Worker.DecodedRequests", static_cast<int64_t>(requests));
+    TracyPlot("CLodStreaming.Worker.DecodedVsmDependencies", static_cast<int64_t>(dependencies));
+    return completedFence;
 }
 
 } // namespace org::clod

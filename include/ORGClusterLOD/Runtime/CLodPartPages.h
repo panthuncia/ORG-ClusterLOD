@@ -14,6 +14,11 @@
 
 namespace org::clod {
 
+// A page's name (CLodPackEntryName) taken apart.
+constexpr uint32_t CLodEntryNameEntry(uint32_t name) { return name & 0x7FFFu; }
+constexpr uint32_t CLodEntryNamePart(uint32_t name) { return name >> 15u; }
+inline constexpr uint32_t kMaxCLodParts = 1u << 17u;
+
 struct CLodPartPages {
 	static constexpr uint32_t kNoEntry = 0xFFFFFFFFu;
 

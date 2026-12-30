@@ -1253,7 +1253,7 @@ bool CLodRayTracingSystem::OmmArraySize(const std::array<uint32_t, 13>& levelCou
 
 void CLodRayTracingSystem::RequestOmmLoads(org::clod::CLodGeometryStore& store, const uint32_t* wanted, uint32_t count) {
     for (uint32_t i = 0u; i < count; ++i) {
-        const uint32_t* const w = wanted + size_t(i) * (kOmmWantedBytes / 4u); // [a slot's name], [page, clusters, 0, 0]
+        const uint32_t* const w = wanted + size_t(i) * (kOmmWantedBytes / 4u); // [a slot's name], [the page's entry in its part, clusters, 0, 0]
         const OmmKey key{ w[0], w[1], w[2], w[3] };
         if (!m_ommKnown.insert(key).second) continue;
         OmmSource source{ key, {} };

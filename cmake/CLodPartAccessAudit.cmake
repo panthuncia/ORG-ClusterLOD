@@ -7,7 +7,7 @@ endif()
 
 set(_tables
     AssemblyBoneRemapIndices AssemblyInstances AssemblyPlacements AssemblyTransforms GroupPageMap Groups
-    LevelInfos LinkTargets MeshMetadata NodeBoneIndices NodeSkinningInfos Nodes Segments StreamingNonResidentBits StreamingRuntimeState)
+    LevelInfos LinkTargets MeshMetadata NodeBoneIndices NodeSkinningInfos Nodes RootPages Segments StreamingNonResidentBits StreamingRuntimeState)
 list(JOIN _tables "|" _names)
 
 # Lookups through a group, segment, page map or metadata row, and who may still make them.
@@ -19,6 +19,7 @@ set(_groupLookupFiles
     clodPartAccess clodScene clodDrawMesh visibleClusterPacking # the lookups themselves
     clodTraversal clodRayTracingGroups clodClusterCull computeCulling workGraphCulling clodVoxelRasterWork # traversal and culling, until stage 7
     clodSourceGroupValidation # compares both ways, until stage 7
+    clodUsedPages # the touched groups' pages, until traversal marks pages in stage 7
     rayTracedVisibility) # one read of the draw's part record, which stage 7 keeps
 list(JOIN _groupLookupFiles "|" _groupLookupFiles)
 

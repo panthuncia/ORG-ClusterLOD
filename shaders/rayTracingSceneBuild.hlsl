@@ -452,8 +452,7 @@ uint CLodRtCacheRequestMicromaps(uint2 key, uint stamp, uint clusters, uint iden
 {
     ruledOut = identity == 0u;
     if (CLOD_RT_CACHE_OMM_ACTIVE == 0u || identity == 0u) return 0u;
-    const uint part = CLodLoadPartPageHeader(CLodPageDescriptorIndex(key.x), CLodPageByteOffset(key.x)).owner;
-    const uint4 name = uint4(part + 1u, key.y - 1u, stamp, identity);
+    const uint4 name = uint4(CLodPageNamePart(key.x - 1u) + 1u, key.y - 1u, stamp, identity);
     const uint slot = CLodRtOmmLookup(name);
     if (slot != CLOD_RT_CACHE_INVALID) {
         RWStructuredBuffer<uint4> table = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_TABLE_UAV];
@@ -469,7 +468,7 @@ uint CLodRtCacheRequestMicromaps(uint2 key, uint stamp, uint clusters, uint iden
     if (wanted < CLOD_RT_CACHE_BUDGET) {
         RWStructuredBuffer<uint4> wantedList = ResourceDescriptorHeap[CLOD_RT_CACHE_OMM_WANTED_UAV];
         wantedList[wanted * 2u] = name;
-        wantedList[wanted * 2u + 1u] = uint4(key.x, clusters, 0u, 0u);
+        wantedList[wanted * 2u + 1u] = uint4(CLodPageNameEntry(key.x - 1u), clusters, 0u, 0u);
     }
     return 0u;
 }
@@ -484,8 +483,10 @@ uint CLodRtCacheAwaitedMicromaps(uint base, uint frame)
     if (CLOD_RT_CACHE_OMM_ACTIVE == 0u || identity == 0u || entries.Load(base + CLOD_RT_CACHE_ENTRY_OMM_OFFSET) != 0u) return 0u;
     const uint2 key = uint2(entries.Load(base), entries.Load(base + CLOD_RT_CACHE_ENTRY_GROUP_OFFSET));
     const uint stamp = entries.Load(base + CLOD_RT_CACHE_ENTRY_STAMP_OFFSET);
-    // The list used the page this frame, so it is resident; what is there now may be another content, which gets an entry of its own.
-    if (CLodLoadPartPageHeader(CLodPageDescriptorIndex(key.x), CLodPageByteOffset(key.x)).contentStamp != stamp) return 0u;
+    // The list used the run this frame, but its page may have other content or another place by now: then the entry is replaced.
+    RWByteAddressBuffer rows = ResourceDescriptorHeap[CLOD_RT_CACHE_RUN_ROWS_UAV];
+    const uint row = CLodRtFindRunRow(rows, frame, key);
+    if (row == CLOD_RT_CACHE_INVALID || rows.Load(CLodRtRunRowOffset(frame, row) + CLOD_RT_RUN_ROW_MARK_OFFSET) != frame) return 0u;
     bool ruledOut = false;
     const uint slotPlusOne = CLodRtCacheRequestMicromaps(key, stamp, entries.Load(base + CLOD_RT_CACHE_ENTRY_CLUSTERS_OFFSET), identity, frame, ruledOut);
     if (ruledOut) entries.Store(base + CLOD_RT_CACHE_ENTRY_IDENTITY_OFFSET, 0u);
@@ -694,6 +695,7 @@ void CLodRtCacheAdmitCS(uint tid : SV_GroupIndex)
             uint ommSlotPlusOne = 0u;
             bool drains = false;
             uint2 key = uint2(0u, 0u);
+            uint page = CLOD_PAGE_NONE;
             uint stamp = 0u;
             uint runClusters = 0u;
             if (r < count) {
@@ -703,6 +705,7 @@ void CLodRtCacheAdmitCS(uint tid : SV_GroupIndex)
                     identity = request.y;
                     const uint offset = CLodRtRunRowOffset(frame, row);
                     key = rows.Load2(offset);
+                    page = rows.Load(offset + CLOD_RT_RUN_ROW_PAGE_OFFSET);
                     stamp = rows.Load(offset + CLOD_RT_RUN_ROW_STAMP_OFFSET);
                     runClusters = rows.Load(offset + CLOD_RT_RUN_ROW_CLUSTERS_OFFSET);
                     uint stale = 0u;
@@ -722,6 +725,7 @@ void CLodRtCacheAdmitCS(uint tid : SV_GroupIndex)
                     row = key.x != 0u ? CLodRtFindRunRow(rows, frame, key) : CLOD_RT_CACHE_INVALID;
                     if (row != CLOD_RT_CACHE_INVALID && (drains || ommSlotPlusOne != 0u)) {
                         const uint offset = CLodRtRunRowOffset(frame, row);
+                        page = rows.Load(offset + CLOD_RT_RUN_ROW_PAGE_OFFSET);
                         stamp = rows.Load(offset + CLOD_RT_RUN_ROW_STAMP_OFFSET);
                         runClusters = rows.Load(offset + CLOD_RT_RUN_ROW_CLUSTERS_OFFSET);
                         uint cached = 0u;
@@ -742,7 +746,7 @@ void CLodRtCacheAdmitCS(uint tid : SV_GroupIndex)
                     }
                 }
             }
-            valid = valid && CLodRtRunBuildable(key.x, runClusters);
+            valid = valid && CLodRtRunBuildable(page, runClusters);
             const uint clusters = valid ? runClusters >> 16u : 0u;
             uint totalClusters = 0u;
             const uint clustersBefore = CLodRtCacheGroupScan(clusters, tid, totalClusters);
@@ -767,7 +771,7 @@ void CLodRtCacheAdmitCS(uint tid : SV_GroupIndex)
                 const uint first = gsAdmitClusters + clustersBefore;
                 const uint kind = pass < 2u ? CLOD_RT_RANGE_REQUEST : CLOD_RT_RANGE_REBUILD;
                 ranges.Store4(range * CLOD_RT_CACHE_RANGE_BYTES, uint4(row, kind, first, clusters));
-                ranges.Store4(range * CLOD_RT_CACHE_RANGE_BYTES + 16u, uint4(CLOD_RT_CACHE_INVALID, key.x, stamp, ommSlotPlusOne));
+                ranges.Store4(range * CLOD_RT_CACHE_RANGE_BYTES + 16u, uint4(CLOD_RT_CACHE_INVALID, page, stamp, ommSlotPlusOne));
                 ranges.Store4(range * CLOD_RT_CACHE_RANGE_BYTES + 32u, uint4(replacedPlusOne, pass == 0u ? 1u : 0u, runClusters & 0xFFFFu, key.y));
                 [loop]
                 for (uint i = 0u; i < clusters; ++i) pending[first + i] = range;
@@ -845,7 +849,7 @@ void CLodRtCacheAssignCS(uint tid : SV_GroupIndex)
         GroupMemoryBarrierWithGroupSync();
         const bool fits = valid && !full && entriesBefore + 1u <= gsAssignEntries && chunksBefore + chunks <= gsAssignChunks;
         if (valid) {
-            const uint2 key = uint2(ranges.Load(r * CLOD_RT_CACHE_RANGE_BYTES + 20u), ranges.Load(r * CLOD_RT_CACHE_RANGE_BYTES + 44u));
+            const uint2 key = rows.Load2(CLodRtRunRowOffset(frame, range.x));
             // A stale entry: the run was asked for because it isn't usable.
             if (range.y == CLOD_RT_RANGE_REQUEST) {
                 uint stale = 0u;
@@ -860,7 +864,7 @@ void CLodRtCacheAssignCS(uint tid : SV_GroupIndex)
                 // Only a request's row has the identity: a rebuild keeps that of the entry it replaces.
                 const uint identity = range.y == CLOD_RT_RANGE_REQUEST ? rows.Load(CLodRtRunRowOffset(frame, range.x) + CLOD_RT_RUN_ROW_IDENTITY_OFFSET)
                     : entries.Load((ranges.Load(r * CLOD_RT_CACHE_RANGE_BYTES + 32u) - 1u) * CLOD_RT_CACHE_ENTRY_BYTES + CLOD_RT_CACHE_ENTRY_IDENTITY_OFFSET);
-                entries.Store2(entryBase + CLOD_RT_CACHE_ENTRY_GROUP_OFFSET, uint2(key.y, identity));
+                entries.Store3(entryBase + CLOD_RT_CACHE_ENTRY_GROUP_OFFSET, uint3(key.y, identity, ranges.Load(r * CLOD_RT_CACHE_RANGE_BYTES + 20u)));
                 entries.Store4(entryBase, uint4(key.x, 0u, 0u, ranges.Load(r * CLOD_RT_CACHE_RANGE_BYTES + 28u)));
                 entries.Store(entryBase + 16u, chunks);
                 [loop]
@@ -1194,7 +1198,7 @@ void CLodRtCachePackCS(uint tid : SV_GroupIndex)
                 uint4(extra.z, last.z | (range.w << 16u), frame, partBase ? CLOD_RT_CACHE_ENTRY_FLAG_BASE : 0u));
             // The entry a rebuild replaces goes only now, once all the new CLAS have a place.
             uint replaced = 0u;
-            if (last.x != 0u && CLodRtCacheRowEntry(frame, range.x, uint2(page, last.w), replaced) && replaced == last.x - 1u) CLodRtCacheFreeEntry(replaced);
+            if (last.x != 0u && CLodRtCacheRowEntry(frame, range.x, rows.Load2(CLodRtRunRowOffset(frame, range.x)), replaced) && replaced == last.x - 1u) CLodRtCacheFreeEntry(replaced);
             const uint rowOffset = CLodRtRunRowOffset(frame, range.x);
             rows.Store(rowOffset + CLOD_RT_RUN_ROW_ENTRY_OFFSET, entry + 1u);
             rows.Store(rowOffset + CLOD_RT_RUN_ROW_MARK_OFFSET, frame);
@@ -1456,9 +1460,10 @@ uint CLodRtRecordDemand(uint4 packed, uint draw, uint transformIndex)
     const CLodPageHeader header = LoadPageHeader(slab, pageOffset);
     if (header.formatAndKind != CLOD_TRIANGLE_PAGE_MAGIC || header.descriptorOffset == 0u || localMeshlet >= header.meshletCount) return CLOD_RT_CACHE_INVALID;
     const CLodMeshletDescriptor descriptor = LoadMeshletDescriptor(slab, pageOffset, header.descriptorOffset, localMeshlet);
-    const uint2 key = uint2(page, descriptor.sourceGroupLocalIndex + 1u);
     RWByteAddressBuffer rows = ResourceDescriptorHeap[CLOD_RT_SCENE_RUN_ROWS_UAV];
     const uint frame = CLodRtSceneFrame();
+    const CLodPartPageHeader part = CLodLoadPartPageHeader(slab, pageOffset);
+    const uint2 key = uint2(CLodPageName(part.owner, part.entry) + 1u, descriptor.sourceGroupLocalIndex + 1u);
     const uint row = CLodRtClaimRunRow(rows, frame, key);
     if (row == CLOD_RT_CACHE_INVALID) return CLOD_RT_CACHE_INVALID;
     const uint rowOffset = CLodRtRunRowOffset(frame, row);
@@ -1467,7 +1472,6 @@ uint CLodRtRecordDemand(uint4 packed, uint draw, uint transformIndex)
     // Requested: every cluster still adds its material below, so the identity is the largest of all of them whichever
     // cluster came first. Clusters of one run can take different materials.
     if (state.z != (frame | CLOD_RT_CACHE_REQUESTED)) {
-        const CLodPartPageHeader part = CLodLoadPartPageHeader(slab, pageOffset);
         if (descriptor.run >= part.runCount) return CLOD_RT_CACHE_INVALID;
         RWByteAddressBuffer entries = ResourceDescriptorHeap[CLOD_RT_SCENE_CACHE_ENTRIES_UAV];
         uint entry = 0u;
@@ -1475,9 +1479,11 @@ uint CLodRtRecordDemand(uint4 packed, uint draw, uint transformIndex)
         if (CLodRtRowEntry(entries, state.x, key, entry)) {
             const uint entryBase = entry * CLOD_RT_CACHE_ENTRY_BYTES;
             entries.Store(entryBase + CLOD_RT_CACHE_ENTRY_USED_OFFSET, frame);
-            current = entries.Load(entryBase + CLOD_RT_CACHE_ENTRY_STAMP_OFFSET) == part.contentStamp;
+            current = entries.Load(entryBase + CLOD_RT_CACHE_ENTRY_STAMP_OFFSET) == part.contentStamp
+                && entries.Load(entryBase + CLOD_RT_CACHE_ENTRY_PAGE_OFFSET) == page;
         }
         rows.Store(rowOffset + CLOD_RT_RUN_ROW_STAMP_OFFSET, part.contentStamp);
+        rows.Store(rowOffset + CLOD_RT_RUN_ROW_PAGE_OFFSET, page);
         if (current) {
             rows.Store(rowOffset + CLOD_RT_RUN_ROW_MARK_OFFSET, frame);
             return row;

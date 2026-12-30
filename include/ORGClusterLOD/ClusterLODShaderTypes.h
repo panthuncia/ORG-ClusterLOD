@@ -36,6 +36,9 @@ struct GroupPageMapEntry
 };
 // GroupPageMapEntry::state of the first, unmapped entry of a group that streaming gave up loading (clodStructs.hlsli has the same value).
 static constexpr uint32_t CLOD_PAGE_MAP_UNLOADABLE = 0xFFFFFFFFu;
+// A word of a part's directory (in its root page, one for each entry): the address of a page that can be read, this for one that cannot be
+// loaded, or 0 (clodStructs.hlsli has the same value). Entry 0 has none: the part record says where the root page is.
+static constexpr uint32_t CLOD_DIRECTORY_UNLOADABLE = 0x80000000u;
 
 // Retained for CPU-side streaming state tracking.
 struct ClusterLODGroupChunk

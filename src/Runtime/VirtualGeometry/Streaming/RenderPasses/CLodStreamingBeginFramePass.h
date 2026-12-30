@@ -18,7 +18,7 @@ struct CLodFrame;
 
 struct CLodStreamingBeginFrameBindings {
     org::modules::ModulePipeline clearUint;
-    org::DeclaredViewToken loadCounter, loadRequestKeys, usedGroupsCounter, usedGroupsBits, sourceMismatchCounter;
+    org::DeclaredViewToken loadCounter, loadRequestKeys, usedGroupsBits, sourceMismatchCounter;
     bool hasSourceMismatchCounter = false;
 };
 
@@ -29,7 +29,6 @@ public:
         std::function<org::UploadInstance*()> getUploadInstance,
         std::shared_ptr<org::Buffer> loadCounter,
         std::shared_ptr<org::Buffer> loadRequestKeys,
-        std::shared_ptr<org::Buffer> usedGroupsCounter,
         std::shared_ptr<org::Buffer> usedGroupsBits,
         std::shared_ptr<org::Buffer> sourceGroupMismatchCounter,
         std::shared_ptr<org::Buffer> runtimeState,
@@ -38,7 +37,8 @@ public:
         std::function<bool(std::vector<uint32_t>&, uint32_t&, org::UploadInstance*)> queueNonResidentBitsUpload,
         std::function<uint32_t(const org::clod::CLodFrame&)> getActiveGroupScanCount,
         std::function<void()> scheduleStreamingReadbacks,
-        std::function<void()> processStreamingRequests);
+        std::function<void()> processStreamingRequests,
+        std::function<uint32_t()> getUseRestart);
 
     CLodStreamingBeginFrameBindings Declare(org::PassBuilder& builder);
     static void Record(const CLodStreamingBeginFrameBindings& bindings, org::PassRecordContext& context);
@@ -49,7 +49,6 @@ public:
 private:
     std::shared_ptr<org::Buffer> m_loadCounter;
     std::shared_ptr<org::Buffer> m_loadRequestKeys;
-    std::shared_ptr<org::Buffer> m_usedGroupsCounter;
     std::shared_ptr<org::Buffer> m_usedGroupsBits;
     std::shared_ptr<org::Buffer> m_sourceGroupMismatchCounter;
     std::shared_ptr<org::Buffer> m_runtimeState;
@@ -59,6 +58,7 @@ private:
     std::function<uint32_t(const org::clod::CLodFrame&)> m_getActiveGroupScanCount;
     std::function<void()> m_scheduleStreamingReadbacks;
     std::function<void()> m_processStreamingRequests;
+    std::function<uint32_t()> m_getUseRestart;
     std::function<org::UploadInstance*()> m_getUploadInstance;
     std::vector<uint32_t> m_nonResidentBitsUploadScratch;
     org::modules::ModulePipeline m_clearUint;

@@ -55,9 +55,6 @@ struct CLodUploadBatch {
     std::vector<CLodUploadCopy> copies;
     std::vector<std::shared_ptr<CLodUploadPage>> pages;
     std::vector<std::shared_ptr<org::Resource>> destinations;
-    std::vector<uint32_t> affectedGroups;
-    std::vector<uint32_t> retiringPages;
-    uint64_t nonResidentEpoch = 0;
     // Worker-owned. The newest batch that holds bytes this one gave up (RemoveSupersededCopies): what this batch says is on the GPU
     // only once that one has arrived too. 0: none.
     uint64_t supersededBy = 0;
@@ -98,10 +95,7 @@ public:
     [[nodiscard]] bool HasPendingWork() const noexcept { return !m_copies.empty(); }
     std::shared_ptr<CLodUploadBatch> Seal(
         uint64_t generation,
-        uint64_t batchId,
-        std::vector<uint32_t>& affectedGroups,
-        std::vector<uint32_t>& retiringPages,
-        uint64_t nonResidentEpoch);
+        uint64_t batchId);
     void Recycle(const std::shared_ptr<CLodUploadBatch>& batch);
     void Cleanup();
 

@@ -81,6 +81,7 @@ namespace org::clod {
 		size_t assemblyBoneRemapIndices = 0;
 		size_t levelInfos = 0;
 		size_t meshMetadata = 0;
+		size_t rootPages = 0;
 		size_t pageMap = 0;
 
 		void Add(const CLodMeshAsset& asset, bool skinned);
@@ -185,7 +186,7 @@ namespace org::clod {
 		// The background work on parts ends with the store, or here when the host's task runner goes first.
 		void StopPartLoads();
 		// ICLodGeometryStorage's (Runtime/CLodGeometryStorage.h). Any thread.
-		void RequestCLodPart(uint32_t standInGroup, uint32_t priority);
+		void RequestCLodPart(uint32_t standInPart, uint32_t priority);
 		void ServiceCLodParts();
 		CLodPartLoadStats GetCLodPartLoadStats() const;
 		void SetDirectStorageEnabled(bool enabled);
@@ -194,42 +195,29 @@ namespace org::clod {
 
 		uint32_t GetCLodMaxTraversalDepth() const { return m_clodActiveMaxTraversalDepth.load(std::memory_order_acquire); }
 		void GetCLodActiveUniqueAssetGroupRanges(std::vector<org::clod::CLodActiveGroupRange>& outRanges, uint32_t& outMaxGroupIndex) const;
-		void GetCLodCoarsestUniqueAssetGroupRanges(std::vector<org::clod::CLodActiveGroupRange>& outRanges) const;
 		void GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingDomainSnapshot& outSnapshot) const;
 		void DrainCLodStreamingDomainEvents(std::vector<org::clod::CLodStreamingDomainEvent>& outEvents, uint64_t& outGeneration);
 		void GetCLodParentGroups(uint32_t groupGlobalIndex, std::vector<uint32_t>& outParentGroups) const;
-		void GetCLodChildGroups(uint32_t parentGroupGlobalIndex, std::vector<uint32_t>& outChildGroups) const;
 		void SetCLodActiveBranches(uint32_t branches) noexcept { m_clodActiveBranches.store(branches, std::memory_order_release); }
 		uint32_t GetCLodActiveBranches() const noexcept { return m_clodActiveBranches.load(std::memory_order_acquire); }
 		org::clod::CLodStreamingDebugStats GetCLodStreamingDebugStats() const;
-		// The run of `partGroup` in the page at pageAddress; clusters: the page's CLodPageRun::clusters. False when the part's group
-		// has no such run there now. Takes no lock that publication holds.
-		bool GetCLodRayTracingRun(uint32_t part, uint32_t partGroup, uint32_t pageAddress, uint32_t clusters, org::clod::CLodRayTracingRun& out) const;
+		// The run of `partGroup` in the part's page `entry`; clusters: the page's CLodPageRun::clusters. False when the part's group
+		// has no such run there. Takes no lock that publication holds.
+		bool GetCLodRayTracingRun(uint32_t part, uint32_t partGroup, uint32_t entry, uint32_t clusters, org::clod::CLodRayTracingRun& out) const;
 		// The global index of a part's first group. False when there is no such part now.
 		bool GetCLodPartGroupsBase(uint32_t part, uint32_t& outGroupsBase) const;
 		void ProcessCLodDiskStreamingIO();
-		void DrainCompletedCLodDiskStreamingGroups(std::vector<org::clod::CLodDiskStreamingCompletion>& outCompletions);
-		bool FreeCLodGroupEviction(uint32_t groupGlobalIndex);
-		bool EvictCLodGroupResidency(uint32_t groupGlobalIndex, bool clearPageMapEntries);
-		void MarkCLodGroupUnloadable(uint32_t groupGlobalIndex);
-		bool CommitCLodGroupResidency(
-			uint32_t groupGlobalIndex,
-			const ClusterLODGroupChunk& chunk,
-			std::span<const uint32_t> meshPageIndices,
-			std::span<const GroupPageMapEntry> pageMapEntries,
-			std::span<const PagePool::PageAllocation> pageAllocations,
-			uint64_t streamedBytes = 0u);
-		uint32_t QueueCLodGroupDiskIOBatch(const std::vector<org::clod::CLodGroupDiskIOBatchRequest>& requests, std::vector<bool>* outQueuedByRequest = nullptr);
-		bool QueueCLodGroupDiskIO(uint32_t groupGlobalIndex, const std::vector<bool>& segmentNeedsFetch = {}, const std::vector<uint32_t>& preAllocatedPages = {}, uint32_t priority = 0u, const CLodCache::GroupPayloadLayoutMetadata* prefetchedLayout = nullptr);
-		bool TryGetCLodGroupPayloadLayout(uint32_t groupGlobalIndex, CLodCache::GroupPayloadLayoutMetadata& outLayout, std::string* outMessage = nullptr);
+		// ICLodGeometryStorage's (Runtime/CLodGeometryStorage.h).
+		void DrainCompletedCLodPageReads(std::vector<org::clod::CLodPageReadCompletion>& outCompletions);
+		void QueueCLodPageReads(std::vector<org::clod::CLodPageReadRequest> requests, std::vector<bool>& accepted);
+		void SetCLodRootPageAddress(uint32_t part, uint32_t address);
+		void WriteCLodPageMap(uint32_t part, uint32_t entry, std::span<const uint32_t> addresses);
 		bool IsCLodStreamingDirectStorageEnabled() const { return m_clodDiskStreaming->IsDirectStorageEnabled(); }
 		bool HasPendingCLodDirectStorageLaunches() const;
 		bool HasPendingCLodDirectStorageUploads() const;
 		std::pair<std::size_t, std::size_t> GetPendingCLodDirectStorageCounts() const;
 		bool LaunchPendingCLodDirectStorageUploads(rhi::Timeline waitTimeline, uint64_t waitValue);
-		bool IsCLodGroupDiskIOQueued(uint32_t groupGlobalIndex) const;
 		void InvalidateCLodDiskStreamingPipeline();
-		org::clod::CLodGroupStreamingInfo GetCLodGroupStreamingInfo(uint32_t groupGlobalIndex) const;
 
 		PagePool* GetCLodPagePool() const override { return m_clodPagePool.get(); }
 		std::shared_ptr<org::ResourceGroup> GetCLodSlabResourceGroup() const {
@@ -260,6 +248,8 @@ namespace org::clod {
 			ClusterLODExternalPart name;
 			uint32_t standInGroup = UINT32_MAX;              // global; it stays a group that is never resident once the part is loaded
 			std::unique_ptr<org::BufferView> standInGroupView;
+			uint32_t standInPart = UINT32_MAX;               // the part number of that group
+			std::unique_ptr<org::BufferView> standInPartView;
 			std::shared_ptr<CLodSharedStreamingState> state; // once registered
 			std::optional<LinkEntries> entries;              // of state, once a root needed them
 			// The groups that a portal needs, by how many of the entries its error reaches and the branches. Thousands of roots
@@ -304,18 +294,8 @@ namespace org::clod {
 
 		// The disk source (org::clod::CLodMeshDiskSource) is the part CLod disk streaming reads.
 		struct CLodSharedStreamingState : org::clod::CLodMeshDiskSource {
-			struct ResidentGroupAllocations {
-				// Per-child page allocations (one page per child)
-				std::vector<PagePool::PageAllocation> pageAllocations;
-
-				void Reset() {
-					pageAllocations.clear();
-				}
-			};
-
 			uint32_t maxTraversalDepth = 0;
 			uint32_t vertexByteSize = 0;
-			std::vector<ClusterLODRuntimeSummary::GroupChunkHint> groupChunkHints;
 			std::unique_ptr<org::BufferView> ownedMeshMetadataView;
 			uint32_t clodMeshMetadataIndex = 0;
 			uint32_t groupsBase = 0;
@@ -326,9 +306,6 @@ namespace org::clod {
 			bool skinned = false;
 			bool hasVoxels = false;
 			std::vector<std::unique_ptr<org::BufferView>> ownedLinkTargetsViews;
-			std::vector<ClusterLODGroupChunk> baselineGroupChunks;
-			std::vector<uint8_t> groupResidentFlags;
-			std::vector<ResidentGroupAllocations> residentGroupAllocations;
 			uint32_t activeInstanceCount = 0;
 			// Whether the base is pinned: something draws the mesh itself, or did since its range became active. A mesh that only
 			// portals enter is loaded for the groups they open from.
@@ -344,20 +321,15 @@ namespace org::clod {
 			// (The asset releases its CPU copies after setup via ReleaseHierarchyCpuData.)
 			std::vector<ClusterLODGroup> groups;
 			std::vector<ClusterLODGroupSegment> segments;
-			std::vector<uint32_t> groupPageReferences;
-			std::vector<uint32_t> groupPageReferenceOffsets;
 
 			// Parent-child mapping and original error values, copied from
 			// the runtime summary at registration so that the streaming
 			// domain snapshot always has reliable data regardless of asset
 			// lifetime or summary state.
-			// ClusterLODRuntimeSummary's parents, and the groups each group is a parent of.
+			// ClusterLODRuntimeSummary's parents.
 			ClusterLODGroupRelation parents;
-			ClusterLODGroupRelation children;
 			// A forked DAG's, while the voxel branch is active. Empty otherwise.
 			ClusterLODGroupRelation voxelParents;
-			ClusterLODGroupRelation voxelChildren;
-			std::vector<float> groupErrorByLocal;
 			std::vector<ClusterLODRuntimeSummary::GroupRange> baseRanges;
 
 			// Per link group (a local index), the groups that must be in for its portals to open (CLod::LinkTargets).
@@ -365,9 +337,9 @@ namespace org::clod {
 
 			// GroupPageMap buffer view for this mesh's page map entries.
 			std::unique_ptr<org::BufferView> ownedPageMapView;
+			std::unique_ptr<org::BufferView> ownedRootPageView; // CLodMeshMetadata::rootPageSlot; null without pages
 			uint32_t pageMapGlobalBase = 0; // global offset into GroupPageMap buffer
 			uint32_t totalPageMapEntries = 0;
-			std::vector<GroupPageMapEntry> pageMapEntriesCPU; // CPU mirror for UpdateView
 		};
 
 		// One registered asset: its hierarchy table views, and its streaming state once it has one.
@@ -452,7 +424,8 @@ namespace org::clod {
 		// Fills state.linkTargetsByLocal for the given link groups, from state.portalLinks.
 		void ResolveLinkTargets(CLodSharedStreamingState& state, std::span<const uint32_t> groups);
 		// What the portals into meshes embedded in this one need to open: one level finer than the base, which stands for all of them.
-		static void AppendEarlyRanges(std::vector<CLodActiveGroupRange>& out, const CLodSharedStreamingState& state);
+		void AppendEarlyPages(std::vector<CLodStreamedPart::EarlyPage>& out, const CLodSharedStreamingState& state) const;
+		CLodStreamedPart StreamedPart(const CLodSharedStreamingState& state) const;
 		// The words of the given link groups in m_clodLinkTargets, and where each group's start. False when the table has no room.
 		bool WriteLinkTargets(CLodSharedStreamingState& state, std::span<const uint32_t> groups, std::vector<std::pair<uint32_t, uint32_t>>& outFirstWords);
 		// Fills in the portals of one waiting root. False when a table has to grow first.
@@ -483,6 +456,7 @@ namespace org::clod {
 		std::shared_ptr<org::DynamicBuffer> m_clusterLODAssemblyInstances;
 		std::shared_ptr<org::DynamicBuffer> m_clusterLODAssemblyBoneRemapIndices;
 		std::shared_ptr<org::DynamicBuffer> m_clodGroupPageMap;
+		std::shared_ptr<org::DynamicBuffer> m_clodRootPages;
 		std::shared_ptr<org::DynamicBuffer> m_clodAssemblyPlacements; // CLodAssemblyPlacement per assembly transform
 		std::shared_ptr<org::DynamicBuffer> m_clodLinkTargets; // uint per target of a link group (PackCLodLinkTarget)
 		uint64_t m_activeMeshletCount = 0;
@@ -514,8 +488,8 @@ namespace org::clod {
 		uint64_t m_loadedPartTableBytes = 0;
 		// m_partLoadsMutex, which is taken last:
 		mutable std::mutex m_partLoadsMutex;
-		std::unordered_map<uint32_t, std::shared_ptr<PortalPart>> m_partsByStandIn;
-		std::priority_queue<std::pair<uint32_t, uint32_t>> m_partRequests; // priority, stand-in group; one that rose is there again
+		std::unordered_map<uint32_t, std::shared_ptr<PortalPart>> m_partsByStandIn; // by standInPart
+		std::priority_queue<std::pair<uint32_t, uint32_t>> m_partRequests; // priority, stand-in part; one that rose is there again
 		std::vector<std::shared_ptr<ReadPart>> m_readParts;
 		uint32_t m_partReadsInFlight = 0;
 		uint32_t m_partsWaiting = 0;
@@ -526,48 +500,19 @@ namespace org::clod {
 		std::function<void(std::span<const CLodAttachedPart>)> m_partsObserver;
 		std::function<void()> m_partWake;
 
-		// Incremental debug-stats counters — updated in place by residency mutations.
-		std::atomic<uint32_t> m_debugResidentGroups{0};
-		std::atomic<uint32_t> m_debugResidentAllocations{0};
-		std::atomic<uint64_t> m_debugResidentAllocationBytes{0};
-		std::atomic<uint64_t> m_debugTotalStreamedBytes{0};
 		std::atomic<uint32_t> m_clodActiveMaxTraversalDepth{0};
 
 		PagePool::UploadFn m_clodStreamingUploadFn;
 
-		// Guards CLodSharedStreamingState interiors (groupResidentFlags,
-		// baselineGroupChunks, residentGroupAllocations) and m_clodPagePool.
-		mutable std::mutex m_clodResidencyMutex;
-
 		// org::clod::ICLodDiskStreamingStorage (GetCLodPagePool is the public one above).
-		bool ResolveCLodDiskReadGroup(uint32_t groupGlobalIndex, org::clod::CLodDiskReadGroup& out) override;
-		std::unique_lock<std::mutex> LockCLodResidency() override { return std::unique_lock<std::mutex>(m_clodResidencyMutex); }
-		bool GetCLodCompletionTarget(uint32_t groupGlobalIndex, org::clod::CLodDiskCompletionTarget& out) override;
-
-		void UploadCLodGroupPageMapRange(
-			CLodSharedStreamingState& state,
-			uint32_t pageMapOffset,
-			std::span<const GroupPageMapEntry> pageMapEntries);
-		bool IsCLodGroupResident(const CLodSharedStreamingState& state, uint32_t groupLocalIndex) const;
-		bool IsCLodMeshPageReferencedByResidentGroup(const CLodSharedStreamingState& state, uint32_t meshPageIndex) const;
-		void DeallocateCLodGroupChunkAllocations(CLodSharedStreamingState& state, uint32_t groupLocalIndex);
-		void ReleaseAllCLodGroupChunkAllocations(CLodSharedStreamingState& state);
-		static void ZeroCLodGroupChunkCounts(ClusterLODGroupChunk& chunk);
-		bool ApplyCLodGroupEviction(CLodSharedStreamingState& state, uint32_t groupLocalIndex, bool clearPageMapEntries);
+		std::shared_ptr<CLodMeshDiskSource> FindCLodDiskSource(uint32_t part) override;
+		std::shared_ptr<CLodSharedStreamingState> FindPart(uint32_t part) const;
+		// With the streaming upload, in its order; every copy of the table keeps it.
+		void UploadInPlace(const std::shared_ptr<org::DynamicBuffer>& table, const void* data, size_t bytes, size_t offset);
 
 		void PublishCLodStreamingDomainEvent(org::clod::CLodStreamingDomainEvent event);
 		void PublishCLodStreamingDomainEventForSharedState(org::clod::CLodStreamingDomainEventKind kind, const std::shared_ptr<CLodSharedStreamingState>& sharedState);
 		void RecomputeCLodActiveMaxTraversalDepth();
-		std::shared_ptr<CLodSharedStreamingState> FindCLodSharedStreamingStateByGlobalGroup(uint32_t groupGlobalIndex, uint32_t& outGroupLocalIndex) const {
-			return m_clodGroupRangeIndex.Find(groupGlobalIndex, outGroupLocalIndex);
-		}
-		void GetCLodRelatedGroups(
-			uint32_t groupGlobalIndex,
-			ClusterLODGroupRelation CLodSharedStreamingState::* relation,
-			ClusterLODGroupRelation CLodSharedStreamingState::* voxelRelation,
-			std::vector<uint32_t>& outGroups) const;
-		std::vector<uint32_t> GetCLodGroupMeshPageIndices(const CLodSharedStreamingState& state, uint32_t groupLocalIndex) const;
-		std::vector<uint32_t> GetCLodGroupPageMapOffsets(const CLodSharedStreamingState& state, uint32_t groupLocalIndex) const;
 
 		// Page pool for CLod streaming
 		std::shared_ptr<PagePool> m_clodPagePool;

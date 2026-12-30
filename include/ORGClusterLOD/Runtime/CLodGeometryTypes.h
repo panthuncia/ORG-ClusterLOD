@@ -12,6 +12,7 @@
 #include <ORGClusterLOD/CLodCache.h>
 #include <ORGClusterLOD/ClusterLODBuildTypes.h>
 #include <ORGClusterLOD/Runtime/CLodPagePool.h>
+#include <ORGClusterLOD/Runtime/CLodPartPages.h>
 #include <ORGClusterLOD/ClusterLODShaderTypes.h>
 #include <ORGClusterLOD/Runtime/CLodGpuTypes.h>
 #include <ORGClusterLOD/Runtime/CLodSceneLayouts.h>
@@ -26,20 +27,16 @@ struct CLodActiveGroupRange {
 };
 
 struct CLodStreamingDebugStats {
-	uint32_t residentGroups = 0;
-	uint32_t residentAllocations = 0;
 	uint32_t queuedRequests = 0;
-	uint32_t queuedOrInFlightGroups = 0;
-	uint32_t dispatchedOrInFlightGroups = 0;
+	uint32_t queuedOrInFlightReads = 0;
+	uint32_t dispatchedOrInFlightReads = 0;
 	uint32_t completedResults = 0;
 	uint32_t pendingDirectStorageLaunches = 0;
 	uint32_t pendingDirectStorageUploads = 0;
 	uint32_t ioAdmissionTarget = 0;
 	uint32_t ioWorkerCount = 0;
 	uint32_t ioTaskBatchSize = 0;
-	uint64_t residentAllocationBytes = 0;
 	uint64_t completedResultBytes = 0;
-	uint64_t totalStreamedBytes = 0;
 };
 
 // A run (CLodPageRun) as the part's baked opacity micromaps have it: by group, over all of the group's clusters.
@@ -51,57 +48,69 @@ struct CLodRayTracingRun {
 };
 
 
-struct CLodPrefetchedChildLayout {
-	uint32_t groupGlobalIndex = 0;
-	CLodCache::GroupPayloadLayoutMetadata layout;
+// A read of a page, or of the pages that are only used together (CLodPartPages::Page::setCount). One that is accepted is answered by exactly
+// one CLodPageReadCompletion, whatever happens to it.
+struct CLodPageReadRequest {
+	uint32_t page = 0; // CLodPackEntryName of the (first) page
+	uint32_t priority = 0;
+	// The pool's pages to read straight into, one for each page of the set; they stay the read's until it is answered. Empty: the pages are read
+	// for the CPU.
+	std::vector<uint32_t> poolPages;
 };
 
-enum class CLodDiskStreamingPayloadKind : uint8_t {
-	CpuPageBlobs,
-	CpuMappedPageViews,
-	GpuPagesReady,
-	ReusedExistingPages,
-};
-
-struct CLodDiskStreamingCompletion {
-	uint32_t groupGlobalIndex = 0;
-	uint32_t groupsBase = 0;
-	uint32_t partIndex = 0; // the owner its pages name
+struct CLodPageReadCompletion {
+	uint32_t page = 0; // the request's
 	bool success = false;
-	// Without success: the request was dropped (its storage was rebuilt, its mesh is gone), which says nothing about the page.
+	// Without success: the request was dropped (its part is gone, the pipeline was reset), which says nothing about the page.
 	bool cancelled = false;
-	CLodDiskStreamingPayloadKind payloadKind = CLodDiskStreamingPayloadKind::CpuPageBlobs;
-	ClusterLODGroupChunk chunk{};
-	std::vector<uint32_t> meshPageIndices;
-	std::vector<bool> segmentNeedsFetch;
+	bool inPool = false; // the contents are in the pages of the request
+	// Otherwise the contents, for each page of the set, in memory or in the mapped file.
 	std::vector<std::vector<std::byte>> pageBlobs;
 	std::shared_ptr<const CLodCache::MappedContainerLease> mappedContainer;
 	std::vector<uint32_t> mappedPageBlobSizes;
 	std::vector<uint64_t> mappedPageBlobOffsets;
-	std::vector<uint32_t> preAllocatedPages;
-	std::vector<PagePool::PageAllocation> pageAllocations;
-	std::vector<GroupPageMapEntry> pageMapEntries;
-	uint64_t generation = 0;
-	uint64_t totalStreamedBytes = 0;
+	uint32_t directoryByteOffset = 0; // of a root page: where its directory is
+	uint64_t bytes = 0;
 	uint64_t ioTaskQueuedNs = 0;
 	uint64_t ioTaskStartedNs = 0;
 	uint64_t ioTaskCompletedNs = 0;
-	uint32_t fetchedPageCount = 0;
 	std::string uploadPathLabel;
-	std::vector<CLodPrefetchedChildLayout> prefetchedChildLayouts;
+
+	std::span<const std::byte> Content(size_t index) const {
+		std::span<const std::byte> bytesOfPage;
+		if (index < pageBlobs.size()) bytesOfPage = pageBlobs[index];
+		else if (mappedContainer != nullptr && index < mappedPageBlobSizes.size() && index < mappedPageBlobOffsets.size())
+			mappedContainer->GetBlob(mappedPageBlobOffsets[index], mappedPageBlobSizes[index], bytesOfPage);
+		return bytesOfPage;
+	}
+};
+
+// A part that is drawn, or can be reached from one that is.
+struct CLodStreamedPart {
+	uint32_t part = 0; // its CLodMeshMetadata row
+	std::shared_ptr<const CLodPartPages> pages; // null for a mesh without a cache file: nothing of it streams
+	uint32_t groupsBase = 0;
+	uint32_t groupCount = 0;
+	bool keepBase = false;                 // something draws the part itself, so its base stays in
+	// Pages to read before a view asks, at the lowest priority: also of parts that its embedded parts open.
+	struct EarlyPage {
+		uint32_t page = 0;     // CLodPackEntryName
+		uint32_t branches = 3; // the CLOD_BRANCH_* of the views that need it
+	};
+	std::vector<EarlyPage> earlyPages;
 };
 
 struct CLodStreamingDomainSnapshot {
 	std::vector<CLodActiveGroupRange> activeRanges;
-	std::vector<CLodActiveGroupRange> baseRanges;
-	std::vector<CLodActiveGroupRange> earlyRanges; // as CLodStreamingDomainEvent's
+	std::vector<CLodStreamedPart> streamedParts;
 	uint32_t maxGroupIndex = 0;
 	// The parts by name that had no groups when a root named them (CLodStreamingDomainEvent's part events).
 	struct Part {
 		uint32_t standInGroup = 0;
+		uint32_t standInPart = 0; // the part number of that group
 		bool loaded = false;
 		bool failed = false;
-		std::vector<CLodActiveGroupRange> baseRanges; // of a loaded one
+		uint32_t loadedPart = 0; // of a loaded one
 	};
 	std::vector<Part> parts;
 };
@@ -127,9 +136,10 @@ struct CLodStreamingDomainEvent {
 	uint32_t maxTraversalDepth = 0;
 	// The groups to pin: empty for a mesh that only portals enter. An ActiveRangeAdded for a range that is active already adds these.
 	std::vector<CLodActiveGroupRange> baseRanges;
-	// ActiveRangeAdded: groups to read before a view asks, at the lowest priority. They are not pinned.
-	std::vector<CLodActiveGroupRange> earlyRanges;
-	uint32_t priority = 0; // PartLoaded
+	CLodStreamedPart streamed;    // ActiveRangeAdded; of ActiveRangeRemoved, its number
+	uint32_t standInPart = 0;     // of the part events: the number that requests for the part carry
+	uint32_t loadedPart = 0;      // PartLoaded
+	uint32_t priority = 0;        // PartLoaded
 };
 
 // The parts that CLod loads by name (CLodGeometryStore).
@@ -139,38 +149,6 @@ struct CLodPartLoadStats {
 	uint32_t failed = 0;
 	uint32_t waiting = 0;    // asked for, and not registered yet
 	uint64_t tableBytes = 0; // of the loaded ones
-};
-
-struct CLodGroupDiskIOBatchRequest {
-	uint32_t groupGlobalIndex = 0u;
-	std::vector<bool> segmentNeedsFetch;
-	std::vector<uint32_t> preAllocatedPages;
-	std::vector<uint32_t> childLayoutPrefetchGroups;
-	bool deferCpuPayloadCopy = false;
-	uint32_t priority = 0u;
-	std::optional<CLodCache::GroupPayloadLayoutMetadata> prefetchedLayout;
-};
-
-struct CLodGroupStreamingInfo {
-	struct ReferencedPageSegment {
-		uint32_t meshPageIndex = 0;
-		uint32_t sourceGroupLocalIndex = 0;
-		uint32_t sourceGroupGlobalIndex = 0;
-		uint32_t segmentGlobalIndex = 0;
-		ClusterLODGroupSegment segment{};
-	};
-
-	ClusterLODRuntimeSummary::GroupChunkHint hint{};
-	uint32_t groupsBase = 0;
-	uint32_t pageMapBase = 0;
-	uint32_t pageCount = 0;
-	ClusterLODGroup group{};
-	std::vector<ClusterLODGroupSegment> segments;
-	std::vector<ReferencedPageSegment> referencedPageSegments;
-	std::vector<uint32_t> meshPageIndices;
-	std::vector<uint32_t> meshPageBlobSizes;
-	uint32_t vertexByteSize = 0;
-	bool valid = false;
 };
 
 } // namespace org::clod

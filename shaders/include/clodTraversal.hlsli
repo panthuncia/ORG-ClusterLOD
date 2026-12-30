@@ -10,7 +10,6 @@
 #include "CLodShaders/include/clodCullingBounds.hlsli"
 
 static const uint CLOD_STREAM_REQUEST_CAPACITY = (1u << 16);
-static const uint CLOD_USED_GROUPS_CAPACITY = (1u << 17);
 static const uint CLOD_TOUCHED_GROUP_BIT_GROUPS = (1u << 24); // CLodTouchedGroupBitsGroups
 static const uint CLOD_STREAM_VIEWID_MASK = 0xFFFFu;
 static const uint CLOD_STREAM_PRIORITY_SHIFT = 16u;
@@ -274,36 +273,26 @@ bool CLodUnifiedRtCovered(ClodMeshTemplate meshTemplate, CLodMeshMetadata metada
 
 void CLodMarkGroupTouched(uint groupGlobalIndex)
 {
-    // Only a group's first touch in a frame is appended. Traversal touches a group once per instance and check, and
-    // the ray tracing view, with no frustum or occlusion culling, touched millions of times a frame: the list
-    // overflowed, groups past it read as unused, and their pages were evicted while in use and loaded again.
+    // A frame touches a group once per instance and check, millions of times with ray tracing, so a bit for each group and no list.
+    // clodUsedPages.hlsl makes pages of them at the frame's end.
     if (groupGlobalIndex < CLOD_TOUCHED_GROUP_BIT_GROUPS)
     {
         RWStructuredBuffer<uint> touchedBits =
             ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::StreamingTouchedGroupsBits)];
         const uint word = groupGlobalIndex >> 5u;
         const uint bit = 1u << (groupGlobalIndex & 31u);
-        if ((touchedBits[word] & bit) != 0u)
+        if ((touchedBits[word] & bit) == 0u)
         {
-            return;
-        }
-        uint previousBits = 0u;
-        InterlockedOr(touchedBits[word], bit, previousBits);
-        if ((previousBits & bit) != 0u)
-        {
-            return;
+            InterlockedOr(touchedBits[word], bit);
         }
     }
-    RWStructuredBuffer<uint> usedGroupsCounter =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::StreamingTouchedGroupsCounter)];
-    RWStructuredBuffer<uint> usedGroupsBuffer =
-        ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::StreamingTouchedGroups)];
-    uint usedSlot = 0u;
-    InterlockedAdd(usedGroupsCounter[0], 1u, usedSlot);
-    if (usedSlot < CLOD_USED_GROUPS_CAPACITY)
-    {
-        usedGroupsBuffer[usedSlot] = groupGlobalIndex;
-    }
+}
+
+// The page whose arrival makes a group usable. A part that is not loaded has one group, which stands for all of it.
+uint CLodPageNameOfGroup(uint groupGlobalIndex)
+{
+    const CLodGpuGroup group = CLodLoadGroup(groupGlobalIndex);
+    return CLodPageName(group.partIndex, CLodGroupEntry(group));
 }
 
 void CLodRequestGroupLoad(
@@ -331,7 +320,7 @@ void CLodRequestGroupLoad(
     {
         WGTelemetryAdd(WG_COUNTER_STREAM_REQUEST_APPENDS, 1u);
         CLodStreamingRequest req = (CLodStreamingRequest)0;
-        req.groupGlobalIndex = groupGlobalIndex;
+        req.page = CLodPageNameOfGroup(groupGlobalIndex);
         req.drawRecordIndex = drawRecordIndex;
         req.viewId = CLodPackViewPriority(viewId, requestPriorityErrorOverDistance);
         loadRequests[requestIndex] = req;
@@ -509,7 +498,7 @@ bool CLodRecordShadowRedrawForGroup(
             boundsCenterWorld,
             boundsRadiusWorld,
             viewId,
-            groupGlobalIndex,
+            CLodPageNameOfGroup(groupGlobalIndex),
             drawRecordIndex,
             coarsestMip);
         return true;
@@ -798,7 +787,9 @@ bool CLodPrepareRenderableLeaf(
     if ((leaf.group.flags & CLOD_GROUP_FLAG_USED_WITH_NEXT) != 0u)
     {
         uint lastOfSet = leaf.groupGlobalIndex + 1u;
-        while ((CLodLoadGroup(lastOfSet).flags & CLOD_GROUP_FLAG_USED_WITH_NEXT) != 0u)
+        // Sets are far smaller. The bound is for a table that is not what it should be: endless, the loop would hang the GPU.
+        [loop]
+        for (uint i = 0u; i < 1024u && (CLodLoadGroup(lastOfSet).flags & CLOD_GROUP_FLAG_USED_WITH_NEXT) != 0u; ++i)
         {
             ++lastOfSet;
         }

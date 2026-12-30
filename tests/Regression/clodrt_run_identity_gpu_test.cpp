@@ -36,7 +36,7 @@ constexpr char kResources[] = R"(
 #undef CLOD_RT_CACHE_ENTRIES_UAV
 #define CLOD_RT_CACHE_ENTRIES_UAV 3
 #undef CLOD_RT_CACHE_ENTRY_COUNT
-#define CLOD_RT_CACHE_ENTRY_COUNT 4u
+#define CLOD_RT_CACHE_ENTRY_COUNT 5u
 #undef CLOD_RT_SCENE_DEMAND_UAV
 #define CLOD_RT_SCENE_DEMAND_UAV 5
 #undef CLOD_RT_SCENE_CACHE_CTRL_UAV
@@ -45,9 +45,10 @@ constexpr char kResources[] = R"(
 #define CLOD_RT_CACHE_CTRL_UAV 7
 static const uint CLOD_PAGE_NONE = 0u;
 static const uint CLOD_TRIANGLE_PAGE_MAGIC = 77u;
-// A page: [magic, clusters, content stamp]. Groups of four clusters, each two runs, as with two material slots.
+// A page, by address: [magic, clusters, content stamp, name]. Groups of four clusters, each two runs, as with two material slots.
 struct CLodPageHeader { uint formatAndKind, meshletCount, descriptorOffset; };
-struct CLodPartPageHeader { uint contentStamp, runCount, runsOffset; };
+struct CLodPartPageHeader { uint contentStamp, runCount, runsOffset, owner, entry; };
+uint CLodPageName(uint partIndex, uint entry) { return entry | (partIndex << 15u); }
 struct CLodMeshletDescriptor { uint run, sourceGroupLocalIndex, materialSlot; };
 struct CLodPageRun { uint group, clusters; };
 uint CLodRunFirstCluster(CLodPageRun run) { return run.clusters & 0xFFFFu; }
@@ -58,7 +59,7 @@ uint CLodPageByteOffset(uint page) { return 0u; }
 uint CLodVisibleClusterPage(uint4 packed) { return packed.x; }
 uint CLodVisibleClusterLocalMeshletIndex(uint4 packed) { return packed.y; }
 CLodPageHeader LoadPageHeader(uint slab, uint offset) { const uint4 p = TestPage(slab); CLodPageHeader h = { p.x, p.y, 64u }; return h; }
-CLodPartPageHeader CLodLoadPartPageHeader(uint slab, uint offset) { const uint4 p = TestPage(slab); CLodPartPageHeader h = { p.z, p.y / 2u, 0u }; return h; }
+CLodPartPageHeader CLodLoadPartPageHeader(uint slab, uint offset) { const uint4 p = TestPage(slab); CLodPartPageHeader h = { p.z, p.y / 2u, 0u, p.w >> 15u, p.w & 0x7FFFu }; return h; }
 CLodMeshletDescriptor LoadMeshletDescriptor(uint slab, uint offset, uint descriptors, uint meshlet) { CLodMeshletDescriptor d = { meshlet / 2u, meshlet / 4u, (meshlet / 2u) & 1u }; return d; }
 CLodPageRun CLodLoadPageRun(uint slab, uint offset, uint runs, uint run) { CLodPageRun r = { run / 2u, run * 2u | (2u << 16u) }; return r; }
 uint CLodRtClusterOmmIdentity(uint draw, uint transformIndex, uint materialSlot) { return draw; } // The test's draw is its material.
@@ -72,7 +73,7 @@ void CSMain()
     RWByteAddressBuffer rows = ResourceDescriptorHeap[1];
     RWByteAddressBuffer entries = ResourceDescriptorHeap[3];
     const uint frame = CLodRtCacheFrame();
-    for (uint e = 0u; e < 4u; ++e) CLodRtCacheIndexCS(uint3(e, 0u, 0u));
+    for (uint e = 0u; e < 5u; ++e) CLodRtCacheIndexCS(uint3(e, 0u, 0u));
     static const uint3 list[CLUSTERS] = { LIST }; // page, cluster, draw
     uint row[CLUSTERS];
     for (uint c = 0u; c < CLUSTERS; ++c) row[c] = CLodRtRecordDemand(uint4(list[c].xy, 0u, 0u), list[c].z, 0u);
@@ -87,8 +88,8 @@ void CSMain()
     rows.Store(CLodRtRunRowOffset(frame, row[MOVED]) + CLOD_RT_RUN_ROW_TRANSIENT_OFFSET, CLOD_RT_TRANSIENT_DIRECT | 1000u);
     uint built = 0u;
     results[CLUSTERS] = uint4(CLodRtCacheFindSlot(rows, entries, frame, row[MOVED], 2u, built), built, 0u, 0u);
-    results[CLUSTERS].z = CLodRtFindRunRow(rows, frame - 1u, uint2(5u, 2u)); // Last frame's table knows nothing of this one's.
-    results[CLUSTERS].w = CLodRtFindRunRow(rows, frame, uint2(5u, 2u)) == row[0] ? 1u : 0u;
+    results[CLUSTERS].z = CLodRtFindRunRow(rows, frame - 1u, uint2(FIRST_KEY, 2u)); // Last frame's table knows nothing of this one's.
+    results[CLUSTERS].w = CLodRtFindRunRow(rows, frame, uint2(FIRST_KEY, 2u)) == row[0] ? 1u : 0u;
 }
 )";
 
@@ -104,10 +105,11 @@ int Runs() {
 
 	constexpr uint32_t kFrame = 20u, kInvalid = CLOD_RT_CACHE_INVALID, kRequested = kFrame | CLOD_RT_CACHE_REQUESTED;
 	constexpr uint32_t kEntryWords = CLOD_RT_CACHE_ENTRY_BYTES / 4u;
-	std::vector<uint32_t> entries(4u * kEntryWords);
-	const auto entry = [&](uint32_t index, uint32_t page, uint32_t group, uint32_t stamp, uint32_t chunk, uint32_t built) {
+	std::vector<uint32_t> entries(5u * kEntryWords);
+	const auto entry = [&](uint32_t index, uint32_t name, uint32_t address, uint32_t group, uint32_t stamp, uint32_t chunk, uint32_t built) {
 		uint32_t* e = entries.data() + size_t{ index } * kEntryWords;
-		e[0] = page;
+		e[0] = name + 1u;
+		e[CLOD_RT_CACHE_ENTRY_PAGE_OFFSET / 4u] = address;
 		e[CLOD_RT_CACHE_ENTRY_GROUP_OFFSET / 4u] = group + 1u;
 		e[CLOD_RT_CACHE_ENTRY_CHUNKS_OFFSET / 4u] = chunk;
 		e[CLOD_RT_CACHE_ENTRY_BUILT_OFFSET / 4u] = built;
@@ -115,19 +117,23 @@ int Runs() {
 		e[CLOD_RT_CACHE_ENTRY_CLUSTERS_OFFSET / 4u] = group * 4u | 4u << 16u;
 		e[CLOD_RT_CACHE_ENTRY_USED_OFFSET / 4u] = 12u;
 	};
-	entry(0, 5, 1, 100, 7, 15); // Still what the page holds.
-	entry(1, 6, 0, 200, 8, 16); // The page took other content since.
-	entry(3, 8, 0, 300, 9, 17); // Its content moved to page 9.
+	constexpr uint32_t kPart = 1u << 15u; // Names: a part's pages.
+	entry(0, 3 * kPart + 2, 5, 1, 100, 7, 15); // Still what the page holds.
+	entry(1, 3 * kPart + 4, 6, 0, 200, 8, 16); // The page took other content since.
+	entry(3, 4 * kPart + 2, 8, 0, 300, 9, 17); // The page is at 9 now, and hits decode what the CLAS says: 8.
+	entry(4, 5 * kPart + 2, 11, 0, 500, 10, 18); // A page that isn't listed.
 	std::vector<uint32_t> pages(16u * 4u);
-	const auto page = [&](uint32_t index, uint32_t magic, uint32_t stamp) {
+	const auto page = [&](uint32_t index, uint32_t name, uint32_t magic, uint32_t stamp) {
 		pages[index * 4u] = magic;
 		pages[index * 4u + 1u] = 16u;
 		pages[index * 4u + 2u] = stamp;
+		pages[index * 4u + 3u] = name;
 	};
-	page(5, 77, 100);
-	page(6, 77, 201);
-	page(7, 78, 400); // Voxels.
-	page(9, 77, 300);
+	page(5, 3 * kPart + 2, 77, 100);
+	page(6, 3 * kPart + 4, 77, 201);
+	page(7, 3 * kPart + 5, 78, 400); // Voxels.
+	page(9, 4 * kPart + 2, 77, 300);
+	page(10, 6 * kPart + 2, 77, 100); // The first page's content, in another part.
 	std::vector<uint32_t> ctrl(CLOD_RT_CTRL_WORDS);
 	ctrl[CLOD_RT_CTRL_FRAME] = kFrame;
 
@@ -146,6 +152,7 @@ int Runs() {
 		{ "content that moved", 9, 0, 3, kInvalid, 0, kRequested, 9 },
 		{ "the same with another material", 9, 1, 9, kInvalid, 0, kRequested, 9 },
 		{ "the same with a third", 9, 1, 5, kInvalid, 0, kRequested, 9 },
+		{ "the same content in another part", 10, 7, 1, kInvalid, 0, kRequested, 1 },
 		{ "a cluster the page does not have", 5, 99, 1, kInvalid, 0, 0, 0 },
 		{ "a voxel page", 7, 0, 1, kInvalid, 0, 0, 0 },
 		{ "no page", 0, 0, 1, kInvalid, 0, 0, 0 },
@@ -153,7 +160,7 @@ int Runs() {
 	std::string list;
 	for (const Expected& e : expected) list += "uint3(" + std::to_string(e.page) + "u, " + std::to_string(e.cluster) + "u, " + std::to_string(e.draw) + "u), ";
 	const uint32_t count = static_cast<uint32_t>(expected.size());
-	kernel = "#define CLUSTERS " + std::to_string(count) + "\n#define MOVED 5\n#define LIST " + list.substr(0, list.size() - 2) + "\n" + kernel;
+	kernel = "#define CLUSTERS " + std::to_string(count) + "\n#define MOVED 5\n#define FIRST_KEY " + std::to_string(3u * kPart + 3u) + "u\n#define LIST " + list.substr(0, list.size() - 2) + "\n" + kernel;
 
 	Gpu gpu;
 	gpu.MakeWords(0, 2u * CLOD_RT_RUN_ROWS * CLOD_RT_RUN_ROW_BYTES / 4u, 0u);
@@ -182,14 +189,14 @@ int Runs() {
 	if (r[count * 4 + 2] != kInvalid) std::printf("BUG: the last frame's table has a run of this frame's\n"), ++bugs;
 	if (r[count * 4 + 3] != 1u) std::printf("BUG: a run is not found where it was put\n"), ++bugs;
 
-	// The four runs without current CLAS are asked for once each; the entries of listed pages are in use, the one left behind isn't.
+	// The five runs without current CLAS are asked for once each; the entries of listed pages are in use, the one of another page isn't.
 	const auto demand = gpu.Read(2);
 	uint32_t asked = 0u;
 	for (uint32_t word = CLOD_RT_DEMAND_BITS_OFFSET / 4u; word < CLOD_RT_DEMAND_BYTES / 4u; ++word) asked += std::popcount(demand[word]);
-	if (asked != 4u) std::printf("BUG: %u runs asked for, expected 4\n", asked), ++bugs;
+	if (asked != 5u) std::printf("BUG: %u runs asked for, expected 5\n", asked), ++bugs;
 	const auto after = gpu.Read(1);
 	const auto used = [&](uint32_t index) { return after[size_t{ index } * kEntryWords + CLOD_RT_CACHE_ENTRY_USED_OFFSET / 4u]; };
-	if (used(0) != kFrame || used(3) != 12u) std::printf("BUG: entries last used in %u and %u, expected %u and 12\n", used(0), used(3), kFrame), ++bugs;
+	if (used(0) != kFrame || used(4) != 12u) std::printf("BUG: entries last used in %u and %u, expected %u and 12\n", used(0), used(4), kFrame), ++bugs;
 	return bugs != 0 ? 1 : 0;
 }
 

@@ -89,6 +89,62 @@ void CLodPageResidency::RemovePart(uint32_t part) {
 	m_parts.erase(found);
 }
 
+void CLodPageResidency::SetBranches(uint32_t part, uint32_t branches, uint64_t now) {
+	const auto found = m_parts.find(part);
+	if (found == m_parts.end()) return;
+	Owner& owner = m_owners[found->second];
+	if (owner.branches == branches) return;
+	++m_loadability;
+	if (!owner.pages->forked) {
+		owner.branches = branches;
+		return;
+	}
+	// Every hold is on what a page waited for: all go, and come back on what it waits for now.
+	struct Before {
+		Slot slot = kNone;
+		State state = State::Absent;
+		uint16_t uses = 0;
+		bool kept = false;
+	};
+	std::vector<Before> pages;
+	for (Slot slot = owner.firstSlot; slot < owner.firstSlot + owner.pages->EntryCount(); ++slot) {
+		SlotState& state = m_slots[slot];
+		if (state.state == State::Absent && !state.kept) continue;
+		pages.push_back({ slot, state.state, std::exchange(state.uses, uint16_t{ 0 }), std::exchange(state.kept, false) });
+		const uint32_t holds = (pages.back().uses != 0u ? 1u : 0u) + (pages.back().kept ? 1u : 0u) + (state.state == State::Loading ? 1u : 0u);
+		for (uint32_t hold = 0; hold < holds; ++hold) RemoveHold(slot, now);
+	}
+	for (const Before& page : pages) {
+		if (m_slots[page.slot].listed) Unlist(page.slot);
+		if (page.state == State::Usable) {
+			--m_usablePages;
+			m_changes.push_back({ page.slot, ChangeKind::NotUsable });
+		}
+		m_slots[page.slot].state = State::Absent;
+	}
+	owner.branches = branches;
+	for (uint32_t branch = 1u; branch <= 2u; branch <<= 1u) {
+		SlotState& base = m_slots[BaseSlot(owner, branch)];
+		base.state = State::In;
+		base.missing = 0u;
+		ForEachBasePage(BaseSlot(owner, branch), [&](Slot) { ++base.missing; });
+	}
+	std::vector<uint8_t> classes;
+	for (const Before& page : pages) {
+		if (page.state != State::Absent) BeginLoad(page.slot, now);
+		if (page.state >= State::In) {
+			classes.clear();
+			for (Slot each = page.slot; each < page.slot + PageOf(page.slot).setCount; ++each) classes.push_back(m_slots[each].sizeClass);
+			Arrive(page.slot, classes, now);
+		}
+		if (page.kept) Keep(page.slot, true, now);
+		if (page.uses != 0u) {
+			m_slots[page.slot].uses = page.uses;
+			AddHold(page.slot, now);
+		}
+	}
+}
+
 // The branch whose coarser pages a page waits for. A page that only the other branch draws waits for that one's.
 uint32_t CLodPageResidency::Follows(const Owner& owner, uint32_t entry) {
 	if (!owner.pages->forked) return CLOD_BRANCH_TRIANGLE;
@@ -104,7 +160,7 @@ void CLodPageResidency::VisitDependents(Slot slot, Visit&& visit) const {
 	const uint32_t entry = slot - owner.firstSlot;
 	if (entry >= part.EntryCount()) {
 		const uint32_t branch = 1u << (entry - part.EntryCount());
-		for (uint32_t other = 1u; other < part.EntryCount(); other += part.pages[other].setCount) {
+		for (uint32_t other = part.pages[0].setCount; other < part.EntryCount(); other += part.pages[other].setCount) {
 			if (Follows(owner, other) == branch && (part.pages[other].baseBranches & branch) == 0u) visit(owner.firstSlot + other);
 		}
 		return;
@@ -253,6 +309,7 @@ void CLodPageResidency::StopBeingIn(Slot slot, uint64_t now, std::vector<Slot>& 
 	});
 	const bool usable = IsUsable(slot);
 	SlotState& state = m_slots[slot];
+	++m_loadability; // while it was in, nobody asked whether it could be
 	if (state.listed) Unlist(slot);
 	state.state = State::Absent;
 	state.missing = 0u;
@@ -285,16 +342,8 @@ void CLodPageResidency::Keep(Slot slot, bool keep, uint64_t now) {
 	else RemoveHold(slot, now);
 }
 
-void CLodPageResidency::AppendAbsentDependencies(Slot slot, std::vector<Slot>& out) {
-	// What is usable waits for nothing that is absent. A page can be reached in several ways; it is listed once.
-	ForEachDependency(slot, [&](Slot on) {
-		if (IsUsable(on) || std::ranges::contains(out, on)) return;
-		AppendAbsentDependencies(on, out);
-		if (StateOf(on) == State::Absent && !std::ranges::contains(out, on)) out.push_back(on);
-	});
-}
-
 bool CLodPageResidency::SetUnloadable(Slot slot) {
+	++m_loadability;
 	return !std::exchange(m_slots[slot].unloadable, true);
 }
 
@@ -304,18 +353,28 @@ void CLodPageResidency::ClearUnloadable(Slot slot) {
 
 bool CLodPageResidency::IsUnloadable(Slot slot) {
 	if (m_slots[slot].unloadableTold) return true;
-	if (IsIn(slot)) return false;
+	// Asked for every page that is wanted in every pass, so what was found holds until something changes.
+	if (IsIn(slot) || m_slots[slot].loadable == m_loadability) return false;
 	bool unloadable = m_slots[slot].unloadable;
 	if (!unloadable) ForEachDependency(slot, [&](Slot on) { unloadable = unloadable || IsUnloadable(on); });
 	if (unloadable) {
 		m_slots[slot].unloadableTold = true;
 		m_changes.push_back({ slot, ChangeKind::Unloadable });
+	} else {
+		m_slots[slot].loadable = m_loadability;
 	}
 	return unloadable;
 }
 
 std::string CLodPageResidency::FindError() const {
 	std::vector<uint32_t> holds(m_slots.size(), 0u);
+	// By slot: those that wait for it, less those it knows of, as a sum of well mixed numbers. Comparing the lists takes the square of a large part's pages.
+	std::vector<uint64_t> unknown(m_slots.size(), 0u);
+	const auto mixed = [](Slot slot) {
+		uint64_t x = (uint64_t{ slot } + 1u) * 0x9e3779b97f4a7c15ull;
+		x = (x ^ (x >> 30u)) * 0xbf58476d1ce4e5b9ull;
+		return x ^ (x >> 27u);
+	};
 	uint32_t usablePages = 0u, heldPages = 0u;
 	std::array<uint32_t, kSizeClasses> listed{};
 	for (Slot slot = 0; slot < m_slots.size(); ++slot) {
@@ -333,11 +392,9 @@ std::string CLodPageResidency::FindError() const {
 		VisitDependencies(slot, [&](Slot on) {
 			missing += IsUsable(on) ? 0u : 1u;
 			if (state.holds != 0u) ++holds[on];
-			bool back = false;
-			VisitDependents(on, [&](Slot waiting) { back |= waiting == slot; });
-			if (!back) missing = kNone;
+			unknown[on] += mixed(slot);
 		});
-		if (missing == kNone) return name() + ": what it waits for does not know it";
+		VisitDependents(slot, [&](Slot waiting) { unknown[slot] -= mixed(waiting); });
 		if (IsIn(slot) && missing != state.missing) return std::format("{}: waits for {} and counts {}", name(), missing, state.missing);
 		if (IsIn(slot) && (missing == 0u) != IsUsable(slot)) return std::format("{}: usable is {} while it waits for {}", name(), IsUsable(slot), missing);
 		holds[slot] += (state.uses != 0u ? 1u : 0u) + (state.kept ? 1u : 0u) + (state.state == State::Loading ? 1u : 0u);
@@ -348,6 +405,7 @@ std::string CLodPageResidency::FindError() const {
 		if (state.listed && state.sizeClass != kNoClass) ++listed[state.sizeClass];
 	}
 	for (Slot slot = 0; slot < m_slots.size(); ++slot) {
+		if (unknown[slot] != 0u) return std::format("part {} entry {}: what waits for it is not what it knows of", PartOf(slot), EntryOf(slot));
 		if (m_slots[slot].owner != kNone && holds[slot] != m_slots[slot].holds) {
 			return std::format("part {} entry {}: held {} times and counts {}", PartOf(slot), EntryOf(slot), holds[slot], m_slots[slot].holds);
 		}

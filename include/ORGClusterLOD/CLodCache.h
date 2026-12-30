@@ -157,12 +157,12 @@ std::shared_ptr<const OpenedPart> OpenPart(const ClusterLODCacheSource& source, 
 bool Remove(const CacheKey& key, uint64_t buildConfigHash);
 
 // An entry with a page that does not match its checksum is built again instead of being refused for good. Whoever finds the page calls
-// MarkDamaged with the locator it read by, which notes the entry in cache/clod/damaged_entries.txt. From the next process on TryLoad
+// MarkDamaged with its entry and the locator it read by, which notes the entry in cache/clod/damaged_entries.txt. From the next process on TryLoad
 // misses it, loose or packed, until Save has replaced it: the process that found it goes on with the entry's other pages, whose
 // container it has mapped. Merged meshes are the exception: TryLoad still gives them, because only the preprocessor can build them,
 // and it asks IsMarkedDamaged. Does nothing in cache-only mode, nor when the entry on disk has another locator for the page (the
 // caller holds an older build's).
-void MarkDamaged(const ClusterLODCacheSource& cacheSource, uint32_t meshPageIndex, const ClusterLODGroupDiskLocator& locator);
+void MarkDamaged(const ClusterLODCacheSource& cacheSource, uint32_t entry, const ClusterLODGroupDiskLocator& locator);
 // Whether an earlier process marked the entry and nothing replaced it since. For a host cache that keeps an entry's metadata itself,
 // and so does not ask TryLoad. Always false in cache-only mode.
 bool IsMarkedDamaged(const ClusterLODCacheSource& cacheSource);

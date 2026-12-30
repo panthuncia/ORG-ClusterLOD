@@ -1,6 +1,7 @@
 #include <ORGClusterLOD/CLodCache.h>
 #include <ORGClusterLOD/CachePack.h>
 #include <ORGClusterLOD/DefaultCLodSettings.h>
+#include <ORGClusterLOD/Runtime/CLodPartPages.h>
 
 #include <algorithm>
 #include <array>
@@ -546,6 +547,12 @@ namespace CLodCache {
 			return out;
 		}
 
+		std::shared_ptr<const CLodPartPages> PartPages(const ClusterLODPrebuiltData& data, const PartIndex& index)
+		{
+			const bool forked = std::ranges::any_of(data.groups, [](const ClusterLODGroup& group) { return ClusterLODGroupBranches(group.flags) != 3u; });
+			return MakeCLodPartPages(index, data.groups, data.groupPageReferenceOffsets, data.groupPageReferences, forked);
+		}
+
 		std::vector<std::byte> SerializeMetadata(
 			uint64_t buildConfigHash,
 			const ClusterLODPrebuiltData& prebuiltData,
@@ -665,6 +672,8 @@ namespace CLodCache {
 			const uint64_t tablePages = uint64_t{ out.prebuiltData.voxelPageBase } + out.prebuiltData.voxelPageCount;
 			if (tablePages > out.partIndex.pages.size() || !FindIndexError(out.partIndex, static_cast<size_t>(tablePages)).empty()) return false;
 			out.prebuiltData.pageDiskLocators = PageLocators(out.partIndex, static_cast<size_t>(tablePages));
+			out.prebuiltData.partPages = PartPages(out.prebuiltData, out.partIndex);
+			if (out.prebuiltData.partPages == nullptr) return false;
 			if (!ReadString(blob, offset, out.prebuiltData.cacheSource.sourceIdentifier)) return false;
 			if (!ReadString(blob, offset, out.prebuiltData.cacheSource.primPath)) return false;
 			if (!ReadString(blob, offset, out.prebuiltData.cacheSource.subsetName)) return false;
@@ -1396,6 +1405,7 @@ namespace CLodCache {
 			savedData.buildConfigHash = buildConfigHash;
 			savedData.prebuiltData = prebuiltData;
 			savedData.prebuiltData.pageDiskLocators = PageLocators(partIndex, pages.size());
+			savedData.prebuiltData.partPages = PartPages(savedData.prebuiltData, partIndex);
 			savedData.partIndex = std::move(partIndex);
 			savedData.prebuiltData.cacheSource = cacheSource;
 
@@ -1910,7 +1920,7 @@ namespace CLodCache {
 		return true;
 	}
 
-	void MarkDamaged(const ClusterLODCacheSource& cacheSource, uint32_t meshPageIndex, const ClusterLODGroupDiskLocator& locator)
+	void MarkDamaged(const ClusterLODCacheSource& cacheSource, uint32_t entry, const ClusterLODGroupDiskLocator& locator)
 	{
 		if (IsCacheOnlyMode()) {
 			return;
@@ -1920,9 +1930,8 @@ namespace CLodCache {
 		std::vector<std::byte> bytes;
 		CacheData data;
 		if (ReadMetadataBlob(lookup.metadataPath, bytes) && DeserializeMetadata(bytes, data)) {
-			const std::vector<ClusterLODGroupDiskLocator>& locators = data.prebuiltData.pageDiskLocators;
-			if (meshPageIndex >= locators.size() || locators[meshPageIndex].blobOffset != locator.blobOffset ||
-				locators[meshPageIndex].blobSizeBytes != locator.blobSizeBytes || locators[meshPageIndex].checksum != locator.checksum) {
+			const std::vector<PartIndexPage>& pages = data.partIndex.pages;
+			if (entry >= pages.size() || pages[entry].offset != locator.blobOffset || pages[entry].bytes != locator.blobSizeBytes || pages[entry].checksum != locator.checksum) {
 				return;
 			}
 		}

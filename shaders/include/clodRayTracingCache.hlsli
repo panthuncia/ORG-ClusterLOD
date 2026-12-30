@@ -5,10 +5,10 @@
 //
 // It is driven by the RT view's cluster list, after culling: whatever runs the list references are the scene. A run here is all
 // of one group's clusters in one page: a CLodPageRun, or several in a row that differ in material slot, which a CLAS has nothing
-// to do with. Its key is the page's address and the group's number in its part (+ 1, so neither word is ever 0). An entry keeps a
-// run's CLAS with the content stamp of the page they were built from, and is current while the page at that address has that
-// stamp. A CLAS's info names the page its cluster was built from, which hits decode, so CLAS of a page that holds something else
-// now are never used. A page that is loaded somewhere else gets new CLAS there.
+// to do with. Its key is the page's name (its part and its entry there) and the group's number in its part (+ 1 each, so neither
+// word is ever 0). An entry keeps a run's CLAS with the content stamp and the place of the page they were built from, and is
+// current while the page has that stamp there. A CLAS's info has the address of its cluster, which hits decode, so CLAS of a page
+// that holds something else now are never used, and a page that is loaded somewhere else has its CLAS built again.
 //
 // Every frame has its own table of the runs it knows (CLOD_RT_RUN_ROWS): first those with an entry, then those the list adds.
 // The frame mark is the frame when the list used the run, with REQUESTED when it had no current CLAS then.
@@ -47,7 +47,7 @@ uint CLodRtRunRowHash(uint2 run)
     return (key ^ (key >> 16u)) & (CLOD_RT_RUN_ROWS - 1u);
 }
 
-// The run's row, or INVALID when the frame doesn't know it. key: the page and the group + 1.
+// The run's row, or INVALID when the frame doesn't know it. key: the page's name + 1 and the group + 1.
 uint CLodRtFindRunRow(RWByteAddressBuffer rows, uint frame, uint2 key)
 {
     uint row = CLodRtRunRowHash(key);

@@ -28,9 +28,10 @@ struct CLodStreamingGraphBinding {
     std::shared_ptr<org::Buffer> loadRequests;
     std::shared_ptr<org::Buffer> loadCounter;
     std::shared_ptr<org::Buffer> runtimeState;
-    std::shared_ptr<org::Buffer> usedGroupsCounter;
-    std::shared_ptr<org::Buffer> usedGroupsBuffer;
     std::shared_ptr<org::Buffer> usedGroupsBits;
+    // The report of used pages (clodUsedPagesRootConstants.h), and what the GPU keeps between frames for it.
+    std::shared_ptr<org::Buffer> useState;
+    std::shared_ptr<org::Buffer> useReport;
     std::shared_ptr<org::Buffer> sourceGroupMismatchCounter;
     std::shared_ptr<org::Buffer> sourceGroupMismatchDetails;
     // CLod::Frame (org::clod::AcquireCLodFrameConstantsBuffer), which the streaming begin pass writes each frame. The geometry store

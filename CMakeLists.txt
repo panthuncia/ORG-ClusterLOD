@@ -166,6 +166,7 @@ add_library(CLodCacheFormat STATIC
     src/Cache/CLodCache.cpp
     src/Cache/CLodOpacityMicromapCache.cpp
     src/Cache/CLodPartEncoder.cpp
+    src/Cache/CLodPartPages.cpp
     src/Cache/CLodPartReader.cpp
     src/Cache/CLodPartTargets.cpp
     src/Cache/CLodPartTargets.h
@@ -287,6 +288,7 @@ set(CLOD_SHADER_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/DeepVisibilityOutput.hlsl"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/DeepVisibilityResolve.hlsl"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/VirtualShadowOutput.hlsl"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/clodUsedPages.hlsl"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/clodUtil.hlsl"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/clodVsmWriter.hlsl"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/clusterRasterMesh.hlsl"
@@ -399,6 +401,7 @@ set(CLOD_SHADER_ROOT_CONSTANT_HEADERS
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodReyesSplitRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodStreamingFeedbackSortRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodUsedPagesRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodVirtualShadowBlockExpandRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodVirtualShadowBuildArgsRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodVirtualShadowReportCompletionRootConstants.h"
@@ -458,21 +461,14 @@ set(CLOD_RUNTIME_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/RenderPasses/ReyesTessellationTableUploadPass.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/Tessellation/ReyesTessellationGeneratedReferenceSource.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Reyes/Tessellation/ReyesTessellationTable.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodPageLRU.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodPageResidency.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodPartPages.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingAdmission.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingCompletions.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingDomain.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingFeedback.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingPageResidency.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingPageWaiters.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingResidencyCommit.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodPageStreamer.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingSystem.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodStreamingTrace.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/CLodUploadStream.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/RenderPasses/CLodStreamingBeginFramePass.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/RenderPasses/CLodStreamingFeedbackSortPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Streaming/RenderPasses/CLodStreamingUsedPagesPass.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Voxels/RenderPasses/VoxelSoftwareRasterizationPass.cpp")
 # The virtual shadow map writer (CLOD_WITH_VIRTUAL_SHADOWS): the shadow variant, its passes, and streaming's page upgrades for the VSM.
 set(CLOD_RUNTIME_VIRTUAL_SHADOW_SOURCES

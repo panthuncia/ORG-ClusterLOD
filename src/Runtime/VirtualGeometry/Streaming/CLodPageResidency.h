@@ -46,6 +46,8 @@ public:
 
 	// branches: the CLOD_BRANCH_* that views take. A page of a forked part waits for what it refines from in the voxel branch while that is taken.
 	void AddPart(uint32_t part, std::shared_ptr<const CLodPartPages> pages, uint32_t branches);
+	// The branches that views take changed. What is in stays in, but may no longer be usable, and the other way round; both are changes.
+	void SetBranches(uint32_t part, uint32_t branches, uint64_t now);
 	// None of its pages may be loading; those that are in are forgotten without a change.
 	void RemovePart(uint32_t part);
 	bool HasPart(uint32_t part) const { return m_parts.contains(part); }
@@ -81,13 +83,22 @@ public:
 	// Held whether it is in or not, as the base of a part that is drawn.
 	void Keep(Slot slot, bool keep, uint64_t now);
 
-	// What a page waits for that is absent, each after its own; the page itself is not in it.
-	void AppendAbsentDependencies(Slot slot, std::vector<Slot>& out);
+	// What a page waits for that is absent or being loaded, each after its own; the page itself is not in it.
+	void AppendMissingDependencies(Slot slot, std::vector<Slot>& out) {
+		AppendMissingDependencies(slot, out, [](Slot) { return false; });
+	}
+	// Neither those for which known(slot) is true, nor what only they wait for.
+	template <class Known>
+	void AppendMissingDependencies(Slot slot, std::vector<Slot>& out, Known&& known) {
+		++m_walk;
+		WalkMissing(slot, out, known);
+	}
+	// Directly, a base as its pages. A base that is usable is left out.
 	template <class Visit>
 	void ForEachDependency(Slot slot, Visit&& visit) const {
 		VisitDependencies(slot, [&](Slot on) {
 			if (!IsBaseSlot(on)) visit(on);
-			else ForEachBasePage(on, visit);
+			else if (!IsUsable(on)) ForEachBasePage(on, visit);
 		});
 	}
 
@@ -96,6 +107,7 @@ public:
 	void ClearUnloadable(Slot slot);
 	// Whether it, or something it waits for, can never be loaded. Says so once per page as a change.
 	bool IsUnloadable(Slot slot);
+	bool IsKnownUnloadable(Slot slot) const { return m_slots[slot].unloadableTold; } // told as a change
 
 	// Idle pages of a size class, the longest idle first: pages of sets by themselves. Evicting one also evicts what waits for it, which is as idle.
 	Slot OldestIdle(uint32_t sizeClass) const { return m_idle[sizeClass].first; }
@@ -118,6 +130,8 @@ private:
 		uint32_t owner = kNone;   // m_owners; kNone: not a page of a part now
 		uint32_t missing = 0;     // of a page that is in: what it waits for that is not usable
 		uint32_t holds = 0;       // by its own use, keep and load, and by each held page that waits for it
+		uint32_t walk = 0;        // the last that came by (m_walk)
+		uint32_t loadable = 0;    // m_loadability when nothing kept it from being loaded
 		uint16_t uses = 0;        // of its set, by the GPU
 		State state = State::Absent;
 		uint8_t sizeClass = kNoClass;
@@ -156,6 +170,17 @@ private:
 			if ((owner.pages->pages[entry].baseBranches & branch) != 0u) visit(owner.firstSlot + entry);
 		}
 	}
+	// Each page once: there can be more ways to a page than can be counted.
+	template <class Known>
+	void WalkMissing(Slot slot, std::vector<Slot>& out, Known&& known) {
+		ForEachDependency(slot, [&](Slot on) {
+			// What is usable waits for nothing that is missing.
+			if (m_slots[on].walk == m_walk || IsUsable(on) || known(on)) return;
+			m_slots[on].walk = m_walk;
+			WalkMissing(on, out, known);
+			if (!IsIn(on)) out.push_back(on);
+		});
+	}
 	template <class Visit>
 	void VisitDependencies(Slot slot, Visit&& visit) const;
 	template <class Visit>
@@ -179,6 +204,8 @@ private:
 	std::array<IdleList, kSizeClasses> m_idle;
 	std::vector<Change> m_changes;
 	std::vector<Slot> m_ready; // BecomeUsable's
+	uint32_t m_walk = 0;
+	uint32_t m_loadability = 1; // counts what can make a page unloadable that was not
 	uint32_t m_usablePages = 0;
 	uint32_t m_heldPages = 0;
 };

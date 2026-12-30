@@ -30,6 +30,7 @@ namespace org::clod::res {
 	inline constexpr std::string_view Frame = "CLod::Frame";
 	inline constexpr std::string_view Groups = "CLod::Groups";
 	inline constexpr std::string_view GroupPageMap = "CLod::GroupPageMap";
+	inline constexpr std::string_view RootPages = "CLod::RootPages"; // uint: where a part's root page is, whose directory says where the others are; 0: not in
 	inline constexpr std::string_view Segments = "CLod::Segments";
 	inline constexpr std::string_view MeshMetadata = "CLod::MeshMetadata";
 	inline constexpr std::string_view Nodes = "CLod::Nodes";
@@ -44,9 +45,7 @@ namespace org::clod::res {
 	inline constexpr std::string_view StreamingLoadCounter = "CLod::StreamingLoadCounter";
 	inline constexpr std::string_view StreamingLoadRequestKeys = "CLod::StreamingLoadRequestKeys";
 	inline constexpr std::string_view StreamingLoadRequests = "CLod::StreamingLoadRequests";
-	inline constexpr std::string_view StreamingTouchedGroups = "CLod::StreamingTouchedGroups";
 	inline constexpr std::string_view StreamingTouchedGroupsBits = "CLod::StreamingTouchedGroupsBits";
-	inline constexpr std::string_view StreamingTouchedGroupsCounter = "CLod::StreamingTouchedGroupsCounter";
 	inline constexpr std::string_view StreamingNonResidentBits = "CLod::StreamingNonResidentBits";
 	inline constexpr std::string_view StreamingRuntimeState = "CLod::StreamingRuntimeState";
 	// The opaque variant's visible-cluster list, its side band (transform index per entry) and its Reyes dice queue. They are

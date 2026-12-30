@@ -67,6 +67,12 @@ std::shared_ptr<const CLodPartPages> MakeCLodPartPages(const CLodCache::PartInde
 		if (end > groupPageReferences.size() || groupPageReferences[first] >= tablePages) return nullptr;
 		const uint32_t entry = entryOfPage[groupPageReferences[first]];
 		if (entry == CLodPartPages::kNoEntry || part->pages[entry].setPlace != 0u) return nullptr;
+		// A group's pages are a set of its own, in the group's order.
+		for (uint32_t reference = first; reference < end; ++reference) {
+			const uint32_t page = groupPageReferences[reference];
+			if (page >= tablePages || entryOfPage[page] != entry + (reference - first)) return nullptr;
+		}
+		if (part->pages[entry].setCount != end - first) return nullptr;
 		part->entryOfGroup[group] = entry;
 		part->pages[entry].branches |= static_cast<uint8_t>(ClusterLODGroupBranches(groups[group].flags));
 		groupsOfEntry.emplace_back(entry, group);

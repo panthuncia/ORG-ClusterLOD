@@ -36,7 +36,8 @@ struct CLodMeshMetadata
     uint meshFlags; // CLOD_MESH_FLAG_*
     uint vertexByteSize; // the host's vertex stride
     uint numVertices; // the host mesh's vertex count
-    uint4 pad0;
+    uint rootPageSlot; // the part's row of CLod::RootPages + 1; 0: it has no pages
+    uint3 pad0;
 };
 
 static const uint CLOD_MESH_FLAG_PART_PORTAL_ROOT = 1u << 0;
@@ -105,10 +106,13 @@ struct GroupPageMapEntry
 };
 // GroupPageMapEntry::state of the first, unmapped entry of a group that streaming gave up loading (ClusterLODShaderTypes.h).
 static const uint CLOD_PAGE_MAP_UNLOADABLE = 0xFFFFFFFFu;
+// A word of a part's directory (in its root page, one for each entry): the address of a page that can be read, this for one that cannot be
+// loaded, or CLOD_PAGE_NONE (ClusterLODShaderTypes.h has the same value). Entry 0 has none: the part record says where the root page is.
+static const uint CLOD_DIRECTORY_UNLOADABLE = 0x80000000u;
 
 struct CLodStreamingRequest
 {
-    uint groupGlobalIndex;
+    uint page; // CLodPageName
     uint drawRecordIndex;
     uint reserved; // zero
     uint viewId; // low 16 bits: viewId, high 16 bits: quantized priority
@@ -117,7 +121,7 @@ struct CLodStreamingRequest
 struct CLodStreamingRuntimeState
 {
     uint activeGroupScanCount;
-    uint unloadAfterFrames;
+    uint useRestart; // CLOD_USE_REPORT_RESTART
     uint activeGroupsBitsetWordCount;
     uint pad2;
 };
@@ -142,7 +146,7 @@ struct CLodGpuGroup
 
     uint firstMeshlet;
     uint meshletCount;
-    int depth;
+    uint entryAndDepth; // [0-15] the entry of the group's first page in its part (CLodGroupEntry), 0 too for a group without pages; [16-31] its depth
 
     uint partIndex; // the CLodMeshMetadata row of the part that owns this group
     // The group's measured geometric error channel, mesh units: bounds.error when the part has no error channels. See CLodGroupSelectionError and docs/clod-simplification-validation.md, "Stage 3".

@@ -21,9 +21,13 @@ struct Shape {
 	uint32_t hierarchyPages = 0;    // beside the root page
 	bool forked = false;
 	uint32_t secondParentChance = 25;
+	uint32_t nearParents = 0;       // parents are among so many groups before: a deep part, with many ways to each page. 0: anywhere before
 	uint32_t sharedPageChance = 50; // that a group goes on the page of others
 	uint32_t setChance = 10;        // that a group has several pages
 	uint32_t rootHasClustersChance = 50;
+	uint32_t links = 0;             // the last groups, without pages: other parts are drawn in their place
+	uint32_t topLinkChance = 15;    // that nothing coarser stands in for one
+	bool forgetSecondParents = false; // the fault that a control looks for: the pages do not say that they wait for these
 };
 
 struct Part {
@@ -52,6 +56,7 @@ Part Make(const Shape& shape, Below&& below, Bytes&& bytes) {
 	Part part;
 	const auto chance = [&](uint32_t percent) { return below(100u) < percent; };
 	const uint32_t count = std::max(shape.groups, 1u);
+	const uint32_t firstLink = count - std::min(shape.links, count - 1u);
 	part.groups.resize(count);
 	part.parents.resize(count);
 	part.voxelParents.resize(count);
@@ -63,10 +68,12 @@ Part Make(const Shape& shape, Below&& below, Bytes&& bytes) {
 		const uint32_t branches = branchesOf(g);
 		if (shape.forked && branches == CLOD_BRANCH_TRIANGLE) part.groups[g].flags |= CLOD_GROUP_FLAG_BRANCH_TRIANGLE;
 		if (shape.forked && branches == CLOD_BRANCH_VOXEL) part.groups[g].flags |= CLOD_GROUP_FLAG_BRANCH_VOXEL;
+		const bool link = g >= firstLink, topLink = link && chance(shape.topLinkChance);
 		const auto pick = [&](uint32_t branch, std::vector<uint32_t>& out) {
-			if ((branches & branch) == 0u || g < 2u || chance(4u)) return; // coarsest in this branch
-			for (uint32_t n = chance(shape.secondParentChance) ? 2u : 1u; n-- > 0u;) {
-				const uint32_t parent = below(g);
+			if (topLink || (branches & branch) == 0u || (g < 2u && !link) || (!link && chance(4u))) return; // coarsest in this branch
+			for (uint32_t n = !link && chance(shape.secondParentChance) ? 2u : 1u; n-- > 0u;) {
+				const uint32_t before = std::min(g, firstLink), among = shape.nearParents == 0u ? before : std::min(before, shape.nearParents);
+				const uint32_t parent = before - among + below(among);
 				if ((branchesOf(parent) & branch) != 0u && !std::ranges::contains(out, parent)) out.push_back(parent);
 			}
 		};
@@ -91,6 +98,10 @@ Part Make(const Shape& shape, Below&& below, Bytes&& bytes) {
 	};
 	std::vector<ClusterPage> clusterPages;
 	for (uint32_t g = 0; g < count; ++g) {
+		if (g >= firstLink) {
+			part.referenceOffsets.push_back(static_cast<uint32_t>(part.references.size()));
+			continue;
+		}
 		uint32_t page = static_cast<uint32_t>(clusterPages.size());
 		uint32_t pages = chance(shape.setChance) ? 2u + below(2u) : 1u;
 		if (pages == 1u && !clusterPages.empty() && chance(shape.sharedPageChance)) {
@@ -114,11 +125,12 @@ Part Make(const Shape& shape, Below&& below, Bytes&& bytes) {
 		part.groups[g].pageMapBase = part.referenceOffsets[g];
 	}
 
-	// Entries: the root page, which can hold the first page of the base of both branches, the hierarchy pages, the other pages of clusters.
-	const bool rootHasClusters = base(clusterPages[0].groups[0]) == CLOD_BRANCH_ALL && clusterPages[0].setCount == 1u && chance(shape.rootHasClustersChance);
-	const uint32_t firstCluster = 1u + shape.hierarchyPages;
-	const auto entryOf = [&](uint32_t page) { return rootHasClusters ? (page == 0u ? 0u : firstCluster + page - 1u) : firstCluster + page; };
-	const uint32_t entries = firstCluster + static_cast<uint32_t>(clusterPages.size()) - (rootHasClusters ? 1u : 0u);
+	// Entries: the root page, which can be the first page of a group in the base of both branches (that group's other pages follow it), the hierarchy pages, the other pages of clusters.
+	const bool rootHasClusters = base(clusterPages[0].groups[0]) == CLOD_BRANCH_ALL && chance(shape.rootHasClustersChance);
+	const uint32_t inRoot = rootHasClusters ? clusterPages[0].setCount : 0u, firstHierarchy = std::max(inRoot, 1u);
+	const uint32_t firstCluster = firstHierarchy + shape.hierarchyPages;
+	const auto entryOf = [&](uint32_t page) { return page < inRoot ? page : firstCluster + page - inRoot; };
+	const uint32_t entries = firstCluster + static_cast<uint32_t>(clusterPages.size()) - inRoot;
 	PartIndex& index = part.index;
 	index.pages.resize(entries);
 	index.pageNumbers.assign(entries, PartIndex::kNoPage);
@@ -144,12 +156,13 @@ Part Make(const Shape& shape, Below&& below, Bytes&& bytes) {
 	index.pages[0].flags = static_cast<uint16_t>(CLOD_PAGE_FLAG_ROOT | baseFlags(CLOD_BRANCH_ALL));
 	// A hierarchy page is under an earlier one, and part of the base when one of the base's groups is under it.
 	std::vector<uint32_t> above(firstCluster, 0u), hierarchyOf(count, 0u), way(firstCluster, 0u);
-	for (uint32_t h = 1u; h < firstCluster; ++h) above[h] = below(h);
+	const auto hierarchyEntry = [&](uint32_t number) { return number == 0u ? 0u : firstHierarchy + number - 1u; };
+	for (uint32_t h = 0; h < shape.hierarchyPages; ++h) above[firstHierarchy + h] = hierarchyEntry(below(h + 1u));
 	for (uint32_t g = 0; g < count; ++g) {
-		hierarchyOf[g] = below(firstCluster);
+		hierarchyOf[g] = hierarchyEntry(below(shape.hierarchyPages + 1u));
 		way[hierarchyOf[g]] |= base(g);
 	}
-	for (uint32_t h = firstCluster; h-- > 1u;) {
+	for (uint32_t h = firstCluster; h-- > firstHierarchy;) {
 		way[above[h]] |= way[h];
 		index.pages[h].flags = baseFlags(way[h]);
 	}
@@ -162,12 +175,15 @@ Part Make(const Shape& shape, Below&& below, Bytes&& bytes) {
 		if (entry != on && branches != 0u) waits[entry][on] |= branches;
 	};
 	const auto firstEntry = [&](uint32_t g) { return entryOf(part.references[part.referenceOffsets[g]]); };
-	for (uint32_t g = 0; g < count; ++g) {
-		for (const uint32_t parent : part.parents[g]) wait(firstEntry(g), firstEntry(parent), shape.forked ? CLOD_BRANCH_TRIANGLE : CLOD_BRANCH_ALL);
+	for (uint32_t g = 0; g < firstLink; ++g) {
+		for (const uint32_t parent : part.parents[g]) {
+			if (shape.forgetSecondParents && parent != part.parents[g].front()) continue;
+			wait(firstEntry(g), firstEntry(parent), shape.forked ? CLOD_BRANCH_TRIANGLE : CLOD_BRANCH_ALL);
+		}
 		if (shape.forked) for (const uint32_t parent : part.voxelParents[g]) wait(firstEntry(g), firstEntry(parent), CLOD_BRANCH_VOXEL);
 		wait(firstEntry(g), hierarchyOf[g], branchesOf(g));
 	}
-	for (uint32_t h = 1u; h < firstCluster; ++h) wait(h, above[h], CLOD_BRANCH_ALL);
+	for (uint32_t h = firstHierarchy; h < firstCluster; ++h) wait(h, above[h], CLOD_BRANCH_ALL);
 	for (uint32_t entry = 0; entry < entries; ++entry) {
 		index.pages[entry].firstDependency = static_cast<uint32_t>(index.dependencies.size());
 		index.pages[entry].dependencyCount = static_cast<uint16_t>(waits[entry].size());

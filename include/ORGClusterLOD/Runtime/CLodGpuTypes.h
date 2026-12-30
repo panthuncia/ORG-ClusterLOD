@@ -62,7 +62,8 @@ struct CLodMeshMetadata
     uint32_t meshFlags = 0u; // CLOD_MESH_FLAG_*
     uint32_t vertexByteSize = 0u; // the host's vertex stride
     uint32_t numVertices = 0u; // the host mesh's vertex count
-    uint32_t pad0[4]{};
+    uint32_t rootPageSlot = 0u; // the part's row of CLod::RootPages + 1; 0: it has no pages
+    uint32_t pad0[3]{};
 };
 static_assert(sizeof(CLodMeshMetadata) == 144, "CLodMeshMetadata must match the HLSL structured-buffer layout");
 
@@ -86,7 +87,8 @@ struct CLodGpuGroup
     clodBounds bounds; // center/radius/error
     uint32_t firstMeshlet = 0;
     uint32_t meshletCount = 0;
-    int32_t depth = 0;
+    uint16_t entry = 0; // of the group's first page in its part (CLodPackEntryName). 0 too for a group without pages
+    uint16_t depth = 0; // 0 at the finest level; only diagnostics read it
     uint32_t partIndex = 0; // the CLodMeshMetadata row of the part that owns the group
     float measuredGeometricError = 0.0f; // mesh units; bounds.error when the part has no error channels
     uint32_t firstSegment = 0;
@@ -112,7 +114,7 @@ struct CLodHierarchyLevelInfo
 
 struct CLodStreamingRequest
 {
-    uint32_t groupGlobalIndex = 0;
+    uint32_t page = 0; // CLodPackEntryName
     uint32_t drawRecordIndex = 0;
     uint32_t reserved = 0; // zero; keeps the 16-byte request layout
     uint32_t viewId = 0; // low 16 bits: viewId, high 16 bits: quantized priority
@@ -121,7 +123,7 @@ struct CLodStreamingRequest
 struct CLodStreamingRuntimeState
 {
     uint32_t activeGroupScanCount = 0;
-    uint32_t unloadAfterFrames = 120;
+    uint32_t useRestart = 0; // CLOD_USE_REPORT_RESTART (clodUsedPagesRootConstants.h)
     uint32_t activeGroupsBitsetWordCount = 0;
     uint32_t pad2 = 0;
 };

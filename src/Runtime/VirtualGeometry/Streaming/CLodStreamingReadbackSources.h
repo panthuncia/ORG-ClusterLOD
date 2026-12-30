@@ -1,22 +1,26 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <memory>
+
 #include "Resources/Buffers/Buffer.h"
 
 namespace org::clod {
 
-// Inputs identifying the GPU source buffers for the streaming readback copy.
-struct CLodStreamingReadbackSources {
-    std::shared_ptr<org::Buffer> counterSource;       // GPU load counter (1 × uint32)
-    std::shared_ptr<org::Buffer> requestsSource;      // GPU load requests (N × CLodStreamingRequest)
-    std::shared_ptr<org::Buffer> usedGroupsCounterSource; // GPU used-groups counter (1 × uint32)
-    std::shared_ptr<org::Buffer> usedGroupsBufferSource;  // GPU used-groups buffer (N × uint32)
-    std::shared_ptr<org::Buffer> sourceGroupMismatchCounterSource;
-    std::shared_ptr<org::Buffer> sourceGroupMismatchDetailsSource;
-    std::shared_ptr<org::Buffer> virtualShadowDependencyCountSource;
-    std::shared_ptr<org::Buffer> virtualShadowDependenciesSource;
-
+// What the streaming readback copies each frame. Each source has a buffer of its own in every staging slot.
+enum class CLodReadback : size_t {
+    RequestCount,          // 1 uint32
+    Requests,              // CLodStreamingRequest
+    UseReport,             // clodUsedPagesRootConstants.h
+    SourceMismatchCount,   // 2 uint32: mismatches, clusters checked
+    SourceMismatchDetails, // CLodSourceGroupMismatchDetail
+    ShadowDependencyCount, // 1 uint32
+    ShadowDependencies,    // org::vsm::VsmPredictedPage
+    Count,
 };
 
-} // namespace org::clod
+// By CLodReadback. Null: this graph, or this build, has no such buffer.
+using CLodReadbackBuffers = std::array<std::shared_ptr<org::Buffer>, static_cast<size_t>(CLodReadback::Count)>;
 
+} // namespace org::clod

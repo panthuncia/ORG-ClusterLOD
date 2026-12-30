@@ -12,7 +12,6 @@
 #include <fstream>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -103,54 +102,51 @@ void InstallHost() {
 	clod::InstallCLodHostServices(std::move(services));
 }
 
-// One mesh whose group i has page i.
+// One part whose group i has page i.
 class OneMesh final : public clod::ICLodDiskStreamingStorage {
 public:
 	explicit OneMesh(std::shared_ptr<clod::CLodMeshDiskSource> source) : m_source(std::move(source)) {}
-	bool ResolveCLodDiskReadGroup(uint32_t group, clod::CLodDiskReadGroup& out) override {
-		if (group >= m_source->pageDiskLocators.size()) return false;
-		out.groupLocalIndex = group;
-		out.meshPageIndices = { group };
-		out.source = m_source;
-		return true;
-	}
-	std::unique_lock<std::mutex> LockCLodResidency() override { return std::unique_lock(m_mutex); }
-	bool GetCLodCompletionTarget(uint32_t group, clod::CLodDiskCompletionTarget& out) override {
-		out.groupLocalIndex = group;
-		out.source = m_source;
-		return true;
-	}
+	std::shared_ptr<clod::CLodMeshDiskSource> FindCLodDiskSource(uint32_t part) override { return part == 0u ? m_source : nullptr; }
 	clod::PagePool* GetCLodPagePool() const override { return nullptr; }
 
 private:
 	std::shared_ptr<clod::CLodMeshDiskSource> m_source;
-	std::mutex m_mutex;
 };
 
 constexpr uint32_t kPages = 3u, kDamaged = 1u;
 
-// Whether each group's read succeeded; empty when a group did not complete. mapped: the read gives views of the mapped file, else copies.
-std::vector<bool> Read(const std::shared_ptr<clod::CLodMeshDiskSource>& source, bool mapped) {
+// Whether each group's page was read; empty when a read did not complete. pipeline: through CLod's disk streaming, which gives views of the
+// mapped file; otherwise by the copying read that disk streaming falls back to.
+std::vector<bool> Read(const std::shared_ptr<clod::CLodMeshDiskSource>& source, bool throughPipeline) {
+	std::vector<bool> loaded(kPages, false);
+	if (!throughPipeline) {
+		for (uint32_t group = 0; group < kPages; ++group) {
+			CLodCache::LoadedGroupPayload payload;
+			const uint32_t page[] = { group };
+			loaded[group] = CLodCache::LoadMeshPagesSelectiveMapped(source->resolvedContainerPath, source->pageDiskLocators, page, {}, payload);
+		}
+		return loaded;
+	}
+	if (source->partPages == nullptr || source->partPages->entryOfGroup.size() != kPages) return {};
 	OneMesh storage(source);
 	clod::CLodDiskStreamingPipeline pipeline(storage, rhi::Device{}, nullptr);
-	std::vector<clod::CLodGroupDiskIOBatchRequest> requests(kPages);
-	for (uint32_t group = 0; group < kPages; ++group) {
-		requests[group].groupGlobalIndex = group;
-		requests[group].segmentNeedsFetch = { true };
-		requests[group].deferCpuPayloadCopy = mapped;
-	}
-	if (pipeline.QueueBatch(requests) != kPages) return {};
-	std::vector<clod::CLodDiskStreamingCompletion> completions;
+	std::vector<clod::CLodPageReadRequest> requests(kPages);
+	for (uint32_t group = 0; group < kPages; ++group) requests[group].page = CLodPackEntryName(source->partPages->entryOfGroup[group], 0u);
+	std::vector<bool> accepted;
+	pipeline.Queue(requests, accepted);
+	if (accepted != std::vector<bool>(kPages, true)) return {};
+	std::vector<clod::CLodPageReadCompletion> completions;
 	for (uint32_t step = 0; step < 16u && completions.size() < kPages; ++step) {
 		pipeline.ProcessIO();
-		std::vector<clod::CLodDiskStreamingCompletion> some;
+		std::vector<clod::CLodPageReadCompletion> some;
 		pipeline.DrainCompletions(some);
 		for (auto& completion : some) completions.push_back(std::move(completion));
 	}
 	if (completions.size() != kPages) return {};
-	std::vector<bool> loaded(kPages, false);
 	for (const auto& completion : completions) {
-		if (completion.groupGlobalIndex < kPages) loaded[completion.groupGlobalIndex] = completion.success;
+		for (uint32_t group = 0; group < kPages; ++group) {
+			if (completion.page == requests[group].page) loaded[group] = completion.success && !completion.Content(0).empty();
+		}
 	}
 	return loaded;
 }
@@ -162,12 +158,15 @@ int Run() {
 	ClusterLODPrebuiltData saved;
 	if (!CLodCache::Save(key, kHash, part.data, ClusterLODCacheBuildPayload{ .meshPageBlobs = &part.pages }, &saved)) return Broken("the entry is saved");
 	if (saved.pageDiskLocators.size() != kPages) return Broken("the saved entry has a locator per page");
+	const auto entry = CLodCache::TryLoad(key, kHash);
+	if (!entry) return Broken("the saved entry loads");
 	const std::wstring container = CLodCache::BuildCacheLookup(key, kHash).containerPath;
 	const auto source = [&] {
 		auto result = std::make_shared<clod::CLodMeshDiskSource>();
 		result->cacheSource = saved.cacheSource;
 		result->resolvedContainerPath = container;
 		result->pageDiskLocators = saved.pageDiskLocators;
+		result->partPages = entry->prebuiltData.partPages;
 		return result;
 	};
 	const std::vector<bool> all(kPages, true);

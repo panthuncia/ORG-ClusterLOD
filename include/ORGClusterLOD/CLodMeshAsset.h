@@ -45,6 +45,8 @@ namespace org::clod {
 		const std::vector<ClusterLODRuntimeSummary::GroupChunkHint>& GroupChunkHints() const { return m_runtimeSummary.groupChunkHints; }
 		const std::vector<ClusterLODGroupDiskLocator>& GroupDiskLocators() const { return m_groupDiskLocators; }
 		const std::vector<ClusterLODGroupDiskLocator>& PageDiskLocators() const { return m_pageDiskLocators; }
+		// Null without a cache entry.
+		const std::shared_ptr<const CLodPartPages>& PartPages() const { return m_partPages; }
 		const std::vector<uint32_t>& GroupPageReferences() const { return m_groupPageReferences; }
 		const std::vector<uint32_t>& GroupPageReferenceOffsets() const { return m_groupPageReferenceOffsets; }
 		const ClusterLODCacheSource& CacheSource() const { return m_cacheSource; }
@@ -110,6 +112,7 @@ namespace org::clod {
 		} m_cacheBuildChunkData;
 		std::vector<ClusterLODGroupDiskLocator> m_groupDiskLocators;
 		std::vector<ClusterLODGroupDiskLocator> m_pageDiskLocators;
+		std::shared_ptr<const CLodPartPages> m_partPages;
 		std::vector<uint32_t> m_groupPageReferences;
 		std::vector<uint32_t> m_groupPageReferenceOffsets;
 		uint32_t m_trianglePageCount = 0;

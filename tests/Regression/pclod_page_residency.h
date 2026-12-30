@@ -84,15 +84,16 @@ struct PageResidencyModel {
 	void Load(Slot slot, bool withDependencies) {
 		if (residency.StateOf(slot) != State::Absent) return;
 		if (withDependencies) {
-			std::vector<Slot> absent;
-			residency.AppendAbsentDependencies(slot, absent);
+			std::vector<Slot> missing; // absent, or being loaded
+			residency.AppendMissingDependencies(slot, missing);
 			std::set<Slot> before;
-			for (const Slot on : absent) {
+			for (const Slot on : missing) {
 				residency.ForEachDependency(on, [&](Slot deeper) {
-					if (residency.StateOf(deeper) == State::Absent && !before.contains(deeper)) error = "what a page waits for is listed before what that waits for";
+					if (!residency.IsIn(deeper) && !before.contains(deeper)) error = "what a page waits for is listed before what that waits for";
 				});
 				before.insert(on);
-				residency.BeginLoad(on, now);
+				if (residency.StateOf(on) == State::Absent) residency.BeginLoad(on, now);
+				else if (residency.StateOf(on) != State::Loading) error = "what is in is listed as missing";
 			}
 		}
 		residency.BeginLoad(slot, now);
@@ -127,7 +128,12 @@ struct PageResidencyModel {
 			}
 		} else if (action < 4u) {
 			branches = random.Range(1u, 3u);
+			const bool inPlace = random.Chance(70);
 			for (const auto& [number, drawn] : parts) {
+				if (inPlace) {
+					residency.SetBranches(number, branches, now);
+					continue;
+				}
 				Leave(number);
 				Enter(number);
 			}

@@ -316,7 +316,9 @@ public:
 	clod::CLodGeometryStore store;
 	std::map<uint32_t, std::shared_ptr<CLodMeshAsset>> parts, roots; // those the host registered
 	std::map<uint32_t, uint32_t> templates;                          // by root: its active template's row
-	std::set<uint32_t> standIns, loaded, failed;
+	std::set<uint32_t> standIns, loaded, failed;                     // by the group that stands for a part
+	std::map<uint32_t, uint32_t> partNumbers;                        // of those groups: what a request names
+	void Request(uint32_t standIn, uint32_t priority) { store.RequestCLodPart(partNumbers.at(standIn), priority); }
 	std::set<uint32_t> active;                                       // the bases of the active ranges
 	uint32_t observed = 0;                                           // calls of the parts observer
 	std::string error;
@@ -370,13 +372,18 @@ public:
 		for (const auto& event : events) {
 			const uint32_t group = event.groupsBase;
 			switch (event.kind) {
-			case CLodStreamingDomainEventKind::PartNamed: Expect(standIns.insert(group).second, "a part named once"); break;
+			case CLodStreamingDomainEventKind::PartNamed:
+				Expect(standIns.insert(group).second && std::ranges::none_of(partNumbers, [&](const auto& named) { return named.second == event.standInPart; }),
+					"a part named once, by a number of its own");
+				partNumbers[group] = event.standInPart;
+				break;
 			case CLodStreamingDomainEventKind::PartLoaded:
-				Expect(standIns.contains(group) && !failed.contains(group) && loaded.insert(group).second && !event.baseRanges.empty() && event.priority != 0u,
-					"a named part loaded once, with its coarsest groups and a priority");
+				Expect(standIns.contains(group) && !failed.contains(group) && loaded.insert(group).second && event.standInPart == partNumbers[group] && event.priority != 0u &&
+						Rows<CLodGpuGroup>(res::Groups).at(Rows<CLodMeshMetadata>(res::MeshMetadata).at(event.loadedPart).groupsBase).partIndex == event.loadedPart,
+					"a named part loaded once, with groups of its own and a priority");
 				break;
 			case CLodStreamingDomainEventKind::PartFailed:
-				Expect(standIns.contains(group) && !loaded.contains(group) && failed.insert(group).second, "a named part to fail once");
+				Expect(standIns.contains(group) && !loaded.contains(group) && failed.insert(group).second && event.standInPart == partNumbers[group], "a named part to fail once");
 				break;
 			case CLodStreamingDomainEventKind::ActiveRangeAdded: Expect(active.insert(group).second, "a range added while it was not active"); break;
 			case CLodStreamingDomainEventKind::ActiveRangeRemoved: Expect(active.erase(group) == 1u, "a range removed while it was active"); break;
@@ -478,7 +485,7 @@ private:
 void Finish(StoreRun& run, std::mt19937_64& random) {
 	for (uint32_t round = 0; round < 500u; ++round) {
 		run.TakeEvents();
-		for (const uint32_t standIn : run.standIns) run.store.RequestCLodPart(standIn, 1u + static_cast<uint32_t>(random() % 100u));
+		for (const uint32_t standIn : run.standIns) run.Request(standIn, 1u + static_cast<uint32_t>(random() % 100u));
 		run.store.ServiceCLodParts();
 		while (g_tasks->RunOne(random)) {}
 		run.TakeEvents();
@@ -547,7 +554,7 @@ std::string OrderCase(uint64_t seed, const std::map<uint32_t, std::vector<std::s
 		case 3:
 		case 4:
 			run.TakeEvents();
-			if (!run.standIns.empty()) run.store.RequestCLodPart(*std::next(run.standIns.begin(), below(static_cast<uint32_t>(run.standIns.size()))), below(65536u));
+			if (!run.standIns.empty()) run.Request(*std::next(run.standIns.begin(), below(static_cast<uint32_t>(run.standIns.size()))), below(65536u));
 			break;
 		case 5: run.store.ServiceCLodParts(); break;
 		default: g_tasks->RunOne(random); break;

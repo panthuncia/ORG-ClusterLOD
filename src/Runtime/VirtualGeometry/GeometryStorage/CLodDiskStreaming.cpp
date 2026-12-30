@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <numeric>
+#include <optional>
 #include <span>
 
 #include <spdlog/spdlog.h>
@@ -29,12 +31,8 @@ uint64_t CLodIoNowNs() {
 
 uint32_t CLodIoAdmissionTarget() {
 	static const uint32_t target = [] {
-		// A group counts against this until its GPU copy completes, not just
-		// until its read does: about 150 ms on SaveLab (a 23 ms read, then
-		// about 3.6 frames to residency). Throughput is this depth over that
-		// latency, so it was the limit: the old max(blocking threads x 192, 384)
-		// = 768 left requests a median 0.96 s in the CPU queue, and 1536 or 2048
-		// cut r100 visual stability by 0.6 s (2048 is where it levels off).
+		// Reads that are not answered yet. Throughput is this depth over their latency: 768 left requests a median 0.96 s in the CPU queue
+		// of SaveLab, and 1536 or 2048 cut r100 visual stability by 0.6 s (2048 is where it levels off).
 		uint32_t result = 2048u;
 		char* value = nullptr;
 		size_t length = 0u;
@@ -95,32 +93,23 @@ uint32_t CLodIoTaskBatchSize() {
 	return batchSize;
 }
 
-// Whether the pages that need a fetch are as the cache wrote them. Groups share pages, so a page is hashed once per mesh.
+// Whether the pages are as the cache wrote them. Each is hashed once per part.
 bool MappedPagesAreIntact(
 	const CLodMeshDiskSource& source,
 	const CLodCache::MappedContainerLease& container,
-	std::span<const uint32_t> meshPageIndices,
-	const std::vector<bool>& segmentNeedsFetch,
-	uint32_t groupGlobalIndex) {
+	uint32_t firstEntry,
+	std::span<const ClusterLODGroupDiskLocator> locators) {
 	ZoneScopedN("CLodDiskStreaming::MappedPagesAreIntact");
-	for (size_t pageOffset = 0u; pageOffset < meshPageIndices.size(); ++pageOffset) {
-		if (pageOffset < segmentNeedsFetch.size() && !segmentNeedsFetch[pageOffset]) {
-			continue;
-		}
-		const uint32_t meshPageIndex = meshPageIndices[pageOffset];
+	for (size_t index = 0u; index < locators.size(); ++index) {
+		const size_t entry = firstEntry + index;
 		std::atomic<uint8_t>* const state =
-			source.mappedPageWarmStates != nullptr && meshPageIndex < source.mappedPageWarmStateCount
-				? &source.mappedPageWarmStates[meshPageIndex]
-				: nullptr;
+			source.mappedPageWarmStates != nullptr && entry < source.mappedPageWarmStateCount ? &source.mappedPageWarmStates[entry] : nullptr;
 		if (state != nullptr && state->load(std::memory_order_acquire) == 2u) {
 			continue;
 		}
-		const ClusterLODGroupDiskLocator& locator = source.pageDiskLocators[meshPageIndex];
 		std::span<const std::byte> page;
-		if (!container.GetBlob(locator.blobOffset, locator.blobSizeBytes, page) || !CLodCache::PageIsIntact(locator, page)) {
-			spdlog::warn(
-				"CLod streaming: page {} of group {} is damaged in the cache of '{}' '{}'",
-				meshPageIndex, groupGlobalIndex, source.cacheSource.sourceIdentifier, source.cacheSource.primPath);
+		if (!container.GetBlob(locators[index].blobOffset, locators[index].blobSizeBytes, page) || !CLodCache::PageIsIntact(locators[index], page)) {
+			spdlog::warn("CLod streaming: page {} is damaged in the cache of '{}' '{}'", entry, source.cacheSource.sourceIdentifier, source.cacheSource.primPath);
 			return false;
 		}
 		if (state != nullptr) {
@@ -130,85 +119,111 @@ bool MappedPagesAreIntact(
 	return true;
 }
 
-// For a group no path could read: when that is because of a damaged page, its cache entry is marked, so that a later run builds it again.
-void MarkDamagedPage(
-	const CLodMeshDiskSource& source,
-	const std::wstring& containerPath,
-	std::span<const uint32_t> meshPageIndices,
-	const std::vector<bool>& segmentNeedsFetch) {
+// Where a root page's directory is, by its header. 0 when it has none for all of the part's pages.
+uint32_t DirectoryByteOffset(std::span<const std::byte> page, uint32_t entries) {
+	CLodPartPageHeader header;
+	if (page.size() < sizeof(CLodPageHeader) + sizeof(header)) return 0u;
+	std::memcpy(&header, page.data() + sizeof(CLodPageHeader), sizeof(header));
+	const size_t offset = size_t{ header.directoryOffset } * CLOD_PAGE_SECTION_UNIT;
+	return header.directoryEntries == entries && offset + entries * sizeof(uint32_t) <= page.size() ? static_cast<uint32_t>(offset) : 0u;
+}
+
+std::shared_ptr<const CLodCache::MappedContainerLease> MapContainer(const CLodMeshDiskSource& source, const std::wstring& containerPath) {
 	std::shared_ptr<const CLodCache::MappedContainerLease> container = source.mappedContainerLease;
 	if (container == nullptr &&
 		!CLodCache::AcquireMappedContainer(containerPath, static_cast<uint32_t>(source.pageDiskLocators.size()), container)) {
-		return;
+		return nullptr;
 	}
-	for (size_t pageOffset = 0u; pageOffset < meshPageIndices.size(); ++pageOffset) {
-		const uint32_t meshPageIndex = meshPageIndices[pageOffset];
-		if ((pageOffset < segmentNeedsFetch.size() && !segmentNeedsFetch[pageOffset]) || meshPageIndex >= source.pageDiskLocators.size()) {
+	return container;
+}
+
+// Reads the pages' part of the file into the page cache, those that no read did before. A hint: the mapping is valid without it.
+void WarmPages(const CLodMeshDiskSource& source, const CLodCache::MappedContainerLease& container, uint32_t firstEntry,
+	std::span<const ClusterLODGroupDiskLocator> locators) {
+	ZoneScopedN("CLodDiskStreaming::WarmPages");
+	thread_local std::vector<uint64_t> offsets;
+	thread_local std::vector<uint32_t> sizes, entries;
+	offsets.clear();
+	sizes.clear();
+	entries.clear();
+	const bool states = source.mappedPageWarmStates != nullptr;
+	for (size_t index = 0u; index < locators.size(); ++index) {
+		const uint32_t entry = firstEntry + static_cast<uint32_t>(index);
+		uint8_t expected = 0u;
+		if (states && entry < source.mappedPageWarmStateCount &&
+			!source.mappedPageWarmStates[entry].compare_exchange_strong(expected, 1u, std::memory_order_acq_rel, std::memory_order_acquire)) {
 			continue;
 		}
-		const ClusterLODGroupDiskLocator& locator = source.pageDiskLocators[meshPageIndex];
+		offsets.push_back(locators[index].blobOffset);
+		sizes.push_back(locators[index].blobSizeBytes);
+		entries.push_back(entry);
+	}
+	const bool record = org::clod::CLodTelemetryEnabled();
+	if (record) {
+		org::clod::CLodAddCounter("CLod.DiskStreaming.Prefetch.CandidatePages", locators.size());
+		if (entries.size() != locators.size()) org::clod::CLodAddCounter("CLod.DiskStreaming.Prefetch.AlreadyWarmPages", locators.size() - entries.size());
+	}
+	if (offsets.empty()) return;
+	const uint64_t startNs = record ? basic_telemetry::NowNs() : 0u;
+	const bool prefetched = container.WarmBlobs(offsets, sizes);
+	if (record) {
+		org::clod::CLodAddCounter("CLod.DiskStreaming.Prefetch.Calls");
+		org::clod::CLodAddCounter("CLod.DiskStreaming.Prefetch.ColdPages", offsets.size());
+		org::clod::CLodAddCounter("CLod.DiskStreaming.Prefetch.ColdBytes", std::accumulate(sizes.begin(), sizes.end(), uint64_t{ 0u }));
+		org::clod::CLodRecord("CLod.DiskStreaming.PrefetchColdPages", basic_telemetry::NowNs() - startNs);
+		if (!prefetched) org::clod::CLodAddCounter("CLod.DiskStreaming.Prefetch.Failures");
+	}
+	if (!prefetched && states) {
+		for (const uint32_t entry : entries) {
+			if (entry < source.mappedPageWarmStateCount) source.mappedPageWarmStates[entry].store(0u, std::memory_order_release);
+		}
+	}
+}
+
+// For a read that no path could do: when that is because of a damaged page, its cache entry is marked, so that a later run builds it again.
+void MarkDamagedPage(const CLodMeshDiskSource& source, const std::wstring& containerPath, uint32_t firstEntry,
+	std::span<const ClusterLODGroupDiskLocator> locators) {
+	const auto container = MapContainer(source, containerPath);
+	if (container == nullptr) return;
+	for (size_t index = 0u; index < locators.size(); ++index) {
 		std::span<const std::byte> page;
-		if (!container->GetBlob(locator.blobOffset, locator.blobSizeBytes, page) || !CLodCache::PageIsIntact(locator, page)) {
-			CLodCache::MarkDamaged(source.cacheSource, meshPageIndex, locator);
+		if (!container->GetBlob(locators[index].blobOffset, locators[index].blobSizeBytes, page) || !CLodCache::PageIsIntact(locators[index], page)) {
+			CLodCache::MarkDamaged(source.cacheSource, firstEntry + static_cast<uint32_t>(index), locators[index]);
 			return;
 		}
 	}
 }
 
-// A group's pages read into memory through the file-read service (BasicRenderer: DirectStorage's system-memory queue), when
-// the memory-mapped reads failed. None when it was not attempted (there is no service, it cannot read into memory, or there is
-// no container path); otherwise whether it loaded, with the reason in outMessage when it did not. Pages are read one after
-// another in group order, skipping those that need no fetch; the first failed read ends the group.
+// The pages read into memory through the file-read service (BasicRenderer: DirectStorage's system-memory queue), when the memory-mapped
+// reads failed. None when it was not attempted (there is no service, it cannot read into memory, or there is no container path); otherwise
+// whether it loaded, with the reason in outMessage when it did not.
 std::optional<bool> TryLoadPagesIntoMemoryThroughFileReads(
 	org::modules::IFileReadService* fileReads,
 	const std::wstring& containerPath,
-	std::span<const ClusterLODGroupDiskLocator> pageDiskLocators,
-	std::span<const uint32_t> meshPageIndices,
-	const std::vector<bool>& segmentNeedsFetch,
-	CLodCache::LoadedGroupPayload& payload,
+	std::span<const ClusterLODGroupDiskLocator> locators,
+	std::vector<std::vector<std::byte>>& pageBlobs,
 	std::string& outMessage) {
-	if (fileReads == nullptr || !fileReads->CanReadToMemory()) {
-		return std::nullopt;
-	}
-	if (containerPath.empty()) {
+	if (fileReads == nullptr || !fileReads->CanReadToMemory() || containerPath.empty()) {
 		return std::nullopt;
 	}
 	outMessage.clear();
-	if (!fileReads->CanReadToMemory()) {
-		outMessage = "DirectStorage system-memory queue unavailable";
-		return false;
-	}
-	payload.pageBlobs.assign(meshPageIndices.size(), {});
+	pageBlobs.assign(locators.size(), {});
 	std::vector<org::modules::FileMemoryReadRegion> regions;
-	regions.reserve(meshPageIndices.size());
-	for (uint32_t pageOffset = 0; pageOffset < static_cast<uint32_t>(meshPageIndices.size()); ++pageOffset) {
-		if (!segmentNeedsFetch.empty() &&
-			pageOffset < static_cast<uint32_t>(segmentNeedsFetch.size()) &&
-			!segmentNeedsFetch[pageOffset]) {
-			continue;
-		}
-		const uint32_t meshPageIndex = meshPageIndices[pageOffset];
-		if (meshPageIndex >= pageDiskLocators.size()) {
-			return false;
-		}
-		const ClusterLODGroupDiskLocator& locator = pageDiskLocators[meshPageIndex];
-		regions.push_back({ locator.blobOffset, locator.blobSizeBytes, &payload.pageBlobs[pageOffset] });
+	regions.reserve(locators.size());
+	for (size_t index = 0u; index < locators.size(); ++index) {
+		regions.push_back({ locators[index].blobOffset, locators[index].blobSizeBytes, &pageBlobs[index] });
 	}
 	std::string readMessage;
 	if (!fileReads->ReadToMemory(containerPath, regions, &readMessage)) {
 		outMessage = readMessage.empty() ? "DirectStorage CLod page read failed" : readMessage;
 		return false;
 	}
-	for (uint32_t pageOffset = 0; pageOffset < static_cast<uint32_t>(meshPageIndices.size()); ++pageOffset) {
-		if (pageOffset < segmentNeedsFetch.size() && !segmentNeedsFetch[pageOffset]) {
-			continue;
-		}
-		if (!CLodCache::PageIsIntact(pageDiskLocators[meshPageIndices[pageOffset]], payload.pageBlobs[pageOffset])) {
+	for (size_t index = 0u; index < locators.size(); ++index) {
+		if (!CLodCache::PageIsIntact(locators[index], pageBlobs[index])) {
 			outMessage = "a CLod page does not match its checksum";
 			return false;
 		}
 	}
-	outMessage = "loaded selected CLod mesh pages through DirectStorage";
 	return true;
 }
 
@@ -228,453 +243,90 @@ CLodDiskStreamingPipeline::CLodDiskStreamingPipeline(ICLodDiskStreamingStorage& 
 	}
 }
 
+CLodPageReadCompletion CLodDiskStreamingPipeline::Cancelled(const Read& read) {
+	CLodPageReadCompletion completion{};
+	completion.page = read.request.page;
+	completion.cancelled = true;
+	return completion;
+}
+
 void CLodDiskStreamingPipeline::Invalidate() {
-	std::vector<org::modules::FileReadTicket> pendingDirectStorageUploads;
-	pendingDirectStorageUploads.reserve(m_clodPendingDirectStorageUploads.size());
-	for (const auto& pendingUpload : m_clodPendingDirectStorageUploads) {
-		if (pendingUpload.uploadTicket.IsValid()) {
-			pendingDirectStorageUploads.push_back(pendingUpload.uploadTicket);
-		}
-	}
-	if (!pendingDirectStorageUploads.empty() && m_clodFileReads != nullptr) {
-		std::string waitMessage;
-		if (!m_clodFileReads->Wait(pendingDirectStorageUploads, &waitMessage) && !waitMessage.empty()) {
-			spdlog::warn("CLod streaming: DirectStorage invalidate wait reported '{}'", waitMessage);
-		}
-		m_clodPendingDirectStorageUploads.clear();
-	}
-	m_clodPendingDirectStorageLaunches.clear();
-
-	// Bump generation so in-flight IO tasks produce stale results that will be rejected.
-	m_clodDiskStreamingGeneration.fetch_add(1, std::memory_order_release);
-
+	std::vector<Read> queued;
 	{
 		std::lock_guard<std::mutex> lock(m_clodDiskStreamingMutex);
-		m_clodDiskStreamingRequests.clear();
-		m_clodDiskStreamingQueuedGroups.clear();
+		queued = std::move(m_queuedReads);
+		m_queuedReads.clear();
 	}
-	{
-		std::lock_guard<std::mutex> lock(m_clodDiskStreamingResultsMutex);
-		m_clodDiskStreamingResults.clear();
-		m_clodDiskStreamingCompletions.clear();
+	std::lock_guard<std::mutex> lock(m_clodDiskStreamingResultsMutex);
+	// An I/O task compares its read's generation with this one under the same lock.
+	m_clodDiskStreamingGeneration.fetch_add(1, std::memory_order_release);
+	if (!m_gpuReadsInFlight.empty() && m_clodFileReads != nullptr) {
+		std::vector<org::modules::FileReadTicket> tickets;
+		for (const GpuRead& read : m_gpuReadsInFlight) {
+			if (read.ticket.IsValid()) tickets.push_back(read.ticket);
+		}
+		std::string waitMessage;
+		if (!m_clodFileReads->Wait(tickets, &waitMessage) && !waitMessage.empty()) {
+			spdlog::warn("CLod streaming: DirectStorage invalidate wait reported '{}'", waitMessage);
+		}
 	}
+	for (CLodPageReadCompletion& completion : m_completions) completion = { .page = completion.page, .cancelled = true };
+	for (const Read& read : queued) m_completions.push_back(Cancelled(read));
+	for (const GpuRead& read : m_gpuReadsToLaunch) m_completions.push_back(Cancelled(read.read));
+	for (const GpuRead& read : m_gpuReadsInFlight) m_completions.push_back(Cancelled(read.read));
+	m_gpuReadsToLaunch.clear();
+	m_gpuReadsInFlight.clear();
 }
 
 void CLodDiskStreamingPipeline::DispatchBatch() {
-	// Drain up to CLodIoDispatchLimit() highest-priority requests from the pending queue.
-	std::vector<CLodDiskStreamingRequest> batch;
+	// Drain up to CLodIoDispatchLimit() highest-priority reads from the queue.
+	std::vector<Read> batch;
 	{
 		std::lock_guard<std::mutex> lock(m_clodDiskStreamingMutex);
-		if (m_clodDiskStreamingRequests.empty()) {
+		const uint32_t queued = static_cast<uint32_t>(m_queuedReads.size());
+		const uint32_t open = m_openReads.load(std::memory_order_relaxed);
+		const uint32_t dispatched = open > queued ? open - queued : 0u;
+		const uint32_t target = CLodIoAdmissionTarget();
+		if (queued == 0u || dispatched >= target) {
 			return;
 		}
-
-		const uint32_t queuedRequestCount = static_cast<uint32_t>(m_clodDiskStreamingRequests.size());
-		const uint32_t queuedOrInFlightCount = static_cast<uint32_t>(m_clodDiskStreamingQueuedGroups.size());
-		const uint32_t dispatchedOrInFlightCount =
-			queuedOrInFlightCount > queuedRequestCount ? queuedOrInFlightCount - queuedRequestCount : 0u;
-		const uint32_t adaptiveDispatchedTarget = CLodIoAdmissionTarget();
-		if (dispatchedOrInFlightCount >= adaptiveDispatchedTarget) {
-			return;
+		const uint32_t taken = std::min({ CLodIoDispatchLimit(), target - dispatched, queued });
+		// The highest priorities go to the back, in order.
+		std::ranges::sort(m_queuedReads, {}, [](const Read& read) { return read.request.priority; });
+		batch.reserve(taken);
+		for (uint32_t i = 0; i < taken; ++i) {
+			batch.push_back(std::move(m_queuedReads.back()));
+			m_queuedReads.pop_back();
 		}
-
-		// Sort so highest-priority requests are at the back.
-		std::sort(m_clodDiskStreamingRequests.begin(), m_clodDiskStreamingRequests.end(),
-			[](const CLodDiskStreamingRequest& a, const CLodDiskStreamingRequest& b) {
-				return a.priority < b.priority;
-			});
-
-		const uint32_t dispatchHeadroom = adaptiveDispatchedTarget - dispatchedOrInFlightCount;
-		const uint32_t toDrain = std::min<uint32_t>(
-			std::min<uint32_t>(CLodIoDispatchLimit(), dispatchHeadroom),
-			static_cast<uint32_t>(m_clodDiskStreamingRequests.size()));
-		if (toDrain == 0u) {
-			return;
-		}
-		// Take from the back (highest priority).
-		batch.reserve(toDrain);
-		for (uint32_t i = 0; i < toDrain; ++i) {
-			batch.push_back(std::move(m_clodDiskStreamingRequests[m_clodDiskStreamingRequests.size() - 1 - i]));
-		}
-		m_clodDiskStreamingRequests.resize(m_clodDiskStreamingRequests.size() - toDrain);
 	}
 
-	// Dispatch small request batches to amortize scheduler, result-lock, and
-	// wake-up overhead. Requests are still ordered by coordinator priority
-	// before admission, and the bounded batch size limits head-of-line delay.
+	// Small batches of reads amortize scheduler, result-lock, and wake-up overhead. Reads are still ordered by priority before
+	// admission, and the bounded batch size limits head-of-line delay.
 	auto& runner = org::clod::CLodTaskRunner();
-	const uint32_t taskBatchSize = CLodIoTaskBatchSize();
-	for (size_t batchBegin = 0; batchBegin < batch.size(); batchBegin += taskBatchSize) {
-		const size_t batchEnd = std::min(
-			batchBegin + static_cast<size_t>(taskBatchSize), batch.size());
-		std::vector<CLodDiskStreamingRequest> taskRequests;
-		taskRequests.reserve(batchEnd - batchBegin);
-		for (size_t requestIndex = batchBegin; requestIndex < batchEnd; ++requestIndex) {
-			taskRequests.push_back(std::move(batch[requestIndex]));
-		}
+	const size_t taskBatchSize = CLodIoTaskBatchSize();
+	for (size_t first = 0; first < batch.size(); first += taskBatchSize) {
+		const size_t end = std::min(first + taskBatchSize, batch.size());
+		std::vector<Read> taskReads(std::make_move_iterator(batch.begin() + first), std::make_move_iterator(batch.begin() + end));
 		runner.Submit({}, org::clod::CLodTaskLane::Streaming, org::clod::CLodTaskKind::GeometryStreaming, "CLodDiskStreaming",
-			[this, requests = std::move(taskRequests)](const org::clod::CLodTaskContext&) mutable {
-			std::vector<CLodDiskStreamingResult> completedResults;
-			completedResults.reserve(requests.size());
-			for (auto& request : requests) {
-			CLodDiskStreamingResult result{};
-			result.ioTaskQueuedNs = request.ioTaskQueuedNs;
-			result.ioTaskStartedNs = CLodIoNowNs();
-			result.groupGlobalIndex = request.groupGlobalIndex;
-			result.cacheSource = request.cacheSource;
-			result.segmentNeedsFetch = request.segmentNeedsFetch;
-			result.meshPageIndices = request.meshPageIndices;
-			result.generation = request.generation;
-			const auto sharedState = request.sharedState;
-			const auto* pageDiskLocators = sharedState != nullptr ? &sharedState->pageDiskLocators : nullptr;
-			const uint32_t locatorCount = pageDiskLocators != nullptr ? static_cast<uint32_t>(pageDiskLocators->size()) : 0u;
-
-			{
-				ZoneScopedN("CLodDiskStreaming::ValidateInputs");
-				if (pageDiskLocators == nullptr ||
-					pageDiskLocators->empty() ||
-					std::any_of(request.meshPageIndices.begin(), request.meshPageIndices.end(), [locatorCount](uint32_t pageIndex) { return pageIndex >= locatorCount; })) {
-					result.success = false;
-					result.ioTaskCompletedNs = CLodIoNowNs();
-					completedResults.push_back(std::move(result));
-					continue;
-				}
+			[this, reads = std::move(taskReads)](const org::clod::CLodTaskContext&) mutable {
+			std::vector<CLodPageReadCompletion> completions(reads.size());
+			std::vector<GpuRead> gpuReads(reads.size());
+			std::vector<uint8_t> answered(reads.size());
+			std::vector<uint64_t> generations(reads.size());
+			for (size_t index = 0; index < reads.size(); ++index) {
+				completions[index].page = reads[index].request.page;
+				generations[index] = reads[index].generation;
+				answered[index] = PerformRead(reads[index], completions[index], gpuReads[index]) ? 1u : 0u;
 			}
-
-			struct TLContainerState {
-				std::wstring containerFileName;
-				std::string sourceIdentifier;
-				std::ifstream file;
-				uint32_t pageCount = 0;
-				bool valid = false;
-			};
-			thread_local TLContainerState tls;
-			auto ensureLegacyStreamOpen = [&]() -> bool {
-				ZoneScopedN("CLodDiskStreaming::OpenLegacyStream");
-				if (!tls.valid
-					|| tls.containerFileName != request.cacheSource.containerFileName
-					|| tls.sourceIdentifier != request.cacheSource.sourceIdentifier) {
-					tls.file.close();
-					tls.valid = false;
-					tls.containerFileName = request.cacheSource.containerFileName;
-					tls.sourceIdentifier = request.cacheSource.sourceIdentifier;
-					tls.pageCount = 0;
-					if (CLodCache::OpenContainerFile(request.cacheSource, tls.file, tls.pageCount)) {
-						tls.valid = true;
-					}
-				}
-				return tls.valid && tls.pageCount == locatorCount;
-			};
-
-			CLodCache::LoadedGroupPayload payload{};
-			bool loaded = false;
-			const std::wstring& cachedContainerPath = sharedState->resolvedContainerPath;
-			std::wstring fallbackContainerPath;
-			if (cachedContainerPath.empty() && !request.cacheSource.containerFileName.empty()) {
-				ZoneScopedN("CLodDiskStreaming::ResolveContainerPathFallback");
-				fallbackContainerPath = CLodCache::ResolveContainerPath(request.cacheSource);
-			}
-			const std::wstring& containerPath = cachedContainerPath.empty() ? fallbackContainerPath : cachedContainerPath;
-			const bool clodDirectStorageEnabled = m_clodStreamingDirectStorageEnabled.load(std::memory_order_acquire);
-			const bool clodGpuDirectStorageEnabled =
-				clodDirectStorageEnabled &&
-				m_clodFileReads != nullptr &&
-				m_clodFileReads->CanReadToGpu() &&
-				request.preAllocatedPages.size() == request.meshPageIndices.size();
-			if (clodGpuDirectStorageEnabled && !containerPath.empty()) {
-				ZoneScopedN("CLodDiskStreaming::PrepareGpuDirectStorage");
-				if (request.prefetchedLayout.has_value() && request.prefetchedLayout->IsValid()) {
-					result.groupChunkMetadata = request.prefetchedLayout->groupChunkMetadata;
-					result.directStoragePageBlobSizes = request.prefetchedLayout->pageBlobSizes;
-					result.directStoragePageBlobOffsets = request.prefetchedLayout->pageBlobOffsets;
-					loaded = true;
-				}
-
-				if (!loaded) {
-					CLodCache::GroupPayloadLayoutMetadata layout;
-					loaded = CLodCache::GetMeshPagePayloadLayout(
-						std::span<const ClusterLODGroupDiskLocator>(pageDiskLocators->data(), pageDiskLocators->size()),
-						std::span<const uint32_t>(request.meshPageIndices.data(), request.meshPageIndices.size()),
-						layout);
-					if (loaded) {
-						result.groupChunkMetadata = layout.groupChunkMetadata;
-						result.directStoragePageBlobSizes = std::move(layout.pageBlobSizes);
-						result.directStoragePageBlobOffsets = std::move(layout.pageBlobOffsets);
-					}
-				}
-				if (loaded) {
-					// The GPU read brings nothing back to check, so the pages are checked through the file's mapping first. Only
-					// pinned groups come here, mostly a page a mesh.
-					ZoneScopedN("CLodDiskStreaming::CheckGpuDirectPages");
-					std::shared_ptr<const CLodCache::MappedContainerLease> container = sharedState->mappedContainerLease;
-					loaded = container != nullptr || CLodCache::AcquireMappedContainer(containerPath, locatorCount, container);
-					if (loaded) {
-						(void)container->WarmBlobs(result.directStoragePageBlobOffsets, result.directStoragePageBlobSizes);
-						loaded = MappedPagesAreIntact(
-							*sharedState, *container, request.meshPageIndices, request.segmentNeedsFetch, request.groupGlobalIndex);
-					}
-				}
-				if (loaded) {
-					result.uploadPathLabel = "DirectStorageGpuDirect";
-					result.directStorageGpuUploadPending = true;
-					// Opening a file costs milliseconds and most meshes have their own container.
-					// Do it here, so the launch on the streaming thread only finds the handle.
-					if (CachePack::Entry packed{}; !CachePack::Find(containerPath, packed)) {
-						ZoneScopedN("CLodDiskStreaming::PrimeDirectStorageFile");
-						(void)m_clodFileReads->PrimeFile(containerPath);
-					}
-				}
-				else {
-					tls.file.clear();
-					spdlog::debug(
-						"CLod streaming: DirectStorage GPU upload prep fallback for group {}",
-						request.groupGlobalIndex);
-				}
-			}
-
-			if (!loaded &&
-				request.deferCpuPayloadCopy &&
-				!containerPath.empty()) {
-				ZoneScopedN("CLodDiskStreaming::AcquireMappedPayloadViews");
-				CLodCache::PagePayloadLayoutMetadata layout;
-				std::shared_ptr<const CLodCache::MappedContainerLease>
-					mappedContainer;
-				{
-					ZoneScopedN("CLodDiskStreaming::AcquireMappedPayloadViews::BuildLayout");
-					loaded = CLodCache::GetMeshPagePayloadLayout(
-						std::span<const ClusterLODGroupDiskLocator>(
-							pageDiskLocators->data(),
-							pageDiskLocators->size()),
-						std::span<const uint32_t>(
-							request.meshPageIndices.data(),
-							request.meshPageIndices.size()),
-						layout);
-				}
-				if (loaded) {
-					ZoneScopedN("CLodDiskStreaming::AcquireMappedPayloadViews::AcquireLease");
-					mappedContainer = sharedState->mappedContainerLease;
-					if (mappedContainer == nullptr) {
-						ZoneScopedN("CLodDiskStreaming::AcquireMappedPayloadViews::AcquireLeaseFallback");
-						loaded = CLodCache::AcquireMappedContainer(
-							containerPath,
-							locatorCount,
-							mappedContainer);
-					}
-				}
-				if (loaded) {
-					ZoneScopedN("CLodDiskStreaming::AcquireMappedPayloadViews::WarmRanges");
-					ZoneValue(layout.pageBlobSizes.size());
-					const bool recordWarmTiming =
-						org::clod::CLodTelemetryEnabled();
-					if (recordWarmTiming) {
-						org::clod::CLodAddCounter(
-							"CLod.DiskStreaming.Prefetch.CandidatePages",
-							layout.pageBlobSizes.size());
-					}
-					thread_local std::vector<uint64_t> warmOffsets;
-					thread_local std::vector<uint32_t> warmSizes;
-					thread_local std::vector<uint32_t> warmPageIndices;
-					warmOffsets.clear();
-					warmSizes.clear();
-					warmPageIndices.clear();
-					uint64_t alreadyWarmPageCount = 0u;
-					{
-						ZoneScopedN("CLodDiskStreaming::AcquireMappedPayloadViews::WarmRanges::SelectColdPages");
-						warmOffsets.reserve(layout.pageBlobSizes.size());
-						warmSizes.reserve(layout.pageBlobSizes.size());
-						warmPageIndices.reserve(
-							layout.pageBlobSizes.size());
-						for (size_t pageOffset = 0;
-							pageOffset < layout.pageBlobSizes.size();
-							++pageOffset) {
-							const uint32_t meshPageIndex =
-								request.meshPageIndices[pageOffset];
-							bool shouldWarm = true;
-							if (sharedState->mappedPageWarmStates !=
-									nullptr &&
-								meshPageIndex <
-									sharedState->
-										mappedPageWarmStateCount) {
-								uint8_t expected = 0u;
-								shouldWarm =
-									sharedState->
-										mappedPageWarmStates[
-											meshPageIndex]
-											.compare_exchange_strong(
-												expected,
-												1u,
-												std::memory_order_acq_rel,
-												std::memory_order_acquire);
-							}
-							if (!shouldWarm) {
-								++alreadyWarmPageCount;
-								continue;
-							}
-							warmOffsets.push_back(
-								layout.pageBlobOffsets[pageOffset]);
-							warmSizes.push_back(
-								layout.pageBlobSizes[pageOffset]);
-							warmPageIndices.push_back(meshPageIndex);
-						}
-					}
-					if (recordWarmTiming && alreadyWarmPageCount != 0u) {
-						org::clod::CLodAddCounter(
-							"CLod.DiskStreaming.Prefetch.AlreadyWarmPages",
-							alreadyWarmPageCount);
-					}
-					if (!warmOffsets.empty()) {
-						ZoneScopedN("CLodDiskStreaming::AcquireMappedPayloadViews::WarmRanges::PrefetchColdPages");
-						const uint64_t warmStartNs = recordWarmTiming
-							? basic_telemetry::NowNs()
-							: 0u;
-						if (recordWarmTiming) {
-							org::clod::CLodAddCounter(
-								"CLod.DiskStreaming.Prefetch.Calls");
-							org::clod::CLodAddCounter(
-								"CLod.DiskStreaming.Prefetch.ColdPages",
-								warmOffsets.size());
-							org::clod::CLodAddCounter(
-								"CLod.DiskStreaming.Prefetch.ColdBytes",
-								std::accumulate(
-									warmSizes.begin(),
-									warmSizes.end(),
-									uint64_t{0u}));
-						}
-						const bool prefetched =
-							mappedContainer->WarmBlobs(
-								warmOffsets,
-								warmSizes);
-						if (recordWarmTiming) {
-							org::clod::CLodRecord(
-								"CLod.DiskStreaming.PrefetchColdPages",
-								basic_telemetry::NowNs() -
-									warmStartNs);
-							if (!prefetched) {
-								org::clod::CLodAddCounter(
-									"CLod.DiskStreaming.Prefetch.Failures");
-							}
-						}
-						if (!prefetched &&
-							sharedState->mappedPageWarmStates !=
-								nullptr) {
-							// This is a latency hint; the mapping remains
-							// valid and can fault normally during upload.
-							for (const uint32_t meshPageIndex :
-								warmPageIndices) {
-								if (meshPageIndex <
-									sharedState->
-										mappedPageWarmStateCount) {
-									sharedState->
-										mappedPageWarmStates[
-											meshPageIndex]
-											.store(
-												0u,
-												std::memory_order_release);
-								}
-							}
-						}
-					}
-				}
-				if (loaded) {
-					loaded = MappedPagesAreIntact(
-						*sharedState, *mappedContainer, request.meshPageIndices, request.segmentNeedsFetch, request.groupGlobalIndex);
-				}
-				if (loaded) {
-					ZoneScopedN("CLodDiskStreaming::AcquireMappedPayloadViews::PublishViews");
-					result.mappedContainer = std::move(mappedContainer);
-					result.mappedPageBlobSizes =
-						std::move(layout.pageBlobSizes);
-					result.mappedPageBlobOffsets =
-						std::move(layout.pageBlobOffsets);
-					result.uploadPathLabel =
-						"MemoryMappedViewThenCpuUpload";
-				}
-			}
-
-			if (!loaded && !containerPath.empty()) {
-				ZoneScopedN("CLodDiskStreaming::LoadMappedCpu");
-				loaded = CLodCache::LoadMeshPagesSelectiveMapped(
-					containerPath,
-					std::span<const ClusterLODGroupDiskLocator>(pageDiskLocators->data(), pageDiskLocators->size()),
-					std::span<const uint32_t>(request.meshPageIndices.data(), request.meshPageIndices.size()),
-					request.segmentNeedsFetch,
-					payload);
-				if (loaded) {
-					result.uploadPathLabel = "MemoryMappedCpuReadThenCpuUpload";
-				}
-			}
-
-			if (!loaded && clodDirectStorageEnabled) {
-				std::string directStorageMessage;
-				const std::optional<bool> systemMemoryLoaded = TryLoadPagesIntoMemoryThroughFileReads(
-					m_clodFileReads,
-					containerPath,
-					std::span<const ClusterLODGroupDiskLocator>(pageDiskLocators->data(), pageDiskLocators->size()),
-					std::span<const uint32_t>(request.meshPageIndices.data(), request.meshPageIndices.size()),
-					request.segmentNeedsFetch,
-					payload,
-					directStorageMessage);
-				if (systemMemoryLoaded.has_value()) {
-					loaded = *systemMemoryLoaded;
-					if (loaded) {
-						result.uploadPathLabel = "DirectStorageSystemMemoryThenCpuUpload";
-					}
-					if (!loaded) {
-						tls.file.clear();
-						spdlog::debug(
-							"CLod streaming: DirectStorage page read fallback for group {}: {}",
-							request.groupGlobalIndex,
-							directStorageMessage);
-					}
-				}
-			}
-
-			if (!loaded) {
-				ZoneScopedN("CLodDiskStreaming::LoadLegacyStream");
-				if (ensureLegacyStreamOpen()) {
-					loaded = CLodCache::LoadMeshPagesSelective(
-						tls.file,
-						std::span<const ClusterLODGroupDiskLocator>(pageDiskLocators->data(), pageDiskLocators->size()),
-						std::span<const uint32_t>(request.meshPageIndices.data(), request.meshPageIndices.size()),
-						request.segmentNeedsFetch,
-						payload);
-				}
-			}
-
-			if (loaded) {
-				if (!result.directStorageGpuUploadPending &&
-					result.mappedContainer == nullptr) {
-					result.groupChunkMetadata = payload.groupChunkMetadata;
-					result.pageBlobs = std::move(payload.pageBlobs);
-				}
-				result.preAllocatedPages = std::move(request.preAllocatedPages);
-				result.success = true;
-
-				// Child layout prefetch is now handled on the main thread where
-				// group -> mesh-page intervals are available.
-			}
-			else {
-				result.success = false;
-				tls.file.clear();
-				if (!containerPath.empty()) {
-					MarkDamagedPage(*sharedState, containerPath, request.meshPageIndices, request.segmentNeedsFetch);
-				}
-			}
-
-			{
-				ZoneScopedN("CLodDiskStreaming::PublishResult");
-				result.ioTaskCompletedNs = CLodIoNowNs();
-				completedResults.push_back(std::move(result));
-			}
-			}
-
 			std::function<void()> wakeFn;
 			{
 				std::lock_guard<std::mutex> resultsLock(m_clodDiskStreamingResultsMutex);
-				m_clodDiskStreamingResults.insert(
-					m_clodDiskStreamingResults.end(),
-					std::make_move_iterator(completedResults.begin()),
-					std::make_move_iterator(completedResults.end()));
+				const uint64_t generation = m_clodDiskStreamingGeneration.load(std::memory_order_acquire);
+				for (size_t index = 0; index < reads.size(); ++index) {
+					if (generations[index] != generation) m_completions.push_back({ .page = completions[index].page, .cancelled = true });
+					else if (answered[index] != 0u) m_completions.push_back(std::move(completions[index]));
+					else m_gpuReadsToLaunch.push_back(std::move(gpuReads[index]));
+				}
 				wakeFn = m_clodStreamingWakeFn;
 			}
 			if (wakeFn) {
@@ -684,413 +336,164 @@ void CLodDiskStreamingPipeline::DispatchBatch() {
 	}
 }
 
-void CLodDiskStreamingPipeline::ProcessIO() {
-	ZoneScopedN("MeshManager::ProcessCLodDiskStreamingIO");
-
-	// Dispatch pending IO requests across the task scheduler's IO workers.
-	{
-		ZoneScopedN("MeshManager::ProcessCLodDiskStreamingIO::DispatchBatch");
-		DispatchBatch();
-	}
-
-	// Drain completed results into a local vector under the results lock.
-	std::vector<CLodDiskStreamingResult> localResults;
-	{
-		ZoneScopedN("MeshManager::ProcessCLodDiskStreamingIO::DrainResults");
-		std::lock_guard<std::mutex> resultsLock(m_clodDiskStreamingResultsMutex);
-		if (!m_clodDiskStreamingResults.empty()) {
-			localResults = std::move(m_clodDiskStreamingResults);
-			m_clodDiskStreamingResults.clear();
+bool CLodDiskStreamingPipeline::PrepareGpuRead(Read& read, CLodPageReadCompletion& completion, GpuRead& gpuRead) {
+	PagePool* const pool = m_storage.GetCLodPagePool();
+	if (pool == nullptr || read.request.poolPages.size() != read.locators.size()) return false;
+	for (size_t index = 0; index < read.locators.size(); ++index) {
+		const uint32_t page = read.request.poolPages[index];
+		const auto buffer = pool->GetPageBuffer(page);
+		const uint32_t bytes = read.locators[index].blobSizeBytes;
+		if (!buffer || bytes == 0u || bytes > pool->GetPageSize(page)) {
+			spdlog::error("CLod streaming: page {} of {} bytes cannot be read into pool page {}", read.request.page, bytes, page);
+			return false;
 		}
+		org::modules::FileReadRegion copy{};
+		copy.fileOffset = read.locators[index].blobOffset;
+		copy.sizeBytes = bytes;
+		copy.destination = buffer->GetAPIResource();
+		copy.destinationOffset = pool->GetPageByteOffset(page);
+		gpuRead.copies.push_back(copy);
+		completion.bytes += bytes;
 	}
+	completion.success = true;
+	completion.inPool = true;
+	completion.uploadPathLabel = "DirectStorageGpuDirect";
+	gpuRead.completion = std::move(completion);
+	gpuRead.read = std::move(read);
+	return true;
+}
 
-	const uint64_t currentGeneration = m_clodDiskStreamingGeneration.load(std::memory_order_acquire);
-	std::vector<CLodDiskStreamingCompletion> newCompletions;
-	std::vector<uint32_t> finishedGroups;
-	newCompletions.reserve(localResults.size() + m_clodPendingDirectStorageUploads.size());
-	finishedGroups.reserve(localResults.size() + m_clodPendingDirectStorageUploads.size());
+bool CLodDiskStreamingPipeline::PerformRead(Read& read, CLodPageReadCompletion& completion, GpuRead& gpuRead) {
+	ZoneScopedN("CLodDiskStreaming::PerformRead");
+	completion.ioTaskQueuedNs = read.ioTaskQueuedNs;
+	completion.ioTaskStartedNs = CLodIoNowNs();
+	const CLodMeshDiskSource& source = *read.source;
+	const std::span<const ClusterLODGroupDiskLocator> locators = read.locators;
+	std::vector<uint32_t> places(locators.size());
+	std::iota(places.begin(), places.end(), 0u);
 
-	{
-		ZoneScopedN("MeshManager::ProcessCLodDiskStreamingIO::ApplyResults");
-		for (auto& result : localResults) {
-			// Reject stale results from a previous generation (pre-rebuild IO).
-			if (result.generation != currentGeneration) {
-				spdlog::info("CLod streaming: rejecting stale IO result for group {} (gen {} vs current {})",
-					result.groupGlobalIndex, result.generation, currentGeneration);
-				newCompletions.push_back({ .groupGlobalIndex = result.groupGlobalIndex, .cancelled = true });
-				finishedGroups.push_back(result.groupGlobalIndex);
-				continue;
-			}
+	const std::wstring containerPath = !source.resolvedContainerPath.empty() ? source.resolvedContainerPath
+		: !source.cacheSource.containerFileName.empty() ? CLodCache::ResolveContainerPath(source.cacheSource) : std::wstring();
+	const bool directStorage = m_clodStreamingDirectStorageEnabled.load(std::memory_order_acquire);
+	const uint32_t entries = source.partPages->EntryCount();
+	const auto findDirectory = [&](std::span<const std::byte> rootPage) {
+		completion.directoryByteOffset = DirectoryByteOffset(rootPage, entries);
+		if (completion.directoryByteOffset == 0u) spdlog::warn("CLod streaming: the root page of '{}' '{}' has no directory of its {} pages",
+			source.cacheSource.sourceIdentifier, source.cacheSource.primPath, entries);
+		return completion.directoryByteOffset != 0u;
+	};
+	const auto succeed = [&](const char* label) {
+		completion.success = read.firstEntry != 0u || findDirectory(completion.Content(0));
+		completion.uploadPathLabel = label;
+		completion.bytes = 0u;
+		for (const auto& locator : locators) completion.bytes += locator.blobSizeBytes;
+		completion.ioTaskCompletedNs = CLodIoNowNs();
+		return true;
+	};
 
-			DiskStreamingApplyResult applyResult;
-			{
-				ZoneScopedN("MeshManager::ProcessCLodDiskStreamingIO::ApplyResults::ApplyOne");
-				const auto residencyLock = m_storage.LockCLodResidency();
-				CLodDiskStreamingCompletion completion{};
-				applyResult = PrepareCompletedResult(result, result.preAllocatedPages, completion);
-				if (applyResult != DiskStreamingApplyResult::DeferredPendingUpload) {
-					newCompletions.push_back(std::move(completion));
+	if (!containerPath.empty()) {
+		// The mapping is also what a read into the pool is checked through first: nothing of that comes back to the CPU.
+		if (const auto container = MapContainer(source, containerPath)) {
+			WarmPages(source, *container, read.firstEntry, locators);
+			if (MappedPagesAreIntact(source, *container, read.firstEntry, locators)) {
+				if (!read.request.poolPages.empty() && directStorage && m_clodFileReads != nullptr && m_clodFileReads->CanReadToGpu()) {
+					// Opening a file costs milliseconds and most parts have their own container. Done here, the launch on the streaming
+					// thread only finds the handle.
+					if (CachePack::Entry packed{}; !CachePack::Find(containerPath, packed)) {
+						ZoneScopedN("CLodDiskStreaming::PrimeDirectStorageFile");
+						(void)m_clodFileReads->PrimeFile(containerPath);
+					}
+					std::span<const std::byte> page;
+					if (read.firstEntry == 0u && (!container->GetBlob(locators[0].blobOffset, locators[0].blobSizeBytes, page) || !findDirectory(page))) return true;
+					completion.ioTaskCompletedNs = CLodIoNowNs();
+					if (PrepareGpuRead(read, completion, gpuRead)) return false;
 				}
+				completion.mappedContainer = container;
+				for (const auto& locator : locators) {
+					completion.mappedPageBlobOffsets.push_back(locator.blobOffset);
+					completion.mappedPageBlobSizes.push_back(locator.blobSizeBytes);
+				}
+				return succeed("MemoryMappedViewThenCpuUpload");
 			}
-
-			if (applyResult == DiskStreamingApplyResult::DeferredPendingUpload) {
-				continue;
-			}
-			finishedGroups.push_back(result.groupGlobalIndex);
 		}
+		ZoneScopedN("CLodDiskStreaming::LoadMappedCpu");
+		CLodCache::LoadedGroupPayload payload{};
+		if (CLodCache::LoadMeshPagesSelectiveMapped(containerPath, locators, places, {}, payload)) {
+			completion.pageBlobs = std::move(payload.pageBlobs);
+			return succeed("MemoryMappedCpuReadThenCpuUpload");
+		}
+	}
+
+	if (directStorage) {
+		std::string message;
+		const std::optional<bool> read = TryLoadPagesIntoMemoryThroughFileReads(m_clodFileReads, containerPath, locators, completion.pageBlobs, message);
+		if (read.value_or(false)) return succeed("DirectStorageSystemMemoryThenCpuUpload");
+		if (read.has_value()) spdlog::debug("CLod streaming: DirectStorage page read fallback for page {}: {}", completion.page, message);
+		completion.pageBlobs.clear();
 	}
 
 	{
-		ZoneScopedN("MeshManager::ProcessCLodDiskStreamingIO::FinalizeDirectStorageUploads");
-		FinalizePendingUploads(currentGeneration, newCompletions, finishedGroups);
-	}
-
-	if (!finishedGroups.empty()) {
-		ZoneScopedN("MeshManager::ProcessCLodDiskStreamingIO::ClearQueuedGroups");
-		std::lock_guard<std::mutex> lock(m_clodDiskStreamingMutex);
-		for (uint32_t groupGlobalIndex : finishedGroups) {
-			m_clodDiskStreamingQueuedGroups.erase(groupGlobalIndex);
+		ZoneScopedN("CLodDiskStreaming::LoadLegacyStream");
+		std::ifstream file;
+		uint32_t pageCount = 0u;
+		CLodCache::LoadedGroupPayload payload{};
+		if (CLodCache::OpenContainerFile(source.cacheSource, file, pageCount) && pageCount == source.pageDiskLocators.size() &&
+			CLodCache::LoadMeshPagesSelective(file, locators, places, {}, payload)) {
+			completion.pageBlobs = std::move(payload.pageBlobs);
+			return succeed("CpuReadThenCpuUpload");
 		}
 	}
-
-	if (!newCompletions.empty()) {
-		ZoneScopedN("MeshManager::ProcessCLodDiskStreamingIO::PublishCompletions");
-		std::lock_guard<std::mutex> resultsLock(m_clodDiskStreamingResultsMutex);
-		for (auto& completion : newCompletions) {
-			m_clodDiskStreamingCompletions.push_back(std::move(completion));
-		}
-	}
-
+	if (!containerPath.empty()) MarkDamagedPage(source, containerPath, read.firstEntry, locators);
+	completion.ioTaskCompletedNs = CLodIoNowNs();
+	return true;
 }
 
-CLodDiskStreamingPipeline::DiskStreamingApplyResult CLodDiskStreamingPipeline::PrepareCompletedResult(
-	CLodDiskStreamingResult& result,
-	const std::vector<uint32_t>& preAllocatedPages,
-	CLodDiskStreamingCompletion& outCompletion) {
-	outCompletion = {};
-	outCompletion.groupGlobalIndex = result.groupGlobalIndex;
-	outCompletion.generation = result.generation;
-	outCompletion.ioTaskQueuedNs = result.ioTaskQueuedNs;
-	outCompletion.ioTaskStartedNs = result.ioTaskStartedNs;
-	outCompletion.ioTaskCompletedNs = result.ioTaskCompletedNs;
-	if (!result.success) {
-		return DiskStreamingApplyResult::FailedPermanent;
-	}
-
-	CLodDiskCompletionTarget target;
-	if (!m_storage.GetCLodCompletionTarget(result.groupGlobalIndex, target)) {
-		outCompletion.cancelled = true;
-		return DiskStreamingApplyResult::FailedPermanent;
-	}
-	const uint32_t localIndex = target.groupLocalIndex;
-	const std::shared_ptr<CLodMeshDiskSource>& sharedState = target.source;
-	outCompletion.groupsBase = target.groupsBase;
-	outCompletion.partIndex = target.partIndex;
-
-	// Start with baseline chunk and apply any disk-delivered metadata overrides.
-	ClusterLODGroupChunk chunk = target.baselineChunk;
-	if (result.groupChunkMetadata.has_value()) {
-		chunk = result.groupChunkMetadata.value();
-	}
-
-	PagePool* const pagePool = m_storage.GetCLodPagePool();
-	const uint32_t sCount = static_cast<uint32_t>(result.meshPageIndices.size());
-	if (result.directStorageGpuUploadPending) {
-		if (preAllocatedPages.size() != sCount ||
-			result.directStoragePageBlobSizes.size() != sCount ||
-			result.directStoragePageBlobOffsets.size() != sCount ||
-			(!result.segmentNeedsFetch.empty() && result.segmentNeedsFetch.size() != sCount)) {
-			spdlog::error(
-				"CLod streaming: DirectStorage GPU upload for group {} has mismatched page metadata (pages={}, allocs={}, sizes={}, offsets={}, fetchMask={})",
-				result.groupGlobalIndex,
-				sCount,
-				preAllocatedPages.size(),
-				result.directStoragePageBlobSizes.size(),
-				result.directStoragePageBlobOffsets.size(),
-				result.segmentNeedsFetch.size());
-			return DiskStreamingApplyResult::FailedPermanent;
-		}
-
-		if (pagePool == nullptr) {
-			spdlog::error(
-				"CLod streaming: DirectStorage GPU upload for group {} has no page pool",
-				result.groupGlobalIndex);
-			return DiskStreamingApplyResult::FailedPermanent;
-		}
-
-		CLodPendingDirectStorageLaunch launch{};
-		launch.groupGlobalIndex = result.groupGlobalIndex;
-		launch.generation = result.generation;
-		launch.cacheSource = result.cacheSource;
-		launch.sharedState = sharedState;
-		launch.groupLocalIndex = localIndex;
-		launch.partIndex = target.partIndex;
-		launch.chunk = chunk;
-		launch.meshPageIndices = result.meshPageIndices;
-		launch.segmentNeedsFetch = result.segmentNeedsFetch;
-		launch.pageIds = preAllocatedPages;
-		launch.pageAllocations.resize(sCount);
-		launch.pageMapEntries.resize(sCount);
-		launch.uploadPathLabel = result.uploadPathLabel;
-		launch.prefetchedChildLayouts = std::move(result.prefetchedChildLayouts);
-
-		for (uint32_t ci = 0; ci < sCount; ++ci) {
-			const uint32_t page = preAllocatedPages[ci];
-			if (page >= pagePool->GetTotalPageCount()) {
-				spdlog::error(
-					"CLod streaming: DirectStorage GPU upload for group {} page {} targets invalid physical page {}",
-					result.groupGlobalIndex,
-					ci,
-					page);
-				return DiskStreamingApplyResult::FailedPermanent;
-			}
-
-			const PagePool::PageAllocation allocation{ page, 1u };
-			launch.pageAllocations[ci] = allocation;
-			launch.pageMapEntries[ci].pageAddress = pagePool->GetPageAddress(page);
-			if (launch.pageMapEntries[ci].pageAddress == 0u) {
-				spdlog::error(
-					"CLod streaming: DirectStorage GPU upload for group {} page {} has no address in the pool",
-					result.groupGlobalIndex,
-					ci);
-				return DiskStreamingApplyResult::FailedPermanent;
-			}
-
-			const bool needsFetch = result.segmentNeedsFetch.empty()
-				|| ci >= static_cast<uint32_t>(result.segmentNeedsFetch.size())
-				|| result.segmentNeedsFetch[ci];
-			if (!needsFetch) {
-				continue;
-			}
-
-			const uint32_t blobSize = result.directStoragePageBlobSizes[ci];
-			if (blobSize == 0u || blobSize > pagePool->GetPageSize(page)) {
-				spdlog::error(
-					"CLod streaming: DirectStorage GPU upload for group {} page {} has invalid payload size {}",
-					result.groupGlobalIndex,
-					ci,
-					blobSize);
-				return DiskStreamingApplyResult::FailedPermanent;
-			}
-
-			const auto poolBuffer = pagePool->GetPageBuffer(page);
-			if (!poolBuffer) {
-				spdlog::error(
-					"CLod streaming: DirectStorage GPU upload for group {} page {} has no pool buffer",
-					result.groupGlobalIndex,
-					ci);
-				return DiskStreamingApplyResult::FailedPermanent;
-			}
-
-			org::modules::FileReadRegion copy{};
-			copy.fileOffset = result.directStoragePageBlobOffsets[ci];
-			copy.sizeBytes = blobSize;
-			copy.destination = poolBuffer->GetAPIResource();
-			copy.destinationOffset = pagePool->GetPageByteOffset(page);
-			launch.copies.push_back(copy);
-			++launch.fetchedPageCount;
-			launch.totalBlobBytes += blobSize;
-		}
-
-		if (launch.fetchedPageCount == 0u) {
-			outCompletion.groupGlobalIndex = result.groupGlobalIndex;
-			outCompletion.success = true;
-			outCompletion.payloadKind = CLodDiskStreamingPayloadKind::ReusedExistingPages;
-			outCompletion.chunk = chunk;
-			outCompletion.meshPageIndices = std::move(launch.meshPageIndices);
-			outCompletion.segmentNeedsFetch = std::move(launch.segmentNeedsFetch);
-			outCompletion.preAllocatedPages = std::move(launch.pageIds);
-			outCompletion.pageAllocations = std::move(launch.pageAllocations);
-			outCompletion.pageMapEntries = std::move(launch.pageMapEntries);
-			outCompletion.generation = result.generation;
-			outCompletion.totalStreamedBytes = 0u;
-			outCompletion.fetchedPageCount = 0u;
-			outCompletion.uploadPathLabel = "ReusedExistingPages";
-			outCompletion.prefetchedChildLayouts = std::move(launch.prefetchedChildLayouts);
-			return DiskStreamingApplyResult::Prepared;
-		}
-
-		std::lock_guard<std::mutex> lock(m_clodDiskStreamingResultsMutex);
-		m_clodPendingDirectStorageLaunches.push_back(std::move(launch));
-		return DiskStreamingApplyResult::DeferredPendingUpload;
-	}
-
-	if (result.mappedContainer != nullptr &&
-		result.mappedPageBlobSizes.size() == sCount &&
-		result.mappedPageBlobOffsets.size() == sCount) {
-		size_t totalBlobBytes = 0u;
-		uint32_t fetchedPageCount = 0u;
-		for (uint32_t ci = 0; ci < sCount; ++ci) {
-			const bool needsFetch =
-				result.segmentNeedsFetch.empty() ||
-				ci >= result.segmentNeedsFetch.size() ||
-				result.segmentNeedsFetch[ci];
-			if (needsFetch) {
-				totalBlobBytes += result.mappedPageBlobSizes[ci];
-				++fetchedPageCount;
-			}
-		}
-		outCompletion.success = true;
-		outCompletion.payloadKind =
-			CLodDiskStreamingPayloadKind::CpuMappedPageViews;
-		outCompletion.chunk = chunk;
-		outCompletion.meshPageIndices =
-			std::move(result.meshPageIndices);
-		outCompletion.segmentNeedsFetch =
-			std::move(result.segmentNeedsFetch);
-		outCompletion.mappedContainer =
-			std::move(result.mappedContainer);
-		outCompletion.mappedPageBlobSizes =
-			std::move(result.mappedPageBlobSizes);
-		outCompletion.mappedPageBlobOffsets =
-			std::move(result.mappedPageBlobOffsets);
-		outCompletion.totalStreamedBytes =
-			static_cast<uint64_t>(totalBlobBytes);
-		outCompletion.fetchedPageCount = fetchedPageCount;
-		outCompletion.uploadPathLabel =
-			std::move(result.uploadPathLabel);
-		outCompletion.prefetchedChildLayouts =
-			std::move(result.prefetchedChildLayouts);
-		return DiskStreamingApplyResult::Prepared;
-	}
-
-	if (result.pageBlobs.size() != sCount) {
-		spdlog::error("CLod streaming: group {} (local {}) expected {} page blobs but got {}",
-			result.groupGlobalIndex, localIndex, sCount, result.pageBlobs.size());
-		return DiskStreamingApplyResult::FailedPermanent;
-	}
-
-	size_t totalBlobBytes = 0;
-	uint32_t fetchedPageCount = 0;
-	for (uint32_t ci = 0; ci < sCount; ++ci) {
-		const bool needsFetch = result.segmentNeedsFetch.empty()
-			|| ci >= static_cast<uint32_t>(result.segmentNeedsFetch.size())
-			|| result.segmentNeedsFetch[ci];
-		const size_t blobSize = result.pageBlobs[ci].size();
-		if (needsFetch) {
-			if (blobSize == 0u) {
-				spdlog::error(
-					"CLod streaming: group {} page {} was marked for fetch but has no payload bytes",
-					result.groupGlobalIndex,
-					ci);
-				return DiskStreamingApplyResult::FailedPermanent;
-			}
-			++fetchedPageCount;
-			totalBlobBytes += blobSize;
-		}
-	}
-
-	spdlog::debug(
-		"CLod streaming: group {} prepared via {} (fetchedPages={}/{}, bytes={}, reusedPages={})",
-		result.groupGlobalIndex,
-		fetchedPageCount == 0u ? "ReusedExistingPages" : result.uploadPathLabel.c_str(),
-		fetchedPageCount,
-		sCount,
-		totalBlobBytes,
-		sCount - fetchedPageCount);
-
-	outCompletion.groupGlobalIndex = result.groupGlobalIndex;
-	outCompletion.success = true;
-	outCompletion.payloadKind = CLodDiskStreamingPayloadKind::CpuPageBlobs;
-	outCompletion.chunk = chunk;
-	outCompletion.meshPageIndices = result.meshPageIndices;
-	outCompletion.segmentNeedsFetch = result.segmentNeedsFetch;
-	outCompletion.pageBlobs = std::move(result.pageBlobs);
-	outCompletion.totalStreamedBytes = static_cast<uint64_t>(totalBlobBytes);
-	outCompletion.fetchedPageCount = fetchedPageCount;
-	outCompletion.uploadPathLabel = result.uploadPathLabel;
-	outCompletion.prefetchedChildLayouts = std::move(result.prefetchedChildLayouts);
-	return DiskStreamingApplyResult::Prepared;
+void CLodDiskStreamingPipeline::ProcessIO() {
+	ZoneScopedN("CLodDiskStreaming::ProcessIO");
+	DispatchBatch();
+	FinishGpuReads();
 }
 
-void CLodDiskStreamingPipeline::FinalizePendingUploads(
-	uint64_t currentGeneration,
-	std::vector<CLodDiskStreamingCompletion>& outCompletions,
-	std::vector<uint32_t>& outFinishedGroups) {
-	for (size_t uploadIndex = 0; uploadIndex < m_clodPendingDirectStorageUploads.size();) {
-		auto& pendingUpload = m_clodPendingDirectStorageUploads[uploadIndex];
-
-		auto finishUpload = [&](bool success, bool cancelled = false) {
-			CLodDiskStreamingCompletion completion{};
-			completion.groupGlobalIndex = pendingUpload.groupGlobalIndex;
-			completion.success = success;
-			completion.cancelled = cancelled;
-			if (success) {
-				completion.payloadKind = CLodDiskStreamingPayloadKind::GpuPagesReady;
-				completion.partIndex = pendingUpload.partIndex;
-				completion.chunk = pendingUpload.chunk;
-				completion.meshPageIndices = pendingUpload.meshPageIndices;
-				completion.preAllocatedPages = pendingUpload.pageIds;
-				completion.segmentNeedsFetch = pendingUpload.segmentNeedsFetch;
-				completion.pageAllocations = pendingUpload.pageAllocations;
-				completion.pageMapEntries = pendingUpload.pageMapEntries;
-				completion.generation = pendingUpload.generation;
-				completion.totalStreamedBytes = pendingUpload.totalBlobBytes;
-				completion.fetchedPageCount = pendingUpload.fetchedPageCount;
-				completion.uploadPathLabel = pendingUpload.uploadPathLabel;
-				completion.prefetchedChildLayouts = std::move(pendingUpload.prefetchedChildLayouts);
-			}
-			outCompletions.push_back(std::move(completion));
-			outFinishedGroups.push_back(pendingUpload.groupGlobalIndex);
-			if (uploadIndex + 1u < m_clodPendingDirectStorageUploads.size()) {
-				m_clodPendingDirectStorageUploads[uploadIndex] = std::move(m_clodPendingDirectStorageUploads.back());
-			}
-			m_clodPendingDirectStorageUploads.pop_back();
-		};
-
-		const bool isStale = pendingUpload.generation != currentGeneration;
-		const org::modules::FileReadStatus uploadStatus = m_clodFileReads->Poll(pendingUpload.uploadTicket);
-		if (uploadStatus.state == org::modules::FileReadState::Pending) {
-			++uploadIndex;
+void CLodDiskStreamingPipeline::FinishGpuReads() {
+	std::lock_guard<std::mutex> lock(m_clodDiskStreamingResultsMutex);
+	for (size_t index = 0; index < m_gpuReadsInFlight.size();) {
+		GpuRead& gpuRead = m_gpuReadsInFlight[index];
+		const org::modules::FileReadStatus status = m_clodFileReads->Poll(gpuRead.ticket);
+		if (status.state == org::modules::FileReadState::Pending) {
+			++index;
 			continue;
 		}
-
-		if (isStale) {
-			spdlog::info("CLod streaming: discarding stale DirectStorage upload for group {} after completion (gen {} vs current {})",
-				pendingUpload.groupGlobalIndex,
-				pendingUpload.generation,
-				currentGeneration);
-			finishUpload(false, true);
-			continue;
+		if (status.state != org::modules::FileReadState::Ready) {
+			spdlog::error("CLod streaming: DirectStorage read of page {} into the pool failed: {}", gpuRead.read.request.page, status.message);
+			m_completions.push_back({ .page = gpuRead.read.request.page });
+		} else {
+			m_completions.push_back(std::move(gpuRead.completion));
 		}
-
-		if (uploadStatus.state != org::modules::FileReadState::Ready) {
-			spdlog::error(
-				"CLod streaming: DirectStorage page-pool upload failed for group {}: {}",
-				pendingUpload.groupGlobalIndex,
-				uploadStatus.message);
-			finishUpload(false);
-			continue;
-		}
-
-		finishUpload(true);
+		if (index + 1u < m_gpuReadsInFlight.size()) gpuRead = std::move(m_gpuReadsInFlight.back());
+		m_gpuReadsInFlight.pop_back();
 	}
 }
 
-void CLodDiskStreamingPipeline::DrainCompletions(std::vector<CLodDiskStreamingCompletion>& outCompletions) {
+void CLodDiskStreamingPipeline::DrainCompletions(std::vector<CLodPageReadCompletion>& outCompletions) {
 	std::lock_guard<std::mutex> resultsLock(m_clodDiskStreamingResultsMutex);
-	outCompletions = std::move(m_clodDiskStreamingCompletions);
-	m_clodDiskStreamingCompletions.clear();
-}
-
-bool CLodDiskStreamingPipeline::IsGroupQueued(uint32_t groupGlobalIndex) const {
-	std::lock_guard<std::mutex> lock(m_clodDiskStreamingMutex);
-	return m_clodDiskStreamingQueuedGroups.count(groupGlobalIndex) != 0;
+	outCompletions = std::move(m_completions);
+	m_completions.clear();
+	m_openReads.fetch_sub(static_cast<uint32_t>(outCompletions.size()), std::memory_order_relaxed);
 }
 
 bool CLodDiskStreamingPipeline::HasPendingGpuReadLaunches() const {
 	std::lock_guard<std::mutex> lock(m_clodDiskStreamingResultsMutex);
-	return !m_clodPendingDirectStorageLaunches.empty();
+	return !m_gpuReadsToLaunch.empty();
 }
 
 bool CLodDiskStreamingPipeline::HasPendingGpuReadUploads() const {
 	std::lock_guard<std::mutex> lock(m_clodDiskStreamingResultsMutex);
-	return !m_clodPendingDirectStorageUploads.empty();
+	return !m_gpuReadsInFlight.empty();
 }
 
 std::pair<std::size_t, std::size_t> CLodDiskStreamingPipeline::GetPendingGpuReadCounts() const {
 	std::lock_guard<std::mutex> lock(m_clodDiskStreamingResultsMutex);
-	return { m_clodPendingDirectStorageLaunches.size(), m_clodPendingDirectStorageUploads.size() };
+	return { m_gpuReadsToLaunch.size(), m_gpuReadsInFlight.size() };
 }
 
 void CLodDiskStreamingPipeline::SetWakeFunction(std::function<void()> fn) {
@@ -1102,213 +505,84 @@ bool CLodDiskStreamingPipeline::LaunchPendingGpuReads(rhi::Timeline waitTimeline
 	if (m_clodFileReads == nullptr || !waitTimeline.IsValid() || waitValue == 0 || !m_clodDirectStorageCompletionFenceHandle.IsValid()) {
 		return false;
 	}
-
-	std::vector<CLodPendingDirectStorageLaunch> launches;
-	{
-		std::lock_guard<std::mutex> lock(m_clodDiskStreamingResultsMutex);
-		if (m_clodPendingDirectStorageLaunches.empty()) {
-			return false;
-		}
-		launches = std::move(m_clodPendingDirectStorageLaunches);
-		m_clodPendingDirectStorageLaunches.clear();
+	std::lock_guard<std::mutex> lock(m_clodDiskStreamingResultsMutex);
+	if (m_gpuReadsToLaunch.empty()) {
+		return false;
 	}
-	std::vector<CLodPendingDirectStorageUpload> activeUploads;
-	std::vector<CLodDiskStreamingCompletion> failedCompletions;
-	std::vector<uint32_t> failedGroups;
-	activeUploads.reserve(launches.size());
-	failedCompletions.reserve(launches.size());
-	failedGroups.reserve(launches.size());
 
-	// One submission per launch: a per-group Submit, status array and event cost far more than the copies' bookkeeping.
+	// One submission for all: a Submit, status array and event per read cost far more than the copies' bookkeeping.
 	std::vector<std::wstring> paths;
 	std::vector<org::modules::FileReadBatchEntry> entries;
-	paths.reserve(launches.size());
-	entries.reserve(launches.size());
-	for (auto& launch : launches) {
-		paths.push_back(launch.sharedState != nullptr && !launch.sharedState->resolvedContainerPath.empty()
-			? launch.sharedState->resolvedContainerPath
-			: CLodCache::ResolveContainerPath(launch.cacheSource));
+	paths.reserve(m_gpuReadsToLaunch.size());
+	entries.reserve(m_gpuReadsToLaunch.size());
+	for (GpuRead& gpuRead : m_gpuReadsToLaunch) {
+		const CLodMeshDiskSource& source = *gpuRead.read.source;
+		paths.push_back(!source.resolvedContainerPath.empty() ? source.resolvedContainerPath : CLodCache::ResolveContainerPath(source.cacheSource));
 		if (CachePack::Entry packed{}; CachePack::Find(paths.back(), packed)) {
 			paths.back() = CachePack::PackFilePath();
-			for (auto& copy : launch.copies) {
+			for (auto& copy : gpuRead.copies) {
 				copy.fileOffset += packed.offset;
 			}
 		}
-		entries.push_back({ paths.back(), launch.copies });
+		entries.push_back({ paths.back(), gpuRead.copies });
 	}
 	const uint64_t completionValue =
 		m_clodDirectStorageCompletionFenceCounter.fetch_add(1, std::memory_order_relaxed) + 1;
-	std::string directStorageMessage;
+	std::string message;
 	std::vector<bool> accepted;
-	const org::modules::FileReadTicket batchTicket =
+	const org::modules::FileReadTicket ticket =
 		m_clodFileReads->SubmitGpuReads(
 			entries,
 			org::modules::FileReadFencePoint{ waitTimeline, waitValue },
 			org::modules::FileReadFencePoint{ m_clodDirectStorageCompletionFenceHandle, completionValue },
 			accepted,
-			&directStorageMessage);
-
-	for (size_t launchIndex = 0; launchIndex < launches.size(); ++launchIndex) {
-		auto& launch = launches[launchIndex];
-		if (!batchTicket.IsValid() || launchIndex >= accepted.size() || !accepted[launchIndex]) {
-			spdlog::error(
-				"CLod streaming: DirectStorage Queue3 page-pool launch failed for group {}: {}",
-				launch.groupGlobalIndex,
-				directStorageMessage);
-			failedCompletions.push_back({ launch.groupGlobalIndex, false });
-			failedGroups.push_back(launch.groupGlobalIndex);
+			&message);
+	for (size_t index = 0; index < m_gpuReadsToLaunch.size(); ++index) {
+		GpuRead& gpuRead = m_gpuReadsToLaunch[index];
+		if (!ticket.IsValid() || index >= accepted.size() || !accepted[index]) {
+			spdlog::error("CLod streaming: the DirectStorage read of page {} into the pool could not be launched: {}", gpuRead.read.request.page, message);
+			m_completions.push_back({ .page = gpuRead.read.request.page });
 			continue;
 		}
-
-		CLodPendingDirectStorageUpload pendingUpload{};
-		pendingUpload.groupGlobalIndex = launch.groupGlobalIndex;
-		pendingUpload.generation = launch.generation;
-		pendingUpload.sharedState = std::move(launch.sharedState);
-		pendingUpload.groupLocalIndex = launch.groupLocalIndex;
-		pendingUpload.partIndex = launch.partIndex;
-		pendingUpload.chunk = launch.chunk;
-		pendingUpload.pageAllocations = std::move(launch.pageAllocations);
-		pendingUpload.pageMapEntries = std::move(launch.pageMapEntries);
-		pendingUpload.meshPageIndices = std::move(launch.meshPageIndices);
-		pendingUpload.segmentNeedsFetch = std::move(launch.segmentNeedsFetch);
-		pendingUpload.fetchedPageCount = launch.fetchedPageCount;
-		pendingUpload.totalBlobBytes = launch.totalBlobBytes;
-		pendingUpload.uploadPathLabel = std::move(launch.uploadPathLabel);
-		pendingUpload.uploadTicket = batchTicket;
-		pendingUpload.pageIds = std::move(launch.pageIds);
-		pendingUpload.prefetchedChildLayouts = std::move(launch.prefetchedChildLayouts);
-		activeUploads.push_back(std::move(pendingUpload));
+		gpuRead.ticket = ticket;
+		m_gpuReadsInFlight.push_back(std::move(gpuRead));
 	}
-
-	{
-		std::lock_guard<std::mutex> lock(m_clodDiskStreamingResultsMutex);
-		m_clodPendingDirectStorageUploads.insert(
-			m_clodPendingDirectStorageUploads.end(),
-			std::make_move_iterator(activeUploads.begin()),
-			std::make_move_iterator(activeUploads.end()));
-		m_clodDiskStreamingCompletions.insert(
-			m_clodDiskStreamingCompletions.end(),
-			failedCompletions.begin(),
-			failedCompletions.end());
-	}
-	if (!failedGroups.empty()) {
-		std::lock_guard<std::mutex> lock(m_clodDiskStreamingMutex);
-		for (uint32_t group : failedGroups) {
-			m_clodDiskStreamingQueuedGroups.erase(group);
-		}
-	}
+	m_gpuReadsToLaunch.clear();
 	return true;
 }
 
-bool CLodDiskStreamingPipeline::Queue(uint32_t groupGlobalIndex, const std::vector<bool>& segmentNeedsFetch, const std::vector<uint32_t>& preAllocatedPages, uint32_t priority, const CLodCache::GroupPayloadLayoutMetadata* prefetchedLayout) {
-	CLodGroupDiskIOBatchRequest request{};
-	request.groupGlobalIndex = groupGlobalIndex;
-	request.segmentNeedsFetch = segmentNeedsFetch;
-	request.preAllocatedPages = preAllocatedPages;
-	request.priority = priority;
-	if (prefetchedLayout != nullptr && prefetchedLayout->IsValid()) {
-		request.prefetchedLayout = *prefetchedLayout;
-	}
-
-	std::vector<CLodGroupDiskIOBatchRequest> requests;
-	requests.push_back(std::move(request));
-	std::vector<bool> queuedByRequest;
-	QueueBatch(requests, &queuedByRequest);
-	return !queuedByRequest.empty() && queuedByRequest[0];
-}
-
-uint32_t CLodDiskStreamingPipeline::QueueBatch(const std::vector<CLodGroupDiskIOBatchRequest>& requests, std::vector<bool>* outQueuedByRequest) {
-	struct PreparedRequest {
-		uint32_t sourceIndex = 0u;
-		CLodDiskStreamingRequest request;
-	};
-
-	if (outQueuedByRequest != nullptr) {
-		outQueuedByRequest->assign(requests.size(), false);
-	}
-
-	std::vector<PreparedRequest> prepared;
-	prepared.reserve(requests.size());
-
-	for (uint32_t requestIndex = 0; requestIndex < static_cast<uint32_t>(requests.size()); ++requestIndex) {
-		const auto& batchRequest = requests[requestIndex];
-		CLodDiskReadGroup group;
-		if (!m_storage.ResolveCLodDiskReadGroup(batchRequest.groupGlobalIndex, group)) {
-			continue;
+void CLodDiskStreamingPipeline::Queue(std::vector<CLodPageReadRequest> requests, std::vector<bool>& accepted) {
+	accepted.assign(requests.size(), false);
+	std::vector<Read> reads;
+	reads.reserve(requests.size());
+	for (size_t index = 0; index < requests.size(); ++index) {
+		const uint32_t part = CLodEntryNamePart(requests[index].page), entry = CLodEntryNameEntry(requests[index].page);
+		std::shared_ptr<CLodMeshDiskSource> source = m_storage.FindCLodDiskSource(part);
+		if (source == nullptr || source->partPages == nullptr || entry >= source->partPages->EntryCount()) continue;
+		const std::vector<CLodPartPages::Page>& pages = source->partPages->pages;
+		const uint32_t count = pages[entry].setCount;
+		if (pages[entry].setPlace != 0u || (!requests[index].poolPages.empty() && requests[index].poolPages.size() != count)) continue;
+		Read read{};
+		read.firstEntry = entry;
+		for (uint32_t place = 0; place < count; ++place) {
+			const CLodPartPages::Page& page = pages[entry + place];
+			ClusterLODGroupDiskLocator locator{};
+			locator.blobOffset = page.offset;
+			locator.blobSizeBytes = page.bytes;
+			locator.checksum = page.checksum;
+			read.locators.push_back(locator);
 		}
-		std::vector<uint32_t>& meshPageIndices = group.meshPageIndices;
-		if ((!batchRequest.segmentNeedsFetch.empty() && batchRequest.segmentNeedsFetch.size() != meshPageIndices.size()) ||
-			(!batchRequest.preAllocatedPages.empty() && batchRequest.preAllocatedPages.size() != meshPageIndices.size())) {
-			spdlog::warn(
-				"CLod streaming: refusing to queue group {} because request page arrays do not cover all group pages",
-				batchRequest.groupGlobalIndex);
-			continue;
-		}
-
-		PreparedRequest preparedRequest{};
-		preparedRequest.sourceIndex = requestIndex;
-		preparedRequest.request.groupGlobalIndex = batchRequest.groupGlobalIndex;
-		preparedRequest.request.groupLocalIndex = group.groupLocalIndex;
-		preparedRequest.request.groupsBase = group.groupsBase;
-		preparedRequest.request.cacheSource = group.source->cacheSource;
-		preparedRequest.request.sharedState = std::move(group.source);
-		preparedRequest.request.pageMapBase = group.pageMapBase;
-		preparedRequest.request.pageCount = static_cast<uint32_t>(meshPageIndices.size());
-		preparedRequest.request.meshPageIndices = std::move(meshPageIndices);
-		if (batchRequest.prefetchedLayout.has_value() && batchRequest.prefetchedLayout->IsValid()) {
-			preparedRequest.request.prefetchedLayout = batchRequest.prefetchedLayout;
-		}
-		preparedRequest.request.segmentNeedsFetch = batchRequest.segmentNeedsFetch;
-		preparedRequest.request.preAllocatedPages = batchRequest.preAllocatedPages;
-		preparedRequest.request.childLayoutPrefetchGroups = batchRequest.childLayoutPrefetchGroups;
-		preparedRequest.request.deferCpuPayloadCopy =
-			batchRequest.deferCpuPayloadCopy;
-		preparedRequest.request.generation = m_clodDiskStreamingGeneration.load(std::memory_order_acquire);
-		preparedRequest.request.priority = batchRequest.priority;
-		preparedRequest.request.ioTaskQueuedNs = CLodIoNowNs();
-		prepared.push_back(std::move(preparedRequest));
+		read.request = std::move(requests[index]);
+		read.source = std::move(source);
+		read.generation = m_clodDiskStreamingGeneration.load(std::memory_order_acquire);
+		read.ioTaskQueuedNs = CLodIoNowNs();
+		reads.push_back(std::move(read));
+		accepted[index] = true;
 	}
-
-	uint32_t queuedCount = 0u;
-	if (!prepared.empty()) {
-		std::lock_guard<std::mutex> lock(m_clodDiskStreamingMutex);
-		for (auto& preparedRequest : prepared) {
-			const uint32_t groupGlobalIndex = preparedRequest.request.groupGlobalIndex;
-			// The set holds every queued or in-flight group: only a group in it can be in the pending queue, so a new
-			// group skips the scan of that queue.
-			auto queuedIt = m_clodDiskStreamingRequests.end();
-			if (m_clodDiskStreamingQueuedGroups.contains(groupGlobalIndex)) {
-				queuedIt = std::find_if(
-					m_clodDiskStreamingRequests.begin(),
-					m_clodDiskStreamingRequests.end(),
-					[groupGlobalIndex](const CLodDiskStreamingRequest& request) {
-						return request.groupGlobalIndex == groupGlobalIndex;
-					});
-			}
-			if (queuedIt != m_clodDiskStreamingRequests.end()) {
-				if (preparedRequest.request.priority >= queuedIt->priority) {
-					*queuedIt = std::move(preparedRequest.request);
-				} else {
-					queuedIt->priority = std::max(queuedIt->priority, preparedRequest.request.priority);
-				}
-				if (outQueuedByRequest != nullptr) {
-					(*outQueuedByRequest)[preparedRequest.sourceIndex] = true;
-				}
-				continue;
-			}
-
-			const auto [_, inserted] = m_clodDiskStreamingQueuedGroups.insert(groupGlobalIndex);
-			if (outQueuedByRequest != nullptr) {
-				(*outQueuedByRequest)[preparedRequest.sourceIndex] = true;
-			}
-			if (inserted) {
-				m_clodDiskStreamingRequests.push_back(std::move(preparedRequest.request));
-				++queuedCount;
-			}
-		}
-	}
-
-	return queuedCount;
+	if (reads.empty()) return;
+	std::lock_guard<std::mutex> lock(m_clodDiskStreamingMutex);
+	m_openReads.fetch_add(static_cast<uint32_t>(reads.size()), std::memory_order_relaxed);
+	m_queuedReads.insert(m_queuedReads.end(), std::make_move_iterator(reads.begin()), std::make_move_iterator(reads.end()));
 }
 
 void CLodDiskStreamingPipeline::FillDebugStats(CLodStreamingDebugStats& stats) const {
@@ -1317,41 +591,15 @@ void CLodDiskStreamingPipeline::FillDebugStats(CLodStreamingDebugStats& stats) c
 	stats.ioTaskBatchSize = CLodIoTaskBatchSize();
 	{
 		std::lock_guard<std::mutex> lock(m_clodDiskStreamingMutex);
-		stats.queuedRequests = static_cast<uint32_t>(m_clodDiskStreamingRequests.size());
-		stats.queuedOrInFlightGroups = static_cast<uint32_t>(m_clodDiskStreamingQueuedGroups.size());
-		stats.dispatchedOrInFlightGroups =
-			stats.queuedOrInFlightGroups > stats.queuedRequests
-				? stats.queuedOrInFlightGroups - stats.queuedRequests
-				: 0u;
+		stats.queuedRequests = static_cast<uint32_t>(m_queuedReads.size());
+		stats.queuedOrInFlightReads = m_openReads.load(std::memory_order_relaxed);
+		stats.dispatchedOrInFlightReads = stats.queuedOrInFlightReads > stats.queuedRequests ? stats.queuedOrInFlightReads - stats.queuedRequests : 0u;
 	}
-	{
-		std::lock_guard<std::mutex> lock(m_clodDiskStreamingResultsMutex);
-		stats.completedResults = static_cast<uint32_t>(m_clodDiskStreamingResults.size());
-		stats.pendingDirectStorageLaunches = static_cast<uint32_t>(m_clodPendingDirectStorageLaunches.size());
-		stats.pendingDirectStorageUploads = static_cast<uint32_t>(m_clodPendingDirectStorageUploads.size());
-
-		auto getCompletedResultSizeBytes = [](const CLodDiskStreamingResult& result) -> uint64_t {
-			uint64_t total = 0;
-			if (result.directStorageGpuUploadPending) {
-				for (uint32_t i = 0; i < static_cast<uint32_t>(result.directStoragePageBlobSizes.size()); ++i) {
-					const bool needsFetch = result.segmentNeedsFetch.empty()
-						|| i >= static_cast<uint32_t>(result.segmentNeedsFetch.size())
-						|| result.segmentNeedsFetch[i];
-					if (needsFetch) {
-						total += static_cast<uint64_t>(result.directStoragePageBlobSizes[i]);
-					}
-				}
-			} else {
-				for (const auto& blob : result.pageBlobs) {
-					total += static_cast<uint64_t>(blob.size());
-				}
-			}
-			return total;
-		};
-		for (const auto& result : m_clodDiskStreamingResults) {
-			stats.completedResultBytes += getCompletedResultSizeBytes(result);
-		}
-	}
+	std::lock_guard<std::mutex> lock(m_clodDiskStreamingResultsMutex);
+	stats.completedResults = static_cast<uint32_t>(m_completions.size());
+	stats.pendingDirectStorageLaunches = static_cast<uint32_t>(m_gpuReadsToLaunch.size());
+	stats.pendingDirectStorageUploads = static_cast<uint32_t>(m_gpuReadsInFlight.size());
+	for (const CLodPageReadCompletion& completion : m_completions) stats.completedResultBytes += completion.bytes;
 }
 
 } // namespace org::clod

@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -104,75 +105,40 @@ bool CLodStreamingSystem::InsertVirtualShadowDependency(
 }
 
 CLodStreamingSystem::VirtualShadowDependencyBucket&
-CLodStreamingSystem::GetOrCreateVirtualShadowDependencyBucket(
-    uint32_t groupIndex) {
-    if (groupIndex >=
-        m_virtualShadowDependencyBucketIndexByGroup.size()) {
-        m_virtualShadowDependencyBucketIndexByGroup.resize(
-            static_cast<size_t>(groupIndex) + 1u,
-            -1);
+CLodStreamingSystem::GetOrCreateVirtualShadowDependencyBucket(uint32_t page) {
+    const auto [it, isNew] = m_virtualShadowDependencyBuckets.try_emplace(page);
+    if (isNew && !m_virtualShadowDependencyBucketPool.empty()) {
+        it->second.dependencies = std::move(m_virtualShadowDependencyBucketPool.back());
+        m_virtualShadowDependencyBucketPool.pop_back();
+        m_virtualShadowActiveDependencySlotCount += it->second.dependencies.size();
     }
-    int32_t& bucketIndex =
-        m_virtualShadowDependencyBucketIndexByGroup[groupIndex];
-    if (bucketIndex < 0) {
-        std::vector<VirtualShadowDependency> dependencies;
-        if (!m_virtualShadowDependencyBucketPool.empty()) {
-            dependencies = std::move(
-                m_virtualShadowDependencyBucketPool.back());
-            m_virtualShadowDependencyBucketPool.pop_back();
-            std::fill(
-                dependencies.begin(),
-                dependencies.end(),
-                VirtualShadowDependency{});
-        }
-        bucketIndex = static_cast<int32_t>(
-            m_virtualShadowDependencyBuckets.size());
-        m_virtualShadowDependencyBuckets.push_back(
-            VirtualShadowDependencyBucket{
-                groupIndex,
-                0u,
-                std::move(dependencies)});
-        m_virtualShadowActiveDependencySlotCount +=
-            m_virtualShadowDependencyBuckets.back()
-                .dependencies.size();
-    }
-    return m_virtualShadowDependencyBuckets[
-        static_cast<size_t>(bucketIndex)];
+    return it->second;
 }
 
 std::vector<CLodStreamingSystem::VirtualShadowDependency>
-CLodStreamingSystem::RemoveVirtualShadowDependencyBucket(uint32_t groupIndex) {
-    if (groupIndex >= m_virtualShadowDependencyBucketIndexByGroup.size()) {
+CLodStreamingSystem::RemoveVirtualShadowDependencyBucket(uint32_t page) {
+    const auto found = m_virtualShadowDependencyBuckets.find(page);
+    if (found == m_virtualShadowDependencyBuckets.end()) {
         return {};
     }
-    const int32_t bucketIndex =
-        m_virtualShadowDependencyBucketIndexByGroup[groupIndex];
-    if (bucketIndex < 0 ||
-        static_cast<size_t>(bucketIndex) >=
-            m_virtualShadowDependencyBuckets.size()) {
-        return {};
-    }
-
-    auto& removedBucket =
-        m_virtualShadowDependencyBuckets[static_cast<size_t>(bucketIndex)];
-    auto dependencies = std::move(removedBucket.dependencies);
-    m_virtualShadowActiveDependencyPairCount -= std::min<uint64_t>(
-        m_virtualShadowActiveDependencyPairCount,
-        removedBucket.dependencyCount);
-    m_virtualShadowActiveDependencySlotCount -= std::min<uint64_t>(
-        m_virtualShadowActiveDependencySlotCount,
-        dependencies.size());
-    const size_t lastIndex = m_virtualShadowDependencyBuckets.size() - 1u;
-    if (static_cast<size_t>(bucketIndex) != lastIndex) {
-        m_virtualShadowDependencyBuckets[static_cast<size_t>(bucketIndex)] =
-            std::move(m_virtualShadowDependencyBuckets[lastIndex]);
-        m_virtualShadowDependencyBucketIndexByGroup[
-            m_virtualShadowDependencyBuckets[static_cast<size_t>(bucketIndex)]
-                .groupIndex] = bucketIndex;
-    }
-    m_virtualShadowDependencyBuckets.pop_back();
-    m_virtualShadowDependencyBucketIndexByGroup[groupIndex] = -1;
+    auto dependencies = std::move(found->second.dependencies);
+    m_virtualShadowActiveDependencyPairCount -= found->second.dependencyCount;
+    m_virtualShadowActiveDependencySlotCount -= dependencies.size();
+    m_virtualShadowDependencyBuckets.erase(found);
     return dependencies;
+}
+
+void CLodStreamingSystem::RecycleVirtualShadowDependencies(std::vector<VirtualShadowDependency>&& dependencies) {
+    if (m_virtualShadowDependencyBucketPool.size() >= 256u) return;
+    std::fill(dependencies.begin(), dependencies.end(), VirtualShadowDependency{});
+    m_virtualShadowDependencyBucketPool.push_back(std::move(dependencies));
+}
+
+void CLodStreamingSystem::DropVirtualShadowDependencies(uint32_t page) {
+    auto dependencies = RemoveVirtualShadowDependencyBucket(page);
+    if (dependencies.empty()) return;
+    m_virtualShadowUpgradeStats.clearedDependencies += dependencies.size();
+    RecycleVirtualShadowDependencies(std::move(dependencies));
 }
 
 void CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies(
@@ -189,134 +155,45 @@ void CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies(
     BASIC_TELEMETRY_SCOPE("CLod.VSM.DependencyBatch");
     size_t expandedPairCount = 0u;
 
-    ++m_virtualShadowBatchSourceGeneration;
-    if (m_virtualShadowBatchSourceGeneration == 0u) {
-        m_virtualShadowBatchSourceGeneration = 1u;
-        std::fill(
-            m_virtualShadowBatchSourceGenerationByGroup.begin(),
-            m_virtualShadowBatchSourceGenerationByGroup.end(),
-            0u);
-    }
-    m_virtualShadowMissingGroupsScratch.clear();
-
-    for (uint32_t inputIndex = 0u;
-         inputIndex < requests.size();
-         ++inputIndex) {
-        const auto& request = requests[inputIndex];
-        uint32_t sourceGroup = request.dependencyKey; // CLod's dependency key is the source group
-        if (const auto standIn = m_partStandIns.find(sourceGroup); standIn != m_partStandIns.end() && standIn->second.loaded) {
-            // Drawn with tables older than the part.
-            bool found = false;
-            ForEachPartBaseGroup(standIn->second, [&](uint32_t baseGroup) {
-                if (!found) sourceGroup = baseGroup;
-                found = true;
-            });
-        }
-        if (sourceGroup >= m_virtualShadowResidencyGenerationByGroup.size()) {
-            m_virtualShadowResidencyGenerationByGroup.resize(
-                static_cast<size_t>(sourceGroup) + 1u,
-                1u);
-        }
-        if (IsGroupResident(sourceGroup)) {
+    // What each page asked about waits for: many shadow pages wait for the same.
+    std::unordered_map<uint32_t, std::vector<VirtualShadowDependencyBucket*>> waitedFor;
+    for (const auto& request : requests) {
+        // CLod's dependency key is the page. With tables older than a part, it is what stood for the part.
+        const uint32_t source = m_streamer.Resolve(request.dependencyKey);
+        const VirtualShadowDependency dependency{org::vsm::VsmPageToken{
+            request.PhysicalPageIndex(),
+            request.allocationGeneration,
+            request.contentGeneration,
+            request.ClipmapIndex(),
+            request.VirtualAddress()}};
+        if (m_streamer.IsPublished(source)) {
             // Readback trails promotion. Queue the exact latest token directly
-            // when the source group is already resident.
-            QueueVirtualShadowReadyDependency(VirtualShadowDependency{
-                org::vsm::VsmPageToken{
-                    request.PhysicalPageIndex(),
-                    request.allocationGeneration,
-                    request.contentGeneration,
-                    request.ClipmapIndex(),
-                    request.VirtualAddress()},
-                m_virtualShadowResidencyGenerationByGroup[sourceGroup]});
+            // when the page is already usable.
+            QueueVirtualShadowReadyDependency(dependency);
             ++m_virtualShadowUpgradeStats.dependenciesObserved;
             ++m_virtualShadowUpgradeStats.lateResidentDependencies;
             ++m_virtualShadowUpgradeStats.eventsQueued;
             continue;
         }
 
-        if (sourceGroup >=
-            m_virtualShadowBatchSourceGenerationByGroup.size()) {
-            const size_t newSize =
-                static_cast<size_t>(sourceGroup) + 1u;
-            m_virtualShadowBatchSourceGenerationByGroup.resize(
-                newSize,
-                0u);
-            m_virtualShadowBatchSourceChainOffsetByGroup.resize(
-                newSize,
-                0u);
-            m_virtualShadowBatchSourceChainCountByGroup.resize(
-                newSize,
-                0u);
-        }
-        if (m_virtualShadowBatchSourceGenerationByGroup[sourceGroup] !=
-            m_virtualShadowBatchSourceGeneration) {
-            const uint32_t chainOffset = static_cast<uint32_t>(
-                m_virtualShadowMissingGroupsScratch.size());
-            std::vector<uint32_t>& missingGroups = m_missingAncestorsScratch;
-            missingGroups.clear();
-            AppendMissingAncestors(sourceGroup, missingGroups);
-            if (!IsGroupResident(sourceGroup)) {
-                missingGroups.push_back(sourceGroup);
+        const auto [chain, isNew] = waitedFor.try_emplace(source);
+        if (isNew) {
+            // It, and what it waits for: the first that arrives lets more detail in.
+            m_virtualShadowMissingPagesScratch.clear();
+            m_streamer.AppendUnpublished(source, m_virtualShadowMissingPagesScratch);
+            for (const uint32_t page : m_virtualShadowMissingPagesScratch) {
+                chain->second.push_back(&GetOrCreateVirtualShadowDependencyBucket(page));
             }
-            for (const uint32_t groupIndex : missingGroups) {
-                if (groupIndex >=
-                    m_virtualShadowResidencyGenerationByGroup.size()) {
-                    m_virtualShadowResidencyGenerationByGroup.resize(
-                        static_cast<size_t>(groupIndex) + 1u,
-                        1u);
-                }
-                GetOrCreateVirtualShadowDependencyBucket(groupIndex);
-                m_virtualShadowMissingGroupsScratch.push_back(
-                    VirtualShadowMissingGroup{
-                        groupIndex,
-                        m_virtualShadowResidencyGenerationByGroup[groupIndex],
-                        static_cast<uint32_t>(
-                            m_virtualShadowDependencyBucketIndexByGroup[
-                                groupIndex])});
-            }
-            m_virtualShadowBatchSourceGenerationByGroup[sourceGroup] =
-                m_virtualShadowBatchSourceGeneration;
-            m_virtualShadowBatchSourceChainOffsetByGroup[sourceGroup] =
-                chainOffset;
-            m_virtualShadowBatchSourceChainCountByGroup[sourceGroup] =
-                static_cast<uint32_t>(
-                    m_virtualShadowMissingGroupsScratch.size()) -
-                chainOffset;
         }
-
-        const uint32_t chainOffset =
-            m_virtualShadowBatchSourceChainOffsetByGroup[sourceGroup];
-        const uint32_t chainCount =
-            m_virtualShadowBatchSourceChainCountByGroup[sourceGroup];
-        VirtualShadowDependency dependency{
-            org::vsm::VsmPageToken{
-                request.PhysicalPageIndex(),
-                request.allocationGeneration,
-                request.contentGeneration,
-                request.ClipmapIndex(),
-                request.VirtualAddress()},
-            0u};
-        for (uint32_t missingIndex = 0u;
-             missingIndex < chainCount;
-             ++missingIndex) {
-            const auto& missing =
-                m_virtualShadowMissingGroupsScratch[
-                    chainOffset + missingIndex];
-            auto& bucket = m_virtualShadowDependencyBuckets[
-                missing.dependencyBucketIndex];
-            dependency.residencyGeneration =
-                missing.residencyGeneration;
-            const bool inserted =
-                InsertVirtualShadowDependency(bucket, dependency);
-            if (inserted) {
+        for (VirtualShadowDependencyBucket* const bucket : chain->second) {
+            if (InsertVirtualShadowDependency(*bucket, dependency)) {
                 ++m_virtualShadowActiveDependencyPairCount;
             } else {
                 ++m_virtualShadowUpgradeStats.dependenciesDeduplicated;
             }
             ++expandedPairCount;
         }
-        m_virtualShadowUpgradeStats.dependenciesObserved +=
-            chainCount;
+        m_virtualShadowUpgradeStats.dependenciesObserved += chain->second.size();
     }
 
     m_virtualShadowUpgradeStats.activeDependencyGroups =
@@ -365,10 +242,10 @@ void CLodStreamingSystem::RecordVirtualShadowUpgradeDependencies(
         m_virtualShadowActiveDependencySlotCount);
 }
 
-void CLodStreamingSystem::QueueVirtualShadowUpgradeForPromotion(uint32_t groupIndex) {
+void CLodStreamingSystem::QueueVirtualShadowUpgradeForPromotion(uint32_t page) {
     ZoneScopedN("CLodStreamingSystem::QueueVirtualShadowUpgradeForPromotion");
     BASIC_TELEMETRY_SCOPE("CLod.VSM.Promotion");
-    auto dependencies = RemoveVirtualShadowDependencyBucket(groupIndex);
+    auto dependencies = RemoveVirtualShadowDependencyBucket(page);
     if (dependencies.empty()) {
         ++m_virtualShadowUpgradeStats.promotionsWithoutDependencies;
         return;
@@ -384,14 +261,7 @@ void CLodStreamingSystem::QueueVirtualShadowUpgradeForPromotion(uint32_t groupIn
         ++queuedCount;
     }
     m_virtualShadowUpgradeStats.eventsQueued += queuedCount;
-    std::fill(
-        dependencies.begin(),
-        dependencies.end(),
-        VirtualShadowDependency{});
-    if (m_virtualShadowDependencyBucketPool.size() < 256u) {
-        m_virtualShadowDependencyBucketPool.push_back(
-            std::move(dependencies));
-    }
+    RecycleVirtualShadowDependencies(std::move(dependencies));
 }
 
 void CLodStreamingSystem::PublishVirtualShadowUpgradeUpload() {
@@ -533,41 +403,23 @@ void CLodStreamingSystem::InvalidateVirtualShadowUpgradeUploadMappings() {
 void CLodStreamingSystem::ClearVirtualShadowUpgradeState() {
     ZoneScopedN("CLodStreamingSystem::ClearVirtualShadowUpgradeState");
     uint64_t cleared = 0u;
-    for (auto& bucket : m_virtualShadowDependencyBuckets) {
+    for (const auto& [_, bucket] : m_virtualShadowDependencyBuckets) {
         cleared += bucket.dependencyCount;
-        std::fill(
-            bucket.dependencies.begin(),
-            bucket.dependencies.end(),
-            VirtualShadowDependency{});
-        if (m_virtualShadowDependencyBucketPool.size() < 256u) {
-            m_virtualShadowDependencyBucketPool.push_back(
-                std::move(bucket.dependencies));
-        }
     }
     cleared += m_virtualShadowReadyTouchedPhysicalPages.size();
     m_virtualShadowUpgradeStats.clearedDependencies += cleared;
     m_virtualShadowDependencyBuckets.clear();
     m_virtualShadowActiveDependencyPairCount = 0u;
     m_virtualShadowActiveDependencySlotCount = 0u;
-    std::fill(
-        m_virtualShadowDependencyBucketIndexByGroup.begin(),
-        m_virtualShadowDependencyBucketIndexByGroup.end(),
-        -1);
     m_virtualShadowDependencyBucketPool.clear();
     m_virtualShadowReadyByPhysicalPage.clear();
     m_virtualShadowReadyFlagsByPhysicalPage.clear();
     m_virtualShadowReadyTouchedPhysicalPages.clear();
     m_virtualShadowReadbackBatchScratch.clear();
-    m_virtualShadowMissingGroupsScratch.clear();
-    m_virtualShadowBatchSourceGenerationByGroup.clear();
-    m_virtualShadowBatchSourceChainOffsetByGroup.clear();
-    m_virtualShadowBatchSourceChainCountByGroup.clear();
-    m_virtualShadowBatchSourceGeneration = 0u;
     // In-flight publications keep their slots and bytes until frame retirement.
     // Cancelled reservations cannot reappear as work for a newer graph generation.
     m_virtualShadowUpgradeQueue.DiscardUnsubmitted([](const auto&) { return true; });
     InvalidateVirtualShadowUpgradeUploadMappings();
-    m_virtualShadowResidencyGenerationByGroup.clear();
 }
 
 } // namespace org::clod

@@ -87,24 +87,33 @@ std::shared_ptr<CLodGeometryStore::PortalPart> CLodGeometryStore::FindOrNamePart
 		part->state = registered->second;
 		return part;
 	}
-	const CLodGpuGroup standIn{};
-	auto view = m_clusterLODGroups->AddData(&standIn, sizeof(standIn), sizeof(standIn));
-	if (view == nullptr) return nullptr;
-	const uint64_t group = view->GetOffset() / sizeof(CLodGpuGroup);
+	// The group is of a part of its own, which has nothing: requests name parts, and the loaded part's number is not known yet.
+	const CLodMeshMetadata standInRow{};
+	auto rowView = m_clodMeshMetadata->AddData(&standInRow, sizeof(standInRow), sizeof(standInRow));
+	if (rowView == nullptr) return nullptr;
+	CLodGpuGroup standIn{};
+	const uint64_t number = rowView->GetOffset() / sizeof(CLodMeshMetadata);
+	standIn.partIndex = static_cast<uint32_t>(number);
+	auto view = number < kMaxCLodParts ? m_clusterLODGroups->AddData(&standIn, sizeof(standIn), sizeof(standIn)) : nullptr;
+	const uint64_t group = view != nullptr ? view->GetOffset() / sizeof(CLodGpuGroup) : CLodMaxGlobalGroups;
 	if (group >= CLodMaxGlobalGroups) {
-		m_clusterLODGroups->Deallocate(view.get());
+		if (view != nullptr) m_clusterLODGroups->Deallocate(view.get());
+		m_clodMeshMetadata->Deallocate(rowView.get());
 		return nullptr;
 	}
 	part->standInGroup = static_cast<uint32_t>(group);
 	part->standInGroupView = std::move(view);
+	part->standInPart = standIn.partIndex;
+	part->standInPartView = std::move(rowView);
 	{
 		std::lock_guard lock(m_partLoadsMutex);
-		m_partsByStandIn.emplace(part->standInGroup, part);
+		m_partsByStandIn.emplace(part->standInPart, part);
 	}
 	CLodStreamingDomainEvent event;
 	event.kind = CLodStreamingDomainEventKind::PartNamed;
 	event.groupsBase = part->standInGroup;
 	event.groupCount = 1u;
+	event.standInPart = part->standInPart;
 	PublishCLodStreamingDomainEvent(std::move(event));
 	return part;
 }
@@ -191,7 +200,7 @@ bool CLodGeometryStore::MakePortalLinks(const CLodMeshRegistration& registration
 			// Nothing stands in for a portal of a coarsest group, or of one marked so. Its part is loaded before a view needs it.
 			const auto& part = links->parts[portal.stackDepth];
 			const bool standIn = (state.groups[group].flags & CLOD_GROUP_FLAG_NO_STAND_IN) == 0u && !state.parents.Of(group).empty();
-			if (!standIn && part->state == nullptr && !part->failed) RequestCLodPart(part->standInGroup, UINT32_MAX);
+			if (!standIn && part->state == nullptr && !part->failed) RequestCLodPart(part->standInPart, UINT32_MAX);
 			continue;
 		}
 		if (links->inside.contains(key)) continue;
@@ -346,13 +355,21 @@ void CLodGeometryStore::ResolveLinkTargets(CLodSharedStreamingState& state, std:
 	for (const uint32_t group : groups) resolve(group, resolve);
 }
 
-void CLodGeometryStore::AppendEarlyRanges(std::vector<CLodActiveGroupRange>& out, const CLodSharedStreamingState& state) {
+void CLodGeometryStore::AppendEarlyPages(std::vector<CLodStreamedPart::EarlyPage>& out, const CLodSharedStreamingState& state) const {
 	if (state.portalLinks == nullptr || state.portalLinks->inside.empty()) return;
 	for (const auto& [group, targets] : state.portalLinks->entered) {
 		if (std::ranges::all_of(targets, [](const auto& target) { return (target.first & kOtherMesh) != 0u; })) continue;
 		const auto needed = state.linkTargetsByLocal.find(group);
 		if (needed == state.linkTargetsByLocal.end()) continue;
-		for (const LinkTarget& target : needed->second) out.push_back({ .groupsBase = target.group, .groupCount = 1u, .branches = target.branches });
+		for (const LinkTarget& target : needed->second) {
+			uint32_t local = 0u;
+			const auto of = target.group - state.groupsBase < state.groupCount ? nullptr : m_clodGroupRangeIndex.Find(target.group, local);
+			const CLodSharedStreamingState& owner = of != nullptr ? *of : state; // which may not be in the index yet
+			if (of == nullptr) local = target.group - state.groupsBase;
+			if (owner.partPages == nullptr || local >= owner.partPages->entryOfGroup.size()) continue; // or a part that is not loaded
+			const uint32_t entry = owner.partPages->entryOfGroup[local];
+			if (entry != CLodPartPages::kNoEntry) out.push_back({ CLodPackEntryName(entry, owner.clodMeshMetadataIndex), target.branches });
+		}
 	}
 }
 
@@ -474,6 +491,7 @@ void CLodGeometryStore::FinishPart(PortalPart& part, CLodStreamingDomainEvent ev
 	part.waitingRoots.clear();
 	event.groupsBase = part.standInGroup;
 	event.groupCount = 1u;
+	event.standInPart = part.standInPart;
 	{
 		std::lock_guard lock(m_partLoadsMutex);
 		event.priority = part.priority;
@@ -486,7 +504,7 @@ void CLodGeometryStore::FinishPart(PortalPart& part, CLodStreamingDomainEvent ev
 void CLodGeometryStore::FinishLoadedPart(PortalPart& part) {
 	CLodStreamingDomainEvent event;
 	event.kind = CLodStreamingDomainEventKind::PartLoaded;
-	AppendGlobalRanges(event.baseRanges, part.state->baseRanges, part.state->groupsBase, part.state->groupCount);
+	event.loadedPart = part.state->clodMeshMetadataIndex;
 	FinishPart(part, std::move(event));
 }
 
@@ -500,9 +518,9 @@ void CLodGeometryStore::FailPart(PortalPart& part, std::string_view reason) {
 	FinishPart(part, std::move(event));
 }
 
-void CLodGeometryStore::RequestCLodPart(uint32_t standInGroup, uint32_t priority) {
+void CLodGeometryStore::RequestCLodPart(uint32_t standInPart, uint32_t priority) {
 	std::lock_guard lock(m_partLoadsMutex);
-	const auto found = m_partsByStandIn.find(standInGroup);
+	const auto found = m_partsByStandIn.find(standInPart);
 	if (found == m_partsByStandIn.end() || found->second->stage == PortalPart::Stage::Done) return;
 	PortalPart& part = *found->second;
 	const bool rose = std::max(priority, 1u) > part.priority;
@@ -513,7 +531,7 @@ void CLodGeometryStore::RequestCLodPart(uint32_t standInGroup, uint32_t priority
 	} else if (!rose) {
 		return;
 	}
-	if (part.stage == PortalPart::Stage::Requested) m_partRequests.emplace(part.priority, standInGroup);
+	if (part.stage == PortalPart::Stage::Requested) m_partRequests.emplace(part.priority, standInPart);
 }
 
 void CLodGeometryStore::ServiceCLodParts() {
@@ -585,7 +603,7 @@ void CLodGeometryStore::StartPartRead(const std::shared_ptr<ICLodTaskScope>& sco
 		std::lock_guard lock(m_partLoadsMutex);
 		--m_partReadsInFlight;
 		read->part->stage = PortalPart::Stage::Requested;
-		m_partRequests.emplace(read->part->priority, read->part->standInGroup);
+		m_partRequests.emplace(read->part->priority, read->part->standInPart);
 	}
 }
 

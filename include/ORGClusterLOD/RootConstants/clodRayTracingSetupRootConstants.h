@@ -246,12 +246,12 @@
 // Shared with CLodRayTracingSystem.cpp.
 #define CLOD_RT_CACHE_MAX_RUN_CLUSTERS 512u
 // The runs this frame knows (clodRayTracingCache.hlsli): a hash table made anew every frame in one half of its buffer, by the
-// frame number's lowest bit. The other half is the last frame's. Rows, 32 bytes: [page, group + 1, entry + 1, the page's content
-// stamp, frame mark, transient, clusters (CLodPageRun), material identity]. The stamp, the mark and the identity are the list's: a
-// run that only an entry names has none. Transient: 0, or in the transient arena this frame, with TRANSIENT_DIRECT | its first
+// frame number's lowest bit. The other half is the last frame's. Rows, 40 bytes: [page name + 1, group + 1, entry + 1, the page's content
+// stamp, frame mark, transient, clusters (CLodPageRun), material identity, the page's address, 0]. The stamp, the mark, the
+// identity and the address are the list's: a run that only an entry names has none. Transient: 0, or in the transient arena this frame, with TRANSIENT_DIRECT | its first
 // CLAS ID, or the entry + 1 whose IDs it takes.
 #define CLOD_RT_RUN_ROWS (1u << 18) // Over twice the entries and what a frame can ask for.
-#define CLOD_RT_RUN_ROW_BYTES 32u
+#define CLOD_RT_RUN_ROW_BYTES 40u // Of 8: its key is claimed with a 64-bit exchange.
 #define CLOD_RT_RUN_ROW_PROBES 64u
 #define CLOD_RT_RUN_ROW_ENTRY_OFFSET 8u
 #define CLOD_RT_RUN_ROW_STAMP_OFFSET 12u
@@ -259,6 +259,7 @@
 #define CLOD_RT_RUN_ROW_TRANSIENT_OFFSET 20u
 #define CLOD_RT_RUN_ROW_CLUSTERS_OFFSET 24u
 #define CLOD_RT_RUN_ROW_IDENTITY_OFFSET 28u
+#define CLOD_RT_RUN_ROW_PAGE_OFFSET 32u // Where the page is this frame.
 #define CLOD_RT_CACHE_REQUESTED 0x80000000u // In a frame mark: the list needed the run and it had no current CLAS.
 #define CLOD_RT_CACHE_INVALID 0xFFFFFFFFu
 #define CLOD_RT_CACHE_UNIT_BYTES 128u
@@ -272,8 +273,8 @@
 #define CLOD_RT_TRANSIENT_DIRECT 0x80000000u // In a transient word: the rest is the run's first CLAS ID.
 
 // Entries, 116 bytes: [page (0: free), page count, first page, micromap table slot + 1, chunk count, chunks (16), packed units,
-// built frame, content stamp, clusters (CLodPageRun), last frame used, flags, group + 1, material identity].
-#define CLOD_RT_CACHE_ENTRY_BYTES 116u
+// built frame, content stamp, clusters (CLodPageRun), last frame used, flags, group + 1, material identity, page address].
+#define CLOD_RT_CACHE_ENTRY_BYTES 120u
 #define CLOD_RT_CACHE_ENTRY_OMM_OFFSET 12u
 #define CLOD_RT_CACHE_ENTRY_CHUNKS_OFFSET 20u
 #define CLOD_RT_CACHE_ENTRY_UNITS_OFFSET 84u
@@ -284,6 +285,7 @@
 #define CLOD_RT_CACHE_ENTRY_FLAGS_OFFSET 104u
 #define CLOD_RT_CACHE_ENTRY_GROUP_OFFSET 108u
 #define CLOD_RT_CACHE_ENTRY_IDENTITY_OFFSET 112u // Whose micromaps its run asks for: with no table slot, it waits for them. 0: none, or none were baked.
+#define CLOD_RT_CACHE_ENTRY_PAGE_OFFSET 116u // Where the page was when its CLAS were built, which their infos send hits to: current while it is there.
 #define CLOD_RT_CACHE_ENTRY_FLAG_BASE 1u // Of its part's base, which nothing coarser stands in for.
 
 // The demand bitset over this frame's rows, raw words: a summary bit per bitset word, then a bit per row.

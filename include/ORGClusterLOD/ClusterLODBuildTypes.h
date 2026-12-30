@@ -286,6 +286,8 @@ struct ClusterLODExternalPart
 	bool operator==(const ClusterLODExternalPart&) const = default;
 };
 
+struct CLodPartPages; // Runtime/CLodPartPages.h
+
 struct ClusterLODPrebuiltData
 {
 	std::vector<ClusterLODGroup> groups;
@@ -295,6 +297,7 @@ struct ClusterLODPrebuiltData
 	std::vector<ClusterLODGroupChunk> groupChunks;
 	std::vector<ClusterLODGroupDiskLocator> groupDiskLocators;
 	std::vector<ClusterLODGroupDiskLocator> pageDiskLocators;
+	std::shared_ptr<const CLodPartPages> partPages; // of an entry of the cache: made from its index, not stored
 	std::vector<uint32_t> groupPageReferences;
 	std::vector<uint32_t> groupPageReferenceOffsets;
 	uint32_t trianglePageCount = 0;

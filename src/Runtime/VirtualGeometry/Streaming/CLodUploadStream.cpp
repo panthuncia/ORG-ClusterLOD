@@ -321,10 +321,7 @@ void CLodUploadStream::Stage(
 
 std::shared_ptr<CLodUploadBatch> CLodUploadStream::Seal(
     uint64_t generation,
-    uint64_t batchId,
-    std::vector<uint32_t>& affectedGroups,
-    std::vector<uint32_t>& retiringPages,
-    uint64_t nonResidentEpoch) {
+    uint64_t batchId) {
     EndBulkUpload();
     if (m_copies.empty()) return {};
     auto batch = std::make_shared<CLodUploadBatch>();
@@ -333,9 +330,6 @@ std::shared_ptr<CLodUploadBatch> CLodUploadStream::Seal(
     batch->ticket->batchId = batchId;
     batch->copies.swap(m_copies);
     batch->pages.swap(m_openPages);
-    batch->affectedGroups.swap(affectedGroups);
-    batch->retiringPages.swap(retiringPages);
-    batch->nonResidentEpoch = nonResidentEpoch;
     m_activePage.reset();
 
     std::unordered_set<org::Resource*> seen;

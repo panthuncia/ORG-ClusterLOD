@@ -23,36 +23,26 @@ public:
 	virtual void GetCLodStreamingDomainSnapshot(org::clod::CLodStreamingDomainSnapshot&) const = 0;
 	virtual void DrainCLodStreamingDomainEvents(
 		std::vector<org::clod::CLodStreamingDomainEvent>&, uint64_t&) = 0;
-	// The groups whose clusters refine into a group, in the active branches: it can be resident only while all of them are.
+	// The groups whose clusters refine into a group, in the active branches. What the pages' dependencies are checked against
+	// (ORGCLOD_STREAMING_VALIDATE).
 	virtual void GetCLodParentGroups(uint32_t, std::vector<uint32_t>&) const = 0;
-	virtual void GetCLodChildGroups(uint32_t, std::vector<uint32_t>&) const = 0;
-	// The CLOD_BRANCH_* the views take; parents and children of forked DAGs follow it.
+	// The CLOD_BRANCH_* the views take; the parents of forked DAGs follow it.
 	virtual void SetCLodActiveBranches(uint32_t) = 0;
 	virtual org::clod::CLodStreamingDebugStats GetCLodStreamingDebugStats() const = 0;
 	virtual void ProcessCLodDiskStreamingIO() = 0;
-	virtual void DrainCompletedCLodDiskStreamingGroups(
-		std::vector<org::clod::CLodDiskStreamingCompletion>&) = 0;
-	virtual bool EvictCLodGroupResidency(uint32_t, bool) = 0;
-	// Marks a non-resident group in the page map as one that will not be loaded (CLOD_PAGE_MAP_UNLOADABLE_BYTE_OFFSET), for
-	// culling. Committing the group or evicting it with its page map entries removes the mark.
-	virtual void MarkCLodGroupUnloadable(uint32_t) {}
-	// Asks for the part that a group of a PartNamed event stands for. ServiceCLodParts, called once a service pass, starts the reads and
+	// The reads of pages by name (CLodPageReadRequest): each one that is accepted has one completion.
+	virtual void QueueCLodPageReads(std::vector<org::clod::CLodPageReadRequest>, std::vector<bool>& accepted) = 0;
+	virtual void DrainCompletedCLodPageReads(std::vector<org::clod::CLodPageReadCompletion>&) = 0;
+	// Written in place, in the order of the streaming uploads: where a part's root page is (CLod::RootPages), 0 for nowhere.
+	virtual void SetCLodRootPageAddress(uint32_t part, uint32_t address) = 0;
+	// Until traversal reads the directory (stage 7 of BasicRenderer docs/clod-unified-parts-plan.md): the page map entries of the groups in
+	// the pages from entry on that are used together. Zeros: they are nowhere. No addresses: they will not be loaded, for culling.
+	virtual void WriteCLodPageMap(uint32_t part, uint32_t entry, std::span<const uint32_t> addresses) = 0;
+	// Asks for the part that a PartNamed event's number stands for. ServiceCLodParts, called once a service pass, starts the reads and
 	// registers what was read, in the background and a bounded amount each time.
 	virtual void RequestCLodPart(uint32_t, uint32_t /*priority*/) {}
 	virtual void ServiceCLodParts() {}
-	virtual bool CommitCLodGroupResidency(uint32_t, const ClusterLODGroupChunk&,
-		std::span<const uint32_t>, std::span<const GroupPageMapEntry>,
-		std::span<const PagePool::PageAllocation>, uint64_t = 0u) = 0;
-	virtual uint32_t QueueCLodGroupDiskIOBatch(
-		const std::vector<org::clod::CLodGroupDiskIOBatchRequest>&,
-		std::vector<bool>* = nullptr) = 0;
-	virtual bool QueueCLodGroupDiskIO(uint32_t, const std::vector<bool>& = {},
-		const std::vector<uint32_t>& = {}, uint32_t = 0u,
-		const CLodCache::GroupPayloadLayoutMetadata* = nullptr) = 0;
-	virtual bool TryGetCLodGroupPayloadLayout(uint32_t,
-		CLodCache::GroupPayloadLayoutMetadata&, std::string* = nullptr) = 0;
-	// Whether groups whose pages are pre-allocated read straight into the page pool (the storage's GPU reads), so their
-	// children's layouts are worth prefetching with them.
+	// Whether reads with pages of the pool go straight there (the storage's GPU reads).
 	virtual bool IsCLodGpuDirectReadEnabled() const = 0;
 	// GPU reads prepared but not launched, and launched but not finished.
 	virtual std::pair<std::size_t, std::size_t> GetPendingCLodGpuReadCounts() const = 0;
@@ -60,7 +50,6 @@ public:
 	// pages). False when nothing was launched.
 	virtual bool LaunchPendingCLodGpuReads(org::modules::FileReadFencePoint after) = 0;
 	virtual void InvalidateCLodDiskStreamingPipeline() = 0;
-	virtual org::clod::CLodGroupStreamingInfo GetCLodGroupStreamingInfo(uint32_t) const = 0;
 	virtual PagePool* GetCLodPagePool() const = 0;
 	virtual void SetCLodStreamingUploadFunction(PagePool::UploadFn) = 0;
 	virtual void SetCLodStreamingWakeFunction(std::function<void()>) = 0;

@@ -22,7 +22,7 @@ namespace {
 using limits_test::Gpu;
 using limits_test::ReadText;
 
-enum Buffer : uint32_t { Ctrl, Entries, PageNext, PageRefs, Queues, Table, Rebuilds, OmmTable, OmmUsed, OmmWanted };
+enum Buffer : uint32_t { Ctrl, Entries, PageNext, PageRefs, Queues, Table, Rebuilds, OmmTable, OmmUsed, OmmWanted, Rows };
 constexpr uint32_t kPagesPerSlab = 128u, kSlabs = 6u, kPages = kPagesPerSlab * kSlabs, kFirstPage = 100u;
 constexpr uint32_t kFrame = 1000u, kProtected = 3u, kEntries = 1024u, kKeepAge = 300u, kIdleFrames = 600u;
 constexpr uint32_t kStates[kSlabs] = { CLOD_RT_SLAB_KEPT, CLOD_RT_SLAB_OPEN, CLOD_RT_SLAB_CLOSING, CLOD_RT_SLAB_NONE, CLOD_RT_SLAB_OPEN, CLOD_RT_SLAB_CLOSING };
@@ -49,6 +49,8 @@ constexpr char kBind[] = R"(
 #define CLOD_RT_CACHE_OMM_USED_UAV 17
 #undef CLOD_RT_CACHE_OMM_WANTED_UAV
 #define CLOD_RT_CACHE_OMM_WANTED_UAV 19
+#undef CLOD_RT_CACHE_RUN_ROWS_UAV
+#define CLOD_RT_CACHE_RUN_ROWS_UAV 21
 #undef CLOD_RT_CACHE_OMM_ACTIVE
 #define CLOD_RT_CACHE_OMM_ACTIVE 1u
 #undef CLOD_RT_CACHE_OMM_RETIRE_WINDOW
@@ -69,11 +71,8 @@ constexpr char kBind[] = R"(
 #define CLOD_RT_CACHE_WATERMARK_PAGES 0u
 #undef CLOD_RT_CACHE_BUDGET
 #define CLOD_RT_CACHE_BUDGET 64u
-// Pages: the part that owns page p is p + 100, and its content is 9, but page 900's, which has changed.
-struct CLodPartPageHeader { uint owner; uint contentStamp; };
-uint CLodPageDescriptorIndex(uint page) { return page; }
-uint CLodPageByteOffset(uint page) { return 0u; }
-CLodPartPageHeader CLodLoadPartPageHeader(uint page, uint offset) { CLodPartPageHeader part; part.owner = page + 100u; part.contentStamp = page == 900u ? 8u : 9u; return part; }
+uint CLodPageNamePart(uint name) { return name >> 15u; }
+uint CLodPageNameEntry(uint name) { return name & 0x7FFFu; }
 )";
 static_assert(kPages == 768u && kEntries == 1024u);
 
@@ -90,6 +89,8 @@ struct Kernels {
 	Kernels() {
 		const std::string scene = ReadText(CLOD_RT_SCENE_BUILD);
 		text = ReadText(CLOD_RT_CONSTANTS) + kBind;
+		const std::string cache = ReadText(CLOD_RT_CACHE_INCLUDE);
+		for (const char* function : { "uint CLodRtRunRowOffset(", "uint CLodRtRunRowHash(", "uint CLodRtFindRunRow(" }) text += vsm_review::Block(cache, function) + "\n";
 		for (const char* function : { "uint CLodRtCacheFrame(", "void CLodRtCacheCount(", "uint CLodRtSlabWord(", "uint CLodRtPageSlabState(", "uint CLodRtQueueCount(",
 				 "uint CLodRtQueueBase(", "uint CLodRtQueuePushPlaces(", "void CLodRtQueueWrite(", "uint CLodRtQueueAvailable(", "void CLodRtCacheFreeEntry(",
 				 "bool CLodRtPageFree(", "void CLodRtCacheCountPagesCS(", "void CLodRtCachePlacePagesCS(", "void CLodRtCacheListPagesCS(", "uint CLodRtOmmHash(", "uint CLodRtOmmLookup(",
@@ -159,15 +160,41 @@ void FreePages(Kernels& k) {
 
 struct Entry {
 	uint32_t id, idle, flags, firstPage, secondPage; // secondPage 0: none
-	uint32_t identity = 0, ommSlotPlusOne = 0, geometryPage = 0; // geometryPage 0: id + 1
+	uint32_t identity = 0, ommSlotPlusOne = 0;
+	bool replaced = false; // its page has other content, or another place, by now
 };
+
+// The part of an entry's page, the page's place in it, and the key of the entry's run.
+uint32_t PartOf(uint32_t id) { return id + 101u; }
+uint32_t EntryOf(uint32_t id) { return id % 7u + 1u; }
+uint32_t KeyOf(uint32_t id) { return (PartOf(id) << 15u | EntryOf(id)) + 1u; }
+
+// As the shader's CLodRtRunRowHash.
+uint32_t RowOf(uint32_t name, uint32_t group) {
+	uint32_t key = name * 0x9E3779B1u ^ group;
+	key = (key ^ (key >> 16u)) * 0x85EBCA6Bu;
+	key = (key ^ (key >> 13u)) * 0xC2B2AE35u;
+	return (key ^ (key >> 16u)) & (CLOD_RT_RUN_ROWS - 1u);
+}
 
 // Returns the pages' users after Evict, and leaves the rest in the buffers.
 void Evict(Kernels& k, const std::vector<Entry>& list, uint32_t flags) {
 	std::vector<uint32_t> entries(kEntries * CLOD_RT_CACHE_ENTRY_BYTES / 4u), refs(kPages), next(kPages);
+	constexpr uint32_t kRowWords = CLOD_RT_RUN_ROW_BYTES / 4u;
+	static_assert(kFrame % 2u == 0u); // The frame's half of the rows is the first.
+	std::vector<uint32_t> rows(2u * CLOD_RT_RUN_ROWS * kRowWords);
 	for (const Entry& e : list) {
 		uint32_t* words = entries.data() + size_t{ e.id } * (CLOD_RT_CACHE_ENTRY_BYTES / 4u);
-		words[0] = e.geometryPage ? e.geometryPage : e.id + 1u;
+		words[0] = KeyOf(e.id);
+		if (e.idle == 0u) { // The list needed its run: found it current, or asked for another in its place.
+			uint32_t row = RowOf(KeyOf(e.id), 1u);
+			while (rows[size_t{ row } * kRowWords] != 0u) row = (row + 1u) & (CLOD_RT_RUN_ROWS - 1u);
+			uint32_t* r = rows.data() + size_t{ row } * kRowWords;
+			r[0] = KeyOf(e.id);
+			r[1] = 1u;
+			r[CLOD_RT_RUN_ROW_ENTRY_OFFSET / 4u] = e.id + 1u;
+			r[CLOD_RT_RUN_ROW_MARK_OFFSET / 4u] = e.replaced ? kFrame | CLOD_RT_CACHE_REQUESTED : kFrame;
+		}
 		words[CLOD_RT_CACHE_ENTRY_OMM_OFFSET / 4u] = e.ommSlotPlusOne;
 		words[CLOD_RT_CACHE_ENTRY_IDENTITY_OFFSET / 4u] = e.identity;
 		words[1] = e.secondPage ? 2u : 1u;
@@ -184,6 +211,7 @@ void Evict(Kernels& k, const std::vector<Entry>& list, uint32_t flags) {
 	k.gpu.Write(Entries, entries);
 	k.gpu.Write(PageRefs, refs);
 	k.gpu.Write(PageNext, next);
+	k.gpu.Write(Rows, rows);
 	k.gpu.Write(Table, SlabTable(flags));
 	k.gpu.Write(Rebuilds, std::vector<uint32_t>((1u + 256u) * 4u));
 	k.Run("CLodRtCacheEvictCS", kEntries);
@@ -219,7 +247,7 @@ void Eviction(Kernels& k) {
 	Expect(rebuilds[0] == 3u, "runs to build again", rebuilds[0], 3u);
 	std::vector<uint32_t> runs = { rebuilds[4], rebuilds[8], rebuilds[12] };
 	std::ranges::sort(runs);
-	Expect(runs == std::vector<uint32_t>{ 2u, 3u, 7u }, "the runs in closing slabs", runs[0] * 10000u + runs[1] * 100u + runs[2], 20307u);
+	Expect(runs == std::vector<uint32_t>{ KeyOf(1u), KeyOf(2u), KeyOf(6u) }, "the runs in closing slabs", runs[0], KeyOf(1u));
 	Expect(rebuilds[9] == 1u && rebuilds[10] == 9u && rebuilds[11] == CLOD_RT_REBUILD_DRAIN, "what such a run's row says", rebuilds[11], CLOD_RT_REBUILD_DRAIN);
 
 	std::vector<Entry> many;
@@ -249,7 +277,7 @@ void Awaiting(Kernels& k) {
 	constexpr uint32_t kOpen = kPagesPerSlab + 1u, kClosing = kPagesPerSlab * 2u + 3u, kMaterial = 0xA0000005u;
 	std::vector<uint32_t> table(size_t{ CLOD_RT_OMM_TABLE_ENTRIES } * 8u);
 	const auto insert = [&](uint32_t id, uint32_t indexUnit) {
-		const uint32_t part = id + 1u + 100u, slot = OmmSlot(part + 1u, 0u, 9u, kMaterial);
+		const uint32_t part = PartOf(id), slot = OmmSlot(part + 1u, 0u, 9u, kMaterial);
 		const uint32_t words[] = { part + 1u, 0u, 9u, kMaterial, indexUnit, indexUnit };
 		std::ranges::copy(words, table.begin() + size_t{ slot } * 8u);
 		return slot + 1u;
@@ -264,7 +292,7 @@ void Awaiting(Kernels& k) {
 		{ 513, 0, 0, kOpen + 1u, 0, kMaterial }, // Not loaded: the CPU has to hear of it again.
 		{ 514, 0, 0, kOpen + 2u, 0, kMaterial }, // None were baked.
 		{ 515, 0, 0, kOpen + 3u, 0, kMaterial, 5u }, // Has them.
-		{ 516, 0, 0, kOpen + 4u, 0, kMaterial, 0u, 900u }, // Its page holds something else now.
+		{ 516, 0, 0, kOpen + 4u, 0, kMaterial, 0u, true }, // Its page holds something else now.
 		{ 517, 1, 0, kOpen + 5u, 0, kMaterial }, // Not used this frame.
 		{ 518, 0, 0, kClosing, 0, kMaterial }, // Loaded, and in a closing slab: one rebuild does both.
 		{ 519, 0, 0, kOpen + 6u, 0 }, // Asks for none.
@@ -274,13 +302,13 @@ void Awaiting(Kernels& k) {
 		const auto rebuilds = k.gpu.Read(Rebuilds);
 		std::printf("awaiting, %s\n", when);
 		Expect(rebuilds[0] == 2u, "runs to build with their micromaps", rebuilds[0], 2u);
-		const uint32_t first = rebuilds[4] == 513u ? 4u : 8u, other = 12u - first;
-		Expect(rebuilds[first] == 513u && rebuilds[first + 1u] == 1u && rebuilds[first + 2u] == 9u, "the run whose micromaps are in", rebuilds[first], 513u);
+		const uint32_t first = rebuilds[4] == KeyOf(512u) ? 4u : 8u, other = 12u - first;
+		Expect(rebuilds[first] == KeyOf(512u) && rebuilds[first + 1u] == 1u && rebuilds[first + 2u] == 9u, "the run whose micromaps are in", rebuilds[first], KeyOf(512u));
 		Expect(rebuilds[first + 3u] == loaded, "its table slot", rebuilds[first + 3u], loaded);
-		Expect(rebuilds[other] == 519u && rebuilds[other + 3u] == (CLOD_RT_REBUILD_DRAIN | drained), "the same, leaving a closing slab", rebuilds[other + 3u], CLOD_RT_REBUILD_DRAIN | drained);
+		Expect(rebuilds[other] == KeyOf(518u) && rebuilds[other + 3u] == (CLOD_RT_REBUILD_DRAIN | drained), "the same, leaving a closing slab", rebuilds[other + 3u], CLOD_RT_REBUILD_DRAIN | drained);
 		const auto wanted = k.gpu.Read(OmmWanted);
 		Expect(k.gpu.Read(Ctrl)[CLOD_RT_CTRL_OMM_WANTED] == 1u, "micromaps asked for", k.gpu.Read(Ctrl)[CLOD_RT_CTRL_OMM_WANTED], 1u);
-		Expect(wanted[0] == 615u && wanted[3] == kMaterial && wanted[4] == 514u, "whose", wanted[0], 615u);
+		Expect(wanted[0] == PartOf(513u) + 1u && wanted[3] == kMaterial && wanted[4] == EntryOf(513u), "whose", wanted[0], PartOf(513u) + 1u);
 		const uint32_t identity = k.gpu.Read(Entries)[size_t{ 514u } * (CLOD_RT_CACHE_ENTRY_BYTES / 4u) + CLOD_RT_CACHE_ENTRY_IDENTITY_OFFSET / 4u];
 		Expect(identity == 0u, "a run waits no longer for what was never baked", identity, 0u);
 		// Nothing was built: the frame ends, which empties the list, and the entries are as they were.
@@ -305,6 +333,7 @@ int main() {
 		k.gpu.MakeWords(OmmTable, CLOD_RT_OMM_TABLE_ENTRIES * 8u, 4u);
 		k.gpu.MakeWords(OmmUsed, CLOD_RT_OMM_TABLE_ENTRIES);
 		k.gpu.MakeWords(OmmWanted, 64u * 8u, 4u);
+		k.gpu.MakeWords(Rows, 2u * CLOD_RT_RUN_ROWS * CLOD_RT_RUN_ROW_BYTES / 4u, 0u);
 		FreePages(k);
 		Eviction(k);
 		Awaiting(k);

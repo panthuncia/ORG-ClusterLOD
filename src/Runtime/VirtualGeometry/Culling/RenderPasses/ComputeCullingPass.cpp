@@ -286,8 +286,6 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
         org::clod::res::StreamingLoadRequestKeys,
         org::clod::res::StreamingLoadRequests,
         org::clod::res::StreamingLoadCounter,
-        org::clod::res::StreamingTouchedGroupsCounter,
-        org::clod::res::StreamingTouchedGroups,
         org::clod::res::StreamingTouchedGroupsBits);
     builder.ShaderResource(
         org::clod::res::MeshTemplates,

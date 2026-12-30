@@ -14,6 +14,7 @@
 // Reads that a caller must bound against a table's size have a CLodTry form, false outside it.
 
 #include "CLodShaders/include/clodStructs.hlsli"
+#include "CLodShaders/include/clodPageAccess.hlsli"
 
 // ---- Part records
 
@@ -173,6 +174,13 @@ uint CLodStreamedGroupCount()
     return runtimeState[0].activeGroupScanCount;
 }
 
+// Raised by streaming when the use report has to start over (CLodUseReport.h).
+uint CLodUseReportRestart()
+{
+    StructuredBuffer<CLodStreamingRuntimeState> runtimeState = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::StreamingRuntimeState)];
+    return runtimeState[0].useRestart;
+}
+
 // Whether a group's pages are in, and its coarser group is resident (CLodStreamingSystem). Not for link groups, which have no
 // pages: what they stand for is in when all their targets are (CLodLoadLinkTarget).
 bool CLodGroupIsResident(uint groupIndex)
@@ -250,6 +258,68 @@ ClusterLODGroupSegment CLodLoadGroupSegment(CLodGpuGroup group, uint segment)
 }
 
 // ---- Pages
+
+// The entry of a group's first page in its part: 0 too for a group without pages.
+uint CLodGroupEntry(CLodGpuGroup group)
+{
+    return group.entryAndDepth & 0xFFFFu;
+}
+
+// The name streaming knows a page by: its part, and its entry there (CLodPackEntryName).
+uint CLodPageName(uint partIndex, uint entry)
+{
+    return entry | (partIndex << 15u);
+}
+
+uint CLodPageNamePart(uint name)
+{
+    return name >> 15u;
+}
+
+uint CLodPageNameEntry(uint name)
+{
+    return name & 0x7FFFu;
+}
+
+// Where a part's page is, by its entry: from the part's root page, whose directory says where the others are. CLOD_PAGE_NONE when it is not in.
+uint CLodFindPage(uint partIndex, uint entry)
+{
+    StructuredBuffer<CLodMeshMetadata> parts = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::MeshMetadata)];
+    uint count = 0u;
+    uint stride = 0u;
+    parts.GetDimensions(count, stride);
+    if (partIndex >= count)
+    {
+        return CLOD_PAGE_NONE;
+    }
+    StructuredBuffer<uint> rootPages = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::RootPages)];
+    uint rows = 0u;
+    rootPages.GetDimensions(rows, stride);
+    const uint slot = parts[partIndex].rootPageSlot;
+    if (slot == 0u || slot > rows)
+    {
+        return CLOD_PAGE_NONE;
+    }
+    const uint root = rootPages[slot - 1u] & CLOD_PAGE_ADDRESS_MASK;
+    if (root == CLOD_PAGE_NONE)
+    {
+        return CLOD_PAGE_NONE;
+    }
+    const CLodPagePlace place = CLodPagePlaceOf(root);
+    const CLodPartPageHeader header = CLodLoadPartPageHeader(place.slabDescriptorIndex, place.slabByteOffset);
+    // Another page: the row is of a table from before the root page went, or of the part that had it before.
+    if (header.owner != partIndex || header.entry != 0u || entry >= header.directoryEntries)
+    {
+        return CLOD_PAGE_NONE;
+    }
+    if (entry == 0u)
+    {
+        return root;
+    }
+    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(place.slabDescriptorIndex)];
+    const uint word = slab.Load(place.slabByteOffset + header.directoryOffset * CLOD_PAGE_SECTION_UNIT + entry * 4u);
+    return word == CLOD_DIRECTORY_UNLOADABLE ? CLOD_PAGE_NONE : word & CLOD_PAGE_ADDRESS_MASK;
+}
 
 // Where a page is. Runs and groups name page map entries globally (pageIndex, pageMapBase).
 GroupPageMapEntry CLodLoadPageMapEntry(uint pageMapIndex)

@@ -57,7 +57,6 @@ CLodStreamingBeginFramePass::CLodStreamingBeginFramePass(
     std::function<org::UploadInstance*()> getUploadInstance,
     std::shared_ptr<org::Buffer> loadCounter,
     std::shared_ptr<org::Buffer> loadRequestKeys,
-    std::shared_ptr<org::Buffer> usedGroupsCounter,
     std::shared_ptr<org::Buffer> usedGroupsBits,
     std::shared_ptr<org::Buffer> sourceGroupMismatchCounter,
     std::shared_ptr<org::Buffer> runtimeState,
@@ -66,10 +65,10 @@ CLodStreamingBeginFramePass::CLodStreamingBeginFramePass(
     std::function<bool(std::vector<uint32_t>&, uint32_t&, org::UploadInstance*)> queueNonResidentBitsUpload,
     std::function<uint32_t(const org::clod::CLodFrame&)> getActiveGroupScanCount,
     std::function<void()> scheduleStreamingReadbacks,
-    std::function<void()> processStreamingRequests)
+    std::function<void()> processStreamingRequests,
+    std::function<uint32_t()> getUseRestart)
     : m_loadCounter(std::move(loadCounter))
     , m_loadRequestKeys(std::move(loadRequestKeys))
-    , m_usedGroupsCounter(std::move(usedGroupsCounter))
     , m_usedGroupsBits(std::move(usedGroupsBits))
     , m_sourceGroupMismatchCounter(std::move(sourceGroupMismatchCounter))
     , m_runtimeState(std::move(runtimeState))
@@ -79,6 +78,7 @@ CLodStreamingBeginFramePass::CLodStreamingBeginFramePass(
     , m_getActiveGroupScanCount(std::move(getActiveGroupScanCount))
     , m_scheduleStreamingReadbacks(std::move(scheduleStreamingReadbacks))
     , m_processStreamingRequests(std::move(processStreamingRequests))
+    , m_getUseRestart(std::move(getUseRestart))
     , m_getUploadInstance(std::move(getUploadInstance))
 {
 }
@@ -89,7 +89,7 @@ CLodStreamingBeginFrameBindings CLodStreamingBeginFramePass::Declare(org::PassBu
         org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
             L"ClearUintStructuredBufferCSMain", "CLodStreamingBeginFrameClearUint")),
         builder.UnorderedAccess(m_loadCounter),
-        builder.UnorderedAccess(m_loadRequestKeys), builder.UnorderedAccess(m_usedGroupsCounter),
+        builder.UnorderedAccess(m_loadRequestKeys),
         builder.UnorderedAccess(m_usedGroupsBits)};
     builder.UnorderedAccess(m_runtimeState);
     builder.ConstantBuffer(m_frameConstants);
@@ -133,7 +133,7 @@ void CLodStreamingBeginFramePass::Update(const org::UpdateExecutionContext& exec
         ZoneScopedN("CLodStreamingBeginFramePass::UploadRuntimeState");
         CLodStreamingRuntimeState state{};
         state.activeGroupScanCount = activeGroupScanCount;
-        state.unloadAfterFrames = 0u;
+        state.useRestart = m_getUseRestart ? m_getUseRestart() : 0u;
         state.activeGroupsBitsetWordCount = CLodBitsetWordCount(activeGroupScanCount);
         UploadBufferData(
             &state,
@@ -183,7 +183,6 @@ void CLodStreamingBeginFramePass::Record(const CLodStreamingBeginFrameBindings& 
         context.Commands().Dispatch((count + 63u) / 64u, 1, 1);
     };
     clear(bindings.loadCounter, 0u, 1u);
-    clear(bindings.usedGroupsCounter, 0u, 1u);
     clear(bindings.usedGroupsBits, 0u, CLodTouchedGroupBitsWordCount);
     if (bindings.hasSourceMismatchCounter) clear(bindings.sourceMismatchCounter, 0u, 2u);
     clear(bindings.loadRequestKeys, 0xffffffffu, CLodStreamingRequestCapacity);

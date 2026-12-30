@@ -107,6 +107,11 @@ public:
 	// The owner alone, for a page that was read straight into the pool. That read is done.
 	void UploadPageOwner(uint32_t globalPageID, uint32_t part);
 
+	// Words of a page that is in: a root page's directory, for example. They land in the order of the uploads, between two frames.
+	void UploadPageWords(uint32_t globalPageID, uint32_t byteOffset, std::span<const uint32_t> words) {
+		UploadToPage(globalPageID, byteOffset, words.data(), words.size_bytes(), nullptr);
+	}
+
 	// Accessors
 
 	// The buffers. They are all there from the start, at the same addresses for the pool's whole life.
@@ -143,6 +148,12 @@ public:
 	void GiveUnusedPage(uint32_t page);
 	// Pages of this class were needed and there were none. The next Update asks for memory for them. To be said again until they come.
 	void Want(Role role, uint32_t classIndex, uint64_t bytes) { m_demand[RoleIndex(role)][classIndex].wanted += bytes; }
+	uint64_t GetWantedBytes() const {
+		uint64_t bytes = 0u;
+		for (const auto& classes : m_demand)
+			for (const Demand& demand : classes) bytes += demand.wanted;
+		return bytes;
+	}
 	// Whether a page is cold: taken, but its class would lose nothing without it. For the choice of a slab that changes class.
 	void SetPageCold(uint32_t page, bool cold);
 	bool IsPinned(uint32_t page) const;

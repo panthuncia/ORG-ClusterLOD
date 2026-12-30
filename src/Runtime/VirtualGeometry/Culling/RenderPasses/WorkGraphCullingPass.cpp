@@ -268,8 +268,6 @@ org::ResourceBindingToken WorkGraphCullingPass::DeclareSceneInputs(org::PassBuil
         org::clod::res::StreamingLoadRequests,
         org::clod::res::StreamingLoadCounter,
         org::clod::res::StreamingRuntimeState,
-        org::clod::res::StreamingTouchedGroupsCounter,
-        org::clod::res::StreamingTouchedGroups,
         org::clod::res::StreamingTouchedGroupsBits);
     builder.ShaderResource(
         org::clod::res::MeshTemplates,

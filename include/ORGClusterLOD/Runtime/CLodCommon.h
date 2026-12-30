@@ -629,9 +629,8 @@ inline constexpr uint32_t CLodMaxViewDepthIndices = 512u;
 // worlds reach 65536 groups, so start above that rather than doubling up to it.
 inline constexpr uint32_t CLodStreamingInitialGroupCapacity = 1u << 17u;
 inline constexpr uint32_t CLodStreamingRequestCapacity = (1u << 16);
-inline constexpr uint32_t CLodUsedGroupsCapacity = (1u << 17); // 128K entries for GPU used-groups append buffer
-// Groups the per-frame touched bitset covers (CLOD_TOUCHED_GROUP_BIT_GROUPS in clodTraversal.hlsli); groups past it
-// are appended on every touch, as before the bitset.
+// Groups the per-frame touched bitset covers (CLOD_TOUCHED_GROUP_BIT_GROUPS in clodTraversal.hlsli): all that a
+// link target can name.
 inline constexpr uint32_t CLodTouchedGroupBitsGroups = (1u << 24);
 inline constexpr uint32_t CLodTouchedGroupBitsWordCount = CLodTouchedGroupBitsGroups / 32u;
 

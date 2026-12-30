@@ -353,6 +353,7 @@ void CLodMeshAsset::ApplyPrebuiltData(const ClusterLODPrebuiltData& data)
 	ClearCacheBuildChunkData(false);
 	m_groupDiskLocators = data.groupDiskLocators;
 	m_pageDiskLocators = data.pageDiskLocators;
+	m_partPages = data.partPages;
 	m_groupPageReferences = data.groupPageReferences;
 	m_groupPageReferenceOffsets = data.groupPageReferenceOffsets;
 	m_trianglePageCount = data.trianglePageCount;
@@ -453,6 +454,7 @@ void CLodMeshAsset::AdoptDiskStreamingMetadata(const ClusterLODPrebuiltData& dat
 
 	m_groupDiskLocators = data.groupDiskLocators;
 	m_pageDiskLocators = data.pageDiskLocators;
+	m_partPages = data.partPages;
 	m_groupPageReferences = data.groupPageReferences;
 	m_groupPageReferenceOffsets = data.groupPageReferenceOffsets;
 	m_trianglePageCount = data.trianglePageCount;
@@ -472,6 +474,7 @@ void CLodMeshAsset::AdoptDiskStreamingMetadata(const ClusterLODPrebuiltData& dat
 	if (m_prebuilt.has_value()) {
 		m_prebuilt->groupDiskLocators = data.groupDiskLocators;
 		m_prebuilt->pageDiskLocators = data.pageDiskLocators;
+		m_prebuilt->partPages = data.partPages;
 		m_prebuilt->groupPageReferences = data.groupPageReferences;
 		m_prebuilt->groupPageReferenceOffsets = data.groupPageReferenceOffsets;
 		m_prebuilt->trianglePageCount = data.trianglePageCount;
@@ -536,6 +539,7 @@ ClusterLODPrebuiltData CLodMeshAsset::GetPrebuiltData() const
 	}
 	out.groupDiskLocators = m_groupDiskLocators;
 	out.pageDiskLocators = m_pageDiskLocators;
+	out.partPages = m_partPages;
 	out.groupPageReferences = m_groupPageReferences;
 	out.groupPageReferenceOffsets = m_groupPageReferenceOffsets;
 	out.trianglePageCount = m_trianglePageCount;
