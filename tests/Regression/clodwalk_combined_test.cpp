@@ -1,0 +1,481 @@
+// One walk of the cluster hierarchy for raster and rays gives what two walks give (BasicRenderer/docs/clod-combined-culling.md).
+//
+//   clodwalk_combined_test agree|faults [seed] [count]
+//
+// The shaders themselves are run, turned into C++ (clodwalk_hlsl_to_cpp.cpp, clodwalk_variant.cpp): the object, node, leaf and cluster
+// kernels for raster alone, for rays alone and for both, and raster's phase 2. The hierarchies are random and need not make sense: pages
+// of parts with nodes, links, bounds of their own for the voxel branch, portals into other parts, pages that are not in, and tests against
+// the frustum and the depth that say anything, but the same thing to the same question. So the walks have to agree by what they ask, not
+// because a sane scene hides the difference.
+//
+//   agree   raster's and rays' clusters, voxels, instances with another's clusters, what phase 2 gets and draws, the pages asked for and
+//           those kept are the same. Raster asks its camera as often as alone. The walk reads no more nodes than the two together.
+//           Where levels are missing, that is reported
+//   faults  each fault of clodwalk_faults.h, put into the shaders, is noticed
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <string>
+
+#include "clodwalk_faults.h"
+#include "clodwalk_world.h"
+
+namespace clodwalk_test {
+
+std::vector<Walk>& Walks()
+{
+	static std::vector<Walk> walks;
+	return walks;
+}
+
+namespace {
+
+// The pages' layout: format/clod_page.format.jsonc, in the words that the walk reads.
+constexpr uint32_t kPageWords = 2048u; // two of the pool's pages
+constexpr uint32_t kFirstNode = 128u, kMaxNodes = 24u, kFirstLink = 1664u, kMaxLinks = 60u, kFirstBoundary = 3584u, kMaxBoundaries = 12u;
+constexpr uint32_t kFirstInstance = 3968u, kMaxInstances = 6u, kFirstPortal = 4352u, kMaxPortals = 8u, kFirstCluster = 4480u, kClusters = 16u;
+constexpr uint32_t kClusterStride = 64u, kDirectory = 5568u, kReferences = 8u;
+constexpr uint32_t kTriangleMagic = 0x4C435254u, kUnloadable = 0x80000000u, kNoSource = 0xFFFFu;
+constexpr uint32_t kPoolBufferBits = 18u;
+
+struct Random {
+	std::mt19937 engine;
+	uint32_t Below(uint32_t n) { return static_cast<uint32_t>(engine() % n); }
+	bool Chance(uint32_t percent) { return Below(100u) < percent; }
+	float Real(float low, float high) { return low + (high - low) * static_cast<float>(Below(1u << 16u)) / 65536.0f; }
+};
+
+struct Page {
+	std::vector<uint32_t> words = std::vector<uint32_t>(kPageWords);
+	uint32_t address = 0, nodes = 0, links = 0, boundaries = 0, instances = 0, portals = 0;
+	uint32_t& At(uint32_t byte) { return words[byte / 4u]; }
+	void Put(uint32_t byte, float v) { At(byte) = asuint(v); }
+};
+struct Part {
+	std::vector<Page> pages;
+	std::vector<std::pair<uint32_t, uint32_t>> nodes; // entry and block
+};
+
+class Builder {
+public:
+	Builder(World& world, uint32_t seed) : m_world(world) { m_random.engine.seed(seed); }
+
+	void Build(uint32_t seed)
+	{
+		World& w = m_world;
+		w.seed = seed;
+		const uint32_t often[] = { 0u, 10u, 30u, 60u, 100u };
+		for (uint32_t& percent : w.percent) percent = often[m_random.Below(4u)];
+		w.percent[static_cast<uint32_t>(Test::ObjectFrustum)] = m_random.Below(50u);
+		w.percent[static_cast<uint32_t>(Test::ObjectDepth)] = m_random.Below(50u);
+		w.errorThreshold = 1.0f;
+		w.errorChannel = m_random.Chance(60) ? 0u : 1u + m_random.Below(2u);
+		w.appearanceWeight = m_random.Chance(70) ? 0.0f : 0.5f;
+		w.forcedLevel = m_random.Chance(6) ? m_random.Below(4u) : 0xFFFFFFFFu;
+		w.expansion = 1u << m_random.Below(7u);
+		w.capacity = 1u << 16u;
+		w.levels = 40u;
+
+		m_parts.resize(2u + m_random.Below(7u));
+		uint32_t place = 0u;
+		for (Part& part : m_parts) {
+			part.pages.resize(1u + m_random.Below(6u));
+			for (Page& page : part.pages) {
+				++place;
+				page.address = (place & 1u) << kPoolBufferBits | place * 2u;
+			}
+		}
+		for (uint32_t part = static_cast<uint32_t>(m_parts.size()); part-- > 0u;) BuildPart(part);
+		Store(place);
+		BuildDraws();
+	}
+
+private:
+	float Error() { return std::exp2(m_random.Real(-1.0f, 9.0f)); }
+
+	void Bounds(Page& page, uint32_t at)
+	{
+		for (uint32_t axis = 0u; axis < 3u; ++axis) page.Put(at + axis * 4u, m_random.Real(-8.0f, 8.0f));
+		page.Put(at + 12u, m_random.Real(0.5f, 3.0f));
+	}
+	void Errors(Page& page, uint32_t at)
+	{
+		for (uint32_t channel = 0u; channel < 3u; ++channel) page.Put(at + channel * 4u, m_random.Chance(3) ? 3.0e38f : Error());
+	}
+
+	// A link's name; 0 where the page has no room for it.
+	uint32_t Link(uint32_t part, Page& page)
+	{
+		const uint32_t targets = m_random.Chance(70) ? 1u : 1u + m_random.Below(16u);
+		const uint32_t records = 1u + (targets + 6u) / 8u;
+		const bool voxels = m_random.Chance(35);
+		if (page.links + records * (voxels ? 2u : 1u) > kMaxLinks) return 0u;
+		const uint32_t name = (page.links + 1u) | (targets - 1u) << 10u | (voxels ? 1u << 14u : 0u) | (m_random.Chance(65) ? 1u << 15u : 0u);
+		for (uint32_t branch = 0u; branch < (voxels ? 2u : 1u); ++branch) {
+			const uint32_t at = kFirstLink + page.links * 32u;
+			Bounds(page, at);
+			Errors(page, at + 16u);
+			for (uint32_t target = 0u; target < targets; ++target) {
+				const uint32_t reference = m_random.Chance(75) ? 0u : 1u + m_random.Below(kReferences);
+				const uint32_t other = reference == 0u ? part : m_references[part % 16u][reference - 1u];
+				page.At(at + 28u + target * 4u) = m_random.Below(static_cast<uint32_t>(m_parts[other].pages.size())) | reference << 15u;
+			}
+			page.links += records;
+		}
+		return name;
+	}
+
+	bool Siblings(Part& part, uint32_t count, uint32_t& entry, uint32_t& block)
+	{
+		const uint32_t first = m_random.Below(static_cast<uint32_t>(part.pages.size()));
+		for (uint32_t i = 0u; i < part.pages.size(); ++i) {
+			entry = (first + i) % static_cast<uint32_t>(part.pages.size());
+			Page& page = part.pages[entry];
+			if (page.nodes + count > kMaxNodes) continue;
+			block = 2u + page.nodes;
+			page.nodes += count;
+			return true;
+		}
+		return false;
+	}
+
+	void Node(uint32_t partIndex, uint32_t entry, uint32_t block, uint32_t depth)
+	{
+		Part& part = m_parts[partIndex];
+		Page& page = part.pages[entry];
+		const uint32_t at = block * 64u;
+		part.nodes.emplace_back(entry, block);
+		page.At(at + 12u) = partIndex << 16u | static_cast<uint32_t>(part.nodes.size()); // the group
+		Bounds(page, at + 16u);
+		Bounds(page, at + 32u);
+		Errors(page, at + 48u);
+
+		const uint32_t children = 1u + m_random.Below(8u);
+		uint32_t childEntry = 0u, childBlock = 0u;
+		if (m_random.Chance(depth == 0u ? 90u : depth < 5u ? 45u : 0u) && Siblings(part, children, childEntry, childBlock)) {
+			page.At(at) = children << 5u;
+			page.At(at + 4u) = childBlock | childEntry << 9u;
+			// What is above others mostly has their error or more.
+			if (m_random.Chance(80)) {
+				for (uint32_t channel = 0u; channel < 3u; ++channel) page.Put(at + 48u + channel * 4u, 3.0e38f);
+			}
+			for (uint32_t child = 0u; child < children; ++child) Node(partIndex, childEntry, childBlock + child, depth + 1u);
+			return;
+		}
+		uint32_t flags = 0u;
+		for (const uint32_t percent : { 75u, 30u, 30u, 20u, 20u }) flags = flags << 1u | (m_random.Chance(percent) ? 1u : 0u);
+		flags = (flags >> 4u & 1u) | (flags >> 3u & 1u) << 1u | (flags >> 2u & 1u) << 2u | (flags >> 1u & 1u) << 3u | (flags & 1u) << 4u;
+		uint32_t boundary = 0u;
+		if (m_random.Chance(35) && page.boundaries < kMaxBoundaries) {
+			const uint32_t record = kFirstBoundary + page.boundaries++ * 32u;
+			Bounds(page, record);
+			Errors(page, record + 16u);
+			boundary = page.boundaries;
+		}
+		const uint32_t branches = m_random.Chance(50) ? 3u : 1u + m_random.Below(2u);
+		const uint32_t common = branches << 2u | flags << 9u | m_random.Below(4u) << 16u | boundary << 22u;
+		if (partIndex + 1u < m_parts.size() && page.portals < kMaxPortals && page.instances < kMaxInstances && m_random.Chance(40)) {
+			const uint32_t reference = 1u + m_random.Below(kReferences);
+			const Part& target = m_parts[m_references[partIndex % 16u][reference - 1u]];
+			const auto [nodeEntry, nodeBlock] = target.nodes[m_random.Chance(50) ? 0u : m_random.Below(static_cast<uint32_t>(target.nodes.size()))];
+			page.At(kFirstInstance + page.instances * 64u + 48u) = reference;
+			const uint32_t source = m_random.Chance(20) ? kNoSource : m_random.Below(static_cast<uint32_t>(part.pages.size()));
+			const uint32_t voxelSource = m_random.Chance(60) ? source : m_random.Below(static_cast<uint32_t>(part.pages.size()));
+			const uint32_t record = kFirstPortal + page.portals * 16u;
+			page.At(record) = page.instances++ | Link(partIndex, page) << 16u;
+			page.At(record + 4u) = nodeBlock | nodeEntry << 9u;
+			page.At(record + 8u) = source | voxelSource << 16u;
+			page.At(at) = 3u | common;
+			page.At(at + 4u) = page.portals++;
+			return;
+		}
+		page.At(at) = (m_random.Chance(branches == 1u ? 0u : branches == 2u ? 70u : 10u) ? 2u : 1u) | common;
+		const uint32_t first = m_random.Below(kClusters);
+		page.At(at + 4u) = m_random.Below(static_cast<uint32_t>(part.pages.size())); // its run's entry
+		page.At(at + 8u) = first | (1u + m_random.Below(kClusters - first)) << 16u;
+		page.At(at + 60u) = (m_random.Chance(30) ? Link(partIndex, page) : 0u) | (m_random.Chance(60) ? Link(partIndex, page) : 0u) << 16u;
+	}
+
+	void BuildPart(uint32_t index)
+	{
+		Part& part = m_parts[index];
+		for (uint32_t& reference : m_references[index % 16u]) {
+			const uint32_t count = static_cast<uint32_t>(m_parts.size());
+			reference = index + 1u < count ? index + 1u + m_random.Below(count - index - 1u) : index;
+		}
+		part.pages[0].nodes = 1u;
+		Node(index, 0u, 2u, 0u);
+		for (uint32_t entry = 0u; entry < part.pages.size(); ++entry) {
+			Page& page = part.pages[entry];
+			page.At(0u) = kTriangleMagic;
+			page.At(4u) = kClusters;
+			page.At(8u) = kFirstCluster;
+			page.At(64u) = index;
+			page.At(76u) = entry | (entry == 0u ? 1u : 0u) << 16u;
+			page.At(84u) = kDirectory / 16u | page.nodes << 16u;
+			page.At(64u + 32u) = kFirstBoundary / 16u;
+			page.At(64u + 36u) = kFirstInstance / 16u;
+			page.At(64u + 40u) = kFirstPortal / 16u;
+			page.At(64u + 52u) = kFirstLink / 16u;
+			for (uint32_t cluster = 0u; cluster < kClusters; ++cluster) {
+				Bounds(page, kFirstCluster + cluster * kClusterStride);
+				page.At(kFirstCluster + cluster * kClusterStride + 28u) = (m_random.Chance(30) ? Link(index, page) : 0u) << 16u;
+			}
+		}
+	}
+
+	// Which pages are in, and all of it in the heap.
+	void Store(uint32_t pages)
+	{
+		World& w = m_world;
+		const uint32_t allIn = m_random.Chance(25) ? 100u : 88u;
+		std::vector<uint32_t>& roots = w.heap[kRootPages];
+		std::vector<uint32_t>& metadata = w.heap[kMetadata];
+		roots.assign(m_parts.size(), 0u);
+		metadata.assign(m_parts.size() * 16u, 0u);
+		for (const uint32_t slab : { kSlab0, kSlab1 }) w.heap[slab].assign((pages * 2u + 2u) * 1024u, 0u);
+		for (uint32_t index = 0u; index < m_parts.size(); ++index) {
+			Part& part = m_parts[index];
+			Page& root = part.pages[0];
+			for (uint32_t entry = 0u; entry < part.pages.size(); ++entry) {
+				const uint32_t word = m_random.Chance(allIn) ? part.pages[entry].address : m_random.Chance(20) ? kUnloadable : 0u;
+				if (entry == 0u) roots[index] = word;
+				else root.At(kDirectory + entry * 4u) = word;
+			}
+			for (uint32_t reference = 1u; reference <= kReferences; ++reference) {
+				const uint32_t other = m_references[index % 16u][reference - 1u];
+				root.At(kDirectory - reference * 8u) = other;
+				root.At(kDirectory - reference * 8u + 4u) = other + 1u;
+			}
+			for (Page& page : part.pages) {
+				const uint32_t slab = kSlab0 + (page.address >> kPoolBufferBits);
+				std::ranges::copy(page.words, w.heap[slab].begin() + (page.address & ((1u << kPoolBufferBits) - 1u)) * 1024u);
+			}
+			uint32_t* row = metadata.data() + index * 16u;
+			row[3] = asuint(10.0f);
+			const bool coarse = m_random.Chance(40);
+			row[4] = asuint(coarse ? -1.0f : Error());
+			row[5] = asuint(coarse ? 1.0e30f : Error());
+			row[6] = 4u; // levels
+			row[11] = index + 1u;
+			row[13] = m_random.Chance(25) ? 2u : 0u; // CLOD_MESH_FLAG_NODE_SKINNING
+		}
+	}
+
+	void BuildDraws()
+	{
+		World& w = m_world;
+		w.draws.clear();
+		const uint32_t count = 2u + m_random.Below(20u);
+		for (uint32_t i = 0u; i < count; ++i) {
+			Draw draw;
+			draw.part = m_random.Below(static_cast<uint32_t>(m_parts.size()));
+			const float scale = m_random.Real(0.5f, 2.0f);
+			for (uint32_t axis = 0u; axis < 3u; ++axis) (&draw.model[axis].x)[axis] = scale;
+			draw.model[3] = { m_random.Real(-60.0f, 60.0f), m_random.Real(-10.0f, 10.0f), m_random.Real(-90.0f, 20.0f), 1.0f };
+			if (m_random.Chance(8)) draw.model[3].z = 20000.0f;
+			draw.covered = m_random.Chance(85);
+			draw.displaced = m_random.Chance(20);
+			w.draws.push_back(draw);
+		}
+		w.rayOnlyDraws = m_random.Below(1u + count / 4u);
+		w.rasterDraws = count - w.rayOnlyDraws;
+		w.heap[kDraws].clear();
+		w.heap[kRayOnlyDraws].clear();
+		for (uint32_t i = 0u; i < count; ++i) {
+			std::vector<uint32_t>& list = w.heap[i < w.rasterDraws ? kDraws : kRayOnlyDraws];
+			list.insert(list.end(), { i, 1u });
+		}
+		w.heap[kRayOnlyDraws].resize(w.heap[kRayOnlyDraws].size() + 2u);
+		w.heap[kGenerations].assign(count, 1u);
+	}
+
+	World& m_world;
+	Random m_random;
+	std::vector<Part> m_parts;
+	uint32_t m_references[16][kReferences] = {};
+};
+
+// The parts of the world that are the same in every scene.
+void Prepare(World& w)
+{
+	w.heap[kFrame].assign(16u, 0u);
+	w.heap[kFrame][12] = kSlab0;
+	w.heap[kUsedPages].assign(1u << 15u, 0u);
+	w.heap[kRequests].assign(4u << 16u, 0u);
+	w.heap[kRequestKeys].assign(1u << 16u, 0u);
+	w.heap[kRuntimeState].assign(4u, 0u);
+	w.heap[kDepths] = { 0u, 1u, 0u, 0u };
+	w.heap[kReplay].assign(((8u << 20u) + (28u << 16u)) / 4u, 0u);
+	w.heap[kReplayState].assign(10u, 0u);
+	for (const uint32_t counter : { kRequestCounter, kNodeCountA, kNodeCountB, kLeafCountA, kLeafCountB, kRunCount, kVoxelLeafCount }) w.heap[counter].assign(1u, 0u);
+	for (const uint32_t list : { kNodesA, kNodesB, kLeavesA, kLeavesB, kVoxelLeaves }) w.heap[list].assign(3u << 16u, 0u);
+	w.heap[kRuns].assign(5u << 16u, 0u);
+	w.heap[kCoarseCut].assign((16u + (8u << 18u) + (4u << 18u)) / 4u, 0u);
+	// The camera, at the origin without a turn. It looks along -z; its other planes are as far away as can be.
+	std::vector<float> camera(4u + 5u * 16u + 6u * 4u + 4u, 0.0f);
+	for (uint32_t matrix = 0u; matrix < 5u; ++matrix) {
+		for (uint32_t axis = 0u; axis < 4u; ++axis) camera[4u + matrix * 16u + axis * 5u] = 1.0f;
+	}
+	for (uint32_t plane = 0u; plane < 6u; ++plane) camera[84u + plane * 4u + 3u] = plane == 0u ? 0.0f : 1.0f;
+	camera[84u + 2u] = -1.0f;
+	w.heap[kCameras].clear();
+	for (const float v : camera) w.heap[kCameras].push_back(asuint(v));
+}
+
+struct Totals {
+	uint64_t raster = 0, voxels = 0, rays = 0, coarse = 0, replayed = 0, phase2 = 0, requests = 0, used = 0, separateNodes = 0, nodes = 0, cutOff = 0, seeds = 0, tooLarge = 0;
+	uint64_t raysBelowRaster = 0; // of them, rays' clusters that raster has not
+};
+
+const Walk& Find(const char* name, uint32_t fault = 0u)
+{
+	for (const Walk& walk : Walks()) {
+		if (std::string(walk.name) == name && walk.fault == fault) return walk;
+	}
+	std::fprintf(stderr, "no walk %s with fault %u\n", name, fault);
+	std::exit(2);
+}
+
+std::string Same(const char* what, std::vector<Row> two, std::vector<Row> one)
+{
+	std::ranges::sort(two);
+	std::ranges::sort(one);
+	if (two == one) return {};
+	size_t at = 0u;
+	while (at < two.size() && at < one.size() && two[at] == one[at]) ++at;
+	return std::string(what) + ": " + std::to_string(two.size()) + " from two walks, " + std::to_string(one.size()) + " from one, first different " +
+		std::to_string(at);
+}
+
+// Empty when the walk for both gives what the two give.
+std::string Check(World& world, const Walk& combined, const char* rasterName, Totals& totals)
+{
+	const Walk& raster = Find(rasterName);
+	const Walk& rays = Find("rays");
+	HlslResource::outOfBounds = 0u;
+	Lists rasterFirst, rasterAll, ray, both, bothAll;
+	raster.phase1(world, rasterFirst);
+	rasterAll = rasterFirst;
+	raster.phase2(world, rasterAll);
+	rays.phase1(world, ray);
+	if (!ray.requests.empty() || std::ranges::any_of(ray.used, [](uint32_t v) { return v != 0u; })) return "the rays' own walk asks for pages";
+	combined.phase1(world, both);
+	bothAll = both;
+	raster.phase2(world, bothAll);
+	if (HlslResource::outOfBounds != 0u) return "a read or write outside its resource";
+	if (rasterAll.dropped + ray.dropped != 0u) {
+		++totals.tooLarge; // portals into portals: more records than the lists hold
+		return {};
+	}
+	if (both.dropped != 0u) return "the walk for both dropped records";
+
+	for (const std::string& difference : { Same("raster's clusters in phase 1", rasterFirst.raster, both.raster), Same("raster's voxels in phase 1", rasterFirst.voxels, both.voxels),
+			 Same("rays' clusters", ray.rays, both.rays), Same("instances with another's clusters", ray.coarse, both.coarse),
+			 Same("what phase 2 gets", rasterFirst.replayed, both.replayed), Same("pages asked for in phase 1", rasterFirst.requests, both.requests),
+			 Same("raster's clusters", rasterAll.raster, bothAll.raster), Same("raster's voxels", rasterAll.voxels, bothAll.voxels),
+			 Same("pages asked for", rasterAll.requests, bothAll.requests) }) {
+		if (!difference.empty()) return difference;
+	}
+	if (rasterAll.used != bothAll.used) return "pages kept";
+	if (both.rasterTests != rasterFirst.rasterTests) {
+		return "raster asks its camera " + std::to_string(both.rasterTests) + " times, alone " + std::to_string(rasterFirst.rasterTests);
+	}
+	if (both.nodes > rasterFirst.nodes + ray.nodes) return "more nodes read than by two walks";
+
+	totals.seeds += 1u;
+	totals.raster += both.raster.size();
+	totals.voxels += both.voxels.size();
+	totals.rays += both.rays.size();
+	totals.coarse += both.coarse.size();
+	totals.replayed += both.replayed.size();
+	totals.phase2 += bothAll.raster.size() + bothAll.voxels.size() - both.raster.size() - both.voxels.size();
+	totals.requests += both.requests.size();
+	totals.separateNodes += rasterFirst.nodes + ray.nodes;
+	totals.nodes += both.nodes;
+	std::ranges::sort(both.raster);
+	for (const Row& row : both.rays) totals.raysBelowRaster += std::ranges::binary_search(both.raster, row) ? 0u : 1u;
+
+	// Too few levels are reported.
+	const uint32_t levels = world.levels;
+	for (uint32_t few = 1u; few < both.levelsWalked; few += 2u) {
+		world.levels = few;
+		Lists cut;
+		combined.phase1(world, cut);
+		++totals.cutOff;
+		if (cut.dropped == 0u) {
+			world.levels = levels;
+			return std::to_string(few) + " of " + std::to_string(both.levelsWalked) + " levels, and nothing says so";
+		}
+	}
+	world.levels = levels;
+	return {};
+}
+
+constexpr struct {
+	const char* combined;
+	const char* raster;
+} kPairs[] = { { "both_voxels", "raster_voxels" }, { "both_triangles", "raster_triangles" } };
+
+int Agree(World& world, uint32_t seed, uint32_t count)
+{
+	for (const auto& [combined, raster] : kPairs) {
+		Totals totals;
+		for (uint32_t i = 0u; i < count; ++i) {
+			Builder(world, seed + i).Build(seed + i);
+			const std::string difference = Check(world, Find(combined), raster, totals);
+			if (!difference.empty()) {
+				std::printf("FAIL %s, seed %u: %s\n", combined, seed + i, difference.c_str());
+				return 1;
+			}
+		}
+		std::printf("%s: %llu scenes, clusters %llu, voxel leaves %llu, rays %llu (%llu that raster has not), shared instances %llu, replayed %llu, drawn by "
+					"phase 2 %llu, pages asked for %llu, nodes read %llu against %llu, cut short %llu times\n",
+			combined, totals.seeds, totals.raster, totals.voxels, totals.rays, totals.raysBelowRaster, totals.coarse, totals.replayed, totals.phase2,
+			totals.requests, totals.nodes, totals.separateNodes, totals.cutOff);
+		const bool voxels = std::string(combined) == "both_voxels";
+		if (totals.raster == 0u || totals.rays == 0u || totals.raysBelowRaster == 0u || totals.coarse == 0u || totals.replayed == 0u || totals.phase2 == 0u ||
+			totals.requests == 0u || totals.cutOff == 0u || totals.tooLarge * 50u > totals.seeds || (voxels && totals.voxels == 0u)) {
+			std::printf("BROKEN: the scenes leave something out\n");
+			return 2;
+		}
+	}
+	return 0;
+}
+
+int Faults(World& world, uint32_t seed, uint32_t count)
+{
+	int missed = 0;
+	for (uint32_t fault = 1u; fault <= std::size(kFaults); ++fault) {
+		const Walk& walk = Find("both_voxels", fault);
+		std::string difference;
+		uint32_t scenes = 0u;
+		for (; scenes < count && difference.empty(); ++scenes) {
+			Builder(world, seed + scenes).Build(seed + scenes);
+			Totals totals;
+			difference = Check(world, walk, "raster_voxels", totals);
+		}
+		if (difference.empty()) ++missed;
+		std::printf("%s after %u scenes: %s%s%s\n", difference.empty() ? "NOT NOTICED" : "noticed", scenes, kFaults[fault - 1u].name,
+			difference.empty() ? "" : " -> ", difference.c_str());
+	}
+	return missed == 0 ? 0 : 1;
+}
+
+} // namespace
+} // namespace clodwalk_test
+
+int main(int argc, char** argv)
+{
+	using namespace clodwalk_test;
+	const std::string mode = argc > 1 ? argv[1] : "";
+	const uint32_t seed = argc > 2 ? static_cast<uint32_t>(std::strtoul(argv[2], nullptr, 10)) : 1u;
+	const uint32_t count = argc > 3 ? static_cast<uint32_t>(std::strtoul(argv[3], nullptr, 10)) : 400u;
+	World world;
+	Prepare(world);
+	if (mode == "agree") return Agree(world, seed, count);
+	if (mode == "faults") return Faults(world, seed, count);
+	std::puts("usage: clodwalk_combined_test agree|faults [seed] [count]");
+	return 2;
+}
