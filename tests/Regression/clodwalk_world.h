@@ -11,8 +11,8 @@ namespace clodwalk_test {
 // Places in the descriptor heap. 0 is no resource.
 enum Heap : uint32_t {
 	kNone, kFrame, kMetadata, kRootPages, kUsedPages, kRequests, kRequestKeys, kRequestCounter, kRuntimeState, kSlab0, kSlab1, kCameras, kDepths,
-	kDraws, kRayOnlyDraws, kGenerations, kReplay, kReplayState, kNodesA, kNodesB, kLeavesA, kLeavesB, kNodeCountA, kNodeCountB, kLeafCountA,
-	kLeafCountB, kRuns, kRunCount, kVoxelLeaves, kVoxelLeafCount, kCoarseCut, kHeapSize
+	kDraws, kRayOnlyDraws, kGenerations, kReplay, kReplayState, kNodesA, kNodesB, kLeaves, kNodeCountA, kNodeCountB, kLeafCount,
+	kRuns, kRunCount, kVoxelLeaves, kVoxelLeafCount, kCoarseCut, kHeapSize
 };
 
 struct Draw {

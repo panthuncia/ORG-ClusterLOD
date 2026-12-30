@@ -234,7 +234,7 @@ static const uint CLOD_REPLAY_BUFFER_SIZE_BYTES =
     CLOD_REPLAY_REYES_DICE_REGION_OFFSET + CLOD_REPLAY_REYES_DICE_REGION_SIZE_BYTES;
 
 static const uint CLOD_NODE_REPLAY_STRIDE_BYTES    = 16u;  // 4 uints (TraverseNodeRecord)
-static const uint CLOD_CLUSTER_RUN_RECORD_STRIDE_BYTES = 28u;
+static const uint CLOD_CLUSTER_RUN_RECORD_STRIDE_BYTES = 24u; // sizeof(CLodClusterRunRecord): 6 uints; CLodClusterRunRecordStrideBytes in C++
 static const uint CLOD_MESHLET_REPLAY_STRIDE_BYTES = CLOD_CLUSTER_RUN_RECORD_STRIDE_BYTES;
 static const uint CLOD_REYES_SPLIT_REPLAY_STRIDE_BYTES = 60u; // sizeof(CLodReyesSplitQueueEntry)
 static const uint CLOD_REYES_DICE_REPLAY_STRIDE_BYTES  = 68u; // sizeof(CLodReyesDiceQueueEntry)

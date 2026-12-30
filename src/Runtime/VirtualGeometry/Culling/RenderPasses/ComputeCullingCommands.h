@@ -32,10 +32,9 @@ struct ComputeCullingPrograms {
     org::modules::ModulePipeline clearCounter;
     org::modules::ModulePipeline createRasterBucketCommand;
     org::modules::ModulePipeline buildDispatchArgs;
-    org::modules::ModulePipeline buildDualDispatchArgs;
     org::modules::ModulePipeline buildReplayDispatchArgs;
     org::modules::ModulePipeline clearTraversalCounters;
-    org::modules::ModulePipeline beginReplayLevel; // Phase 2 only.
+    org::modules::ModulePipeline beginLevel;
     org::modules::ModulePipeline noteUnfinished;
     org::modules::ModulePipeline objectCull;
     org::modules::ModulePipeline seedReplayNodes;
@@ -47,11 +46,11 @@ struct ComputeCullingPrograms {
     org::modules::ModuleCommandSignature dispatchSignature;
 };
 
-// Traversal working set. Node and leaf frontiers ping-pong between levels;
-// each frontier has a counter and an indirect dispatch argument buffer.
+// Traversal working set. The two node frontiers ping-pong between levels; leaves and cluster runs collect over all of them.
+// Each frontier has a counter, and each kind an indirect dispatch argument buffer.
 struct ComputeCullingFrontiers {
-    std::shared_ptr<org::Buffer> currentNodes, nextNodes, currentLeaves, nextLeaves, clusters;
-    std::shared_ptr<org::Buffer> currentNodeCounter, nextNodeCounter, currentLeafCounter, nextLeafCounter, clusterCounter;
+    std::shared_ptr<org::Buffer> currentNodes, nextNodes, leaves, clusters;
+    std::shared_ptr<org::Buffer> currentNodeCounter, nextNodeCounter, leafCounter, clusterCounter;
     std::shared_ptr<org::Buffer> nodeDispatchArgs, leafDispatchArgs, clusterDispatchArgs;
     std::shared_ptr<org::Buffer> voxelLeaves, voxelLeafCounter; // Voxel output only: the leaves of skinned voxels.
 };
@@ -59,8 +58,8 @@ struct ComputeCullingFrontiers {
 // The frontiers as declared: unordered-access views. Stages that only read a
 // frontier use its shader-resource view after an in-pass barrier.
 struct ComputeCullingFrontierViews {
-    org::DeclaredViewToken currentNodes, nextNodes, currentLeaves, nextLeaves, clusters;
-    org::DeclaredViewToken currentNodeCounter, nextNodeCounter, currentLeafCounter, nextLeafCounter, clusterCounter;
+    org::DeclaredViewToken currentNodes, nextNodes, leaves, clusters;
+    org::DeclaredViewToken currentNodeCounter, nextNodeCounter, leafCounter, clusterCounter;
     org::DeclaredViewToken nodeDispatchArgs, leafDispatchArgs, clusterDispatchArgs;
     org::DeclaredViewToken voxelLeaves, voxelLeafCounter; // Voxel output only.
 };

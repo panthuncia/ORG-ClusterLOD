@@ -111,24 +111,9 @@ void BuildPureComputeDispatchArgsCS()
     dispatchArgs[0] = PureComputeDispatchGroups(count, threadsPerGroup);
 }
 
+// A level: the arguments for its nodes, and an empty list for those that they lead to.
 [numthreads(1, 1, 1)]
-void BuildPureComputeDualDispatchArgsCS()
-{
-    StructuredBuffer<uint> firstCounterBuffer = ResourceDescriptorHeap[CLOD_PC_DISPATCH_COUNTER_DESCRIPTOR_INDEX];
-    RWStructuredBuffer<uint3> firstDispatchArgs = ResourceDescriptorHeap[CLOD_PC_DISPATCH_ARGS_DESCRIPTOR_INDEX];
-    StructuredBuffer<uint> secondCounterBuffer = ResourceDescriptorHeap[CLOD_PC_SECOND_DISPATCH_COUNTER_DESCRIPTOR_INDEX];
-    RWStructuredBuffer<uint3> secondDispatchArgs = ResourceDescriptorHeap[CLOD_PC_SECOND_DISPATCH_ARGS_DESCRIPTOR_INDEX];
-    const uint countLimit = max(1u, CLOD_PC_DISPATCH_COUNT_LIMIT);
-    const uint threadsPerGroup = max(1u, CLOD_PC_DISPATCH_THREADS_PER_GROUP);
-    const uint firstCount = min(firstCounterBuffer[0], countLimit);
-    const uint secondCount = min(secondCounterBuffer[0], countLimit);
-    firstDispatchArgs[0] = PureComputeDispatchGroups(firstCount, threadsPerGroup);
-    secondDispatchArgs[0] = PureComputeDispatchGroups(secondCount, threadsPerGroup);
-}
-
-// A level of phase 2: the arguments for its nodes, and an empty list for those that they lead to.
-[numthreads(1, 1, 1)]
-void BeginPureComputeReplayLevelCS()
+void BeginPureComputeLevelCS()
 {
     StructuredBuffer<uint> nodeCounter = ResourceDescriptorHeap[CLOD_PC_DISPATCH_COUNTER_DESCRIPTOR_INDEX];
     RWStructuredBuffer<uint3> dispatchArgs = ResourceDescriptorHeap[CLOD_PC_DISPATCH_ARGS_DESCRIPTOR_INDEX];
@@ -139,16 +124,12 @@ void BeginPureComputeReplayLevelCS()
     CLodCountListed(CLOD_LISTED_LEVELS, nodeCounter[0] != 0u ? 1u : 0u);
 }
 
-// After the last level: whatever is still listed was cut off. The second list is optional (descriptor 0).
+// After the last level: whatever nodes are still listed were cut off.
 [numthreads(1, 1, 1)]
 void NotePureComputeUnfinishedCS()
 {
     StructuredBuffer<uint> nodeCounter = ResourceDescriptorHeap[CLOD_PC_DISPATCH_COUNTER_DESCRIPTOR_INDEX];
     CLodNoteTraversalDropped(nodeCounter[0]);
-    if (CLOD_PC_SECOND_DISPATCH_COUNTER_DESCRIPTOR_INDEX != 0u) {
-        StructuredBuffer<uint> leafCounter = ResourceDescriptorHeap[CLOD_PC_SECOND_DISPATCH_COUNTER_DESCRIPTOR_INDEX];
-        CLodNoteTraversalDropped(leafCounter[0]);
-    }
 }
 
 [numthreads(1, 1, 1)]
@@ -879,6 +860,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         uint remainingMeshlets = leafClusterCount;
         const uint outputRecordCount =
             (remainingMeshlets + phase2ExpansionFactor - 1u) / phase2ExpansionFactor;
+        CLodCountListed(CLOD_LISTED_RUNS, outputRecordCount);
         const uint waveOutputOffset = WavePrefixSum(outputRecordCount);
         const uint waveOutputCount = WaveActiveSum(outputRecordCount);
         uint outputBase = 0u;
@@ -1004,26 +986,18 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         const float4 childLodSphere = child.lodSphere;
         CLodWalkFor childFor = walkedFor;
 
-        // Reject children by their branch and LOD error before doing any visibility-bound work: a leaf rejected here is not listed,
-        // read again and asked the same there (CLodWalkPrepareLeaf). Portals have more to ask. So have leaves that raster has bounds of
-        // its own for, which are in another record.
-        const bool childIsLeaf = !childIsInternal && !childIsPortal;
-        if (childIsLeaf) {
-            childFor = CLodWalkInBranches(child, childFor);
-        }
-        if (!forceLodDecision && !childIsPortal) {
-            const CLodWalkFor judged =
-                CLodWalkForOf(childFor.raster && !(childIsLeaf && CLodWalkBoundariesDiffer(child)), childFor.rays);
+        // Reject internal children by their cheap hierarchy LOD bound before
+        // doing any visibility-bound work.
+        if (!forceLodDecision && childIsInternal) {
             const float3 childWorldCenter = mul(float4(childLodSphere.xyz, 1.0f), objectModelMatrix).xyz;
             const float childLodRadiusWorld = childLodSphere.w * lodUniformScale;
-            const CLodWalkFor above = CLodWalkAbove(CLodWalkErrorsOverDistance(
-                childWorldCenter, childLodRadiusWorld, child.quadricError, child.measuredError, child.appearanceError, walkView, judged),
-                walkView, judged);
-            childFor = CLodWalkForOf(judged.raster ? above.raster : childFor.raster, above.rays);
-        }
-        if (!CLodWalkForAny(childFor)) {
-            WGTelemetryAdd(WG_COUNTER_CHILD_PREFILTER_LOD_REJECTED, 1);
-            continue;
+            const CLodWalkErrors childErrors = CLodWalkErrorsOverDistance(
+                childWorldCenter, childLodRadiusWorld, child.quadricError, child.measuredError, child.appearanceError, walkView, childFor);
+            childFor = CLodWalkAbove(childErrors, walkView, childFor);
+            if (!CLodWalkForAny(childFor)) {
+                WGTelemetryAdd(WG_COUNTER_CHILD_PREFILTER_LOD_REJECTED, 1);
+                continue;
+            }
         }
 
         // A skinned child resolves this same live sphere when it consumes the
@@ -1067,8 +1041,10 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
 #endif
         }
 
+        const bool childIsLeaf = !childIsInternal && !childIsPortal;
         uint outputIndex = 0u;
         if (childIsLeaf) {
+            CLodCountListed(CLOD_LISTED_LEAVES, 1u);
             InterlockedAdd(nextLeafCounter[0], 1u, outputIndex);
         }
         else {

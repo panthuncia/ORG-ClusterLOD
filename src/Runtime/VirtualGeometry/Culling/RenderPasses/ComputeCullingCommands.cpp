@@ -86,13 +86,9 @@ public:
     {
         m_shared = SharedConstants();
         ClearFrameCounters();
-        if (m_bindings.isFirstPass) {
-            SeedFromObjectCull();
-            TraverseLevels();
-        } else {
-            SeedFromOcclusionReplay();
-            TraverseReplayedNodes();
-        }
+        if (m_bindings.isFirstPass) SeedFromObjectCull();
+        else SeedFromOcclusionReplay();
+        Traverse();
         CullSkinnedVoxelLeaves();
         CreateRasterBucketCommand();
     }
@@ -222,21 +218,6 @@ private:
         Dispatch();
     }
 
-    void BuildNodeAndLeafDispatchArgs()
-    {
-        const auto& frontiers = m_bindings.frontiers;
-        Bind(m_programs->buildDualDispatchArgs);
-        RootConstants constants = m_shared;
-        constants[CLOD_PC_DISPATCH_COUNTER_DESCRIPTOR_INDEX] = Srv(m_currentNodeCounter);
-        constants[CLOD_PC_DISPATCH_ARGS_DESCRIPTOR_INDEX] = Uav(frontiers.nodeDispatchArgs);
-        constants[CLOD_PC_DISPATCH_THREADS_PER_GROUP] = kTraverseThreadsPerGroup;
-        constants[CLOD_PC_DISPATCH_COUNT_LIMIT] = m_bindings.maxVisibleClusters;
-        constants[CLOD_PC_SECOND_DISPATCH_COUNTER_DESCRIPTOR_INDEX] = Srv(m_currentLeafCounter);
-        constants[CLOD_PC_SECOND_DISPATCH_ARGS_DESCRIPTOR_INDEX] = Uav(frontiers.leafDispatchArgs);
-        Push(constants);
-        Dispatch();
-    }
-
     void BuildReplayDispatchArgs(const Token& arguments, uint32_t replaySource, uint32_t threadsPerGroup)
     {
         Bind(m_programs->buildReplayDispatchArgs);
@@ -324,11 +305,10 @@ private:
         }
         ClearCounter(frontiers.currentNodeCounter);
         ClearCounter(frontiers.nextNodeCounter);
-        ClearCounter(frontiers.currentLeafCounter);
-        ClearCounter(frontiers.nextLeafCounter);
+        ClearCounter(frontiers.leafCounter);
         ClearCounter(frontiers.clusterCounter);
-        UavBarrier({frontiers.currentNodeCounter, frontiers.nextNodeCounter, frontiers.currentLeafCounter,
-            frontiers.nextLeafCounter, frontiers.clusterCounter});
+        UavBarrier({frontiers.currentNodeCounter, frontiers.nextNodeCounter, frontiers.leafCounter,
+            frontiers.clusterCounter});
         if (Declared(frontiers.voxelLeafCounter)) {
             ClearCounter(frontiers.voxelLeafCounter);
             UavBarrier({frontiers.voxelLeafCounter});
@@ -429,8 +409,8 @@ private:
         constants[CLOD_PC_FRONTIER_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(m_nextNodeCounter);
         constants[CLOD_PC_CLUSTER_OUTPUT_DESCRIPTOR_INDEX] = Uav(frontiers.clusters);
         constants[CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(frontiers.clusterCounter);
-        constants[CLOD_PC_LEAF_OUTPUT_DESCRIPTOR_INDEX] = Uav(m_nextLeaves);
-        constants[CLOD_PC_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(m_nextLeafCounter);
+        constants[CLOD_PC_LEAF_OUTPUT_DESCRIPTOR_INDEX] = Uav(frontiers.leaves);
+        constants[CLOD_PC_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(frontiers.leafCounter);
         constants[CLOD_PC_VOXEL_LEAF_OUTPUT_DESCRIPTOR_INDEX] = UavOrZero(frontiers.voxelLeaves);
         constants[CLOD_PC_VOXEL_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX] = UavOrZero(frontiers.voxelLeafCounter);
         Push(constants);
@@ -439,95 +419,52 @@ private:
         EndStage();
     }
 
-    void TraverseLevel(uint32_t level)
-    {
-        const auto& frontiers = m_bindings.frontiers;
-        const auto& b = m_bindings;
-        m_level = level;
-        if (level > 0u) ReadToUav({m_nextNodes, m_nextNodeCounter, m_nextLeaves, m_nextLeafCounter});
-
-        Bind(m_programs->clearTraversalCounters);
-        RootConstants clear = m_shared;
-        clear[CLOD_PC_FRONTIER_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(m_nextNodeCounter);
-        clear[CLOD_PC_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(m_nextLeafCounter);
-        clear[CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(frontiers.clusterCounter);
-        Push(clear);
-        Dispatch();
-        UavBarrier({m_nextNodeCounter, m_nextLeafCounter, frontiers.clusterCounter});
-
-        ReclaimArgs(frontiers.nodeDispatchArgs, m_nodeArgsInUse);
-        ReclaimArgs(frontiers.leafDispatchArgs, m_leafArgsInUse);
-        BuildNodeAndLeafDispatchArgs();
-        UavToIndirect({frontiers.nodeDispatchArgs, frontiers.leafDispatchArgs});
-
-        ExpandFrontier(m_programs->traverseNodes, m_currentNodes, m_currentNodeCounter, frontiers.nodeDispatchArgs, "traverse nodes");
-        UavBarrier({m_nextNodes, m_nextNodeCounter, m_nextLeaves, m_nextLeafCounter,
-            frontiers.clusters, frontiers.clusterCounter});
-        ExpandFrontier(m_programs->traverseLeaves, m_currentLeaves, m_currentLeafCounter, frontiers.leafDispatchArgs, "traverse leaves");
-        m_nodeArgsInUse = true;
-        m_leafArgsInUse = true;
-
-        UavToRead({m_nextNodes, m_nextNodeCounter, m_nextLeaves, m_nextLeafCounter,
-            frontiers.clusters, frontiers.clusterCounter});
-        UavBarrier({m_bindings.replay, m_bindings.replayState});
-        CullClusterFrontier();
-        ReadToUav({frontiers.clusters, frontiers.clusterCounter});
-        UavBarrier({b.visibleClusters, b.visibleClustersCounter, m_bindings.replay, m_bindings.replayState});
-
-        std::swap(m_currentNodes, m_nextNodes);
-        std::swap(m_currentNodeCounter, m_nextNodeCounter);
-        std::swap(m_currentLeaves, m_nextLeaves);
-        std::swap(m_currentLeafCounter, m_nextLeafCounter);
-    }
-
     // Node levels to record. The deepest hierarchy with the portals in it, as published: an object that is occluded as a whole goes to
     // phase 2 with its root, so phase 2 can need as many as phase 1. NoteUnfinished reports what a wrong count would cut off.
     uint32_t Levels() const { return std::min(m_frame.traversalDepth, kComputeCullingMaxTraversalLevels); }
 
-    // Counts what is left in the lists after the last level (CLodReplayBufferState::nodeDropped).
-    void NoteUnfinished(const Token& nodeCounter, const Token* leafCounter)
+    // Counts the nodes that are left after the last level (CLodReplayBufferState::nodeDropped).
+    void NoteUnfinished(const Token& nodeCounter)
     {
         Bind(m_programs->noteUnfinished);
         RootConstants constants = m_shared;
         constants[CLOD_PC_DISPATCH_COUNTER_DESCRIPTOR_INDEX] = Srv(nodeCounter);
-        constants[CLOD_PC_SECOND_DISPATCH_COUNTER_DESCRIPTOR_INDEX] = leafCounter ? Srv(*leafCounter) : 0u;
         Push(constants);
         Dispatch();
         UavBarrier({m_bindings.replayState});
     }
 
-    // Phase 2's walk. Few nodes are replayed and most levels are empty, so a level is two dispatches: its arguments, and its nodes. The
-    // leaves and cluster runs of all levels collect in one list each and are culled once, after the last. That is right because nothing
-    // in phase 2 depends on what another level drew: all of it is tested against phase 1's depth.
-    void TraverseReplayedNodes()
+    // A level is two dispatches: its arguments, and its nodes. The leaves and cluster runs of all levels collect in one list each and are
+    // culled once, after the last: most levels have few, and a dispatch has a price of its own. That is right because nothing depends
+    // on what another level drew. Phase 1 tests all of it against the last frame's depth, and phase 2 against phase 1's.
+    void Traverse()
     {
         const auto& frontiers = m_bindings.frontiers;
         const auto& b = m_bindings;
         const uint32_t levels = Levels();
-        if (levels == 0u) return;
+        if (levels == 0u) return LeaveListsUntraversed();
 
         m_currentNodes = frontiers.currentNodes;
         m_currentNodeCounter = frontiers.currentNodeCounter;
         m_nextNodes = frontiers.nextNodes;
         m_nextNodeCounter = frontiers.nextNodeCounter;
-        m_nextLeaves = frontiers.currentLeaves;
-        m_nextLeafCounter = frontiers.currentLeafCounter;
 
-        // The replayed clusters are culled (SeedFromOcclusionReplay), and their list starts again.
-        Bind(m_programs->clearTraversalCounters);
-        RootConstants clear = m_shared;
-        clear[CLOD_PC_FRONTIER_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(m_nextNodeCounter);
-        clear[CLOD_PC_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(m_nextLeafCounter);
-        clear[CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(frontiers.clusterCounter);
-        Push(clear);
-        Dispatch();
-        UavBarrier({m_nextNodeCounter, m_nextLeafCounter, frontiers.clusterCounter, b.visibleClustersCounter, b.replayState});
+        if (!b.isFirstPass) { // The replayed clusters are culled (SeedFromOcclusionReplay), and their list starts again.
+            Bind(m_programs->clearTraversalCounters);
+            RootConstants clear = m_shared;
+            clear[CLOD_PC_FRONTIER_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(m_nextNodeCounter);
+            clear[CLOD_PC_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(frontiers.leafCounter);
+            clear[CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(frontiers.clusterCounter);
+            Push(clear);
+            Dispatch();
+        }
+        UavBarrier({m_nextNodeCounter, frontiers.leafCounter, frontiers.clusterCounter, b.visibleClustersCounter, b.replay, b.replayState});
 
         for (uint32_t level = 0u; level < levels; ++level) {
             m_level = level;
             if (level > 0u) ReadToUav({m_nextNodes, m_nextNodeCounter});
             ReclaimArgs(frontiers.nodeDispatchArgs, m_nodeArgsInUse);
-            Bind(m_programs->beginReplayLevel);
+            Bind(m_programs->beginLevel);
             RootConstants begin = m_shared;
             begin[CLOD_PC_DISPATCH_COUNTER_DESCRIPTOR_INDEX] = Srv(m_currentNodeCounter);
             begin[CLOD_PC_DISPATCH_ARGS_DESCRIPTOR_INDEX] = Uav(frontiers.nodeDispatchArgs);
@@ -545,45 +482,30 @@ private:
             std::swap(m_currentNodeCounter, m_nextNodeCounter);
         }
 
-        UavToRead({m_nextLeaves, m_nextLeafCounter});
-        UavBarrier({frontiers.clusters, frontiers.clusterCounter, m_bindings.replayState});
-        NoteUnfinished(m_currentNodeCounter, nullptr);
+        UavToRead({frontiers.leaves, frontiers.leafCounter});
+        UavBarrier({frontiers.clusters, frontiers.clusterCounter, b.replay, b.replayState});
+        NoteUnfinished(m_currentNodeCounter);
         ReclaimArgs(frontiers.leafDispatchArgs, m_leafArgsInUse);
-        BuildDispatchArgs(m_nextLeafCounter, frontiers.leafDispatchArgs, kTraverseThreadsPerGroup, b.maxVisibleClusters);
+        BuildDispatchArgs(frontiers.leafCounter, frontiers.leafDispatchArgs, kTraverseThreadsPerGroup, b.maxVisibleClusters);
         UavToIndirect({frontiers.leafDispatchArgs});
-        const Token leaves = m_nextLeaves, leafCounter = m_nextLeafCounter;
-        // A leaf leads to no node or leaf. Its outputs name lists that are in no other use.
-        m_nextLeaves = frontiers.nextLeaves;
-        m_nextLeafCounter = frontiers.nextLeafCounter;
-        ExpandFrontier(m_programs->traverseLeaves, leaves, leafCounter, frontiers.leafDispatchArgs, "traverse leaves");
+        ExpandFrontier(m_programs->traverseLeaves, frontiers.leaves, frontiers.leafCounter, frontiers.leafDispatchArgs, "traverse leaves");
         m_leafArgsInUse = true;
 
         UavToRead({frontiers.clusters, frontiers.clusterCounter});
+        UavBarrier({b.replay, b.replayState});
         CullClusterFrontier();
         ReadToUav({frontiers.clusters, frontiers.clusterCounter});
         UavBarrier({b.visibleClusters, b.visibleClustersCounter, b.replay, b.replayState});
-        // The state that the pass declares to leave them in.
-        UavToRead({frontiers.nextLeaves, frontiers.nextLeafCounter});
     }
 
-    void TraverseLevels()
+    // Without levels nothing below ran, but the pass declares one set of end states for every frame.
+    void LeaveListsUntraversed()
     {
-        const auto& frontiers = m_bindings.frontiers;
-        UavToRead({frontiers.currentNodes, frontiers.currentNodeCounter,
-            frontiers.currentLeaves, frontiers.currentLeafCounter});
-        UavBarrier({m_bindings.visibleClustersCounter, m_bindings.replay, m_bindings.replayState});
-
-        m_currentNodes = frontiers.currentNodes;
-        m_currentNodeCounter = frontiers.currentNodeCounter;
-        m_nextNodes = frontiers.nextNodes;
-        m_nextNodeCounter = frontiers.nextNodeCounter;
-        m_currentLeaves = frontiers.currentLeaves;
-        m_currentLeafCounter = frontiers.currentLeafCounter;
-        m_nextLeaves = frontiers.nextLeaves;
-        m_nextLeafCounter = frontiers.nextLeafCounter;
-        const uint32_t levels = Levels();
-        for (uint32_t level = 0; level < levels; ++level) TraverseLevel(level);
-        if (levels != 0u) NoteUnfinished(m_currentNodeCounter, &m_currentLeafCounter);
+        const auto& f = m_bindings.frontiers;
+        UavToRead({f.nextNodes, f.nextNodeCounter, f.leaves, f.leafCounter});
+        if (!m_nodeArgsInUse) UavToIndirect({f.nodeDispatchArgs});
+        if (!m_leafArgsInUse) UavToIndirect({f.leafDispatchArgs});
+        if (!m_clusterArgsInUse) UavToIndirect({f.clusterDispatchArgs});
     }
 
     // Voxel raster work for the leaves of skinned voxels the levels set aside. They end in the raster queues, so one dispatch
@@ -638,7 +560,7 @@ private:
     std::optional<org::runtime::RecordingSubRangeScope> m_stage; // The open stage's sub-range (BeginStage).
     // Ping-pong frontier roles for the level being traversed.
     Token m_currentNodes, m_currentNodeCounter, m_nextNodes, m_nextNodeCounter;
-    Token m_currentLeaves, m_currentLeafCounter, m_nextLeaves, m_nextLeafCounter;
+
 };
 
 }

@@ -1360,8 +1360,8 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                 // Phase 2 is raster's alone: rays finish in phase 1, and what raster replays there it walks as without them.
                 if (isPhase1) {
                     config.unifiedRayTracing = true;
-                    if (m_options.streamingSystem)
-                        config.raysMayKeepPages = [streaming = m_options.streamingSystem] { return streaming->RaysMayKeepPages(); };
+                    if (m_streamingSystem)
+                        config.raysMayKeepPages = [streaming = m_streamingSystem] { return streaming->RaysMayKeepPages(); };
                     config.rtVisibleClusters = m_rtVisibleClustersBuffer;
                     config.rtVisibleClusterTransformIndices = m_rtVisibleClusterTransformIndicesBuffer;
                     config.rtVisibleClustersCounter = m_rtVisibleClustersCounterBuffer;

@@ -147,11 +147,10 @@ static void CullRuns(bool phase2)
 	}
 }
 
-static void NoteUnfinished(uint nodeCount, uint leafCount, bool phase2)
+static void NoteUnfinished(uint nodeCount, bool phase2)
 {
 	Shared(phase2);
 	CLOD_PC_DISPATCH_COUNTER_DESCRIPTOR_INDEX = nodeCount;
-	CLOD_PC_SECOND_DISPATCH_COUNTER_DESCRIPTOR_INDEX = leafCount;
 	NotePureComputeUnfinishedCS();
 }
 
@@ -184,33 +183,37 @@ static void CullObjects(uint draws, uint count, bool rayOnly)
 	});
 }
 
+// ComputeCullingRecorder::Traverse and CullSkinnedVoxelLeaves.
+static void Traverse(bool phase2)
+{
+	uint nodes = kNodesA, nodeCount = kNodeCountA, nextNodes = kNodesB, nextNodeCount = kNodeCountB;
+	Count(kLeafCount) = Count(kRunCount) = 0u;
+	for (uint level = 0u; level < g_world->levels; ++level) {
+		if (!phase2 && Count(nodeCount) != 0u) g_lists->levelsWalked = level + 1u;
+		Count(nextNodeCount) = 0u;
+		Expand(nodes, nodeCount, nextNodes, nextNodeCount, kLeaves, kLeafCount, phase2);
+		std::swap(nodes, nextNodes);
+		std::swap(nodeCount, nextNodeCount);
+	}
+	NoteUnfinished(nodeCount, phase2);
+	// The leaf kernel is this one without the rest (CLOD_PC_LEAF_ONLY).
+	Expand(kLeaves, kLeafCount, kNone, kNone, kNone, kNone, phase2);
+	CullRuns(phase2);
+	TakeDeferredVoxels();
+}
+
 static void Phase1(World& world, Lists& lists)
 {
 	g_world = &world;
 	g_lists = &lists;
-	for (const uint counter : { kNodeCountA, kNodeCountB, kLeafCountA, kLeafCountB, kRunCount, kVoxelLeafCount, kRequestCounter }) Count(counter) = 0u;
+	for (const uint counter : { kNodeCountA, kNodeCountB, kLeafCount, kRunCount, kVoxelLeafCount, kRequestCounter }) Count(counter) = 0u;
 	for (const uint buffer : { kReplayState, kUsedPages }) std::fill(world.heap[buffer].begin(), world.heap[buffer].end(), 0u);
 	std::fill_n(world.heap[kCoarseCut].begin() + CLOD_RT_COARSE_MESH_TABLE_BYTES / 4u, 64u, 0u);
 	world.heap[kCoarseCut][0] = 0u;
 
 	CullObjects(kDraws, world.rasterDraws, false);
 	if (CLOD_RT_VIEW || CLOD_UNIFIED_RT) CullObjects(kRayOnlyDraws, world.rayOnlyDraws, true);
-	uint nodes = kNodesA, nodeCount = kNodeCountA, nextNodes = kNodesB, nextNodeCount = kNodeCountB;
-	uint leaves = kLeavesA, leafCount = kLeafCountA, nextLeaves = kLeavesB, nextLeafCount = kLeafCountB;
-	for (uint level = 0u; level < world.levels; ++level) {
-		if (Count(nodeCount) + Count(leafCount) != 0u) lists.levelsWalked = level + 1u;
-		Count(nextNodeCount) = Count(nextLeafCount) = Count(kRunCount) = 0u;
-		Expand(nodes, nodeCount, nextNodes, nextNodeCount, nextLeaves, nextLeafCount, false);
-		// The leaf kernel is this one without the rest (CLOD_PC_LEAF_ONLY).
-		Expand(leaves, leafCount, nextNodes, nextNodeCount, nextLeaves, nextLeafCount, false);
-		CullRuns(false);
-		std::swap(nodes, nextNodes);
-		std::swap(nodeCount, nextNodeCount);
-		std::swap(leaves, nextLeaves);
-		std::swap(leafCount, nextLeafCount);
-	}
-	NoteUnfinished(nodeCount, leafCount, false);
-	TakeDeferredVoxels();
+	Traverse(false);
 
 	const std::vector<uint>& replay = world.heap[kReplay];
 	for (uint i = 0u; i < world.heap[kReplayState][0]; ++i) {
@@ -243,19 +246,7 @@ static void Phase2(World& world, Lists& lists)
 	Threads(min(replayedClusters, world.capacity), 32u, [](uint i) { SeedPureComputeReplayClustersCS({ i, 0u, 0u }); });
 	CullRuns(true);
 
-	// TraverseReplayedNodes.
-	uint nodes = kNodesA, nodeCount = kNodeCountA, nextNodes = kNodesB, nextNodeCount = kNodeCountB;
-	Count(kLeafCountA) = Count(kRunCount) = 0u;
-	for (uint level = 0u; level < world.levels; ++level) {
-		Count(nextNodeCount) = 0u;
-		Expand(nodes, nodeCount, nextNodes, nextNodeCount, kLeavesA, kLeafCountA, true);
-		std::swap(nodes, nextNodes);
-		std::swap(nodeCount, nextNodeCount);
-	}
-	NoteUnfinished(nodeCount, 0u, true);
-	Expand(kLeavesA, kLeafCountA, kNone, kNone, kNone, kNone, true);
-	CullRuns(true);
-	TakeDeferredVoxels();
+	Traverse(true);
 }
 
 static void Finish(World& world, Lists& lists)

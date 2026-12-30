@@ -31,12 +31,13 @@ using slab_gpu_test::Require;
 constexpr uint32_t kRootConstants = 48; // MiscUintRootConstants (orgModuleAbi.hlsli)
 constexpr uint32_t kMaxGroups = D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
 
-// The entry point with its attributes, from "[numthreads" to the brace that closes it.
-std::string EntryPoint(const std::string& source, const std::string& name) {
-	const size_t at = source.find("void " + name + "(");
+// The function whose text starts with `head`, from `first` (its attributes, or the head itself) to the brace that closes it.
+std::string Function(const std::string& source, const std::string& head, const std::string& first) {
+	const std::string& name = head;
+	const size_t at = source.find(head + "(");
 	Require(at != std::string::npos, "computeCulling.hlsl has no " + name);
-	const size_t begin = source.rfind("[numthreads", at);
-	Require(begin != std::string::npos, name + " has no [numthreads]");
+	const size_t begin = source.rfind(first, at);
+	Require(begin != std::string::npos, name + " has no " + first);
 	size_t end = source.find('{', at);
 	Require(end != std::string::npos, name + " has no body");
 	for (int depth = 0; end < source.size(); ++end) {
@@ -55,7 +56,8 @@ std::vector<uint8_t> CompileArgsShader() {
 		text += "#define UintRootConstant" + std::to_string(i) + " g_constants[" + std::to_string(i / 4u) + "]." + "xyzw"[i % 4u] + "\n";
 	}
 	text += "#include \"clodPureComputeCullingRootConstants.h\"\n#include \"orgDispatch.hlsli\"\n";
-	text += EntryPoint(source, "BuildPureComputeDispatchArgsCS");
+	text += Function(source, "uint3 PureComputeDispatchGroups", "uint3") + "\n";
+	text += Function(source, "void BuildPureComputeDispatchArgsCS", "[numthreads");
 	text += "\n";
 	const std::filesystem::path path = std::filesystem::temp_directory_path() / "clodrt_dispatch_args.hlsl";
 	{

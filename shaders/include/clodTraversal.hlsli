@@ -246,8 +246,8 @@ bool CLodWalkAsks(CLodWalkFor wanted)
 #endif
 }
 
-// Whether pages that are in count as used for these. In a walk for both, rays keep what they use though they ask for nothing: what is off
-// screen stays then, and a turn of the camera reads nothing again. Not while memory is short (CLodStreamingSystem::RaysMayKeepPages).
+// Whether pages that are in count as used for these. In a walk for both, rays keep what they use though they ask for nothing. Off screen
+// that is coarse (CLOD_RT_OFFSCREEN_LOD_SCALE): what raster drew there still goes. Not while memory is short (CLodStreamingSystem::RaysMayKeepPages).
 bool CLodWalkKeeps(CLodWalkFor wanted)
 {
 #if CLOD_UNIFIED_RT

@@ -99,13 +99,11 @@ void ComputeCullingPass::CreateFrontiers()
     auto& f = m_frontiers;
     f.currentNodes = frontier(CLodPureComputeNodeFrontierStrideBytes, "CLod Pure Compute Current Node Frontier");
     f.nextNodes = frontier(CLodPureComputeNodeFrontierStrideBytes, "CLod Pure Compute Next Node Frontier");
-    f.currentLeaves = frontier(CLodPureComputeNodeFrontierStrideBytes, "CLod Pure Compute Current Leaf Frontier");
-    f.nextLeaves = frontier(CLodPureComputeNodeFrontierStrideBytes, "CLod Pure Compute Next Leaf Frontier");
+    f.leaves = frontier(CLodPureComputeNodeFrontierStrideBytes, "CLod Pure Compute Leaf Frontier");
     f.clusters = frontier(CLodPureComputeClusterFrontierStrideBytes, "CLod Pure Compute Cluster Frontier");
     f.currentNodeCounter = scalar(sizeof(uint32_t), "CLod Pure Compute Current Node Counter");
     f.nextNodeCounter = scalar(sizeof(uint32_t), "CLod Pure Compute Next Node Counter");
-    f.currentLeafCounter = scalar(sizeof(uint32_t), "CLod Pure Compute Current Leaf Counter");
-    f.nextLeafCounter = scalar(sizeof(uint32_t), "CLod Pure Compute Next Leaf Counter");
+    f.leafCounter = scalar(sizeof(uint32_t), "CLod Pure Compute Leaf Counter");
     f.clusterCounter = scalar(sizeof(uint32_t), "CLod Pure Compute Cluster Counter");
     f.nodeDispatchArgs = scalar(sizeof(DispatchArguments), "CLod Pure Compute Node Dispatch Args");
     f.leafDispatchArgs = scalar(sizeof(DispatchArguments), "CLod Pure Compute Leaf Dispatch Args");
@@ -148,11 +146,9 @@ ComputeCullingPrograms ComputeCullingPass::DeclarePrograms() const
     p.createRasterBucketCommand = service.DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/clodUtil.hlsl",
         L"CreateRasterBucketsHistogramCommandCSMain", "HierarchicalDispatchCulling.CreateRasterBucketsHistogramCommand"));
     p.buildDispatchArgs = culling(L"BuildPureComputeDispatchArgsCS", defines, "CLod.PureCompute.BuildDispatchArgs");
-    p.buildDualDispatchArgs = culling(L"BuildPureComputeDualDispatchArgsCS", defines, "CLod.PureCompute.BuildDualDispatchArgs");
     p.clearTraversalCounters = culling(L"ClearPureComputeTraversalCountersCS", defines, "CLod.PureCompute.ClearTraversalCounters");
     p.buildReplayDispatchArgs = culling(L"BuildPureComputeReplayDispatchArgsCS", defines, "CLod.PureCompute.BuildReplayDispatchArgs");
-    if (!m_config.isFirstPass)
-        p.beginReplayLevel = culling(L"BeginPureComputeReplayLevelCS", defines, "CLod.PureCompute.BeginReplayLevel");
+    p.beginLevel = culling(L"BeginPureComputeLevelCS", defines, "CLod.PureCompute.BeginLevel");
     p.noteUnfinished = culling(L"NotePureComputeUnfinishedCS", defines, "CLod.PureCompute.NoteUnfinished");
     p.objectCull = culling(L"PureComputeObjectCullCS", defines, "CLod.PureCompute.ObjectCull");
     p.seedReplayNodes = culling(L"SeedPureComputeReplayNodesCS", defines, "CLod.PureCompute.SeedReplayNodes");
@@ -270,13 +266,11 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
     auto& fv = bindings.frontiers;
     fv.currentNodes = uav(f.currentNodes);
     fv.nextNodes = uav(f.nextNodes);
-    fv.currentLeaves = uav(f.currentLeaves);
-    fv.nextLeaves = uav(f.nextLeaves);
+    fv.leaves = uav(f.leaves);
     fv.clusters = uav(f.clusters);
     fv.currentNodeCounter = uav(f.currentNodeCounter);
     fv.nextNodeCounter = uav(f.nextNodeCounter);
-    fv.currentLeafCounter = uav(f.currentLeafCounter);
-    fv.nextLeafCounter = uav(f.nextLeafCounter);
+    fv.leafCounter = uav(f.leafCounter);
     fv.clusterCounter = uav(f.clusterCounter);
     fv.nodeDispatchArgs = uav(f.nodeDispatchArgs);
     fv.leafDispatchArgs = uav(f.leafDispatchArgs);
@@ -303,8 +297,8 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
     builder.InternalTransition(replay.state, computeReadState);
     builder.InternalTransition(f.currentNodes, computeReadState);
     builder.InternalTransition(f.currentNodeCounter, computeReadState);
-    builder.InternalTransition(f.currentLeaves, computeReadState);
-    builder.InternalTransition(f.currentLeafCounter, computeReadState);
+    builder.InternalTransition(f.leaves, computeReadState);
+    builder.InternalTransition(f.leafCounter, computeReadState);
 
     if (m_voxelQueueTable.Enabled()) {
         const auto& voxels = m_resources.voxelQueues;
@@ -323,9 +317,7 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
         .InternalTransition(f.leafDispatchArgs, indirectState)
         .InternalTransition(f.clusterDispatchArgs, indirectState);
     builder.InternalTransition(f.nextNodes, computeReadState)
-        .InternalTransition(f.nextNodeCounter, computeReadState)
-        .InternalTransition(f.nextLeaves, computeReadState)
-        .InternalTransition(f.nextLeafCounter, computeReadState);
+        .InternalTransition(f.nextNodeCounter, computeReadState);
 
     if (m_config.UsesSWClassification() && outputs.swVisibleClustersCounter) {
         bindings.swVisibleClustersCounter = uav(outputs.swVisibleClustersCounter);
@@ -458,11 +450,11 @@ void ComputeCullingPass::Revision(std::vector<uint64_t>& out) const
     if (m_programs) {
         const auto& programs = *m_programs;
         for (const auto* pipeline : {&programs.clearCounter, &programs.createRasterBucketCommand, &programs.buildDispatchArgs,
-                 &programs.buildDualDispatchArgs, &programs.buildReplayDispatchArgs, &programs.clearTraversalCounters,
+                 &programs.buildReplayDispatchArgs, &programs.clearTraversalCounters,
                  &programs.objectCull, &programs.seedReplayNodes, &programs.seedReplayClusters, &programs.traverseNodes,
                  &programs.traverseLeaves, &programs.cullClusters, &programs.noteUnfinished})
             org::modules::AppendPipelineRevision(out, *pipeline);
-        if (!m_config.isFirstPass) org::modules::AppendPipelineRevision(out, programs.beginReplayLevel);
+        org::modules::AppendPipelineRevision(out, programs.beginLevel);
         if (m_voxelQueueTable.Enabled()) org::modules::AppendPipelineRevision(out, programs.skinnedVoxelLeaves);
     }
     const auto& s = m_taken.settings;
@@ -532,13 +524,13 @@ void ComputeCullingPass::Update(const org::UpdateExecutionContext& executionCont
     if (frontierCapacity != m_sizedFrontierCapacity) {
         ZoneScopedN("ComputeCullingPass::ResizeFrontiers");
         m_sizedFrontierCapacity = frontierCapacity;
-        for (const auto& frontier : {f.currentNodes, f.nextNodes, f.currentLeaves, f.nextLeaves, f.clusters})
+        for (const auto& frontier : {f.currentNodes, f.nextNodes, f.leaves, f.clusters})
             frontier->ResizeStructured(frontierCapacity);
-        for (const auto& scalar : {f.currentNodeCounter, f.nextNodeCounter, f.currentLeafCounter, f.nextLeafCounter,
+        for (const auto& scalar : {f.currentNodeCounter, f.nextNodeCounter, f.leafCounter,
                  f.clusterCounter, f.nodeDispatchArgs, f.leafDispatchArgs, f.clusterDispatchArgs})
             scalar->ResizeStructured(1u);
     }
-    for (const auto& counter : {f.currentNodeCounter, f.nextNodeCounter, f.currentLeafCounter, f.nextLeafCounter,
+    for (const auto& counter : {f.currentNodeCounter, f.nextNodeCounter, f.leafCounter,
              f.clusterCounter})
         org::clod::ResetCullingCounter(counter, upload);
     if (f.voxelLeafCounter) org::clod::ResetCullingCounter(f.voxelLeafCounter, upload);

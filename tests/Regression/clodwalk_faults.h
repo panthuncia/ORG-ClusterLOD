@@ -42,8 +42,6 @@ inline constexpr Fault kFaults[] = {
 	{ "rays draw displaced clusters", "include/clodClusterCull.hlsli", "!g_clodRaysDone && !clusterDisplaces);", "!g_clodRaysDone);" },
 	{ "raster draws the clusters of rays", "include/clodClusterCull.hlsli", "CLodWalkForOf(survives && !g_clodRasterDone,", "CLodWalkForOf(survives," },
 	{ "voxels are drawn where raster is done", "computeCulling.hlsl", "            if (!leaf.drawsFor.raster)\n", "            if (false)\n" },
-	{ "a parent judges a leaf by bounds that raster has not", "computeCulling.hlsl", "childFor.raster && !(childIsLeaf && CLodWalkBoundariesDiffer(child))",
-		"childFor.raster" },
 	{ "rays keep nothing", "include/clodTraversal.hlsli", "(CLOD_WG_FLAGS & CLOD_WG_FLAG_RAYS_KEEP_PAGES) != 0u", "false" },
 	{ "a leaf's page is kept for raster alone", "include/clodPageWalk.hlsli", "CLodWalkAsks(draws), CLodWalkKeeps(draws), missing);",
 		"CLodWalkAsks(draws), draws.raster, missing);" },
