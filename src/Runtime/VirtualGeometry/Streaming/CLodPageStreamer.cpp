@@ -17,10 +17,12 @@ namespace org::clod {
 
 namespace {
 
-// How long a page must have been idle to go: before the pool grows, once it cannot, or rather than refusing a load.
-constexpr uint64_t kStaleMs = 60000u;
+// How long a page must have been idle to make room for another: once the pool cannot grow, or rather than refusing a load. Before that it is Tick::idleMs.
 constexpr uint64_t kColdMs = 500u;
 constexpr uint64_t kWarmMs = 130u;
+// Of a pause between ticks, what counts for how much LetIdleGo may evict; and its most evictions a tick.
+constexpr double kMostIdleSeconds = 0.1;
+constexpr uint32_t kMostIdleEvictions = 32u;
 
 uint64_t SteadyMs() {
 	return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -62,6 +64,7 @@ void CLodPageStreamer::Clear() {
 
 void CLodPageStreamer::BeginTick(const Tick& tick) {
 	m_tick = tick;
+	m_recentTicksMs[tick.number % m_recentTicksMs.size()] = NowMs();
 	m_evictions = 0u;
 	m_missedPages = {};
 	m_pool->SetUploadBatch(tick.uploadBatch);
@@ -576,7 +579,7 @@ uint32_t CLodPageStreamer::TakeStreamingPage(uint32_t sizeClass, bool& tooSmall)
 	// While the pool may still grow, only what nothing came back to for long: evicting a page that a turn of the camera brings back costs a
 	// read, a free slab costs nothing.
 	bool budgetSpent = false;
-	if (EvictIdle(sizeClass, m_pool->CanGrow() ? kStaleMs : kColdMs, budgetSpent) != 0u || budgetSpent) return PagePool::kNoPage;
+	if (EvictIdle(sizeClass, m_pool->CanGrow() ? m_tick.idleMs : kColdMs, budgetSpent) != 0u || budgetSpent) return PagePool::kNoPage;
 	// All that this class would evict is in use: it needs more pages.
 	tooSmall = true;
 	if (m_pool->CanGrow() || coming) return PagePool::kNoPage;
@@ -603,7 +606,26 @@ uint32_t CLodPageStreamer::EvictIdle(uint32_t sizeClass, uint64_t idleMs, bool& 
 	return evicted;
 }
 
-void CLodPageStreamer::Evict(Slot slot) {
+void CLodPageStreamer::LetIdleGo() {
+	// By time and not by tick, so that memory goes back at the same pace whatever the frame rate is.
+	const double passed = std::clamp(m_tick.seconds - std::exchange(m_idleBytesAt, m_tick.seconds), 0.0, kMostIdleSeconds);
+	const double pace = static_cast<double>(m_tick.idleBytesPerSecond);
+	m_idleBytes = std::min(m_idleBytes + static_cast<int64_t>(passed * pace), static_cast<int64_t>(kMostIdleSeconds * pace));
+	// Whatever the limit is, not what one of the last ticks still used.
+	const uint64_t recent = m_recentTicksMs[(m_tick.number + 1u) % m_recentTicksMs.size()];
+	for (uint32_t evictions = 0u; m_idleBytes > 0 && evictions < kMostIdleEvictions; ++evictions) {
+		Slot oldest = kNone;
+		for (uint32_t sizeClass = 0; sizeClass < PagePool::kPageSizeClassCount; ++sizeClass) {
+			const Slot each = m_residency.OldestIdle(sizeClass);
+			if (each != kNone && (oldest == kNone || m_residency.IdleSince(each) < m_residency.IdleSince(oldest))) oldest = each;
+		}
+		if (oldest == kNone || m_residency.IdleSince(oldest) >= recent || NowMs() < m_residency.IdleSince(oldest) + m_tick.idleMs) return;
+		m_idleBytes -= static_cast<int64_t>(Evict(FirstOf(oldest)));
+	}
+}
+
+uint64_t CLodPageStreamer::Evict(Slot slot) {
+	uint64_t evicted = 0u;
 	std::vector<Slot> gone = std::move(m_goneScratch);
 	gone.clear();
 	m_residency.Evict(slot, NowMs(), gone);
@@ -613,6 +635,7 @@ void CLodPageStreamer::Evict(Slot slot) {
 		for (Slot page = each; page < each + SetCount(each); ++page) {
 			const uint64_t bytes = m_pool->GetPageSize(m_pages[page].poolPage);
 			traffic.evictedBytes.fetch_add(bytes, std::memory_order_relaxed);
+			evicted += bytes;
 			if (m_pool->CanGrow()) traffic.evictedWithRoomBytes.fetch_add(bytes, std::memory_order_relaxed);
 			m_pages[page].evictedMs = now;
 		}
@@ -621,6 +644,7 @@ void CLodPageStreamer::Evict(Slot slot) {
 		if (m_residency.IsKept(each)) m_missingKept.push_back(each);
 	}
 	m_goneScratch = std::move(gone);
+	return evicted;
 }
 
 // The pages of the set are nobody's: free once the batch has arrived and no frame before it is left.
@@ -645,7 +669,7 @@ void CLodPageStreamer::MoveSlabs() {
 	PagePool::Tick tick{ .seconds = m_tick.seconds, .arrivedUploads = m_tick.arrivedBatch };
 	for (uint32_t sizeClass = 0; sizeClass < PagePool::kPageSizeClassCount; ++sizeClass) {
 		const Slot oldest = m_residency.OldestIdle(sizeClass);
-		tick.ahead[sizeClass] = oldest == kNone || NowMs() < m_residency.IdleSince(oldest) + kStaleMs;
+		tick.ahead[sizeClass] = oldest == kNone || NowMs() < m_residency.IdleSince(oldest) + m_tick.idleMs;
 	}
 	const PagePool::Changes& changes = m_pool->Update(tick);
 	m_goneSlabs = changes.gone;

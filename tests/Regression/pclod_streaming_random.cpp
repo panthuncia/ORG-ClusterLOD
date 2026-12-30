@@ -98,6 +98,7 @@ struct PclodExpose {
 
 using PclodSystem = org::clod::CLodStreamingSystem;
 using PclodBatchQueue = org::clod::BoundedSpscQueue<std::shared_ptr<org::clod::CLodUploadBatch>, 16>;
+PCLOD_EXPOSE(PclodIdleMs, m_idlePageMs, uint64_t PclodSystem::*);
 PCLOD_EXPOSE(PclodSeconds, m_seconds, std::function<double()> PclodSystem::*);
 PCLOD_EXPOSE(PclodServiceWork, RunStreamingServiceWork, void (PclodSystem::*)());
 PCLOD_EXPOSE(PclodIsResident, IsGroupResident, bool (PclodSystem::*)(uint32_t) const);
@@ -1027,6 +1028,8 @@ public:
 		system.SetGeometryStorage(&storage);
 		system.*Get(PclodUploadStream{}) = std::make_unique<clod::CLodUploadStream>(256u * 1024u);
 		system.*Get(PclodSeconds{}) = [this] { return tick * kSecondsPerTick; };
+		// Pages go while the pool has room too, at any moment of a run.
+		if (seed % 3u != 0u) system.*Get(PclodIdleMs{}) = seed % 3u * 350u;
 		system.*Get(PclodRequestBudget{}) = [budget = scene.budget] { return static_cast<int64_t>(budget); };
 	}
 
@@ -1673,6 +1676,155 @@ std::string CaseTickCost(uint64_t seed, std::string& text) {
 	return many <= 2.0 * few + 3.0 ? std::string() : "a pass that costs the same with ten times the pages, got " + text;
 }
 
+// ---- idle
+
+// Contract (CLodPageStreamer::Tick): a page that nothing needed for idleMs goes though the pool could grow, at the pace of idleBytesPerSecond and
+// whatever the time between ticks is, those idle longest first. What is in use, and what that waits for, stays. Slabs left without a page give
+// back their memory. What a view asks for again comes back, and with nothing going idle nothing is read or evicted.
+// Pages: all of 60 parts. A view uses one part throughout; the others stop being used in two halves, 20 s apart.
+std::string CaseIdle(uint64_t seed, std::string& text) {
+	Random random(seed);
+	const double tickSeconds = random.Chance(50) ? 0.004 : 0.05;
+	const uint64_t idleMs = random.Chance(50) ? 60000u : 10000u + random.Below(30000u);
+	clod::PagePool::Config config;
+	config.slabSize = 1u << 20u;
+	config.pinnedSlabSize = 1u << 20u;
+	config.streamingBytes = 1ull << 30u;
+	config.pinnedBytes = 64ull << 20u;
+	config.settleTicks = 100u;
+	fakeslabs::Install(config);
+	std::vector<FakeMesh> all;
+	uint32_t base = 64u;
+	for (uint32_t m = 0; m < 60u; ++m) {
+		FakeMesh mesh;
+		mesh.base = base;
+		mesh.part = m;
+		mesh.tree = randompart::Make({ .groups = 60u, .secondParentChance = 25u, .sharedPageChance = 0u }, [&](uint32_t n) { return random.Below(n); }, [&] { return random.Range(1000u, 60000u); });
+		base += mesh.Count();
+		all.push_back(std::move(mesh));
+	}
+	FakeStorage storage(std::move(all), config, seed);
+	storage.faults = false;
+	storage.admission = 4096u;
+	storage.maxReadTicks = 0u;
+	clod::CLodStreamingSystem system;
+	double seconds = 5.0;
+	system.SetGeometryStorage(&storage);
+	system.*Get(PclodUploadStream{}) = std::make_unique<clod::CLodUploadStream>(4u << 20u);
+	system.*Get(PclodRequestBudget{}) = [] { return int64_t{ 4096 }; };
+	system.*Get(PclodSeconds{}) = [&seconds] { return seconds; };
+	system.*Get(PclodIdleMs{}) = idleMs;
+	const clod::CLodPageStreamer& streamer = system.*Get(PclodStreamer{});
+	const clod::PagePool& pool = *storage.GetCLodPagePool();
+	ModelUse use;
+	std::set<uint32_t> used;
+	uint64_t submitted = 0;
+	const auto usable = [&](uint32_t m, uint32_t entry) {
+		const auto slot = streamer.Find(CLodPackEntryName(entry, m));
+		return slot != clod::CLodPageStreamer::kNone && streamer.Residency().IsUsable(slot);
+	};
+	const auto tick = [&] {
+		seconds += tickSeconds;
+		(system.*Get(PclodUseBatch{})).push_back(use.Frame((system.*Get(PclodUseReports{})).RestartNumber(), used, 32768u));
+		storage.Tick();
+		(system.*Get(PclodServiceWork{}))();
+		fakeslabs::Settle(*storage.GetCLodPagePool());
+		std::shared_ptr<clod::CLodUploadBatch> batch;
+		while ((system.*Get(PclodBatches{})).TryPop(batch)) {
+			batch->ticket->failed = std::make_shared<std::atomic<bool>>(false);
+			batch->ticket->completionValue.store(++submitted);
+			batch->ticket->state.store(clod::CLodUploadTicketState::Submitted);
+		}
+		if (submitted != 0u) (system.*Get(PclodUploadFence{})).HostSignal(submitted);
+	};
+	const auto askFor = [&](uint32_t first, uint32_t last) {
+		for (uint32_t m = first; m < last; ++m) {
+			for (uint32_t entry = 0; entry < storage.Meshes()[m].Pages().EntryCount(); ++entry) (system.*Get(PclodRequests{})).push_back({ .page = CLodPackEntryName(entry, m), .priority = 1u });
+		}
+	};
+	const auto countUsable = [&](uint32_t first, uint32_t last) {
+		uint32_t count = 0;
+		for (uint32_t m = first; m < last; ++m) {
+			for (uint32_t entry = 0; entry < storage.Meshes()[m].Pages().EntryCount(); ++entry) count += usable(m, entry) ? 1u : 0u;
+		}
+		return count;
+	};
+	const auto addressesOf = [&](uint32_t first, uint32_t last) {
+		std::set<uint32_t> addresses;
+		for (const uint32_t address : streamer.PublishedAddresses()) {
+			const uint32_t part = streamer.PartAt(address);
+			if (part >= first && part < last) addresses.insert(address);
+		}
+		return addresses;
+	};
+	tick();
+	for (FakeMesh& mesh : storage.Meshes()) storage.SetActive(mesh, true);
+	tick();
+	askFor(0u, 60u);
+	for (uint32_t t = 0; t < 60u; ++t) tick();
+	const uint32_t everything = countUsable(0u, 60u);
+	uint32_t entries = 0;
+	for (const FakeMesh& mesh : storage.Meshes()) entries += mesh.Pages().EntryCount();
+	if (!pool.CanGrow()) return "a pool that can grow";
+	if (everything != entries) return "every page in, got " + std::to_string(everything) + " of " + std::to_string(entries);
+	const uint64_t slabBytes = pool.GetGeneralSlabBytes(), pageBytes = pool.GetGeneralPageBytes();
+	const uint32_t always = countUsable(0u, 1u), firstHalf = countUsable(1u, 30u), secondHalf = countUsable(30u, 60u);
+
+	// All in use; then the first half goes idle, 20 s later the second.
+	used = streamer.PublishedAddresses();
+	for (uint32_t t = 0; t < 70u; ++t) tick();
+	std::set<uint32_t> rest = addressesOf(0u, 1u);
+	rest.merge(addressesOf(30u, 60u));
+	used = rest;
+	const double firstIdle = seconds;
+	const auto wait = [&](double until) { while (seconds < until) tick(); };
+	const uint64_t before = pool.GetTraffic().evictedBytes.load();
+	const double secondIdle = std::min(20.0, static_cast<double>(idleMs) / 1000.0 - 3.0);
+	wait(firstIdle + secondIdle);
+	used = addressesOf(0u, 1u);
+	wait(firstIdle + static_cast<double>(idleMs) / 1000.0 - 0.5);
+	if (pool.GetTraffic().evictedBytes.load() != before) return "no page gone before it was idle for the limit, got some";
+
+	// What only parts in the pinned storage hold stays by itself; count what is left when all that can go went.
+	const double pace = 128.0 * 1024.0 * 1024.0;
+	const double late = firstIdle + static_cast<double>(idleMs) / 1000.0 + 1.0;
+	uint64_t gone = before;
+	while (seconds < late + static_cast<double>(pageBytes) / pace) {
+		tick();
+		const uint64_t now = pool.GetTraffic().evictedBytes.load();
+		// One eviction can take a whole part with it.
+		if (static_cast<double>(now - gone) > pace * std::max(tickSeconds, 0.1) + 60.0 * 65536.0) return "pages going at the pace given, got " + std::to_string(now - gone) + " bytes in a tick";
+		gone = now;
+		if (countUsable(0u, 1u) != always) return "the part in use to stay whole";
+	}
+	const uint32_t leftFirst = countUsable(1u, 30u);
+	if (secondIdle > 5.0 && countUsable(30u, 60u) != secondHalf) return "the second half still there, got " + std::to_string(countUsable(30u, 60u)) + " of " + std::to_string(secondHalf);
+	wait(firstIdle + secondIdle + static_cast<double>(idleMs) / 1000.0 + 2.0 + static_cast<double>(pageBytes) / pace);
+	for (uint32_t t = 0; t < 300u; ++t) tick(); // slabs settle
+	const uint32_t leftSecond = countUsable(30u, 60u);
+	if (leftFirst + leftSecond >= (firstHalf + secondHalf) / 4u) return "idle pages gone, got " + std::to_string(leftFirst + leftSecond) + " left of " + std::to_string(firstHalf + secondHalf);
+	uint32_t idle = 0;
+	for (uint32_t c = 0; c < clod::PagePool::kPageSizeClassCount; ++c) idle += streamer.Residency().IdleCount(c);
+	if (idle != 0u) return "no idle page left, got " + std::to_string(idle);
+	if (const std::string error = streamer.FindError(); !error.empty()) return "a streamer that agrees with itself, got " + error;
+	// What stays is what the one part uses, in at most a slab of each class more than it fills.
+	const uint64_t leftSlabs = pool.GetGeneralSlabBytes(), leftPages = pool.GetGeneralPageBytes();
+	if (leftSlabs * 2u > slabBytes) return "slabs given back, got " + std::to_string(leftSlabs >> 20u) + " MiB of " + std::to_string(slabBytes >> 20u) + " left for " + std::to_string(leftPages >> 20u) + " MiB of pages";
+
+	// At rest nothing moves.
+	const uint64_t reads = pool.GetTraffic().readBytes.load(), evicted = pool.GetTraffic().evictedBytes.load();
+	wait(seconds + 2.0 * static_cast<double>(idleMs) / 1000.0);
+	if (pool.GetTraffic().readBytes.load() != reads || pool.GetTraffic().evictedBytes.load() != evicted) return "no reads and evictions at rest";
+	askFor(0u, 60u);
+	for (uint32_t t = 0; t < 200u; ++t) tick();
+	if (countUsable(0u, 60u) != entries) return "every page back when asked for, got " + std::to_string(countUsable(0u, 60u)) + " of " + std::to_string(entries);
+	char figures[240];
+	std::snprintf(figures, sizeof(figures), "ticks of %.0f ms, limit %.1f s: slabs %llu MiB with all pages, %llu for %.1f MiB of pages after", tickSeconds * 1000.0, static_cast<double>(idleMs) / 1000.0,
+		static_cast<unsigned long long>(slabBytes >> 20u), static_cast<unsigned long long>(leftSlabs >> 20u), static_cast<double>(leftPages) / 1048576.0);
+	text = figures;
+	return {};
+}
+
 // ---- budget
 
 // Contract (the result's names): each item gets between its minimum and its ideal, in its quanta; the total is what was handed out and
@@ -1888,6 +2040,7 @@ const Property kProperties[] = {
 	{ "smallpool", &CaseSmallPool, 20u, {} },
 	{ "model", &CasePageResidency<Random>, 400u, {} },
 	{ "tickcost", &CaseTickCost, 1u, {} },
+	{ "idle", &CaseIdle, 8u, {} },
 	{ "budget", &CaseBudget, 200000u, {} },
 	{ "pagepool", &CasePagePool, 100u, {} },
 };
@@ -1896,7 +2049,7 @@ int RunProperty(int argc, char** argv, org::Runtime& runtime) {
 	const std::string_view name = argc > 1 ? argv[1] : "";
 	const auto property = std::find_if(std::begin(kProperties), std::end(kProperties), [&](const Property& p) { return name == p.name; });
 	if (property == std::end(kProperties)) {
-		std::puts("usage: pclod_streaming_random residency|cancelled|parents|portals|lateparts|smallpool|model|tickcost|budget|pagepool [seed] [count]");
+		std::puts("usage: pclod_streaming_random residency|cancelled|parents|portals|lateparts|smallpool|model|tickcost|idle|budget|pagepool [seed] [count]");
 		return kBroken;
 	}
 	const uint64_t firstSeed = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 1000u;

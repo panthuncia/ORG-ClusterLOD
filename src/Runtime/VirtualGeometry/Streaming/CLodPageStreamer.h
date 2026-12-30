@@ -66,6 +66,9 @@ public:
 		uint64_t arrivedBatch = 0;
 		uint32_t quietTicks = 5;
 		uint32_t mostEvictions = 64; // that make room for requests
+		// How long a page stays that nothing needs, and how fast such pages go then. Less and faster when memory is short.
+		uint64_t idleMs = 60000;
+		uint64_t idleBytesPerSecond = 128ull << 20u;
 		double seconds = 0.0;
 	};
 	void BeginTick(const Tick& tick);
@@ -92,6 +95,8 @@ public:
 
 	// Slabs come and go; pages of a slab that goes are evicted.
 	void MoveSlabs();
+	// Pages that were idle for Tick::idleMs go, the longest idle first, also when there is room: their slabs become empty and give back their memory.
+	void LetIdleGo();
 	// Takes what was read, and gives it pages as far as there are any.
 	void TakeReads();
 	// Starts reads, the highest priority first: of what is always kept, and up to `budget` others.
@@ -129,6 +134,8 @@ public:
 			if (!part.leaving) visit(number, part.info);
 		}
 	}
+	// For tests: the part whose page is there; ~0 for none.
+	uint32_t PartAt(uint32_t address) const { return m_slotOfAddress[address] == kNone ? ~0u : m_residency.PartOf(m_slotOfAddress[address]); }
 	// Whether a page is in one of these ranges of addresses (first and last): of a slab that went.
 	uint32_t CountPagesIn(std::span<const std::pair<uint32_t, uint32_t>> addresses) const;
 	const std::vector<std::pair<uint32_t, uint32_t>>& GoneSlabs() const { return m_goneSlabs; } // since the last MoveSlabs
@@ -198,7 +205,7 @@ private:
 	bool TakePages(Slot slot, std::vector<uint32_t>& pages);
 	uint32_t TakeStreamingPage(uint32_t sizeClass, bool& tooSmall);
 	uint32_t EvictIdle(uint32_t sizeClass, uint64_t idleMs, bool& budgetSpent);
-	void Evict(Slot slot);
+	uint64_t Evict(Slot slot); // bytes of the pool's pages that went
 	void TakePoolPage(Slot page, uint32_t poolPage);
 	void Retire(Slot slot, uint64_t batch);
 	void FreePage(uint32_t poolPage);
@@ -226,6 +233,9 @@ private:
 	std::array<uint32_t, PagePool::kPageSizeClassCount> m_retiringPages{}; // streaming pages on their way to being free
 	std::array<uint32_t, PagePool::kPageSizeClassCount> m_missedPages{};   // that this tick's loads did not get
 	uint32_t m_evictions = 0; // of this tick, to make room
+	int64_t m_idleBytes = 0;  // that LetIdleGo may evict now. Below 0 after one that took much with it
+	double m_idleBytesAt = 0.0;
+	std::array<uint64_t, 60> m_recentTicksMs{}; // when each of the last ticks was, by its number
 	uint32_t m_reading = 0;
 	uint32_t m_uploads = 0;
 

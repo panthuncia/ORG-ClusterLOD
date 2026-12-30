@@ -853,6 +853,7 @@ CLodStreamingSystem::CLodStreamingSystem() {
     m_streamingNonResidentBitsCpu.assign(CLodBitsetWordCount(m_streamingStorageGroupCapacity), ~0u);
     m_streamingNonResidentBitsDirtyWordFlags.assign(m_streamingNonResidentBitsCpu.size(), 0u);
     m_streamer.trace = &m_trace;
+    m_idlePageMs = EnvironmentLimit("ORGCLOD_PAGE_IDLE_SECONDS", 60u, 86400u) * 1000ull;
     m_streamer.onChange = [this](const CLodPageStreamer::Change& change) {
         WriteOldTables(change);
         const uint32_t page = CLodPackEntryName(change.entry, change.part);
@@ -1312,6 +1313,7 @@ void CLodStreamingSystem::BeginServiceTick() {
         // As long as a readback can take, and two more.
         .quietTicks = m_streamingReadbackRingSize + 2u,
         .mostEvictions = std::max({ 32u, std::clamp(m_streamingCpuUploadBudgetRequests / 8u, 16u, 512u), std::clamp(underWay / 16u, 16u, 512u) }),
+        .idleMs = m_idlePageMs,
         .seconds = m_seconds(),
     });
 }
@@ -1430,6 +1432,7 @@ void CLodStreamingSystem::MovePages() {
     m_streamer.TakeReads();
     m_uploadStream->EndBulkUpload();
     m_streamer.StartReads(ReadBudget(m_streamingCpuUploadBudgetRequests));
+    m_streamer.LetIdleGo();
     m_geometryStorage->ProcessCLodDiskStreamingIO();
     m_streamer.Publish();
 }

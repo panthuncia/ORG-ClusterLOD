@@ -248,6 +248,7 @@ private:
 
     CLodStreamingTrace m_trace;
     CLodPageStreamer m_streamer;
+    uint64_t m_idlePageMs = 60000u; // CLodPageStreamer::Tick::idleMs, while memory is not short. ORGCLOD_PAGE_IDLE_SECONDS
     CLodUseReportReader m_useReports;
     uint64_t m_streamingTick = 0u;
     std::function<double()> m_seconds = [start = std::chrono::steady_clock::now()] {
