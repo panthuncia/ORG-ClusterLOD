@@ -82,8 +82,8 @@ uint CLodResolveAnimatedNodeCullSphereForPose(
     if (boneCount == 0u)
         return CLOD_NODE_CULL_STATIC_BIND_POSE;
     const uint skinningInstanceSlot =
-        ClodHostResolveAssemblySkinningSlot(
-            drawRecordIndex, sourceSkinningInstanceSlot, assemblyTransformIndex);
+        ClodHostResolveSkinningSlot(
+            drawRecordIndex, sourceSkinningInstanceSlot);
     if (!ClodHostIsValidSkinningSlot(skinningInstanceSlot) || boneCount > CLOD_NODE_BONE_LIMIT_HARD_MAX)
         return CLOD_NODE_CULL_INVALID_FALLBACK;
 	if (skinningInstanceSlot >= ClodHostSkinningInstanceCount())

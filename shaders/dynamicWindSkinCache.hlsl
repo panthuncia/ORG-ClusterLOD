@@ -102,8 +102,8 @@ bool DWLoadCluster(uint sortedClusterIndex, out uint4 packedCluster,
     StructuredBuffer<uint> dynamicWindVisibleMembership =
         ResourceDescriptorHeap[CLOD_RASTER_DYNAMIC_WIND_VISIBLE_MEMBERSHIP_DESCRIPTOR_INDEX];
     if (dynamicWindVisibleMembership[instanceDrawRecord.instanceTransformIndex] == 0u) return false;
-    skinningSlot = ClodHostResolveAssemblySkinningSlot(
-        drawRecordIndex, instanceData.skinningInstanceSlot, assemblyTransformIndex);
+    skinningSlot = ClodHostResolveSkinningSlot(
+        drawRecordIndex, instanceData.skinningInstanceSlot);
     if (!ClodHostIsValidSkinningSlot(skinningSlot) ||
         ClodHostSkinBoneCount(ClodHostLoadSkinningInfo(skinningSlot)) == 0u) return false;
 

@@ -97,7 +97,8 @@ void CLodRtCompare(uint2 pixel, CLodRtHit hit, float hitDepth, CLodRtClasInfo in
     const uint rasterDraw = CLodVisibleClusterInstanceID(rasterRecord);
     const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(rasterDraw);
     const ClodMeshTemplate meshTemplate = ClodLoadMeshTemplate(drawRecord);
-    if (!CLodDrawIsRayTracingCovered(meshTemplate, CLodLoadDrawMeshMetadata(drawRecord)) || CLodDrawMixesRayTracingCoverage(meshTemplate)) {
+    const CLodMeshMetadata meshMetadata = CLodLoadDrawMeshMetadata(drawRecord);
+    if (!CLodDrawIsRayTracingCovered(meshTemplate, meshMetadata) || CLodDrawMixesRayTracingCoverage(meshTemplate, meshMetadata)) {
         CLodRtAddStat(CLOD_RT_STAT_RASTER_NOT_COVERED);
         return;
     }

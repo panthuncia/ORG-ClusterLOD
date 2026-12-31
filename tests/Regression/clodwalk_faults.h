@@ -39,7 +39,7 @@ inline constexpr Fault kFaults[] = {
 		"    draws.rays = draws.rays && (CLodPageNodeFlags(node) & CLOD_PAGE_NODE_FLAG_TRACED) != 0u;\n", "" },
 	{ "rays lose what raster has a link of its own for", "include/clodPageWalk.hlsli",
 		"    return CLodWalkForOf(false, asked.rays && apart && asked.raster);", "    return CLodWalkForOf(false, false);" },
-	{ "rays draw displaced clusters", "include/clodClusterCull.hlsli", "!g_clodRaysDone && !clusterDisplaces);", "!g_clodRaysDone);" },
+	{ "rays draw displaced clusters", "include/clodClusterCull.hlsli", "!g_clodRaysDone && !rasterKeeps);", "!g_clodRaysDone);" },
 	{ "raster draws the clusters of rays", "include/clodClusterCull.hlsli", "CLodWalkForOf(survives && !g_clodRasterDone,", "CLodWalkForOf(survives," },
 	{ "voxels are drawn where raster is done", "computeCulling.hlsl", "            if (!leaf.drawsFor.raster)\n", "            if (false)\n" },
 	{ "rays keep nothing", "include/clodTraversal.hlsli", "(CLOD_WG_FLAGS & CLOD_WG_FLAG_RAYS_KEEP_PAGES) != 0u", "false" },

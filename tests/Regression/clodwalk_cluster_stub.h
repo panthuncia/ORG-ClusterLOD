@@ -26,11 +26,11 @@ void ClusterCullBody(CLodClusterRunRecord b, bool, bool, uint, uint, uint, uint&
 	const CLodClusterCullHeader clusterCullHeader = LoadMeshletCullHeader(slab, offset, prefix.descriptorOffset, localMeshlet);
 	const float3 meshletCenterWorld = mul(float4(clusterCullHeader.bounds.Xyz(), 1.0f), model).Xyz();
 	const float meshletRadiusWorld = clusterCullHeader.bounds.w * walkView.scale;
-	const bool clusterDisplaces = ClodTestClusterDisplaces(b.drawRecordIndex, b.pageAddress, localMeshlet);
+	const bool rasterKeeps = ClodTestClusterDisplaces(b.drawRecordIndex, b.pageAddress, localMeshlet);
 	[[maybe_unused]] const bool lateCluster = ClodTestClusterIsLate(b.drawRecordIndex, b.pageAddress, localMeshlet);
 	[[maybe_unused]] bool unifiedRtEmit = false, lateEmit = false;
 #if CLOD_RT_VIEW
-	bool survives = !clusterDisplaces;
+	bool survives = !rasterKeeps;
 #else
 	bool survives = g_clodRasterDone || CLodRunIsReplayed(b) ||
 		!ClodTestAsk(Test::ClusterFrustum, b.drawRecordIndex, b.assemblyTransformIndex, b.pageAddress, localMeshlet);

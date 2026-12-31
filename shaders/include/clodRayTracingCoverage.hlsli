@@ -17,11 +17,18 @@ bool CLodMeshAssemblyTraceable(CLodMeshMetadata clodMeshMetadata)
     return true;
 }
 
-// The BVH holds stored positions: right for a rigid mesh, near enough for one that only sways about them, and wrong for any other
-// skinned mesh.
+// The BVH holds stored positions: right for a rigid mesh, near enough for one that only sways about them. Of a mesh that plays
+// animation clips they are right for the clusters without bones (CLodMeshPosedByClips). Any other skinned mesh is left out whole.
 bool CLodMeshPoseTraceable(CLodMeshMetadata clodMeshMetadata)
 {
-    return (clodMeshMetadata.vertexFlags & (VERTEX_SKINNED)) == 0u || (clodMeshMetadata.vertexFlags & VERTEX_TRACED_AT_REST) != 0u;
+    return (clodMeshMetadata.vertexFlags & (VERTEX_SKINNED)) == 0u ||
+        (clodMeshMetadata.vertexFlags & (VERTEX_TRACED_AT_REST | VERTEX_POSED_BY_CLIPS)) != 0u;
+}
+
+// Whether raster keeps the mesh's clusters with bones when rays draw the others.
+bool CLodMeshPosedByClips(uint vertexFlags)
+{
+    return (vertexFlags & (VERTEX_TRACED_AT_REST | VERTEX_POSED_BY_CLIPS)) == VERTEX_POSED_BY_CLIPS;
 }
 
 bool CLodDrawIsRayTracingCovered(ClodMeshTemplate meshTemplate, CLodMeshMetadata clodMeshMetadata)
@@ -40,10 +47,15 @@ bool CLodDrawHasLateRoute(ClodMeshTemplate meshTemplate)
     return (CLodTemplateRoutes(meshTemplate) & CLOD_ROUTE_LATE_MASK) != 0u;
 }
 
-// Whether a covered draw may still have clusters raster keeps: a hierarchy root with a displaced palette row, or (CLOD_ROUTES) a draw
-// with a late route. Its clusters are told apart one by one, by what their own material does (ClusterCullBody in clodClusterCull.hlsli).
-bool CLodDrawMixesRayTracingCoverage(ClodMeshTemplate meshTemplate)
+// Whether a covered draw may still have clusters raster keeps: a mesh that plays animation clips, a hierarchy root with a displaced
+// palette row, or (CLOD_ROUTES) a draw with a late route. Its clusters are told apart one by one, by their bones and by what their own
+// material does (ClusterCullBody in clodClusterCull.hlsli).
+bool CLodDrawMixesRayTracingCoverage(ClodMeshTemplate meshTemplate, CLodMeshMetadata clodMeshMetadata)
 {
+    if (CLodMeshPosedByClips(clodMeshMetadata.vertexFlags))
+    {
+        return true;
+    }
 #if CLOD_ROUTES
     if (CLodDrawHasLateRoute(meshTemplate))
     {
@@ -54,7 +66,8 @@ bool CLodDrawMixesRayTracingCoverage(ClodMeshTemplate meshTemplate)
         ClodHostHasMeaningfulDisplacement(CLodTemplateDisplacementMaterial(meshTemplate));
 }
 
-// Path tracing has no raster to agree with: displaced materials trace their base mesh rather than disappear.
+// Path tracing has no raster to agree with: displaced materials trace their base mesh, and what clips move its stored positions,
+// rather than disappear.
 bool CLodDrawIsPathTraced(CLodMeshMetadata clodMeshMetadata)
 {
     return CLodMeshPoseTraceable(clodMeshMetadata) && CLodMeshAssemblyTraceable(clodMeshMetadata);

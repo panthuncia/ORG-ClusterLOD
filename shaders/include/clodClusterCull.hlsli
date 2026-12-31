@@ -203,7 +203,7 @@ void ClusterCullBody(
     bool reyesDisplacementCandidate = false;
     float displacementBound = 0.0f; // the draw's (ClodMeshTemplate), object units
 #if CLOD_SKIP_RT_COVERED
-    bool raysDrawUndisplaced = false; // a hierarchy root rays draw but for its displaced clusters
+    bool raysDrawOthers = false; // a draw rays take but for the clusters raster keeps
 #endif
 #if CLOD_ROUTES
     uint templateRoutes = 0u; // the union of the draw's materials
@@ -291,8 +291,8 @@ void ClusterCullBody(
 			shadowClipmapAllowsSkinnedDeformation)
         {
             const uint sourceSkinningInstanceSlot = instanceData.skinningInstanceSlot;
-            skinningInstanceSlot = ClodHostResolveAssemblySkinningSlot(
-                b.drawRecordIndex, instanceData.skinningInstanceSlot, b.assemblyTransformIndex);
+            skinningInstanceSlot = ClodHostResolveSkinningSlot(
+                b.drawRecordIndex, instanceData.skinningInstanceSlot);
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
             if (ClodHostIsValidSkinningSlot(sourceSkinningInstanceSlot) &&
                 ClodHostIsValidSkinningSlot(skinningInstanceSlot))
@@ -317,7 +317,7 @@ void ClusterCullBody(
         reyesDisplacementCandidate = ClodHostHasMeaningfulDisplacement(CLodTemplateDisplacementMaterial(instanceData));
         displacementBound = instanceData.displacementBound;
 #if CLOD_SKIP_RT_COVERED
-        raysDrawUndisplaced = CLodDrawIsRayTracingCovered(instanceData, clodMeshMetadata);
+        raysDrawOthers = CLodDrawIsRayTracingCovered(instanceData, clodMeshMetadata);
 #endif
 #if CLOD_ROUTES
         templateRoutes = CLodTemplateRoutes(instanceData);
@@ -470,6 +470,9 @@ void ClusterCullBody(
                 const bool animatedCluster =
                     deformedSkinnedMesh &&
                     (clusterCullFlags & CLOD_CLUSTER_CULL_FLAG_ANIMATED) != 0u;
+#if CLOD_UNIFIED_RT || CLOD_SKIP_RT_COVERED || (CLOD_RT_VIEW && !CLOD_RT_VIEW_PATH_TRACED)
+                const bool rasterKeeps = clusterDisplaces || (animatedCluster && CLodMeshPosedByClips(meshVertexFlags));
+#endif
                 if (animatedCluster)
                 {
                     if ((clusterCullFlags & CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW) != 0u ||
@@ -603,11 +606,11 @@ void ClusterCullBody(
                 }
 
 #if CLOD_SKIP_RT_COVERED && CLOD_ROUTES
-                survives = survives && (clusterDisplaces || lateCluster || !raysDrawUndisplaced);
+                survives = survives && (rasterKeeps || lateCluster || !raysDrawOthers);
 #elif CLOD_SKIP_RT_COVERED
-                survives = survives && (clusterDisplaces || !raysDrawUndisplaced);
+                survives = survives && (rasterKeeps || !raysDrawOthers);
 #elif CLOD_RT_VIEW && !CLOD_RT_VIEW_PATH_TRACED
-                survives = survives && !clusterDisplaces;
+                survives = survives && !rasterKeeps;
 #if CLOD_ROUTES
                 // Rays replace raster's primary visibility: blended surfaces are drawn over what they find.
                 survives = survives && !lateCluster;
@@ -648,7 +651,7 @@ void ClusterCullBody(
 #if CLOD_RT_VIEW
                 CLodWalkFor asked = CLodWalkForOf(false, survives);
 #elif CLOD_UNIFIED_RT
-                CLodWalkFor asked = CLodWalkForOf(survives && !g_clodRasterDone, !g_clodRaysDone && !clusterDisplaces);
+                CLodWalkFor asked = CLodWalkForOf(survives && !g_clodRasterDone, !g_clodRaysDone && !rasterKeeps);
 #else
                 CLodWalkFor asked = CLodWalkForOf(survives, false);
 #endif

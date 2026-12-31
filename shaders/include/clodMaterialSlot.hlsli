@@ -14,7 +14,7 @@ static const uint CLOD_MATERIAL_SLOT_INVALID = 0xFFFFFFFFu; // No material: a vo
 // The geometry feature mask (ClodGeometrySample::featureFlags, and the featureMask CLodHost/clod_material.hlsli takes). A caller
 // passes the bits it knows; binning passes know only VOXEL and REYES_PATCH, which are per pixel. Per-mesh geometry (skinning,
 // vertex colours) is part of the host's per-slot record, since a host interns that record per drawing mesh.
-static const uint CLOD_GEOMETRY_FEATURE_SKINNED = 1u << 0u;       // Skinning was applied to the triangle (PSO_CLOD_SKINNING).
+static const uint CLOD_GEOMETRY_FEATURE_SKINNED = 1u << 0u;       // Skinning was applied to the triangle (CLOD_FETCH_POSES).
 static const uint CLOD_GEOMETRY_FEATURE_VERTEX_COLOR = 1u << 1u;  // vertexColor was decoded rather than defaulted to white.
 static const uint CLOD_GEOMETRY_FEATURE_TANGENT_FRAME = 1u << 2u; // tangentWS was decoded from the page.
 static const uint CLOD_GEOMETRY_FEATURE_VOXEL = 1u << 3u;

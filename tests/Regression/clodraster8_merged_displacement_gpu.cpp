@@ -121,7 +121,7 @@ std::string Kernel() {
 	text += "    return meshletNeedsReyesDisplacement;\n}\n";
 
 	// Rays draw a covered draw's clusters, but for the displaced ones where culling tells them apart.
-	text += std::string("#define CLUSTER_COVERAGE ") + (culling.find("survives && !clusterDisplaces") != std::string::npos ? "1\n" : "0\n");
+	text += std::string("#define CLUSTER_COVERAGE ") + (culling.find("survives && !rasterKeeps") != std::string::npos ? "1\n" : "0\n");
 	text += R"(
 [numthreads(1, 1, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID)

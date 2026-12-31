@@ -16,6 +16,10 @@ inline constexpr std::uint32_t kVertexTangents = 1u << 4;
 // Not an attribute: a host sets it when it registers a skinned mesh whose drawn pose stays near its stored positions (foliage in
 // the wind). Ray tracing holds stored positions, so it takes such a mesh at them; it leaves other skinned meshes out.
 inline constexpr std::uint32_t kVertexTracedAtRest = 1u << 5;
+// Not an attribute: a host sets it when it registers a skinned mesh that plays its own animation clips. Rays that stand beside
+// raster take only its clusters without bones; the path tracer, which has no raster to leave the others to, takes those at their
+// stored positions.
+inline constexpr std::uint32_t kVertexPosedByClips = 1u << 6;
 
 // Position (float3) and normal (float3) always, then the tangent (float4), texcoord (float2) and colour (float4) the flags
 // name, in that order.

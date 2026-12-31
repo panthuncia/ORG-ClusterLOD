@@ -16,6 +16,10 @@
 //   and sets.
 // - Path hit (CLOD_RESOLVE_PATH_HIT): clodFetchPathHit.hlsli. The visibility key entry points are not compiled.
 //
+// The triangle is posed as raster posed it, for a page with joints (CLOD_FETCH_POSES): without that the barycentrics of a posed cluster
+// are those of another place. Rays meet stored positions, so their variants never pose. A raster that shades its fragments
+// (CLOD_AVBOIT_SURFACE_FETCH) knows its bucket: PSO_CLOD_SKINNING says that it is a skinned one.
+//
 // The fetch is split where the host's material decides what geometry it needs: whether world-space derivatives are worth
 // computing, Reyes displacement of the patch positions, and whether a Reyes patch shades with its geometric normal. A host
 // that needs none of that calls ClodFetchVisSample.
@@ -46,6 +50,12 @@
 // The material slot and ClodGeometrySample::featureFlags' bits (CLOD_GEOMETRY_FEATURE_*).
 #include "CLodShaders/include/clodMaterialSlot.hlsli"
 
+#if defined(CLOD_RESOLVE_RAY_HIT) || defined(CLOD_RESOLVE_PATH_HIT) || (defined(CLOD_AVBOIT_SURFACE_FETCH) && !defined(PSO_CLOD_SKINNING))
+#define CLOD_FETCH_POSES 0
+#else
+#define CLOD_FETCH_POSES 1
+#endif
+
 // One UV set at the sample, with its screen derivatives.
 struct ClodUvSample
 {
@@ -54,7 +64,7 @@ struct ClodUvSample
     float2 dUVdy;
 };
 
-// The attributes of one triangle's three vertices, skinned under PSO_CLOD_SKINNING.
+// The attributes of one triangle's three vertices, posed under CLOD_FETCH_POSES.
 struct ClodResolvedTriangle
 {
     float3 p0, p1, p2;
@@ -238,13 +248,17 @@ ClodResolvedTriangle CLodResolveLoadTriangle(uint3 triIdx, MeshletResolveData md
         tri.c2 = DecodeCompressedColor(triIdx.z, md);
     }
 #endif
-#if defined(PSO_CLOD_SKINNING)
-    ApplyPreviousClodSkinningToPosition(triIdx.x, md, assemblyTransformIndex, tri.previousP0);
-    ApplyPreviousClodSkinningToPosition(triIdx.y, md, assemblyTransformIndex, tri.previousP1);
-    ApplyPreviousClodSkinningToPosition(triIdx.z, md, assemblyTransformIndex, tri.previousP2);
-    ApplyClodSkinningToFrame(triIdx.x, md, assemblyTransformIndex, tri.p0, tri.n0, tri.t0);
-    ApplyClodSkinningToFrame(triIdx.y, md, assemblyTransformIndex, tri.p1, tri.n1, tri.t1);
-    ApplyClodSkinningToFrame(triIdx.z, md, assemblyTransformIndex, tri.p2, tri.n2, tri.t2);
+#if CLOD_FETCH_POSES
+    [branch]
+    if ((md.pageAttributeMask & CLOD_PAGE_ATTRIBUTE_JOINTS) != 0u)
+    {
+        ApplyPreviousClodSkinningToPosition(triIdx.x, md, assemblyTransformIndex, tri.previousP0);
+        ApplyPreviousClodSkinningToPosition(triIdx.y, md, assemblyTransformIndex, tri.previousP1);
+        ApplyPreviousClodSkinningToPosition(triIdx.z, md, assemblyTransformIndex, tri.previousP2);
+        ApplyClodSkinningToFrame(triIdx.x, md, assemblyTransformIndex, tri.p0, tri.n0, tri.t0);
+        ApplyClodSkinningToFrame(triIdx.y, md, assemblyTransformIndex, tri.p1, tri.n1, tri.t1);
+        ApplyClodSkinningToFrame(triIdx.z, md, assemblyTransformIndex, tri.p2, tri.n2, tri.t2);
+    }
 #endif
 
     return tri;
@@ -254,7 +268,7 @@ ClodResolvedTriangle CLodResolveLoadTriangle(uint3 triIdx, MeshletResolveData md
 uint ClodTriangleFeatureFlags(MeshletResolveData md, ClodResolvedTriangle tri)
 {
     uint flags = 0u;
-#if defined(PSO_CLOD_SKINNING)
+#if CLOD_FETCH_POSES
     if ((md.pageAttributeMask & CLOD_PAGE_ATTRIBUTE_JOINTS) != 0u)
     {
         flags |= CLOD_GEOMETRY_FEATURE_SKINNED;
@@ -304,18 +318,16 @@ void ClodInterpolateSurface(
         tri.previousP0 * bary.m_lambda.x +
         tri.previousP1 * bary.m_lambda.y +
         tri.previousP2 * bary.m_lambda.z;
-#if !defined(PSO_CLOD_SKINNING)
     // Static Reyes patches resolve the current position from the displaced
     // micro-triangle surface. Reprojecting against the undisplaced source
     // triangle gives DLSS/TAA a bogus per-frame velocity equal to the static
     // displacement offset, which shows up as jitter/swimming when camera jitter
     // is enabled. For non-skinned objects, the same displaced object-space
     // surface existed last frame; obj.prevModel still accounts for object motion.
-    if (isReyesPatch)
+    if (isReyesPatch && (geo.featureFlags & CLOD_GEOMETRY_FEATURE_SKINNED) == 0u)
     {
         previousPosOS = posOS;
     }
-#endif
     float3 dpdxOS = float3(interpPosX.y, interpPosY.y, interpPosZ.y);
     float3 dpdyOS = float3(interpPosX.z, interpPosY.z, interpPosZ.z);
     if (useSourceDerivativeBary)
@@ -1013,12 +1025,10 @@ void ClodFetchSurface(
         computeWorldDerivatives,
         isReyesPatch,
         useReyesGeometricNormal);
-#if !defined(PSO_CLOD_SKINNING)
-    if (hasPreviousCorners)
+    if (hasPreviousCorners && (geo.featureFlags & CLOD_GEOMETRY_FEATURE_SKINNED) == 0u)
     {
         geo.previousPosOS = previousPos0 * positionBary.m_lambda.x + previousPos1 * positionBary.m_lambda.y + previousPos2 * positionBary.m_lambda.z;
     }
-#endif
 
     {
         const float3 geometricNormalRawWS = cross(

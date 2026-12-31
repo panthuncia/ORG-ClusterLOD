@@ -56,9 +56,10 @@ void CLodAppendVoxelRasterClusterWork(
     }
 #endif
 #if CLOD_SKIP_RT_COVERED
-    // Rays draw this part of the root; only its displaced materials are raster's.
-    if (CLodDrawIsRayTracingCovered(voxelTemplate, clodMeshMetadata) &&
-        !ClodHostHasMeaningfulDisplacement(CLodClusterRasterMaterial(voxelTemplate, voxelPaletteIndex)))
+    // Rays draw this part of the root; only its displaced materials, and what clips move, are raster's.
+    const bool raysDrawStill = CLodDrawIsRayTracingCovered(voxelTemplate, clodMeshMetadata) &&
+        !ClodHostHasMeaningfulDisplacement(CLodClusterRasterMaterial(voxelTemplate, voxelPaletteIndex));
+    if (raysDrawStill && !CLodMeshPosedByClips(clodMeshMetadata.vertexFlags))
     {
         return;
     }
@@ -75,8 +76,8 @@ void CLodAppendVoxelRasterClusterWork(
         instanceInvalidatedThisFrame;
 #endif
     const uint voxelSkinningInstanceSlot = voxelUsesDynamicSkinnedRaster
-        ? ClodHostResolveAssemblySkinningSlot(
-            drawRecordIndex, voxelInstanceData.skinningInstanceSlot, assemblyTransformIndex)
+        ? ClodHostResolveSkinningSlot(
+            drawRecordIndex, voxelInstanceData.skinningInstanceSlot)
         : 0xFFFFFFFFu;
 
     StructuredBuffer<CLodVoxelRasterQueueDescriptors> queueDescriptorBuffer =
@@ -135,6 +136,12 @@ void CLodAppendVoxelRasterClusterWork(
         const uint clusterBoneCount = CLodClusterCullBoneCount(clusterCullHeader);
         const bool clusterHasSkinnedCubes =
             (clusterCullFlags & CLOD_CLUSTER_CULL_FLAG_ANIMATED) != 0u;
+#if CLOD_SKIP_RT_COVERED
+        if (raysDrawStill && !clusterHasSkinnedCubes)
+        {
+            continue;
+        }
+#endif
         const bool clusterUsesSkinnedCubes =
             clusterHasSkinnedCubes && voxelUsesDynamicSkinnedRaster;
         const bool clusterBoneOverflow =
