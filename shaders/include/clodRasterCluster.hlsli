@@ -271,6 +271,12 @@ SkinningInfluences CLodRasterLoadSkinning(CLodRasterCluster cluster, ByteAddress
         skinning.joints1.z = CLodRasterResolveAssemblyBone(cluster, skinning.joints1.z);
         skinning.joints1.w = CLodRasterResolveAssemblyBone(cluster, skinning.joints1.w);
     }
+    else
+    {
+        // Names of the merged mesh's own bones: the cluster's row has the skeleton already.
+        skinning.joints0 = uint4(CLodJointOfName(skinning.joints0.x), CLodJointOfName(skinning.joints0.y), CLodJointOfName(skinning.joints0.z), CLodJointOfName(skinning.joints0.w));
+        skinning.joints1 = uint4(CLodJointOfName(skinning.joints1.x), CLodJointOfName(skinning.joints1.y), CLodJointOfName(skinning.joints1.z), CLodJointOfName(skinning.joints1.w));
+    }
     return skinning;
 }
 

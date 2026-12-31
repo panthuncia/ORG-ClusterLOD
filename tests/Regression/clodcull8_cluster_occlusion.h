@@ -65,7 +65,7 @@ uint Survives(uint kind, bool replaySource)
     const uint2 depthRes = uint2(256u, 256u);
     const uint numDepthMips = 9u;
     const float2 hzbUVScale = float2(1.0f, 1.0f);
-    const uint pageHeader = 0u, pageSlabDesc = 0u, pageSlabOff = 0u, meshVertexFlags = 0u, skinningInstanceSlot = 0u;
+    const uint pageHeader = 0u, pageSlabDesc = 0u, pageSlabOff = 0u, meshVertexFlags = 0u, skinningInstanceSlot = 0u, clusterSkinningRow = 0u;
     const uint clodMeshMetadata = 0u, localMeshlet = 0u;
     bool survives = true;
 )";
