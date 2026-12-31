@@ -11,6 +11,7 @@
 //   agree   raster's and rays' clusters, voxels, instances with another's clusters, what phase 2 gets and draws, the pages asked for and
 //           those kept for raster are the same. Rays keep, if they may, what a view of theirs that streams keeps, and ask for nothing. Raster asks its camera as often as alone. The walk reads no more nodes than the two together.
 //           Where levels are missing, that is reported
+//           With routes, the clusters that do not write depth are in the late list, and nothing else changes
 //   faults  each fault of clodwalk_faults.h, put into the shaders, is noticed
 #include <algorithm>
 #include <bit>
@@ -60,7 +61,8 @@ struct Part {
 
 class Builder {
 public:
-	Builder(World& world, uint32_t seed) : m_world(world) { m_random.engine.seed(seed); }
+	// `routes`: some draws have materials that do not write depth.
+	Builder(World& world, uint32_t seed, bool routes) : m_world(world), m_routes(routes) { m_random.engine.seed(seed); }
 
 	// everythingIn: no page is missing.
 	void Build(uint32_t seed, bool everythingIn = false)
@@ -292,19 +294,21 @@ private:
 			draw.displaced = m_random.Chance(20);
 			w.draws.push_back(draw);
 		}
-		w.rayOnlyDraws = m_random.Below(1u + count / 4u);
-		w.rasterDraws = count - w.rayOnlyDraws;
+		w.lateDraws = m_routes ? m_random.Below(1u + count / 2u) : 0u;
+		w.rasterDraws = count - w.lateDraws;
+		for (uint32_t i = w.rasterDraws; i < count; ++i) w.draws[i].late = 1u + m_random.Below(2u);
 		w.heap[kDraws].clear();
-		w.heap[kRayOnlyDraws].clear();
+		w.heap[kLateDraws].clear();
 		for (uint32_t i = 0u; i < count; ++i) {
-			std::vector<uint32_t>& list = w.heap[i < w.rasterDraws ? kDraws : kRayOnlyDraws];
+			std::vector<uint32_t>& list = w.heap[i < w.rasterDraws ? kDraws : kLateDraws];
 			list.insert(list.end(), { i, 1u });
 		}
-		w.heap[kRayOnlyDraws].resize(w.heap[kRayOnlyDraws].size() + 2u);
+		w.heap[kLateDraws].resize(w.heap[kLateDraws].size() + 2u);
 		w.heap[kGenerations].assign(count, 1u);
 	}
 
 	World& m_world;
+	bool m_routes;
 	Random m_random;
 	std::vector<Part> m_parts;
 	uint32_t m_references[16][kReferences] = {};
@@ -338,7 +342,7 @@ void Prepare(World& w)
 }
 
 struct Totals {
-	uint64_t raster = 0, voxels = 0, rays = 0, coarse = 0, replayed = 0, phase2 = 0, requests = 0, used = 0, separateNodes = 0, nodes = 0, cutOff = 0, seeds = 0, tooLarge = 0;
+	uint64_t late = 0, lateBehindDepth = 0, raster = 0, voxels = 0, rays = 0, coarse = 0, replayed = 0, phase2 = 0, requests = 0, used = 0, separateNodes = 0, nodes = 0, cutOff = 0, seeds = 0, tooLarge = 0;
 	uint64_t raysBelowRaster = 0; // of them, rays' clusters that raster has not
 };
 
@@ -362,8 +366,36 @@ std::string Same(const char* what, std::vector<Row> two, std::vector<Row> one)
 		std::to_string(at);
 }
 
+// Against raster's walk that knows no routes: every cluster that it draws is in one of the two lists, by its material. The late list has
+// what that walk draws where depth hides no cluster by itself, each as often: LateClusterCullPass tests them. Empty when that is so.
+std::string CheckRoutes(World& world, const char* rasterName, const Lists& routed, Totals& totals)
+{
+	const Walk& plain = Find(rasterName);
+	Lists all, bare;
+	plain.phase1(world, all);
+	plain.phase2(world, all);
+	world.clusterDepth = false;
+	plain.phase1(world, bare);
+	plain.phase2(world, bare);
+	world.clusterDepth = true;
+	if (all.dropped != 0u || bare.dropped != 0u) return {};
+	const auto isLate = [&](const Row& row) {
+		const Draw& draw = world.draws[row[0]];
+		return draw.late == 1u || (draw.late == 2u && world.Says(Test::Late, row[0], row[3], row[4], 0u));
+	};
+	std::vector<Row> opaque, late;
+	std::ranges::copy_if(all.raster, std::back_inserter(opaque), [&](const Row& row) { return !isLate(row); });
+	std::ranges::copy_if(bare.raster, std::back_inserter(late), isLate);
+	if (const std::string difference = Same("clusters that write depth", opaque, routed.raster); !difference.empty()) return difference;
+	if (const std::string difference = Same("voxels with routes", all.voxels, routed.voxels); !difference.empty()) return difference;
+	if (const std::string difference = Same("late clusters", late, routed.late); !difference.empty()) return difference;
+	totals.late += late.size();
+	totals.lateBehindDepth += late.size() + opaque.size() - all.raster.size();
+	return {};
+}
+
 // Empty when the walk for both gives what the two give.
-std::string Check(World& world, const Walk& combined, const char* rasterName, Totals& totals)
+std::string Check(World& world, const Walk& combined, const char* rasterName, const char* plainName, Totals& totals)
 {
 	const Walk& raster = Find(rasterName);
 	const Walk& rays = Find("rays");
@@ -410,6 +442,10 @@ std::string Check(World& world, const Walk& combined, const char* rasterName, To
 	if (both.rasterTests != rasterFirst.rasterTests) {
 		return "raster asks its camera " + std::to_string(both.rasterTests) + " times, alone " + std::to_string(rasterFirst.rasterTests);
 	}
+	if (!Same("", rasterFirst.late, both.late).empty() || !Same("", rasterAll.late, bothAll.late).empty()) return "the late list";
+	if (plainName != nullptr) {
+		if (const std::string difference = CheckRoutes(world, plainName, bothAll, totals); !difference.empty()) return difference;
+	}
 	if (both.nodes > rasterFirst.nodes + ray.nodes) return "more nodes read than by two walks";
 
 	totals.seeds += 1u;
@@ -444,27 +480,30 @@ std::string Check(World& world, const Walk& combined, const char* rasterName, To
 constexpr struct {
 	const char* combined;
 	const char* raster;
-} kPairs[] = { { "both_voxels", "raster_voxels" }, { "both_triangles", "raster_triangles" } };
+	const char* plain; // raster's without routes, for scenes that have materials with some
+} kPairs[] = { { "both_voxels", "raster_voxels", nullptr }, { "both_triangles", "raster_triangles", nullptr },
+	{ "both_voxels_routes", "raster_voxels_routes", "raster_voxels" }, { "both_triangles_routes", "raster_triangles_routes", "raster_triangles" } };
 
 int Agree(World& world, uint32_t seed, uint32_t count)
 {
-	for (const auto& [combined, raster] : kPairs) {
+	for (const auto& [combined, raster, plain] : kPairs) {
 		Totals totals;
 		for (uint32_t i = 0u; i < count; ++i) {
-			Builder(world, seed + i).Build(seed + i);
-			const std::string difference = Check(world, Find(combined), raster, totals);
+			Builder(world, seed + i, plain != nullptr).Build(seed + i);
+			const std::string difference = Check(world, Find(combined), raster, plain, totals);
 			if (!difference.empty()) {
 				std::printf("FAIL %s, seed %u: %s\n", combined, seed + i, difference.c_str());
 				return 1;
 			}
 		}
 		std::printf("%s: %llu scenes, clusters %llu, voxel leaves %llu, rays %llu (%llu that raster has not), shared instances %llu, replayed %llu, drawn by "
-					"phase 2 %llu, pages asked for %llu, nodes read %llu against %llu, cut short %llu times, pages kept for rays alone %llu\n",
+					"phase 2 %llu, pages asked for %llu, nodes read %llu against %llu, cut short %llu times, pages kept for rays alone %llu, late %llu (%llu behind this walk's depth)\n",
 			combined, totals.seeds, totals.raster, totals.voxels, totals.rays, totals.raysBelowRaster, totals.coarse, totals.replayed, totals.phase2,
-			totals.requests, totals.nodes, totals.separateNodes, totals.cutOff, totals.used);
-		const bool voxels = std::string(combined) == "both_voxels";
+			totals.requests, totals.nodes, totals.separateNodes, totals.cutOff, totals.used, totals.late, totals.lateBehindDepth);
+		const bool voxels = std::string(combined).starts_with("both_voxels");
 		if (totals.raster == 0u || totals.rays == 0u || totals.raysBelowRaster == 0u || totals.coarse == 0u || totals.replayed == 0u || totals.phase2 == 0u ||
-			totals.requests == 0u || totals.cutOff == 0u || totals.used == 0u || totals.tooLarge * 50u > totals.seeds || (voxels && totals.voxels == 0u)) {
+			totals.requests == 0u || totals.cutOff == 0u || totals.used == 0u || totals.tooLarge * 50u > totals.seeds || (voxels && totals.voxels == 0u) ||
+			(plain != nullptr && (totals.late == 0u || totals.lateBehindDepth == 0u))) {
 			std::printf("BROKEN: the scenes leave something out\n");
 			return 2;
 		}
@@ -523,13 +562,13 @@ int Faults(World& world, uint32_t seed, uint32_t count)
 {
 	int missed = 0;
 	for (uint32_t fault = 1u; fault <= std::size(kFaults); ++fault) {
-		const Walk& walk = Find("both_voxels", fault);
+		const Walk& walk = Find("both_voxels_routes", fault);
 		std::string difference;
 		uint32_t scenes = 0u;
 		for (; scenes < count && difference.empty(); ++scenes) {
-			Builder(world, seed + scenes).Build(seed + scenes);
+			Builder(world, seed + scenes, true).Build(seed + scenes);
 			Totals totals;
-			difference = Check(world, walk, "raster_voxels", totals);
+			difference = Check(world, walk, "raster_voxels_routes", "raster_voxels", totals);
 		}
 		if (difference.empty()) ++missed;
 		std::printf("%s after %u scenes: %s%s%s\n", difference.empty() ? "NOT NOTICED" : "noticed", scenes, kFaults[fault - 1u].name,

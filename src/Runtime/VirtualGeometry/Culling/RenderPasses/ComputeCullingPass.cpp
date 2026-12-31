@@ -133,6 +133,7 @@ ComputeCullingPrograms ComputeCullingPass::DeclarePrograms() const
         { L"CLOD_UNIFIED_RT", m_config.unifiedRayTracing ? L"1" : L"0" },
         { L"CLOD_FORCE_VIEW_BRANCH", GetClusterLODForcedViewBranch() == 1u ? L"1" : GetClusterLODForcedViewBranch() == 2u ? L"2" : L"0" },
     };
+    org::clod::AppendMaterialRouteDefines(defines, m_config);
     auto leafDefines = defines;
     leafDefines.push_back({ L"CLOD_PC_LEAF_ONLY", L"1" });
 
@@ -293,6 +294,7 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
     org::clod::DeclareCLodDeformationImports(builder);
     org::clod::DeclareCLodShaderInterfaces(builder, { org::clod::kShaderInterfaceMaterialRaster });
     org::clod::DeclareCullingWorkloadInputs(builder, m_config);
+    org::clod::DeclareLateList(builder, m_config);
     builder.InternalTransition(outputs.visibleClustersCounter, computeReadState);
     builder.InternalTransition(replay.state, computeReadState);
     builder.InternalTransition(f.currentNodes, computeReadState);
@@ -403,7 +405,7 @@ ComputeCullingFrame ComputeCullingPass::Prepare(
         frame.workloads = org::clod::PrepareCLodCullingWorkloads(admitted, hostFrame->scene.get(),
             m_config.renderPhase, m_config.clodOnlyWorkloads, m_config.useShadowCascadeViews,
             m_config.rasterOutputKind, kComputeCullingObjectThreadsPerGroup, "ComputeCullingPass",
-            m_config.rayTracingOnlyPhase.Empty() ? nullptr : &m_config.rayTracingOnlyPhase);
+            m_config.latePhase.Empty() ? nullptr : &m_config.latePhase);
         org::clod::CLodSetGauge("CLod.Culling.GraphWorkloadRecords.Dispatch",
             static_cast<std::int64_t>(frame.workloads.size()));
     }
@@ -540,6 +542,7 @@ void ComputeCullingPass::Update(const org::UpdateExecutionContext& executionCont
         return;
     }
     org::clod::ResetOcclusionReplayState(m_resources.occlusionReplay.state, upload);
+    if (m_config.WritesLateList()) org::clod::ResetCullingCounter(m_config.lateClustersCounter, upload);
     if (IsCLodWorkGraphTelemetryEnabled()) {
         org::clod::ResetCullingTelemetry(m_resources.telemetry, m_zeroTelemetryScratch, upload);
     }

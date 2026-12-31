@@ -31,4 +31,22 @@ uint CLodClusterRasterMaterial(ClodMeshTemplate meshTemplate, uint paletteIndex)
     return ClodHostRasterMaterial(CLodResolveMaterialSlot(meshTemplate, paletteIndex));
 }
 
+// The union of the routes of a draw's materials (CLOD_ROUTE_*): the template's own record, or the one behind its palette.
+uint CLodTemplateRoutes(ClodMeshTemplate meshTemplate)
+{
+    return ClodHostMaterialRoutes(
+        meshTemplate.materialSlotBase + (CLodTemplateHasPalette(meshTemplate) ? meshTemplate.materialSlotCount : 0u));
+}
+
+// The routes of one of the draw's clusters. templateRoutes is CLodTemplateRoutes: the cluster's own record is read only when the
+// draw's materials may differ.
+uint CLodClusterRoutes(ClodMeshTemplate meshTemplate, uint templateRoutes, uint paletteIndex)
+{
+    if (templateRoutes == 0u || !CLodTemplateHasPalette(meshTemplate))
+    {
+        return templateRoutes;
+    }
+    return ClodHostMaterialRoutes(CLodResolveMaterialSlot(meshTemplate, paletteIndex));
+}
+
 #endif // CLOD_DRAW_MESH_HLSLI

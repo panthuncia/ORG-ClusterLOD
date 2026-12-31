@@ -22,6 +22,7 @@
 #include "VirtualGeometry/Rasterization/RenderPasses/ClusterRasterizationPass.h"
 #include "VirtualGeometry/Rasterization/RenderPasses/ClusterSoftwareRasterizationPass.h"
 #include "VirtualGeometry/Culling/RenderPasses/ComputeCullingPass.h"
+#include "VirtualGeometry/Culling/RenderPasses/LateClusterCullPass.h"
 #include "VirtualGeometry/Culling/RenderPasses/WorkGraphCullingPass.h"
 #include "VirtualGeometry/Rasterization/RenderPasses/PerViewLinearDepthCopyPass.h"
 #include <ORGClusterLOD/Runtime/CLodAnchors.h>
@@ -1292,7 +1293,13 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
             .useShadowCascadeViews = isShadow,
         };
         config.occlusionCulling = m_options.occlusionCulling;
-        config.depthIsCurrent = !isPhase1 || afterPassName == org::clod::kAnchorDepthPyramidPhase2;
+        // The ray tracing view needs them only where it leaves blended clusters to raster (below).
+        config.materialRoutes = m_options.materialRoutes && traits.type != CLodExtensionType::RayTracing;
+        if (traits.type == CLodExtensionType::VisiblityBuffer && m_options.materialRoutes) {
+            // One walk for the draws of both phases: what does not write depth goes to the late list.
+            if (isPhase1) config.latePhase = org::clod::CLodPhase(org::clod::kCLodTransparentPhase);
+            if (m_options.lateClusterCapacity) config.lateClustersCounter = m_options.lateClustersCounter;
+        }
 
         CullingPassResources resources;
         resources.outputs = {
@@ -1350,9 +1357,11 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                 config.rtCoarseCut = AsCLodRayTracingSystem(m_options.rayTracingSystem)->GetCoarseCut();
                 config.rtCoarseCutDescriptor = AsCLodRayTracingSystem(m_options.rayTracingSystem)->GetCoarseCutUav();
                 // Blended content is in the BVH too (its rays decide what they see through it), except when rays replace
-                // raster's primary visibility: raster's transparent variant draws it over that.
-                if (isPhase1 && (m_options.pathTraced || !m_options.rayTracedPrimaryVisibility))
-                    config.rayTracingOnlyPhase = org::clod::CLodPhase(org::clod::kCLodTransparentPhase);
+                // raster's primary visibility: raster's transparent variant draws it over that, and the walk leaves it out.
+                const bool raysReplaceRaster = m_options.rayTracedPrimaryVisibility && !m_options.pathTraced;
+                config.materialRoutes = m_options.materialRoutes && raysReplaceRaster;
+                if (isPhase1 && (!raysReplaceRaster || m_options.materialRoutes))
+                    config.latePhase = org::clod::CLodPhase(org::clod::kCLodTransparentPhase);
             }
             else if (traits.type == CLodExtensionType::VisiblityBuffer && m_options.rayTracedPrimaryVisibility) {
                 config.skipRayTracingCoveredDraws = true;
@@ -1369,9 +1378,6 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                     config.rtVisibleClusterCapacity = m_rtVisibleClusterCapacity;
                     config.rtCoarseCut = AsCLodRayTracingSystem(m_options.rayTracingSystem)->GetCoarseCut();
                     config.rtCoarseCutDescriptor = AsCLodRayTracingSystem(m_options.rayTracingSystem)->GetCoarseCutUav();
-                    // The transparent phase's draws for the BVH only (the work graph backend leaves them out).
-                    if (schedulingPolicy.cullingBackend == CLodCullingBackend::PureCompute)
-                        config.rayTracingOnlyPhase = org::clod::CLodPhase(org::clod::kCLodTransparentPhase);
                 }
             }
         }
@@ -1385,6 +1391,26 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
         auto cullPassDesc = org::ExternalPassDesc::Compute(cullPassName, std::move(cullPass));
         cullPassDesc.At(org::ExternalInsertPoint::After(afterPassName));
         outPasses.push_back(std::move(cullPassDesc));
+    };
+    // A variant without a walk: its clusters are the visibility buffer's walk's, tested against the finished depth.
+    const auto appendLateClusterCull = [&]() {
+        if (!m_options.lateClusterCapacity)
+            throw std::logic_error("CLod: a variant that draws the late list was built without one (CLodExtensionOptions::lateClusterCapacity)");
+        auto cullPass = org::ExternalPassDesc::Compute(MakeVariantPassName(traits, "LateClusterCullPass"),
+            std::make_shared<LateClusterCullPass>(LateClusterCullInputs{
+                .route = CLOD_ROUTE_LATE_TRANSPARENT,
+                .lateCapacity = m_options.lateClusterCapacity,
+                .visibleCapacity = m_visibleClusterCapacity,
+                .occlusionCulling = m_options.occlusionCulling,
+                .visibleClusters = m_visibleClustersBuffer,
+                .visibleClusterTransformIndices = m_visibleClusterTransformIndicesBuffer,
+                .visibleClustersCounter = m_visibleClustersCounterBuffer,
+                .pagePoolSlabs = slabGroup}));
+        cullPass.At(org::ExternalInsertPoint::After(std::string(org::clod::kAnchorDepthPyramidPhase2)));
+        outPasses.push_back(std::move(cullPass));
+        outPasses.push_back(org::ExternalPassDesc::Compute(MakeVariantPassName(traits, "RasterBucketsCreateCommandPass1"),
+            std::make_shared<RasterBucketCreateCommandPass>(
+                m_visibleClustersCounterBuffer, m_histogramIndirectCommand, nullptr, nullptr, m_visibleClusterCapacity)));
     };
     const auto appendRasterBucketCompactionPasses = [&](uint32_t phaseIndex, const std::shared_ptr<org::Buffer>& reyesOwnershipBitsetBuffer) {
         const bool isPhase1 = phaseIndex == 1u;
@@ -1849,8 +1875,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
     // Phase 1 starts with primary culling, then optionally prepares Reyes work before
     // any variant-specific raster routing takes over.
     std::string phase1CullAfterPassName;
-    if (traits.scheduleMode == CLodVariantTraits::ScheduleMode::SinglePassCullOnly ||
-        traits.scheduleMode == CLodVariantTraits::ScheduleMode::SinglePassDeepVisibility) {
+    if (traits.scheduleMode == CLodVariantTraits::ScheduleMode::SinglePassCullOnly) {
         // Ray traced primary visibility comes before the visibility buffer is read, and so before the depth pyramid.
         phase1CullAfterPassName = m_options.pathTraced || m_options.scheduleRayTracedVisibility ? "CLod::StreamingBeginFramePass"
             : std::string(org::clod::kAnchorDepthPyramidPhase2);
@@ -1887,7 +1912,12 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
         return;
     }
 
-    appendHierarchicalCullingPass(1u, phase1CullAfterPassName);
+    if (traits.scheduleMode == CLodVariantTraits::ScheduleMode::SinglePassDeepVisibility) {
+        appendLateClusterCull();
+    }
+    else {
+        appendHierarchicalCullingPass(1u, phase1CullAfterPassName);
+    }
 
     if (traits.scheduleMode != CLodVariantTraits::ScheduleMode::SinglePassCullOnly && useReyesForThisVariant && !useWorkGraphReyesVisibility) {
         AppendPhaseReyesStructuralPasses(

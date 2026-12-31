@@ -435,18 +435,20 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
     if (!CLodDrawIsRayTracingCovered(instanceData, clodMeshMetadata)) {
         return;
     }
+#if CLOD_ROUTES
+    // Raster draws the blended clusters (ClusterCullBody). A mesh with only one material has no others.
+    const bool raysLeaveClusters = CLodDrawHasLateRoute(instanceData);
+    if (raysLeaveClusters && !CLodTemplateHasPalette(instanceData)) {
+        return;
+    }
+#endif
 #elif CLOD_SKIP_RT_COVERED
     if (CLodDrawIsRayTracingCovered(instanceData, clodMeshMetadata) && !CLodDrawMixesRayTracingCoverage(instanceData)) {
         return;
     }
 #endif
 #if CLOD_UNIFIED_RT
-    // A ray-tracing-only workload (the transparent phase's lists) has a raster pass of its own.
-    g_clodRasterDone = CLOD_PC_OBJECT_CULL_RAY_TRACING_ONLY != 0u;
     g_clodRaysDone = !CLodDrawIsRayTracingCovered(instanceData, clodMeshMetadata);
-    if (g_clodRasterDone && g_clodRaysDone) {
-        return;
-    }
 #endif
     StructuredBuffer<ClodCamera> cameras =
         ClodHostCameras();
@@ -520,19 +522,18 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
         const uint depthMapDescriptorIndex =
             viewDepthSRVIndices[CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX].linearDepthSRVIndex;
         if (depthMapDescriptorIndex != 0u) {
-            const bool depthIsCurrent = CLodOcclusionDepthIsCurrent();
-            const row_major matrix testModelMatrix = depthIsCurrent ? instanceTransform.model : instanceTransform.prevModel;
-            const float3 testViewSpaceCenter =
-                ToViewSpace(objectSpaceCenter, testModelMatrix, depthIsCurrent ? camera.view : camera.prevView);
-            const float testUniformScale = MaxAxisScale_RowVector(testModelMatrix);
+            const row_major matrix prevModelMatrix = instanceTransform.prevModel;
+            const float3 prevViewSpaceCenter =
+                ToViewSpace(objectSpaceCenter, prevModelMatrix, camera.prevView);
+            const float prevUniformScale = MaxAxisScale_RowVector(prevModelMatrix);
             occlusionCulled = CLodDrawSphereOccluded(
                 instanceData,
                 camera,
-                testViewSpaceCenter,
-                coarseBounds.sphere.w * coarseBoundsScale * testUniformScale,
-                testUniformScale,
+                prevViewSpaceCenter,
+                coarseBounds.sphere.w * coarseBoundsScale * prevUniformScale,
+                prevUniformScale,
                 depthMapDescriptorIndex,
-                depthIsCurrent ? camera.projection : camera.prevUnjitteredProjection);
+                camera.prevUnjitteredProjection);
         }
     }
     if (occlusionCulled) {
@@ -556,6 +557,9 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
 
 #if CLOD_RT_VIEW || CLOD_UNIFIED_RT
     if (CLodWalkPurposes().rays &&
+#if CLOD_ROUTES && CLOD_RT_VIEW && !CLOD_RT_VIEW_PATH_TRACED
+        !raysLeaveClusters && // its cut lacks clusters that another draw of the mesh may have
+#endif
         CLodRtTakeCoarseCutWithoutTraversal(clodMeshMetadata, clodMeshMetadataIndex, drawRecordIndex, objectModelMatrix, CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX)) {
         g_clodRaysDone = true;
         if (CLOD_RT_VIEW || g_clodRasterDone) {
@@ -924,7 +928,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             ResourceDescriptorHeap[CLOD_WG_VIEW_DEPTH_SRV_INDICES_DESCRIPTOR_INDEX];
         const uint depthMapDescriptorIndex = viewDepthSRVIndices[cullViewId].linearDepthSRVIndex;
         if (depthMapDescriptorIndex != 0) {
-            if (CLodOcclusionDepthIsCurrent()) {
+            if (replaySource) {
                 occlusionCulled = CLodDrawSphereOccluded(
                     instanceData,
                     cullCamera,
@@ -951,7 +955,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     }
 
     if (occlusionCulled) {
-        if (!CLodOcclusionDepthIsCurrent()) {
+        if (!replaySource) {
             ReplayTryAppendNode(rec.drawRecordIndex, rec.viewId, nodeLocalId, rec.assemblyTransformIndex);
         }
         walkedFor.raster = false;

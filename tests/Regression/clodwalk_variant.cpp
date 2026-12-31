@@ -18,6 +18,10 @@
 #ifndef CLOD_UNIFIED_RT
 #define CLOD_UNIFIED_RT 0
 #endif
+#ifndef CLOD_ROUTES
+#define CLOD_ROUTES 0
+#endif
+#define CLOD_LATE_LIST CLOD_ROUTES
 #ifndef CLOD_RT_VIEW_STREAMS
 #define CLOD_RT_VIEW_STREAMS 0
 #endif
@@ -55,7 +59,6 @@
 #define UintRootConstant34 g_root[34]
 #define UintRootConstant41 g_root[41]
 #define UintRootConstant42 g_root[42]
-#define UintRootConstant46 g_root[46]
 #define UintRootConstant47 g_root[47]
 
 namespace CLODWALK_NAME {
@@ -167,14 +170,13 @@ static void TakeDeferredVoxels()
 	Count(kVoxelLeafCount) = 0u;
 }
 
-static void CullObjects(uint draws, uint count, bool rayOnly)
+static void CullObjects(uint draws, uint count)
 {
 	Shared(false);
 	CLOD_PC_OBJECT_CULL_ACTIVE_DRAW_COUNT = count;
 	CLOD_PC_OBJECT_CULL_ACTIVE_DRAW_SET_SRV_INDEX = draws;
 	CLOD_PC_OBJECT_CULL_VISIBILITY_GENERATION_SRV_INDEX = kGenerations;
 	CLOD_PC_OBJECT_CULL_VISIBILITY_GENERATION_COUNT = static_cast<uint>(g_world->draws.size());
-	CLOD_PC_OBJECT_CULL_RAY_TRACING_ONLY = rayOnly ? 1u : 0u;
 	CLOD_PC_FRONTIER_OUTPUT_DESCRIPTOR_INDEX = kNodesA;
 	CLOD_PC_FRONTIER_OUTPUT_COUNT_DESCRIPTOR_INDEX = kNodeCountA;
 	Threads(count, 64u, [](uint i) {
@@ -211,8 +213,8 @@ static void Phase1(World& world, Lists& lists)
 	std::fill_n(world.heap[kCoarseCut].begin() + CLOD_RT_COARSE_MESH_TABLE_BYTES / 4u, 64u, 0u);
 	world.heap[kCoarseCut][0] = 0u;
 
-	CullObjects(kDraws, world.rasterDraws, false);
-	if (CLOD_RT_VIEW || CLOD_UNIFIED_RT) CullObjects(kRayOnlyDraws, world.rayOnlyDraws, true);
+	CullObjects(kDraws, world.rasterDraws);
+	CullObjects(kLateDraws, world.lateDraws);
 	Traverse(false);
 
 	const std::vector<uint>& replay = world.heap[kReplay];

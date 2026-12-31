@@ -27,7 +27,8 @@ void ClusterCullBody(CLodClusterRunRecord b, bool, bool, uint, uint, uint, uint&
 	const float3 meshletCenterWorld = mul(float4(clusterCullHeader.bounds.Xyz(), 1.0f), model).Xyz();
 	const float meshletRadiusWorld = clusterCullHeader.bounds.w * walkView.scale;
 	const bool clusterDisplaces = ClodTestClusterDisplaces(b.drawRecordIndex, b.pageAddress, localMeshlet);
-	[[maybe_unused]] bool unifiedRtEmit = false;
+	[[maybe_unused]] const bool lateCluster = ClodTestClusterIsLate(b.drawRecordIndex, b.pageAddress, localMeshlet);
+	[[maybe_unused]] bool unifiedRtEmit = false, lateEmit = false;
 #if CLOD_RT_VIEW
 	bool survives = !clusterDisplaces;
 #else
@@ -49,6 +50,9 @@ void ClusterCullBody(CLodClusterRunRecord b, bool, bool, uint, uint, uint, uint&
 	}
 	if (survives) {
 		g_lists->raster.push_back({ b.drawRecordIndex, b.assemblyTransformIndex, b.viewId, b.pageAddress, localMeshlet });
+	}
+	if (lateEmit) {
+		g_lists->late.push_back({ b.drawRecordIndex, b.assemblyTransformIndex, b.viewId, b.pageAddress, localMeshlet });
 	}
 	if (unifiedRtEmit) {
 		g_lists->rays.push_back({ b.drawRecordIndex, b.assemblyTransformIndex, b.viewId, b.pageAddress, localMeshlet });

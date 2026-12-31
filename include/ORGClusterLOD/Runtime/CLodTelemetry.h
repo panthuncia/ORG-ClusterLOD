@@ -258,6 +258,10 @@ enum class CLodWorkGraphCounterIndex : uint32_t {
     // What the culling walks list (clodCullingTelemetry.hlsli, compiled in with CLOD_CULLING_LIST_COUNTERS): 11 counters for each phase.
     CullingLists,
     CullingListsLast = CullingLists + 21,
+
+    // Clusters that asked for a place in the late list (res::LateClusters), and those that it had no room for.
+    LateClustersWanted,
+    LateClustersDropped,
     Count
 };
 
@@ -273,6 +277,7 @@ static_assert(static_cast<uint32_t>(CLodWorkGraphCounterIndex::RasterArgsNonZero
 static_assert(static_cast<uint32_t>(CLodWorkGraphCounterIndex::RasterArgsDispatchGroups) == 251u);
 static_assert(static_cast<uint32_t>(CLodWorkGraphCounterIndex::SWRasterClusters) == 252u);
 static_assert(static_cast<uint32_t>(CLodWorkGraphCounterIndex::SWRasterVisibilityWrites) == 259u);
+static_assert(static_cast<uint32_t>(CLodWorkGraphCounterIndex::LateClustersWanted) == 283u);
 
 struct CLodWorkGraphTelemetryCounters {
     std::array<uint32_t, CLodWorkGraphCounterCount> counters{};

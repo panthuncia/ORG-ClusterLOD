@@ -85,6 +85,12 @@ bool ClodTestClusterDisplaces(uint draw, uint page, uint cluster)
 	return g_world->draws[draw].displaced && g_world->Says(Test::Displaced, draw, page, cluster, 0u);
 }
 
+bool ClodTestClusterIsLate(uint draw, uint page, uint cluster)
+{
+	const uint late = g_world->draws[draw].late;
+	return late == 1u || late == 2u && g_world->Says(Test::Late, draw, page, cluster, 0u);
+}
+
 // ---- Tests against the frustum and the depth. An object's is told from its nodes' by who asks: objects have no node yet.
 
 bool ClodTestAsk(Test test, uint a, uint b, uint c, uint d)

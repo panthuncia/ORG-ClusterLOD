@@ -13,13 +13,19 @@
 
 namespace org::clod {
 
-// One root palette row: the host's material record for one material of a hierarchy root, two words. The host stores palette
+// One root palette row: the host's material record for one material of a hierarchy root, three words. The host stores palette
 // rows in its material record table and its shaders read them through clod.material; CLod carries the words and never reads
 // them.
 struct CLodMaterialPaletteEntry {
-    unsigned int hostWords[2] = {};
+    unsigned int hostWords[3] = {};
 };
-static_assert(sizeof(CLodMaterialPaletteEntry) == 8u);
+static_assert(sizeof(CLodMaterialPaletteEntry) == 12u);
+
+// Where a material's clusters go, by what the material does (clodMaterialSlot.hlsli has the same bits; ClodHostMaterialRoutes gives
+// a slot's). 0: it writes depth, and its clusters go to the visibility buffer's list. A mesh's union is the OR of its slots'.
+inline constexpr uint32_t CLOD_ROUTE_LATE_TRANSPARENT = 1u << 0u; // the late list of blended surfaces
+inline constexpr uint32_t CLOD_ROUTE_LATE_MASK = 0xFFu;           // one bit for each late list
+inline constexpr uint32_t CLOD_ROUTE_NO_SHADOW_MAP = 1u << 8u;    // casts no shadow map shadow
 
 struct CLodRuntimeAssemblyTransform
 {

@@ -27,8 +27,6 @@ struct TestDrawRecord { uint instanceTransformIndex; };
 #define WGTelemetryAdd(counter, value)
 #define CLOD_WALK_RAYS_DONE 0x80000000u
 static const bool g_clodRaysDone = false;
-static bool g_depthIsCurrent = false;
-bool CLodOcclusionDepthIsCurrent() { return g_depthIsCurrent; }
 )";
 
 // `kBoundsSphere`, `kPosedRadius` and `kDisplacementBound` are the test's. Kinds: 0 rigid, 1 skinned with posed bounds, 2 skinned over the
@@ -51,9 +49,8 @@ ClodBoundingSphere CLodComputePreviousMeshletBounds(TestDescriptor desc, uint pa
     return bounds;
 }
 
-uint Survives(uint kind, bool depthIsCurrent)
+uint Survives(uint kind, bool replaySource)
 {
-    g_depthIsCurrent = depthIsCurrent;
     const bool skinnedMesh = kind == 1u || kind == 2u;
     const uint meshletBoundsClassification = kind == 1u ? CLOD_MESHLET_BOUNDS_SKINNED_LIVE
         : kind == 2u ? CLOD_MESHLET_BOUNDS_SKINNED_INVALID_SLOT_FALLBACK : CLOD_MESHLET_BOUNDS_STATIC;

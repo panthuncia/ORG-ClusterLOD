@@ -72,6 +72,15 @@
 #define CLOD_VIEW_BRANCH_VOXEL CLOD_WG_ENABLE_VOXEL_OUTPUT
 #endif
 
+// The draws may have materials with routes (ClodHostMaterialRoutes, clodMaterialSlot.hlsli). 0: none has, and no route is read.
+#ifndef CLOD_ROUTES
+#define CLOD_ROUTES 0
+#endif
+// With CLOD_ROUTES: this walk writes the clusters with a late route to the late list (CLodAppendLateCluster). 0: nothing draws them.
+#ifndef CLOD_LATE_LIST
+#define CLOD_LATE_LIST 0
+#endif
+
 #ifndef CLOD_WG_RIGID_ONLY
 #define CLOD_WG_RIGID_ONLY 0
 #endif
@@ -109,13 +118,6 @@ bool CLodWorkGraphSWRasterEnabled()
 bool CLodWorkGraphIsPhase2()
 {
     return (CLOD_WG_FLAGS & CLOD_WG_FLAG_PHASE2) != 0u;
-}
-
-// The depth pyramid is this frame's: in the second phase, and in a first phase that runs after it (the transparent variant). Occlusion
-// tests then take this frame's bounds and camera, and nothing that they reject is tested again. Else it is the last frame's.
-bool CLodOcclusionDepthIsCurrent()
-{
-    return (CLOD_WG_FLAGS & (CLOD_WG_FLAG_PHASE2 | CLOD_WG_FLAG_DEPTH_IS_CURRENT)) != 0u;
 }
 
 // Shadow work culling could not carry this frame: a record past a full queue or buffer, or a page not resident. An

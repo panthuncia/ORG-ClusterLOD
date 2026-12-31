@@ -18,7 +18,7 @@
 // build context's diagnostics. CLod's implementation is under src/Runtime: VirtualGeometry, and the optional VirtualShadows
 // (CLOD_WITH_VIRTUAL_SHADOWS) and Transparency (CLOD_WITH_TRANSPARENCY, ORGClusterLOD/Runtime/CLodFeatures.h); a host reaches it only
 // through this header and the other public CLod headers beside it.
-namespace org { class IRenderGraphExtension; class PixelBuffer; class Resource; class ResourceGroup; }
+namespace org { class Buffer; class IRenderGraphExtension; class PixelBuffer; class Resource; class ResourceGroup; }
 
 namespace org::clod {
 
@@ -64,6 +64,14 @@ struct CLodExtensionOptions {
     bool enableVoxelRasterization = false;
     uint32_t voxelRasterWorkCapacity = 0u;
     std::shared_ptr<CLodStreamingSystem> streamingSystem;
+    // The scene may have materials that do not write depth or cast no shadow map shadow (ClodHostMaterialRoutes), on every variant.
+    // False: no material's route is read, and the culling programs are those of a renderer without routes.
+    bool materialRoutes = false;
+    // On the visibility buffer's variant and those that draw the late list: how many clusters it holds (CLodLateClusterCapacity), and
+    // the counter that the host registers as res::LateClustersCounter. The host makes the list with CreateCLodLateClusters and
+    // CreateCLodLateClusterSideBand. 0: there is none, and nothing draws the clusters that do not write depth.
+    uint32_t lateClusterCapacity = 0u;
+    std::shared_ptr<org::Buffer> lateClustersCounter;
     // On the variant that owns streaming: the CLOD_BRANCH_* its graph's views take, applied when the graph is attached.
     uint32_t streamingActiveBranches = 0u;
 #if CLOD_WITH_VIRTUAL_SHADOWS
@@ -101,6 +109,14 @@ struct CLodExtensionOptions {
 
 // The visibility buffer CLod rasterizes into, at a resolution.
 std::shared_ptr<org::PixelBuffer> CreateCLodVisibilityBuffer(uint32_t width, uint32_t height);
+
+// The late list for a variant with room for maxVisibleClusters, and for the variants that draw it: a quarter of that.
+constexpr uint32_t CLodLateClusterCapacity(uint32_t maxVisibleClusters) { return maxVisibleClusters < 4u ? 1u : maxVisibleClusters / 4u; }
+// Its two buffers, unmaterialized transients (res::LateClusters, res::LateClusterSideBand), and its counter, which is materialized: the
+// walk's first phase clears it by an upload.
+std::shared_ptr<org::Buffer> CreateCLodLateClusters(uint32_t capacity);
+std::shared_ptr<org::Buffer> CreateCLodLateClusterSideBand(uint32_t capacity);
+std::shared_ptr<org::Buffer> CreateCLodLateClustersCounter();
 
     // ---- Extensions, one set per graph build.
 

@@ -66,7 +66,6 @@
 #define CLOD_WG_FLAG_DISABLE_FRUSTUM_CULLING (1u << 7)
 #define CLOD_WG_FLAG_VSM_RECEIVER_SUBPAGE_MASK (1u << 8)
 #define CLOD_WG_FLAG_RAYS_KEEP_PAGES (1u << 9) // CLodWalkKeeps
-#define CLOD_WG_FLAG_DEPTH_IS_CURRENT (1u << 10) // CLodOcclusionDepthIsCurrent, for a first phase
 #define CLOD_WG_SW_RASTER_THRESHOLD_SHIFT 16
 
 #endif // CLOD_WORKGRAPH_ROOT_CONSTANTS_H
