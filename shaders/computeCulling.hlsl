@@ -1015,6 +1015,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         if (!forceLodDecision && childIsInternal) {
             const float3 childWorldCenter = mul(float4(childLodSphere.xyz, 1.0f), objectModelMatrix).xyz;
             const float childLodRadiusWorld = childLodSphere.w * lodUniformScale;
+            childFor = CLodWalkInBranches(child, childFor);
             const CLodWalkErrors childErrors = CLodWalkErrorsOverDistance(
                 childWorldCenter, childLodRadiusWorld, child.quadricError, child.measuredError, child.appearanceError, walkView, childFor);
             childFor = CLodWalkAbove(childErrors, walkView, childFor);

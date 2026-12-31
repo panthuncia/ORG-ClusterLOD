@@ -80,7 +80,7 @@ void CLodTakeWalkMarks(uint word)
 #endif
 }
 
-// What is asked, of that which the node's group is in the branch for.
+// What is asked, of that which the node's group, or a group below it, is in the branch for.
 CLodWalkFor CLodWalkInBranches(CLodPageNode node, CLodWalkFor asked)
 {
     const uint branches = CLodPageNodeBranches(node);
