@@ -392,7 +392,7 @@ namespace
 						.clusters = pageClusterCount + 1u,
 						.cubes = pageCubeCount + chunkCubes,
 						.attributes = pageAttributeCount + chunkAttributes,
-						.bones = pageBoneIndexCount + chunkBoneIndexCount }).totalBytes > CLOD_STREAMING_PAGE_SIZE_BYTES)
+						.bones = pageBoneIndexCount + chunkBoneIndexCount }).totalBytes + CLOD_PAGE_SECTION_UNIT > CLOD_STREAMING_PAGE_SIZE_BYTES) // DescribePageUnit rounds up by that
 				{
 					chunkCubes--;
 					chunkAttributes = CountVoxelAttributeSamples(

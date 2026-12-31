@@ -1,6 +1,6 @@
 // Review 2026-12-26, round 6, area clodvox: one check per CPU finding (build/handoff_2026-12-26_review/round6/clodvox.md).
 //
-//   clodvox6_findings <F1|F4|F5|CutOut>
+//   clodvox6_findings <F1|F4|F5|CutOut|PageRoom>
 //
 // Every check runs a control that works today first. Exit code: 0 pass, 1 the bug is there, 2 a control or the setup failed.
 // CPU only, nothing is saved. Without a task runner installed, CLod's loops run on the calling thread.
@@ -12,6 +12,9 @@
 #include <ORGClusterLOD/DefaultCLodSettings.h>
 #include <ORGClusterLOD/SGGX.h>
 #include <ORGClusterLOD/VoxelGroupBuilder.h>
+
+#include "Build/ClusterLODBuildState.h"
+#include "Build/ClusterLODVoxelPacking.h"
 
 #include <DirectXMath.h>
 
@@ -309,6 +312,52 @@ int CutOutLeaves()
 	}
 	return kPass;
 }
+
+// The pages that a voxel group is cut into have room for what the page planner adds for one leaf (DescribePageUnit). Cubes of a cell or two
+// fill them to the last bytes.
+int PageRoom()
+{
+	uint32_t pages = 0u, nearlyFull = 0u;
+	std::mt19937 random(5u);
+	for (uint32_t trial = 0u; trial < 24u; ++trial) {
+		PackedVoxelGroupBuildResult packed;
+		packed.metadata.aabbMinAndVoxelWidth = { 0.0f, 0.0f, 0.0f, 1.0f };
+		uint32_t attributes = 0u;
+		for (uint32_t c = 0u; c < 12000u; ++c) {
+			CLodVoxelCubeRecord cube{};
+			cube.cubeCoord = (c % 100u) | (c / 100u % 100u) << 10u | (c / 10000u) << 20u;
+			cube.occupancyMask = random() % 4u == 0u ? 3u : 1u;
+			cube.dominantBoneIndex = CLOD_VOXEL_STATIC_BONE_INDEX;
+			cube.refinedGroup = 0;
+			cube.firstAttribute = attributes;
+			attributes += CountVoxelAttributeSamples(cube.occupancyMask);
+			packed.cubeRecords.push_back(cube);
+		}
+		packed.attributeSamples.resize(attributes);
+		BuildVoxelClustersFromCubes(packed, 100u + trial);
+		std::vector<ClusterLODGroupSegment> segments;
+		std::vector<BoundingSphere> bounds;
+		SplitVoxelClustersIntoPageSegments(packed, segments, bounds, 64u);
+		size_t cluster = 0u;
+		for (const ClusterLODGroupSegment& segment : segments) {
+			CLodVoxelPageCounts counts{ .clusters = segment.meshletCount };
+			for (uint32_t i = 0u; i < segment.meshletCount; ++i, ++cluster) {
+				const CLodVoxelClusterRecord& record = packed.clusterRecords[cluster];
+				counts.cubes += record.cubeCount;
+				for (uint32_t c = record.firstCube; c < record.firstCube + record.cubeCount; ++c) counts.attributes += CountVoxelAttributeSamples(packed.cubeRecords[c].occupancyMask);
+			}
+			const uint64_t bytes = CLodPlanVoxelPage(counts).totalBytes + sizeof(CLodPageRun) + clod_detail::kMaxLinkRecords * sizeof(CLodLink) + CLOD_PAGE_SECTION_UNIT;
+			++pages;
+			nearlyFull += bytes + 64u > CLOD_PAGE_SIZE ? 1u : 0u;
+			if (bytes > CLOD_PAGE_SIZE) {
+				std::printf("BUG: a leaf's clusters take %llu bytes, over a page's %llu\n", static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(CLOD_PAGE_SIZE));
+				return kBug;
+			}
+		}
+	}
+	std::printf("%u pages, %u of them nearly full\n", pages, nearlyFull);
+	return nearlyFull > 20u ? kPass : Broken("pages that are nearly full");
+}
 }
 
 int main(int argc, char** argv)
@@ -322,11 +371,12 @@ int main(int argc, char** argv)
 		{ "F4", &OblateAxial },
 		{ "F5", &SamplerNormal },
 		{ "CutOut", &CutOutLeaves },
+		{ "PageRoom", &PageRoom },
 	};
 	const std::string name = argc == 2 ? argv[1] : "";
 	const auto finding = std::find_if(std::begin(kFindings), std::end(kFindings), [&](const Finding& f) { return name == f.name; });
 	if (finding == std::end(kFindings)) {
-		std::printf("usage: clodvox6_findings <F1|F4|F5|CutOut>\n");
+		std::printf("usage: clodvox6_findings <F1|F4|F5|CutOut|PageRoom>\n");
 		return kBroken;
 	}
 
