@@ -33,11 +33,13 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cfloat>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <cstddef>
 #include <map>
+#include <mutex>
 #include <format>
 #include <numeric>
 #include <ranges>
@@ -259,6 +261,294 @@ namespace
 		return rep;
 	}
 
+	// ---- What voxels are made from when a node has too many source triangles (ClusterLODMergeSettings::nodeVoxelSourceTriangles)
+
+	float LongestSide(const XMFLOAT3& low, const XMFLOAT3& high) { return (std::max)({ high.x - low.x, high.y - low.y, high.z - low.z }); }
+
+	// The triangles of a geometry that hang together, by position and material slot: a leaf, a trunk. Numbered so that neighbours follow each other.
+	struct Pieces
+	{
+		struct Piece
+		{
+			XMFLOAT3 low{ FLT_MAX, FLT_MAX, FLT_MAX }, high{ -FLT_MAX, -FLT_MAX, -FLT_MAX };
+			double area = 0.0;
+			XMVECTOR Centre() const { return XMVectorScale(XMVectorAdd(XMLoadFloat3(&low), XMLoadFloat3(&high)), 0.5f); }
+		};
+		std::vector<Piece> pieces;
+		std::vector<uint32_t> of; // by triangle
+
+		Pieces() = default;
+		explicit Pieces(const ClusterLODMergeGeometry& g) : of(g.indices.size() / 3u)
+		{
+			if (of.empty()) return;
+			std::vector<uint32_t> parent(g.positions.size());
+			meshopt_generatePositionRemap(parent.data(), &g.positions[0].x, g.positions.size(), sizeof(XMFLOAT3));
+			const auto root = [&](uint32_t v) {
+				while (parent[v] != v) v = parent[v] = parent[parent[v]];
+				return v;
+			};
+			for (size_t t = 0; t < of.size(); ++t) {
+				const uint32_t a = root(g.indices[t * 3u]);
+				parent[root(g.indices[t * 3u + 1u])] = a;
+				parent[root(g.indices[t * 3u + 2u])] = root(a);
+			}
+			std::unordered_map<uint64_t, uint32_t> named;
+			for (size_t t = 0; t < of.size(); ++t) {
+				const uint64_t name = static_cast<uint64_t>(root(g.indices[t * 3u])) << 16u | (t < g.triangleSlots.size() ? g.triangleSlots[t] : 0u);
+				of[t] = named.try_emplace(name, static_cast<uint32_t>(pieces.size())).first->second;
+				if (of[t] == pieces.size()) pieces.emplace_back();
+				Piece& piece = pieces[of[t]];
+				for (uint32_t k = 0; k < 3u; ++k) {
+					const XMVECTOR p = XMLoadFloat3(&g.positions[g.indices[t * 3u + k]]);
+					XMStoreFloat3(&piece.low, XMVectorMin(XMLoadFloat3(&piece.low), p));
+					XMStoreFloat3(&piece.high, XMVectorMax(XMLoadFloat3(&piece.high), p));
+				}
+				piece.area += Area(g, &g.indices[t * 3u]);
+			}
+			std::vector<XMFLOAT3> centres;
+			for (const Piece& piece : pieces) XMStoreFloat3(&centres.emplace_back(), piece.Centre());
+			std::vector<uint32_t> number(pieces.size());
+			meshopt_spatialSortRemap(number.data(), &centres[0].x, centres.size(), sizeof(XMFLOAT3));
+			std::vector<Piece> sorted(pieces.size());
+			for (size_t p = 0; p < pieces.size(); ++p) sorted[number[p]] = pieces[p];
+			pieces = std::move(sorted);
+			for (uint32_t& p : of) p = number[p];
+		}
+		static double Area(const ClusterLODMergeGeometry& g, const uint32_t* corner)
+		{
+			return Area(XMLoadFloat3(&g.positions[corner[0]]), XMLoadFloat3(&g.positions[corner[1]]), XMLoadFloat3(&g.positions[corner[2]]));
+		}
+		static double Area(FXMVECTOR a, FXMVECTOR b, FXMVECTOR c)
+		{
+			return 0.5 * XMVectorGetX(XMVector3Length(XMVector3Cross(XMVectorSubtract(b, a), XMVectorSubtract(c, a))));
+		}
+	};
+
+	// A geometry whose surfaces are simplified as far as a tolerance much smaller than the voxels allows. The rest is loose, and its triangles
+	// stay as they are: pieces smaller than about a voxel, such as leaves, those that lose much area, and those that keep more than a few
+	// triangles for each voxel, such as twigs. So a node's surfaces have a number of triangles that goes with its voxels. What a closed surface
+	// covers goes with its area, so a branch whose sides are simplified away swells until it has the area it had. No tolerance: everything is loose.
+	struct SimplerSource
+	{
+		struct Corner
+		{
+			uint32_t vertex = 0; // of the geometry
+			float swell = 0.0f;  // along its normal
+		};
+		std::vector<Corner> surface; // of the simplified pieces' triangles
+		std::vector<uint16_t> surfaceSlots;
+		std::vector<uint32_t> loose;   // the other triangles of the geometry
+
+		SimplerSource() = default;
+		SimplerSource(const ClusterLODMergeGeometry& g, const Pieces& pieces, float tolerance)
+		{
+			if (g.indices.empty()) return;
+			if (tolerance == 0.0f) {
+				loose.resize(pieces.of.size());
+				std::iota(loose.begin(), loose.end(), 0u);
+				return;
+			}
+			// Voxels are at least 8 tolerances wide.
+			const auto few = [voxelArea = 64.0 * tolerance * tolerance](double area) { return 2.0 + 8.0 * area / voxelArea; };
+			// What a place shows counts as the place does: texture coordinates at the density they have, on average.
+			const uint32_t sets = (std::min)(1u + g.moreUvSets, 4u);
+			std::vector<float> attributes(g.positions.size() * sets * 2u, 0.0f);
+			const auto uvOf = [&](uint32_t set, size_t v) {
+				const std::vector<XMFLOAT2>& from = set == 0u ? g.uvs : g.moreUvs;
+				const size_t at = set == 0u ? v : v * g.moreUvSets + set - 1u;
+				return at < from.size() ? from[at] : XMFLOAT2(0, 0);
+			};
+			for (uint32_t set = 0; set < sets; ++set) {
+				double area = 0.0, uvArea = 0.0;
+				for (size_t t = 0; t < pieces.of.size(); ++t) {
+					const XMFLOAT2 a = uvOf(set, g.indices[t * 3u]), b = uvOf(set, g.indices[t * 3u + 1u]), c = uvOf(set, g.indices[t * 3u + 2u]);
+					uvArea += 0.5 * std::fabs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
+				}
+				for (const Pieces::Piece& piece : pieces.pieces) area += piece.area;
+				const float scale = uvArea > 0.0 && std::isfinite(uvArea) ? static_cast<float>(std::sqrt(area / uvArea)) : 0.0f;
+				for (size_t v = 0; v < g.positions.size(); ++v) {
+					const XMFLOAT2 uv = uvOf(set, v);
+					attributes[v * sets * 2u + set * 2u] = uv.x * scale;
+					attributes[v * sets * 2u + set * 2u + 1u] = uv.y * scale;
+				}
+			}
+			std::array<float, 8> weights;
+			weights.fill(1.0f / (std::max)(meshopt_simplifyScale(&g.positions[0].x, g.positions.size(), sizeof(XMFLOAT3)), 1e-12f));
+			// Where one bone's triangles meet another's, a longer triangle would move the line between them.
+			std::vector<unsigned char> locks;
+			if (g.influences.size() == g.positions.size()) {
+				locks.resize(g.positions.size());
+				const auto bone = [&](uint32_t v) {
+					const auto& weight = g.influences[v].weights;
+					return g.influences[v].joints[static_cast<size_t>(std::ranges::max_element(weight) - weight.begin())];
+				};
+				for (size_t t = 0; t < pieces.of.size(); ++t) {
+					const uint32_t* const corner = &g.indices[t * 3u];
+					if (bone(corner[0]) == bone(corner[1]) && bone(corner[0]) == bone(corner[2])) continue;
+					for (uint32_t k = 0; k < 3u; ++k) locks[corner[k]] = meshopt_SimplifyVertex_Lock;
+				}
+			}
+			std::vector<uint32_t> wide;
+			for (uint32_t t = 0; t < pieces.of.size(); ++t) {
+				const Pieces::Piece& piece = pieces.pieces[pieces.of[t]];
+				(LongestSide(piece.low, piece.high) < 8.0f * tolerance ? loose : wide).push_back(t);
+			}
+			const auto swollen = [&](uint32_t v, float by) {
+				const XMFLOAT3 normal = v < g.normals.size() ? g.normals[v] : XMFLOAT3(0, 0, 0);
+				return XMVectorAdd(XMLoadFloat3(&g.positions[v]), XMVectorScale(XMLoadFloat3(&normal), by));
+			};
+			std::vector<uint32_t> indices, simpler, pieceOfVertex(g.positions.size(), UINT32_MAX);
+			// What the tolerance takes area from may still keep it with a smaller one.
+			for (uint32_t pass = 0; pass < 3u && !wide.empty(); ++pass, tolerance *= 0.25f) {
+				std::map<uint16_t, std::vector<uint32_t>> bySlot;
+				for (const uint32_t t : wide) bySlot[t < g.triangleSlots.size() ? g.triangleSlots[t] : uint16_t{ 0 }].push_back(t);
+				std::vector<uint8_t> taken(pieces.pieces.size(), 0u);
+				for (const auto& [slot, triangles] : bySlot) {
+					indices.clear();
+					std::vector<uint32_t> before(pieces.pieces.size(), 0u), after(pieces.pieces.size(), 0u);
+					std::vector<double> area(pieces.pieces.size(), 0.0), more(pieces.pieces.size(), 0.0); // the second: swollen by the tolerance
+					for (const uint32_t t : triangles) {
+						++before[pieces.of[t]];
+						for (uint32_t k = 0; k < 3u; ++k) {
+							indices.push_back(g.indices[t * 3u + k]);
+							pieceOfVertex[g.indices[t * 3u + k]] = pieces.of[t];
+						}
+					}
+					simpler.resize(indices.size());
+					simpler.resize(meshopt_simplifyWithAttributes(simpler.data(), indices.data(), indices.size(), &g.positions[0].x, g.positions.size(), sizeof(XMFLOAT3),
+						attributes.data(), sets * 2u * sizeof(float), weights.data(), sets * 2u, locks.empty() ? nullptr : locks.data(), 0u, tolerance,
+						meshopt_SimplifyErrorAbsolute | meshopt_SimplifySparse, nullptr));
+					for (size_t i = 0; i < simpler.size(); i += 3u) {
+						const uint32_t piece = pieceOfVertex[simpler[i]];
+						++after[piece];
+						area[piece] += Pieces::Area(g, &simpler[i]);
+						more[piece] += Pieces::Area(swollen(simpler[i], tolerance), swollen(simpler[i + 1u], tolerance), swollen(simpler[i + 2u], tolerance));
+					}
+					std::vector<float> swell(pieces.pieces.size(), 0.0f);
+					for (const uint32_t t : triangles) {
+						const uint32_t p = pieces.of[t];
+						const double was = pieces.pieces[p].area, lost = was - area[p], gain = more[p] - area[p];
+						if (lost > 0.0 && gain > 0.0) swell[p] = static_cast<float>((std::min)(lost / gain, 1.0)) * tolerance;
+						taken[p] = after[p] < before[p] && after[p] <= few(was) && lost <= 0.2 * was && lost - (std::max)(gain, 0.0) <= 0.02 * was && lost >= -0.02 * was ? 1u : 0u;
+					}
+					for (size_t i = 0; i < simpler.size(); i += 3u) {
+						if (taken[pieceOfVertex[simpler[i]]] == 0u) continue;
+						for (uint32_t k = 0; k < 3u; ++k) surface.push_back({ simpler[i + k], swell[pieceOfVertex[simpler[i + k]]] });
+						surfaceSlots.push_back(slot);
+					}
+				}
+				std::erase_if(wide, [&](uint32_t t) { return taken[pieces.of[t]] != 0u; });
+			}
+			loose.insert(loose.end(), wide.begin(), wide.end());
+		}
+	};
+
+	// Between 0 and 1, the same for a piece of an item in every node, so a wider node keeps a part of what a finer one keeps. What is below
+	// any limit is spread evenly over consecutive numbers (steps of the golden ratio), and starts elsewhere in every item.
+	float ThinningRank(uint32_t item, uint32_t piece)
+	{
+		uint64_t h = item + 0x9E3779B97F4A7C15ull;
+		h = (h ^ (h >> 30u)) * 0xBF58476D1CE4E5B9ull;
+		h = (h ^ (h >> 27u)) * 0x94D049BB133111EBull;
+		return static_cast<float>((static_cast<uint32_t>(h ^ (h >> 31u)) + piece * 2654435769u) >> 8u) * 0x1p-24f;
+	}
+
+	// The surfaces, and a share of the loose triangles: whole pieces, evenly chosen, each grown about its centre until the area is what it
+	// was. More of the long ones stay, so that none grows past maxLength. A piece too long for that is thinned triangle by triangle.
+	ClusterLODMergeGeometry Thinned(const ClusterLODMergeGeometry& from, const Pieces& pieces, const SimplerSource& source, uint32_t item, float share, float maxLength)
+	{
+		ClusterLODMergeGeometry to;
+		to.error = from.error;
+		to.moreUvSets = from.moreUvSets;
+		const auto add = [&](uint32_t vertex) {
+			to.positions.push_back(from.positions[vertex]);
+			if (!from.normals.empty()) to.normals.push_back(from.normals[vertex]);
+			if (!from.uvs.empty()) to.uvs.push_back(from.uvs[vertex]);
+			if (!from.moreUvs.empty()) to.moreUvs.insert(to.moreUvs.end(), from.moreUvs.begin() + vertex * size_t{ from.moreUvSets }, from.moreUvs.begin() + (vertex + size_t{ 1 }) * from.moreUvSets);
+			if (!from.colors.empty()) to.colors.push_back(from.colors[vertex]);
+			if (!from.influences.empty()) to.influences.push_back(from.influences[vertex]);
+			return static_cast<uint32_t>(to.positions.size() - 1u);
+		};
+		std::unordered_map<uint32_t, uint32_t> kept; // vertices that more than one triangle can have: all but those of what grows
+		const auto keep = [&](uint32_t vertex, float swell) {
+			const auto [at, isNew] = kept.try_emplace(vertex, 0u);
+			if (isNew) {
+				at->second = add(vertex);
+				if (swell != 0.0f && !to.normals.empty()) {
+					XMStoreFloat3(&to.positions[at->second], XMVectorAdd(XMLoadFloat3(&from.positions[vertex]), XMVectorScale(XMLoadFloat3(&from.normals[vertex]), swell)));
+				}
+			}
+			to.indices.push_back(at->second);
+		};
+		for (const SimplerSource::Corner& corner : source.surface) keep(corner.vertex, corner.swell);
+		to.triangleSlots = source.surfaceSlots;
+		for (const uint32_t t : source.loose) {
+			const uint32_t* const corner = &from.indices[t * size_t{ 3 }];
+			const XMVECTOR p[3] = { XMLoadFloat3(&from.positions[corner[0]]), XMLoadFloat3(&from.positions[corner[1]]), XMLoadFloat3(&from.positions[corner[2]]) };
+			const Pieces::Piece& piece = pieces.pieces[pieces.of[t]];
+			float length = LongestSide(piece.low, piece.high);
+			XMVECTOR centre = piece.Centre();
+			uint32_t name = pieces.of[t];
+			if (length * length > share * maxLength * maxLength) {
+				length = (std::max)({ XMVectorGetX(XMVector3Length(XMVectorSubtract(p[1], p[0]))), XMVectorGetX(XMVector3Length(XMVectorSubtract(p[2], p[1]))),
+					XMVectorGetX(XMVector3Length(XMVectorSubtract(p[0], p[2]))) });
+				centre = XMVectorScale(XMVectorAdd(XMVectorAdd(p[0], p[1]), p[2]), 1.0f / 3.0f);
+				name = static_cast<uint32_t>(pieces.pieces.size()) + t;
+			}
+			const float chance = (std::max)(share, (length * length) / (maxLength * maxLength));
+			if (chance < 1.0f && ThinningRank(item, name) >= chance) continue;
+			to.triangleSlots.push_back(t < from.triangleSlots.size() ? from.triangleSlots[t] : uint16_t{ 0 });
+			if (chance >= 1.0f) {
+				for (uint32_t k = 0; k < 3u; ++k) keep(corner[k], 0.0f);
+				continue;
+			}
+			const float growth = 1.0f / std::sqrt(chance);
+			for (uint32_t k = 0; k < 3u; ++k) {
+				const uint32_t vertex = add(corner[k]);
+				XMStoreFloat3(&to.positions[vertex], XMVectorAdd(centre, XMVectorScale(XMVectorSubtract(p[k], centre), growth)));
+				to.indices.push_back(vertex);
+			}
+		}
+		return to;
+	}
+
+	// The pieces of geometries and their simpler sources, each made when a node first needs it.
+	class SimplerSources
+	{
+	public:
+		explicit SimplerSources(std::span<const ClusterLODMergeGeometry> geometries) : m_geometries(geometries), m_pieces(geometries.size()) {}
+		const Pieces& PiecesOf(uint32_t geometry)
+		{
+			Made<Pieces>& made = m_pieces[geometry];
+			std::call_once(made.once, [&] { made.value = Pieces(m_geometries[geometry]); });
+			return made.value;
+		}
+		static constexpr int kAllLoose = -1000; // an exponent whose tolerance is 0
+		// For a tolerance of 2^exponent in the geometry's space.
+		const SimplerSource& Of(uint32_t geometry, int exponent)
+		{
+			Made<SimplerSource>* made = nullptr;
+			{
+				std::lock_guard lock(m_mutex);
+				made = &m_simpler[{ geometry, exponent }];
+			}
+			std::call_once(made->once, [&] { made->value = SimplerSource(m_geometries[geometry], PiecesOf(geometry), std::ldexp(1.0f, exponent)); });
+			return made->value;
+		}
+
+	private:
+		template <class T>
+		struct Made
+		{
+			std::once_flag once;
+			T value;
+		};
+		std::span<const ClusterLODMergeGeometry> m_geometries;
+		std::vector<Made<Pieces>> m_pieces;
+		std::mutex m_mutex;
+		std::map<std::pair<uint32_t, int>, Made<SimplerSource>> m_simpler;
+	};
+
 	// The items' geometry in hierarchy space, made anew for each node that needs it: all of it together is several times what the largest
 	// node holds. Named by leaf entity, which is the item's number.
 	struct ItemGeometry
@@ -268,6 +558,7 @@ namespace
 		const ClusterLODMergeSettings& settings;
 		uint32_t moreUvSets = 0;
 		uint32_t coverageUvSets = 0; // the further UV sets that ClusterLODMergeSettings::slotCoverage reads
+		SimplerSources& simpler;
 
 		Representation Of(uint32_t item, uint32_t geometry, uint32_t uvSets) const
 		{
@@ -276,6 +567,23 @@ namespace
 		}
 		Representation Triangles(uint32_t item) const { return Of(item, items[item].geometry, moreUvSets); }
 		Representation VoxelSource(uint32_t item) const { return Of(item, items[item].voxelGeometry, coverageUvSets); }
+
+		// What VoxelSource gives, with fewer triangles for voxels of a width or more: null for an item without geometry.
+		const SimplerSource* Simpler(uint32_t item, float width, bool surfaces) const
+		{
+			if (items[item].keepOpen != 0u) return nullptr;
+			int exponent = 0;
+			(void)std::frexp(width / (8.0f * MaxScale(items[item].partToHierarchy)), &exponent); // a power of two, so that placements share them
+			return &simpler.Of(items[item].voxelGeometry, surfaces ? exponent - 1 : SimplerSources::kAllLoose);
+		}
+		Representation ThinnedVoxelSource(uint32_t item, float width, float share, bool surfaces) const
+		{
+			const SimplerSource* const source = Simpler(item, width, surfaces);
+			if (source == nullptr) return VoxelSource(item);
+			const uint32_t geometry = items[item].voxelGeometry;
+			return LeafRepresentation(Thinned(geometries[geometry], simpler.PiecesOf(geometry), *source, item, share, 0.5f * width / MaxScale(items[item].partToHierarchy)),
+				items[item], settings.sharedItemBorders ? 0u : item, settings, coverageUvSets);
+		}
 	};
 
 	// sharedItemBorders: the positions more than one item has, with those items.
@@ -579,55 +887,6 @@ namespace
 		}
 	}
 
-	// Between 0 and 1, the same for a triangle in every node, so a wider node keeps a part of what a finer one keeps.
-	float ThinningRank(uint32_t item, size_t triangle)
-	{
-		uint64_t h = (static_cast<uint64_t>(item) << 32u | static_cast<uint32_t>(triangle)) + 0x9E3779B97F4A7C15ull;
-		h = (h ^ (h >> 30u)) * 0xBF58476D1CE4E5B9ull;
-		h = (h ^ (h >> 27u)) * 0x94D049BB133111EBull;
-		return static_cast<float>((h ^ (h >> 31u)) >> 40u) * 0x1p-24f;
-	}
-
-	// Keeps a share of the triangles, drawn at random, each grown about its centre until the area is what it was. More of the long ones stay,
-	// so that none grows past maxLength.
-	Representation Thinned(const Representation& from, uint32_t item, float share, float maxLength)
-	{
-		Representation to;
-		to.error = from.error;
-		to.sphere = from.sphere;
-		const size_t uvSets = from.vertices.empty() ? 0u : from.moreUvs.size() / from.vertices.size();
-		std::vector<uint32_t> kept(from.vertices.size(), UINT32_MAX); // vertices of triangles that stay as they are
-		const auto add = [&](uint32_t vertex) {
-			to.vertices.push_back(from.vertices[vertex]);
-			if (!from.influences.empty()) to.influences.push_back(from.influences[vertex]);
-			to.moreUvs.insert(to.moreUvs.end(), from.moreUvs.begin() + vertex * uvSets, from.moreUvs.begin() + (vertex + 1u) * uvSets);
-			return static_cast<uint32_t>(to.vertices.size() - 1u);
-		};
-		for (size_t t = 0; t + 2u < from.indices.size(); t += 3u) {
-			const std::span<const uint32_t, 3> corner(from.indices.data() + t, 3u);
-			const XMVECTOR p[3] = { XMLoadFloat3(&from.vertices[corner[0]].position), XMLoadFloat3(&from.vertices[corner[1]].position), XMLoadFloat3(&from.vertices[corner[2]].position) };
-			const float longest = (std::max)({ XMVectorGetX(XMVector3Length(XMVectorSubtract(p[1], p[0]))), XMVectorGetX(XMVector3Length(XMVectorSubtract(p[2], p[1]))),
-				XMVectorGetX(XMVector3Length(XMVectorSubtract(p[0], p[2]))) });
-			const float chance = (std::max)(share, (longest * longest) / (maxLength * maxLength));
-			if (chance >= 1.0f) {
-				for (const uint32_t vertex : corner) {
-					if (kept[vertex] == UINT32_MAX) kept[vertex] = add(vertex);
-					to.indices.push_back(kept[vertex]);
-				}
-				continue;
-			}
-			if (ThinningRank(item, t / 3u) >= chance) continue;
-			const float growth = 1.0f / std::sqrt(chance);
-			const XMVECTOR centre = XMVectorScale(XMVectorAdd(XMVectorAdd(p[0], p[1]), p[2]), 1.0f / 3.0f);
-			for (uint32_t k = 0; k < 3u; ++k) {
-				const uint32_t vertex = add(corner[k]);
-				XMStoreFloat3(&to.vertices[vertex].position, XMVectorAdd(centre, XMVectorScale(XMVectorSubtract(p[k], centre), growth)));
-				to.indices.push_back(vertex);
-			}
-		}
-		return to;
-	}
-
 	// A node's voxels, and what they were made from.
 	struct NodeVoxels
 	{
@@ -642,7 +901,7 @@ namespace
 		std::vector<std::pair<uint32_t, clod_detail::MergeVoxelization>> bySlot;
 	};
 
-	// What a node's voxels are made from: the source triangles of all its voxel items, or a share of them (Thinned).
+	// What a node's voxels are made from: the source triangles of all its voxel items, or fewer that cover the same (Thinned).
 	struct VoxelSource
 	{
 		size_t stride = kVertexStride;
@@ -653,8 +912,30 @@ namespace
 		// width: of the voxels, or less
 		VoxelSource(const NodeVoxels& node, const ItemGeometry& items, float width)
 		{
-			const float share = static_cast<float>(items.settings.nodeVoxelSourceTriangles) / static_cast<float>((std::max)(node.sourceTriangles, size_t{ 1 }));
-			const bool thin = share < 1.0f;
+			const bool thin = node.sourceTriangles > items.settings.nodeVoxelSourceTriangles;
+			float share = 1.0f; // of the loose triangles
+			bool surfaces = true;
+			if (thin) {
+				const size_t most = items.settings.nodeVoxelSourceTriangles;
+				size_t surface = 0, loose = 0;
+				const auto count = [&] {
+					std::vector<std::pair<size_t, size_t>> counts(node.items.size());
+					org::clod::ParallelFor("ClusterLODMergeHierarchy::SimplerSource", counts.size(), [&](size_t i) {
+						if (const SimplerSource* const source = items.Simpler(node.items[i], width, surfaces)) counts[i] = { source->surfaceSlots.size(), source->loose.size() };
+					});
+					surface = loose = 0;
+					for (const auto& [of, others] : counts) {
+						surface += of;
+						loose += others;
+					}
+				};
+				count();
+				if (surface > most / 4u * 3u) { // no room for the rest
+					surfaces = false;
+					count();
+				}
+				share = static_cast<float>((std::min)(1.0, static_cast<double>(most - surface) / static_cast<double>((std::max)(loose, size_t{ 1 }))));
+			}
 			stride += items.coverageUvSets * sizeof(XMFLOAT2);
 			if (!thin) vertices.reserve(node.sourceVertices * stride);
 			// A few items at a time: all of them together are what does not fit.
@@ -663,8 +944,7 @@ namespace
 				std::vector<Representation> reps((std::min)(kItemsAtOnce, node.items.size() - first));
 				org::clod::ParallelFor("ClusterLODMergeHierarchy::VoxelSource", reps.size(), [&](size_t i) {
 					const uint32_t item = node.items[first + i];
-					reps[i] = items.VoxelSource(item);
-					if (thin) reps[i] = Thinned(reps[i], item, share, 0.5f * width);
+					reps[i] = thin ? items.ThinnedVoxelSource(item, width, share, surfaces) : items.VoxelSource(item);
 				});
 				for (const Representation& rep : reps) {
 					const auto base = static_cast<uint32_t>(vertices.size() / stride);
@@ -1444,7 +1724,8 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 	uint32_t coverageUvSets = 0;
 	for (const VoxelCoverageMaterial& material : settings.slotCoverage) coverageUvSets = (std::max)(coverageUvSets, material.sampler ? material.uvSet : 0u);
 
-	const ItemGeometry itemGeometry{ geometries, items, settings, moreUvSets, coverageUvSets };
+	SimplerSources simpler(geometries);
+	const ItemGeometry itemGeometry{ geometries, items, settings, moreUvSets, coverageUvSets, simpler };
 
 	// One pass per branch: the triangle pass alone without voxel items (its groups untagged).
 	struct Pass

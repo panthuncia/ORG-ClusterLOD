@@ -452,9 +452,9 @@ int MergeCutout()
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// merge-thinned: a merged node with more source triangles than ClusterLODMergeSettings::nodeVoxelSourceTriangles voxelizes a share of them,
-// grown to the same area. Its voxels cover what those of all triangles cover, for every bone and material,
-// and what a material cuts out stays hidden, whichever UV set it reads.
+// merge-thinned: a merged node with more source triangles than ClusterLODMergeSettings::nodeVoxelSourceTriangles voxelizes simplified surfaces
+// and a share of the leaves, grown to the same area. Its voxels cover what those of all triangles cover, for every bone and material,
+// and what a material cuts out stays hidden, whichever UV set it reads. Leaves are smaller than a voxel; surfaces, flat and closed, are wider.
 // The builder keeps one cell for each voxel width squared of cover, so cells count what is covered.
 struct ThinnedNode {
 	float width = 0.0f;
@@ -464,11 +464,12 @@ struct ThinnedNode {
 	uint32_t hidden = 0; // with a texture coordinate that is cut out
 };
 
-int MergeThinned(bool cutout)
+int MergeThinned(bool cutout, bool surfaces)
 {
 	constexpr uint32_t kClumps = 60, kLeaves = 400, kItems = 8;
 	// Clumps of leaves far smaller than a voxel; the even clumps follow the first of the geometry's two bones, the others the second.
-	const auto foliage = [](uint32_t seed) {
+	// Surfaces instead: squares and spheres of as many triangles, half of each following either bone.
+	const auto foliage = [surfaces](uint32_t seed) {
 		ClusterLODMergeGeometry made;
 		made.error = 0.1f;
 		made.moreUvSets = 1u;
@@ -477,6 +478,35 @@ int MergeThinned(bool cutout)
 		const auto somewhere = [&] { const float x = random(), y = random(), z = random(); return DirectX::XMVectorSet(x, y, z, 0.0f); };
 		for (uint32_t clump = 0; clump < kClumps; ++clump) {
 			const DirectX::XMVECTOR middle = somewhere();
+			if (surfaces) {
+				constexpr uint32_t kSide = 20;
+				static_assert(kSide * kSide == kLeaves);
+				const DirectX::XMVECTOR u = DirectX::XMVector3Normalize(somewhere()), n = DirectX::XMVector3Normalize(DirectX::XMVector3Cross(u, somewhere()));
+				const DirectX::XMVECTOR v = DirectX::XMVector3Cross(n, u);
+				const uint32_t base = static_cast<uint32_t>(made.positions.size());
+				for (uint32_t i = 0; i < (kSide + 1u) * (kSide + 1u); ++i) {
+					const float a = static_cast<float>(i % (kSide + 1u)) / kSide, b = static_cast<float>(i / (kSide + 1u)) / kSide;
+					DirectX::XMVECTOR normal = n, place = DirectX::XMVectorAdd(DirectX::XMVectorScale(u, (a - 0.5f) * 0.5f), DirectX::XMVectorScale(v, (b - 0.5f) * 0.5f));
+					if (clump % 2u != 0u) {
+						const float round = DirectX::XM_2PI * a, up = DirectX::XM_PI * b;
+						normal = DirectX::XMVectorAdd(DirectX::XMVectorScale(n, -std::cos(up)),
+							DirectX::XMVectorScale(DirectX::XMVectorAdd(DirectX::XMVectorScale(u, std::cos(round)), DirectX::XMVectorScale(v, std::sin(round))), std::sin(up)));
+						place = DirectX::XMVectorScale(normal, 0.25f);
+					}
+					DirectX::XMStoreFloat3(&made.positions.emplace_back(), DirectX::XMVectorAdd(middle, place));
+					DirectX::XMStoreFloat3(&made.normals.emplace_back(), normal);
+					made.uvs.push_back({ a, b });
+					made.moreUvs.push_back({ a + 0.5f, b });
+					ClusterLODMergeInfluences& of = made.influences.emplace_back();
+					of.joints[0] = b < 0.5f ? 0u : 1u;
+					of.weights[0] = 1.0f;
+				}
+				for (uint32_t i = 0; i < kSide * kSide; ++i) {
+					const uint32_t at = base + i / kSide * (kSide + 1u) + i % kSide;
+					made.indices.insert(made.indices.end(), { at, at + 1u, at + kSide + 2u, at, at + kSide + 2u, at + kSide + 1u });
+				}
+				continue;
+			}
 			for (uint32_t leaf = 0; leaf < kLeaves; ++leaf) {
 				const DirectX::XMVECTOR centre = DirectX::XMVectorAdd(middle, DirectX::XMVectorScale(somewhere(), 0.2f));
 				const DirectX::XMVECTOR u = DirectX::XMVector3Normalize(somewhere()), n = DirectX::XMVector3Normalize(DirectX::XMVector3Cross(u, somewhere()));
@@ -565,7 +595,7 @@ int MergeThinned(bool cutout)
 	if ((whole[0].hidden == 0u) != cutout) return Broken("the voxels of all triangles show the cut out half only without the materials");
 	std::printf("CONTROL ok\n");
 
-	std::vector<ThinnedNode> thinned = build(itemTriangles * 4u / 10u);
+	std::vector<ThinnedNode> thinned = build(surfaces ? itemTriangles : itemTriangles * 4u / 10u); // of the four items' in a node
 	if (stats.thinnedVoxelNodes != stats.voxelNodes || thinned.size() != whole.size()) {
 		std::printf("BUG merge-thinned: %u of %u nodes are thinned, %zu of %zu compared\n", stats.thinnedVoxelNodes, stats.voxelNodes, thinned.size(), whole.size());
 		return kBug;
@@ -1185,8 +1215,10 @@ int main(int argc, char** argv)
 		{ "corrupt-count", &CorruptCount },
 		{ "merge-mirror", &MergeMirror },
 		{ "merge-cutout", &MergeCutout },
-		{ "merge-thinned", [] { return MergeThinned(false); } },
-		{ "merge-thinned-cutout", [] { return MergeThinned(true); } },
+		{ "merge-thinned", [] { return MergeThinned(false, false); } },
+		{ "merge-thinned-cutout", [] { return MergeThinned(true, false); } },
+		{ "merge-thinned-surface", [] { return MergeThinned(false, true); } },
+		{ "merge-thinned-surface-cutout", [] { return MergeThinned(true, true); } },
 		{ "voxel-wrap", &VoxelWrap },
 		{ "shared-borders", &SharedBorders },
 		{ "several-parents", &SeveralParents },

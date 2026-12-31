@@ -243,6 +243,30 @@ CLodDiskStreamingPipeline::CLodDiskStreamingPipeline(ICLodDiskStreamingStorage& 
 	}
 }
 
+CLodDiskStreamingPipeline::~CLodDiskStreamingPipeline() {
+	if (m_scope) {
+		try {
+			m_scope->CancelAndWait();
+		} catch (const std::exception& e) {
+			spdlog::error("CLod streaming: a disk read ended with '{}'", e.what());
+		}
+	}
+	std::lock_guard<std::mutex> lock(m_clodDiskStreamingResultsMutex);
+	WaitForGpuReads();
+}
+
+void CLodDiskStreamingPipeline::WaitForGpuReads() {
+	if (m_gpuReadsInFlight.empty() || m_clodFileReads == nullptr) return;
+	std::vector<org::modules::FileReadTicket> tickets;
+	for (const GpuRead& read : m_gpuReadsInFlight) {
+		if (read.ticket.IsValid()) tickets.push_back(read.ticket);
+	}
+	std::string waitMessage;
+	if (!m_clodFileReads->Wait(tickets, &waitMessage) && !waitMessage.empty()) {
+		spdlog::warn("CLod streaming: waiting for DirectStorage reads reported '{}'", waitMessage);
+	}
+}
+
 CLodPageReadCompletion CLodDiskStreamingPipeline::Cancelled(const Read& read) {
 	CLodPageReadCompletion completion{};
 	completion.page = read.request.page;
@@ -260,16 +284,7 @@ void CLodDiskStreamingPipeline::Invalidate() {
 	std::lock_guard<std::mutex> lock(m_clodDiskStreamingResultsMutex);
 	// An I/O task compares its read's generation with this one under the same lock.
 	m_clodDiskStreamingGeneration.fetch_add(1, std::memory_order_release);
-	if (!m_gpuReadsInFlight.empty() && m_clodFileReads != nullptr) {
-		std::vector<org::modules::FileReadTicket> tickets;
-		for (const GpuRead& read : m_gpuReadsInFlight) {
-			if (read.ticket.IsValid()) tickets.push_back(read.ticket);
-		}
-		std::string waitMessage;
-		if (!m_clodFileReads->Wait(tickets, &waitMessage) && !waitMessage.empty()) {
-			spdlog::warn("CLod streaming: DirectStorage invalidate wait reported '{}'", waitMessage);
-		}
-	}
+	WaitForGpuReads();
 	for (CLodPageReadCompletion& completion : m_completions) completion = { .page = completion.page, .cancelled = true };
 	for (const Read& read : queued) m_completions.push_back(Cancelled(read));
 	for (const GpuRead& read : m_gpuReadsToLaunch) m_completions.push_back(Cancelled(read.read));
@@ -281,6 +296,8 @@ void CLodDiskStreamingPipeline::Invalidate() {
 void CLodDiskStreamingPipeline::DispatchBatch() {
 	// Drain up to CLodIoDispatchLimit() highest-priority reads from the queue.
 	std::vector<Read> batch;
+	auto& runner = org::clod::CLodTaskRunner();
+	std::shared_ptr<ICLodTaskScope> scope;
 	{
 		std::lock_guard<std::mutex> lock(m_clodDiskStreamingMutex);
 		const uint32_t queued = static_cast<uint32_t>(m_queuedReads.size());
@@ -290,6 +307,9 @@ void CLodDiskStreamingPipeline::DispatchBatch() {
 		if (queued == 0u || dispatched >= target) {
 			return;
 		}
+		if (m_scope == nullptr) m_scope = runner.CreateScope("CLodDiskStreaming");
+		if (m_scope == nullptr) return; // the reads wait for the host's scheduler
+		scope = m_scope;
 		const uint32_t taken = std::min({ CLodIoDispatchLimit(), target - dispatched, queued });
 		// The highest priorities go to the back, in order.
 		std::ranges::sort(m_queuedReads, {}, [](const Read& read) { return read.request.priority; });
@@ -302,18 +322,20 @@ void CLodDiskStreamingPipeline::DispatchBatch() {
 
 	// Small batches of reads amortize scheduler, result-lock, and wake-up overhead. Reads are still ordered by priority before
 	// admission, and the bounded batch size limits head-of-line delay.
-	auto& runner = org::clod::CLodTaskRunner();
 	const size_t taskBatchSize = CLodIoTaskBatchSize();
 	for (size_t first = 0; first < batch.size(); first += taskBatchSize) {
 		const size_t end = std::min(first + taskBatchSize, batch.size());
 		std::vector<Read> taskReads(std::make_move_iterator(batch.begin() + first), std::make_move_iterator(batch.begin() + end));
-		runner.Submit({}, org::clod::CLodTaskLane::Streaming, org::clod::CLodTaskKind::GeometryStreaming, "CLodDiskStreaming",
-			[this, reads = std::move(taskReads)](const org::clod::CLodTaskContext&) mutable {
+		std::vector<CLodPageReadCompletion> refused;
+		for (const Read& read : taskReads) refused.push_back(Cancelled(read));
+		const bool submitted = runner.Submit(scope, org::clod::CLodTaskLane::Streaming, org::clod::CLodTaskKind::GeometryStreaming, "CLodDiskStreaming",
+			[this, reads = std::move(taskReads)](const org::clod::CLodTaskContext& context) mutable {
 			std::vector<CLodPageReadCompletion> completions(reads.size());
 			std::vector<GpuRead> gpuReads(reads.size());
 			std::vector<uint8_t> answered(reads.size());
 			std::vector<uint64_t> generations(reads.size());
 			for (size_t index = 0; index < reads.size(); ++index) {
+				if (context.StopRequested()) return; // the pipeline goes, and no one waits for answers
 				completions[index].page = reads[index].request.page;
 				generations[index] = reads[index].generation;
 				answered[index] = PerformRead(reads[index], completions[index], gpuReads[index]) ? 1u : 0u;
@@ -333,6 +355,9 @@ void CLodDiskStreamingPipeline::DispatchBatch() {
 				wakeFn();
 			}
 		});
+		if (submitted) continue;
+		std::lock_guard<std::mutex> resultsLock(m_clodDiskStreamingResultsMutex);
+		m_completions.insert(m_completions.end(), std::make_move_iterator(refused.begin()), std::make_move_iterator(refused.end()));
 	}
 }
 

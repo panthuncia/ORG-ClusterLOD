@@ -62,12 +62,17 @@ public:
 };
 
 class InlineTasks final : public clod::ICLodTaskRunner {
+	struct Scope final : clod::ICLodTaskScope {
+		void Cancel() noexcept override {}
+		void Wait() override {}
+		void CancelAndWait() override {}
+	};
 	struct Context final : clod::CLodTaskContext {
 		bool StopRequested() const noexcept override { return false; }
 	};
 
 public:
-	std::shared_ptr<clod::ICLodTaskScope> CreateScope(std::string_view) override { return nullptr; }
+	std::shared_ptr<clod::ICLodTaskScope> CreateScope(std::string_view) override { return std::make_shared<Scope>(); }
 	bool Submit(const std::shared_ptr<clod::ICLodTaskScope>&, clod::CLodTaskLane, clod::CLodTaskKind, std::string_view, clod::CLodTask task) override {
 		task(Context{});
 		return true;

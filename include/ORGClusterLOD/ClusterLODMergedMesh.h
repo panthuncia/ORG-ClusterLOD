@@ -90,6 +90,7 @@ struct ClusterLODAssemblyInstanceSpec
 {
 	ClusterLODMergeSettings settings;
 	settings.voxelRaysPerCell = 512u;
+	settings.nodeVoxelSourceTriangles = 3'000'000; // foliage thinned to less than a third or so covers more than it did
 	settings.nodeBoneLimit = CLOD_NODE_BONE_LIMIT_HARD_MAX; // a node over many placements has the bones of all
 	return settings;
 }

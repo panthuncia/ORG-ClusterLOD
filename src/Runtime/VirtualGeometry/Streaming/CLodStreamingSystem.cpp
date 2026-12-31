@@ -900,10 +900,6 @@ CLodStreamingSystem::CLodStreamingSystem() {
 }
 
 CLodStreamingSystem::~CLodStreamingSystem() {
-    {
-        std::lock_guard lock(m_streamingWakeState->mutex);
-        m_streamingWakeState->owner = nullptr;
-    }
     Shutdown();
 }
 
@@ -1032,20 +1028,25 @@ void CLodStreamingSystem::ResetStreamingStateForShutdown() {
 
 void CLodStreamingSystem::StartStreamingService() {
     if (m_streamingTaskScope) return;
-    m_streamingServiceStop.store(false, std::memory_order_release);
     m_streamingLastProcessedFence = 0;
     m_streamingObservedServiceEpoch = 0;
     m_streamingDrainScheduled.store(false, std::memory_order_release);
     m_streamingTaskScope = org::clod::CLodTaskRunner().CreateScope("CLodStreaming");
     if (!m_streamingTaskScope) {
         spdlog::error("CLod streaming cannot start before the unified task scheduler");
-        m_streamingServiceStop.store(true, std::memory_order_release);
         return;
     }
+    // Last: a wake from a task that reads may come at any time, and uses the scope once this says so.
+    m_streamingServiceStop.store(false, std::memory_order_release);
     ScheduleStreamingDrain();
 }
 
 void CLodStreamingSystem::StopStreamingService() {
+    {
+        // A wake that is under way uses the scope. InstallStreamingUploadFunction lets them in again.
+        std::lock_guard<std::mutex> lock(m_streamingWakeState->mutex);
+        m_streamingWakeState->owner = nullptr;
+    }
     m_streamingServiceStop.store(true, std::memory_order_release);
     m_streamingServiceEpoch.fetch_add(1u, std::memory_order_release);
     if (m_streamingTaskScope) m_streamingTaskScope->CancelAndWait();

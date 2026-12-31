@@ -13,6 +13,7 @@
 #include <rhi.h>
 
 #include <ORGClusterLOD/Runtime/CLodGeometryTypes.h>
+#include <ORGClusterLOD/Runtime/CLodRuntime.h>
 #include <ORGModuleServices/Modules/FileReadService.h>
 
 // CLod's disk streaming: the queue of page reads, the I/O tasks that read pages from their part's cache file, and the reads straight into
@@ -47,6 +48,8 @@ namespace org::clod {
 		// fileReads: the host's file reads (GPU reads and reads into memory); null reads through the cache format's CPU code
 		// only. It must outlive the pipeline. device makes the GPU reads' completion timeline.
 		CLodDiskStreamingPipeline(ICLodDiskStreamingStorage& storage, rhi::Device device, org::modules::IFileReadService* fileReads);
+		// Drops the reads that have not started and waits for those that run, which use the storage and the pool: it goes before they do.
+		~CLodDiskStreamingPipeline();
 		CLodDiskStreamingPipeline(const CLodDiskStreamingPipeline&) = delete;
 		CLodDiskStreamingPipeline& operator=(const CLodDiskStreamingPipeline&) = delete;
 
@@ -93,6 +96,7 @@ namespace org::clod {
 		bool PerformRead(Read& read, CLodPageReadCompletion& completion, GpuRead& gpuRead);
 		bool PrepareGpuRead(Read& read, CLodPageReadCompletion& completion, GpuRead& gpuRead);
 		void FinishGpuReads();
+		void WaitForGpuReads(); // under m_clodDiskStreamingResultsMutex
 		static CLodPageReadCompletion Cancelled(const Read& read);
 
 		ICLodDiskStreamingStorage& m_storage;
@@ -102,6 +106,7 @@ namespace org::clod {
 		// Reads waiting to be dispatched (guarded by m_clodDiskStreamingMutex).
 		mutable std::mutex m_clodDiskStreamingMutex;
 		std::vector<Read> m_queuedReads;
+		std::shared_ptr<ICLodTaskScope> m_scope; // the I/O tasks'; made with the first, null before
 		std::atomic<uint32_t> m_openReads{ 0 }; // accepted and not answered
 
 		// Generation counter for invalidating in-flight disk IO across rebuilds.
