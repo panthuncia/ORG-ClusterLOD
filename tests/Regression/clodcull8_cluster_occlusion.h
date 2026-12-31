@@ -40,7 +40,7 @@ float CLodDisplacementBound(ClodMeshTemplate mesh) { return mesh.displacementBou
 float4x4 ClodComposeAssemblyPrevModel(uint instance, uint assembly) { return float4x4(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1); }
 float MaxAxisScale_RowVector(float4x4 m) { return 1.0f; }
 float3 ToViewSpace(float3 position, float4x4 model, float4x4 view) { return position; }
-void ReplayTryAppendMeshlet(uint a, uint b, uint c, uint d, uint e, uint f) {}
+bool ReplayTryAppendMeshlet(uint a, uint b, uint c, uint d, uint e, uint f) { return true; }
 ClodBoundingSphere CLodComputePreviousMeshletBounds(TestDescriptor desc, uint pageHeader, uint slab, uint offset, uint slot,
     uint assembly)
 {

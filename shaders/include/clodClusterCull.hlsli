@@ -742,7 +742,7 @@ void ClusterCullBody(
                     }
                     if (occlusionCulled) {
                         if (!replaySource) {
-                            ReplayTryAppendMeshlet(
+                            occlusionCulled = ReplayTryAppendMeshlet(
                                 b.drawRecordIndex,
                                 b.viewId,
                                 b.directory,
@@ -750,7 +750,7 @@ void ClusterCullBody(
                                 b.pageAddress,
                                 b.assemblyTransformIndex);
                         }
-                        survives = false;
+                        survives = !occlusionCulled; // drawn when there was no room to look at it again
                         WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_OCCLUSION, 1);
                     }
                 }

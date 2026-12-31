@@ -209,7 +209,7 @@ CLodVoxelAttributeSample CLodLoadVoxelAttributeSampleFromPage(CLodPagePlace page
 
 // Replay buffer: one physical buffer split into independently sized regions.
 // Node/meshlet replay are always present; Reyes split/dice replay are consumed by the WG Reyes experiment.
-static const uint CLOD_REPLAY_NODE_REGION_SIZE_BYTES     = 8u * 1024u * 1024u;
+static const uint CLOD_REPLAY_NODE_REGION_SIZE_BYTES     = 32u * 1024u * 1024u;
 static const uint CLOD_REPLAY_MESHLET_REGION_SIZE_BYTES  = 36u * 1024u * 1024u;
 static const uint CLOD_REPLAY_REYES_SPLIT_REGION_SIZE_BYTES = 8u * 1024u * 1024u;
 static const uint CLOD_REPLAY_REYES_DICE_REGION_SIZE_BYTES  = 8u * 1024u * 1024u;

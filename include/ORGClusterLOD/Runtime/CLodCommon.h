@@ -576,7 +576,7 @@ struct CLodReyesTelemetry
 // meshlet records with no drops. These sizes retain ~8.5x and ~1.33x headroom,
 // respectively. Reyes replay is unused by the measured workload, but retains
 // independent 8 MiB lanes instead of sharing the old blanket 50 MiB sizing.
-inline constexpr uint32_t CLodReplayNodeRegionSizeBytes = 8u * 1024u * 1024u;
+inline constexpr uint32_t CLodReplayNodeRegionSizeBytes = 32u * 1024u * 1024u; // most are voxel leaves behind others
 inline constexpr uint32_t CLodReplayMeshletRegionSizeBytes = 36u * 1024u * 1024u;
 inline constexpr uint32_t CLodReplayReyesSplitRegionSizeBytes = 8u * 1024u * 1024u;
 inline constexpr uint32_t CLodReplayReyesDiceRegionSizeBytes = 8u * 1024u * 1024u;

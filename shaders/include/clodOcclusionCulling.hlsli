@@ -376,4 +376,44 @@ bool ConservativeAnyHitTexture2DArraySphereQuery(
     return false;
 }
 
+// How many texels across the sphere's rectangle takes at most, less one. The tests above read the four corners of a level where it takes
+// two: enough for things as large as a node, but small ones between needles then nearly always have a texel with a hole.
+#ifndef CLOD_FINE_OCCLUSION_SPAN
+#define CLOD_FINE_OCCLUSION_SPAN 4.0f
+#endif
+#define CLOD_FINE_OCCLUSION_MAX_TEXELS 6u
+
+// Whether a sphere is behind the depth pyramid, from every texel of its rectangle at a finer level.
+bool CLodSphereOccludedFine(in const ClodCamera camera, float3 viewSpaceCenter, float radius, uint depthMapDescriptorIndex, row_major matrix projection)
+{
+    const float nearest = -viewSpaceCenter.z - radius;
+    if (nearest <= 0.0f)
+    {
+        return false;
+    }
+    const float2 viewRes = float2(camera.depthResX, camera.depthResY);
+    const uint2 pyramidRes = max(uint2(1u, 1u), uint2(round(viewRes / max(camera.UVScaleToNextPowerOf2, 1e-6f.xx))));
+    Texture2D<float> depth = ResourceDescriptorHeap[depthMapDescriptorIndex];
+    const float4 extents = sphere_screen_extents(viewSpaceCenter, radius, projection);
+    const float4 uv = saturate(extents.xwzy * float4(0.5f, -0.5f, 0.5f, -0.5f) + 0.5f);
+    const float2 pixels = (uv.zw - uv.xy) * viewRes;
+    const uint mip = uint(clamp(ceil(log2(max(max(pixels.x, pixels.y), 1.0f) / CLOD_FINE_OCCLUSION_SPAN)), 0.0f, camera.numDepthMips - 1.0f));
+    const uint2 mipRes = max(uint2(1u, 1u), pyramidRes >> mip);
+    const uint4 texels = min(uint4(floor(uv * camera.UVScaleToNextPowerOf2.xyxy * float4(mipRes, mipRes))), uint4(mipRes - 1u, mipRes - 1u));
+    const uint2 count = texels.zw - texels.xy + 1u;
+    if (any(count > CLOD_FINE_OCCLUSION_MAX_TEXELS))
+    {
+        return false;
+    }
+    [loop]
+    for (uint i = 0u; i < min(count.x * count.y, CLOD_FINE_OCCLUSION_MAX_TEXELS * CLOD_FINE_OCCLUSION_MAX_TEXELS); ++i)
+    {
+        if (depth.Load(int3(texels.xy + uint2(i % count.x, i / count.x), mip)) >= nearest)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 #endif // CLOD_OCCLUSION_CULLING_HLSLI
