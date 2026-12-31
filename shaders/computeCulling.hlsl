@@ -73,6 +73,31 @@ CLodClusterRunRecord UnpackPureComputeClusterRunRecord(PureComputeClusterRunReco
     return record;
 }
 
+uint CLodListCapacity(uint list)
+{
+    return ((CLOD_PC_LIST_CAPACITIES >> (list * CLOD_LIST_CAPACITY_BITS)) & ((1u << CLOD_LIST_CAPACITY_BITS) - 1u)) * CLOD_LIST_CAPACITY_UNIT;
+}
+
+// Tells the host how many entries a list was asked to take.
+void CLodNoteListWanted(uint list, uint wanted)
+{
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+    const uint view = CLOD_LIST_VIEW_SHADOW;
+#elif CLOD_RT_VIEW
+    const uint view = CLOD_LIST_VIEW_RAYS;
+#else
+    const uint view = CLOD_LIST_VIEW_CAMERA;
+#endif
+    if (list < CLOD_LIST_KINDS)
+    {
+        RWStructuredBuffer<uint> demand = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::StreamingLoadCounter)];
+        const uint first = CLOD_LIST_DEMAND_FIRST + view * CLOD_LIST_DEMAND_STRIDE;
+        const uint capacity = CLodListCapacity(list);
+        InterlockedMax(demand[first + list], wanted);
+        InterlockedAdd(demand[first + CLOD_LIST_DROPPED], wanted - min(wanted, capacity));
+    }
+}
+
 // Records that found no room in a list of the walk, or no level left to walk them: what is below them is missing in this frame.
 void CLodNoteTraversalDropped(uint count)
 {
@@ -109,6 +134,7 @@ void BuildPureComputeDispatchArgsCS()
     const uint count = min(counterBuffer[0], max(1u, CLOD_PC_DISPATCH_COUNT_LIMIT));
     const uint threadsPerGroup = max(1u, CLOD_PC_DISPATCH_THREADS_PER_GROUP);
     dispatchArgs[0] = PureComputeDispatchGroups(count, threadsPerGroup);
+    CLodNoteListWanted(CLOD_PC_DISPATCH_LIST, counterBuffer[0]);
 }
 
 // A level: the arguments for its nodes, and an empty list for those that they lead to.
@@ -121,6 +147,7 @@ void BeginPureComputeLevelCS()
     dispatchArgs[0] = PureComputeDispatchGroups(
         min(nodeCounter[0], max(1u, CLOD_PC_DISPATCH_COUNT_LIMIT)), max(1u, CLOD_PC_DISPATCH_THREADS_PER_GROUP));
     nextNodeCounter[0] = 0u;
+    CLodNoteListWanted(CLOD_LIST_NODES, nodeCounter[0]);
     CLodCountListed(CLOD_LISTED_LEVELS, nodeCounter[0] != 0u ? 1u : 0u);
 }
 
@@ -154,7 +181,7 @@ void BuildPureComputeReplayDispatchArgsCS()
     const uint replayCapacity = (CLOD_PC_REPLAY_SOURCE_INDEX == 0u)
         ? CLOD_NODE_REPLAY_CAPACITY
         : CLOD_MESHLET_REPLAY_CAPACITY;
-    const uint count = min(rawCount, min(CLOD_WG_VISIBLE_CLUSTERS_CAPACITY, replayCapacity));
+    const uint count = min(rawCount, min(CLodListCapacity(CLOD_PC_REPLAY_SOURCE_INDEX == 0u ? CLOD_LIST_NODES : CLOD_LIST_RUNS), replayCapacity));
     const uint threadsPerGroup = max(1u, CLOD_PC_DISPATCH_THREADS_PER_GROUP);
     dispatchArgs[0] = PureComputeDispatchGroups(count, threadsPerGroup);
 }
@@ -167,7 +194,7 @@ void SeedPureComputeReplayNodesCS(const uint3 dispatchThreadID : SV_DispatchThre
     RWStructuredBuffer<PureComputeTraverseNodeRecord> outFrontier = ResourceDescriptorHeap[CLOD_PC_FRONTIER_OUTPUT_DESCRIPTOR_INDEX];
     RWStructuredBuffer<uint> outCounter = ResourceDescriptorHeap[CLOD_PC_FRONTIER_OUTPUT_COUNT_DESCRIPTOR_INDEX];
 
-    const uint count = min(replayState[0].nodeWriteCount, min(CLOD_WG_VISIBLE_CLUSTERS_CAPACITY, CLOD_NODE_REPLAY_CAPACITY));
+    const uint count = min(replayState[0].nodeWriteCount, min(CLodListCapacity(CLOD_LIST_NODES), CLOD_NODE_REPLAY_CAPACITY));
     const uint index = OrgDispatchLinearThread(dispatchThreadID.xy, 64u);
     if (index >= count) {
         return;
@@ -216,7 +243,7 @@ void SeedPureComputeReplayNodesCS(const uint3 dispatchThreadID : SV_DispatchThre
 
     uint outputIndex = 0u;
     InterlockedAdd(outCounter[0], 1u, outputIndex);
-    if (outputIndex < CLOD_WG_VISIBLE_CLUSTERS_CAPACITY)
+    if (outputIndex < CLodListCapacity(CLOD_LIST_NODES))
     {
         outFrontier[outputIndex] = PackPureComputeTraverseNodeRecord(record);
     }
@@ -234,7 +261,7 @@ void SeedPureComputeReplayClustersCS(const uint3 dispatchThreadID : SV_DispatchT
     RWStructuredBuffer<PureComputeClusterRunRecord> outFrontier = ResourceDescriptorHeap[CLOD_PC_CLUSTER_OUTPUT_DESCRIPTOR_INDEX];
     RWStructuredBuffer<uint> outCounter = ResourceDescriptorHeap[CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX];
 
-    const uint count = min(replayState[0].meshletWriteCount, min(CLOD_WG_VISIBLE_CLUSTERS_CAPACITY, CLOD_MESHLET_REPLAY_CAPACITY));
+    const uint count = min(replayState[0].meshletWriteCount, min(CLodListCapacity(CLOD_LIST_RUNS), CLOD_MESHLET_REPLAY_CAPACITY));
     const uint index = OrgDispatchLinearThread(dispatchThreadID.xy, 32u);
     if (index == 0u) {
         outCounter[0] = count;
@@ -568,7 +595,7 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
 
     uint outputIndex = 0u;
     InterlockedAdd(outCounter[0], 1u, outputIndex);
-    if (outputIndex >= CLOD_WG_VISIBLE_CLUSTERS_CAPACITY) {
+    if (outputIndex >= CLodListCapacity(CLOD_LIST_NODES)) {
         CLodNoteTraversalDropped(1u);
         return;
     }
@@ -603,7 +630,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     RWStructuredBuffer<uint> clusterCounter = ResourceDescriptorHeap[CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX];
 
     // The counter also counts the records that did not fit, and a dispatch of several rows runs past the frontier's end.
-    const uint inputCount = min(inputCountBuffer[0], CLOD_WG_VISIBLE_CLUSTERS_CAPACITY);
+    const uint inputCount = min(inputCountBuffer[0], CLodListCapacity(CLOD_PC_LEAF_ONLY ? CLOD_LIST_LEAVES : CLOD_LIST_NODES));
     const uint index = OrgDispatchLinearThread(dispatchThreadID.xy, 64u);
     WGTelemetryAdd(WG_COUNTER_TRAVERSE_THREADS, 1);
     CLodTelemetryTraverseWaveLaunch(index < inputCount);
@@ -748,7 +775,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         }
         uint portalIndex = 0u;
         InterlockedAdd(nextCounter[0], 1u, portalIndex);
-        if (portalIndex >= CLOD_WG_VISIBLE_CLUSTERS_CAPACITY) {
+        if (portalIndex >= CLodListCapacity(CLOD_LIST_NODES)) {
             CLodNoteTraversalDropped(1u);
             return;
         }
@@ -869,7 +896,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         while (remainingMeshlets > 0u) {
             const uint chunkCount = min(phase2ExpansionFactor, remainingMeshlets);
             const uint outputIndex = outputBase + outputOffset;
-            if (outputIndex < CLOD_WG_VISIBLE_CLUSTERS_CAPACITY) {
+            if (outputIndex < CLodListCapacity(CLOD_LIST_RUNS)) {
                 CLodClusterRunRecord outRecord = (CLodClusterRunRecord)0;
                 outRecord.drawRecordIndex = rec.drawRecordIndex;
                 outRecord.viewId = rec.viewId;
@@ -971,6 +998,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     WGTelemetryAdd(WG_COUNTER_TRAVERSE_CHILD_LOOP_NODES, 1u);
     WGTelemetryAdd(WG_COUNTER_TRAVERSE_CHILD_LOOP_SLOTS, childCount);
     uint emittedChildCount = 0u;
+    const CLodPartPageHeader childPageHeader = CLodLoadPartPageHeader(CLodPageDescriptorIndex(childPage), CLodPageByteOffset(childPage));
 
     [loop]
     for (uint childIndex = 0; childIndex < childCount; ++childIndex) {
@@ -990,6 +1018,14 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             const CLodWalkErrors childErrors = CLodWalkErrorsOverDistance(
                 childWorldCenter, childLodRadiusWorld, child.quadricError, child.measuredError, child.appearanceError, walkView, childFor);
             childFor = CLodWalkAbove(childErrors, walkView, childFor);
+            if (!CLodWalkForAny(childFor)) {
+                WGTelemetryAdd(WG_COUNTER_CHILD_PREFILTER_LOD_REJECTED, 1);
+                continue;
+            }
+        }
+        // Most leaves and portals of a mesh are of other levels than the view's. Listed, they were nine of ten visits.
+        else if (!childIsInternal) {
+            childFor = CLodWalkWorthListing(child, childNodeId, childPageHeader, deformForTraversal, forceLodDecision, walkView, childFor);
             if (!CLodWalkForAny(childFor)) {
                 WGTelemetryAdd(WG_COUNTER_CHILD_PREFILTER_LOD_REJECTED, 1);
                 continue;
@@ -1046,7 +1082,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         else {
             InterlockedAdd(nextCounter[0], 1u, outputIndex);
         }
-        if (outputIndex >= CLOD_WG_VISIBLE_CLUSTERS_CAPACITY) {
+        if (outputIndex >= CLodListCapacity(childIsLeaf ? CLOD_LIST_LEAVES : CLOD_LIST_NODES)) {
             CLodNoteTraversalDropped(1u);
             continue;
         }
@@ -1128,7 +1164,7 @@ void PureComputeDenseClusterWorkCS(
     StructuredBuffer<uint> inputCountBuffer = ResourceDescriptorHeap[CLOD_PC_FRONTIER_INPUT_COUNT_DESCRIPTOR_INDEX];
 
     // As in PureComputeTraverseFrontierCS.
-    const uint inputCount = min(inputCountBuffer[0], CLOD_WG_VISIBLE_CLUSTERS_CAPACITY);
+    const uint inputCount = min(inputCountBuffer[0], CLodListCapacity(CLOD_LIST_RUNS));
     const uint phase2ExpansionFactor =
         PureComputeNormalizePhase2ExpansionFactor(CLOD_PC_PHASE2_EXPANSION_FACTOR);
     const uint recordsPerGroup = 64u / phase2ExpansionFactor;

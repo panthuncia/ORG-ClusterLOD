@@ -173,6 +173,7 @@ inline void InterlockedAdd(uint& at, uint v, uint& old)
 	at += v;
 }
 inline void InterlockedOr(uint& at, uint v) { at |= v; }
+inline void InterlockedMax(uint& at, uint v) { at = at < v ? v : at; }
 inline void InterlockedOr(uint& at, uint v, uint& old)
 {
 	old = at;

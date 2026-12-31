@@ -93,9 +93,14 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 
 std::string Kernel() {
 	const std::string walk = ReadText(PAGE_WALK);
-	std::string open = vsm_review::Block(walk, "CLodWalkPortal CLodWalkOpenPortal(");
-	const std::string load = vsm_review::Line(open, "ByteAddressBuffer slab =");
-	open.replace(open.find(load), load.size(), "Slab slab;\n");
+	const auto withoutSlab = [](std::string text) {
+		const std::string load = vsm_review::Line(text, "ByteAddressBuffer slab =");
+		text.replace(text.find(load), load.size(), "Slab slab;\n");
+		return text;
+	};
+	const std::string open = vsm_review::Block(walk, "uint CLodWalkRasterSource(") +
+		withoutSlab(vsm_review::Block(walk, "CLodWalkFor CLodWalkPortalWanted(")) +
+		withoutSlab(vsm_review::Block(walk, "CLodWalkPortal CLodWalkOpenPortal("));
 	const bool apart = open.find("bool posed, bool forcedLevel") != std::string::npos; // before, the caller joined the two
 	return kStubs + vsm_review::Block(walk, "struct CLodWalkPortal") + open +
 		(apart ? "#define OPEN(n, name, h, p, posed, forced, v) CLodWalkOpenPortal(n, name, h, p, posed, forced, v)\n"

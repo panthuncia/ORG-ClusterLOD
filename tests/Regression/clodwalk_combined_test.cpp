@@ -326,7 +326,8 @@ void Prepare(World& w)
 	w.heap[kDepths] = { 0u, 1u, 0u, 0u };
 	w.heap[kReplay].assign(((8u << 20u) + (28u << 16u)) / 4u, 0u);
 	w.heap[kReplayState].assign(10u, 0u);
-	for (const uint32_t counter : { kRequestCounter, kNodeCountA, kNodeCountB, kLeafCount, kRunCount, kVoxelLeafCount }) w.heap[counter].assign(1u, 0u);
+	w.heap[kRequestCounter].assign(1u + 12u, 0u); // and what the lists were asked to take
+	for (const uint32_t counter : { kNodeCountA, kNodeCountB, kLeafCount, kRunCount, kVoxelLeafCount }) w.heap[counter].assign(1u, 0u);
 	for (const uint32_t list : { kNodesA, kNodesB, kLeaves, kVoxelLeaves }) w.heap[list].assign(3u << 16u, 0u);
 	w.heap[kRuns].assign(5u << 16u, 0u);
 	w.heap[kCoarseCut].assign((16u + (8u << 18u) + (4u << 18u)) / 4u, 0u);

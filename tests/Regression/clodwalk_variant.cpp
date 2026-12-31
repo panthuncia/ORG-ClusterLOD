@@ -59,6 +59,7 @@
 #define UintRootConstant34 g_root[34]
 #define UintRootConstant41 g_root[41]
 #define UintRootConstant42 g_root[42]
+#define UintRootConstant46 g_root[46]
 #define UintRootConstant47 g_root[47]
 
 namespace CLODWALK_NAME {
@@ -114,6 +115,8 @@ static void Shared(bool phase2)
 	if (CLOD_RT_VIEW) CLOD_WG_FLAGS &= ~CLOD_WG_FLAG_OCCLUSION_ENABLED;
 	if (CLOD_UNIFIED_RT && g_world->raysKeepPages) CLOD_WG_FLAGS |= CLOD_WG_FLAG_RAYS_KEEP_PAGES;
 	CLOD_WG_VISIBLE_CLUSTERS_CAPACITY = g_world->capacity;
+	const uint units = g_world->capacity / CLOD_LIST_CAPACITY_UNIT;
+	CLOD_PC_LIST_CAPACITIES = units | units << CLOD_LIST_CAPACITY_BITS | units << 2u * CLOD_LIST_CAPACITY_BITS;
 	CLOD_WG_FORCED_LEVEL = g_world->forcedLevel;
 	CLOD_WG_OCCLUSION_REPLAY_BUFFER_DESCRIPTOR_INDEX = kReplay;
 	CLOD_WG_OCCLUSION_REPLAY_STATE_DESCRIPTOR_INDEX = kReplayState;

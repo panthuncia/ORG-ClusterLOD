@@ -459,8 +459,64 @@ struct CLodWalkPortal
     uint instanceName; // the transform of all that is below
 };
 
+// The entry of the clusters that stand for the portal's part in raster's branch.
+uint CLodWalkRasterSource(CLodPortalRecord record)
+{
+#if CLOD_VIEW_BRANCH_VOXEL
+    return record.voxelSourceEntry;
+#else
+    return record.sourceEntry;
+#endif
+}
+
+// For whom of those asked a portal is to open, if what it needs is in. above: for whom its errors say so. record is loaded where any is.
 // posed: the portal's bounds say nothing about where its part is, so nothing keeps it closed where no merged cluster stands for the part.
 // Where one does, the errors decide for both: it is drawn exactly where they close the portal.
+// Voxels have no triangles to build a CLAS from, so where they would stand in, rays take the parts at any distance.
+CLodWalkFor CLodWalkPortalWanted(CLodPageNode node, uint nodeName, CLodPartPageHeader header, bool posed, bool forcedLevel, CLodWalkFor above,
+    CLodWalkFor asked, out CLodPortalRecord record)
+{
+    record = (CLodPortalRecord)0;
+    const bool voxelsStandIn = (CLodPageNodeFlags(node) & CLOD_PAGE_NODE_FLAG_VOXEL_STAND_IN) != 0u;
+    if (!CLodWalkForAny(above) && !posed && !forcedLevel && !(asked.rays && voxelsStandIn))
+    {
+        return above;
+    }
+    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(CLodPageDescriptorIndex(nodeName))];
+    record = CLodPortalRecord_Load(
+        slab, CLodPageByteOffset(nodeName) + header.portalsOffset * CLOD_PAGE_SECTION_UNIT + node.target * CLOD_PORTAL_STRIDE);
+    return CLodWalkForOf(
+        asked.raster && (forcedLevel || (posed && CLodWalkRasterSource(record) == CLOD_PORTAL_SLOT_NONE) || above.raster),
+        asked.rays && (forcedLevel || (posed && record.sourceEntry == CLOD_PORTAL_SLOT_NONE) || voxelsStandIn || above.rays));
+}
+
+// For whom of those a walk goes on for a leaf or portal at hand is worth listing: what the first tests of CLodWalkPrepareLeaf and
+// CLodWalkOpenPortal say.
+CLodWalkFor CLodWalkWorthListing(CLodPageNode node, uint nodeName, CLodPartPageHeader header, bool posed, bool forcedLevel, CLodWalkView view,
+    CLodWalkFor goesOn)
+{
+    const CLodWalkFor asked = CLodWalkInBranches(node, goesOn);
+    if (!CLodWalkForAny(asked))
+    {
+        return asked;
+    }
+    const bool isPortal = CLodPageNodeKind(node) == CLOD_PAGE_NODE_PORTAL;
+    if (forcedLevel)
+    {
+        const bool wantedLevel = isPortal || CLodPageNodeLevel(node) == CLOD_WG_FORCED_LEVEL;
+        return CLodWalkForOf(asked.raster && wantedLevel, asked.rays && wantedLevel);
+    }
+    float3 center;
+    float radius;
+    CLodWalkFor wanted = CLodWalkAbove(CLodWalkNodeErrors(node, nodeName, header, view, asked, center, radius), view, asked);
+    if (isPortal)
+    {
+        CLodPortalRecord record;
+        wanted = CLodWalkPortalWanted(node, nodeName, header, posed, false, wanted, asked, record);
+    }
+    return wanted;
+}
+
 CLodWalkPortal CLodWalkOpenPortal(CLodPageNode node, uint nodeName, CLodPartPageHeader header, CLodWalkPage page, bool posed, bool forcedLevel,
     CLodWalkView view)
 {
@@ -470,33 +526,20 @@ CLodWalkPortal CLodWalkOpenPortal(CLodPageNode node, uint nodeName, CLodPartPage
     {
         return portal;
     }
-    // Voxels have no triangles to build a CLAS from, so where they would stand in, rays take the parts at any distance.
     const bool voxelsStandIn = (CLodPageNodeFlags(node) & CLOD_PAGE_NODE_FLAG_VOXEL_STAND_IN) != 0u;
     float3 center;
     float radius;
     const CLodWalkErrors errors = CLodWalkNodeErrors(node, nodeName, header, view, asked, center, radius);
-    CLodWalkFor wanted = CLodWalkAbove(errors, view, asked);
-    if (!CLodWalkForAny(wanted) && !posed && !forcedLevel && !(asked.rays && voxelsStandIn))
-    {
-        return portal;
-    }
-
-    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(CLodPageDescriptorIndex(nodeName))];
-    const uint pageBytes = CLodPageByteOffset(nodeName);
-    const CLodPortalRecord record =
-        CLodPortalRecord_Load(slab, pageBytes + header.portalsOffset * CLOD_PAGE_SECTION_UNIT + node.target * CLOD_PORTAL_STRIDE);
-    const float priority = CLodWalkPriority(errors);
-#if CLOD_VIEW_BRANCH_VOXEL
-    const uint rasterSource = record.voxelSourceEntry;
-#else
-    const uint rasterSource = record.sourceEntry;
-#endif
-    wanted.raster = asked.raster && (forcedLevel || (posed && rasterSource == CLOD_PORTAL_SLOT_NONE) || wanted.raster);
-    wanted.rays = asked.rays && (forcedLevel || (posed && record.sourceEntry == CLOD_PORTAL_SLOT_NONE) || voxelsStandIn || wanted.rays);
+    CLodPortalRecord record;
+    const CLodWalkFor wanted = CLodWalkPortalWanted(node, nodeName, header, posed, forcedLevel, CLodWalkAbove(errors, view, asked), asked, record);
     if (!CLodWalkForAny(wanted))
     {
         return portal;
     }
+    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(CLodPageDescriptorIndex(nodeName))];
+    const uint pageBytes = CLodPageByteOffset(nodeName);
+    const float priority = CLodWalkPriority(errors);
+    const uint rasterSource = CLodWalkRasterSource(record);
     const bool apart = CLodWalkLinksDiffer(record.link) || rasterSource != record.sourceEntry;
     CLOD_WALK_LOOP
     for (uint round = 0u; round < CLOD_WALK_ROUNDS; ++round)

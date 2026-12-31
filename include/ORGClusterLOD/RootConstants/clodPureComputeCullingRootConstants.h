@@ -33,3 +33,25 @@
 #define CLOD_PC_REPLAY_SOURCE_INDEX UintRootConstant23
 #define CLOD_PC_DISPATCH_COUNT_LIMIT UintRootConstant26
 #define CLOD_PC_PHASE2_EXPANSION_FACTOR UintRootConstant27
+// Of the kernel that builds a dispatch's arguments: which list is counted, or CLOD_LIST_KINDS for none.
+#define CLOD_PC_DISPATCH_LIST UintRootConstant23
+
+// The lists of the traversal and how many entries each holds: for all of them in one constant, in units (CLodListCapacities::Packed).
+#define CLOD_PC_LIST_CAPACITIES UintRootConstant46
+#define CLOD_LIST_CAPACITY_UNIT 65536u
+#define CLOD_LIST_CAPACITY_BITS 10u
+#define CLOD_LIST_NODES 0u // of one level
+#define CLOD_LIST_LEAVES 1u
+#define CLOD_LIST_RUNS 2u // of clusters
+#define CLOD_LIST_KINDS 3u
+
+// What a frame wanted of each, whether or not there was room: words in CLod::StreamingLoadCounter behind the count of requests, which the
+// streaming readback brings to the host each frame (CLodListDemand.h).
+#define CLOD_LIST_DROPPED CLOD_LIST_KINDS // the entries of all lists that found no place
+#define CLOD_LIST_DEMAND_STRIDE 4u
+#define CLOD_LIST_VIEW_CAMERA 0u
+#define CLOD_LIST_VIEW_SHADOW 1u
+#define CLOD_LIST_VIEW_RAYS 2u
+#define CLOD_LIST_VIEWS 3u
+#define CLOD_LIST_DEMAND_FIRST 1u
+#define CLOD_LIST_DEMAND_WORDS (CLOD_LIST_VIEWS * CLOD_LIST_DEMAND_STRIDE)

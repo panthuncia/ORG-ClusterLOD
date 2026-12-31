@@ -80,27 +80,30 @@ void ComputeCullingPass::CreateWindCache()
 
 void ComputeCullingPass::CreateFrontiers()
 {
-    const uint32_t capacity = std::max(1u, m_config.maxVisibleClusters);
+    m_listCapacities = CLodListCapacitiesFor(
+        m_config.UsesVirtualShadowOutput() ? CLOD_LIST_VIEW_SHADOW : m_config.rayTracingView ? CLOD_LIST_VIEW_RAYS : CLOD_LIST_VIEW_CAMERA,
+        m_config.maxVisibleClusters);
+    const auto mebibytes = [&](uint32_t list, uint32_t stride) { return static_cast<double>(uint64_t{m_listCapacities.of[list]} * stride) / (1024.0 * 1024.0); };
     spdlog::info(
-        "CLod pure compute frontier allocation '{}': capacity={} nodeFrontier={} MiB each clusterFrontier={} MiB",
+        "CLod pure compute frontier allocation '{}': nodes={} ({} MiB, twice) leaves={} ({} MiB) cluster runs={} ({} MiB)",
         m_config.stablePassIdentifier,
-        capacity,
-        static_cast<double>(uint64_t{capacity} * CLodPureComputeNodeFrontierStrideBytes) / (1024.0 * 1024.0),
-        static_cast<double>(uint64_t{capacity} * CLodPureComputeClusterFrontierStrideBytes) / (1024.0 * 1024.0));
+        m_listCapacities.of[CLOD_LIST_NODES], mebibytes(CLOD_LIST_NODES, CLodPureComputeNodeFrontierStrideBytes),
+        m_listCapacities.of[CLOD_LIST_LEAVES], mebibytes(CLOD_LIST_LEAVES, CLodPureComputeNodeFrontierStrideBytes),
+        m_listCapacities.of[CLOD_LIST_RUNS], mebibytes(CLOD_LIST_RUNS, CLodPureComputeClusterFrontierStrideBytes));
 
     constexpr const char* frontierUsage = "Cluster LOD pure compute frontiers";
     constexpr const char* usage = "Cluster LOD pure compute";
-    const auto frontier = [&](uint32_t stride, const char* name) {
-        return CreateWorkingBuffer(capacity, stride, true, name, frontierUsage);
+    const auto frontier = [&](uint32_t list, uint32_t stride, const char* name) {
+        return CreateWorkingBuffer(m_listCapacities.of[list], stride, true, name, frontierUsage);
     };
     const auto scalar = [&](uint32_t size, const char* name) {
         return CreateWorkingBuffer(1u, size, false, name, usage);
     };
     auto& f = m_frontiers;
-    f.currentNodes = frontier(CLodPureComputeNodeFrontierStrideBytes, "CLod Pure Compute Current Node Frontier");
-    f.nextNodes = frontier(CLodPureComputeNodeFrontierStrideBytes, "CLod Pure Compute Next Node Frontier");
-    f.leaves = frontier(CLodPureComputeNodeFrontierStrideBytes, "CLod Pure Compute Leaf Frontier");
-    f.clusters = frontier(CLodPureComputeClusterFrontierStrideBytes, "CLod Pure Compute Cluster Frontier");
+    f.currentNodes = frontier(CLOD_LIST_NODES, CLodPureComputeNodeFrontierStrideBytes, "CLod Pure Compute Current Node Frontier");
+    f.nextNodes = frontier(CLOD_LIST_NODES, CLodPureComputeNodeFrontierStrideBytes, "CLod Pure Compute Next Node Frontier");
+    f.leaves = frontier(CLOD_LIST_LEAVES, CLodPureComputeNodeFrontierStrideBytes, "CLod Pure Compute Leaf Frontier");
+    f.clusters = frontier(CLOD_LIST_RUNS, CLodPureComputeClusterFrontierStrideBytes, "CLod Pure Compute Cluster Frontier");
     f.currentNodeCounter = scalar(sizeof(uint32_t), "CLod Pure Compute Current Node Counter");
     f.nextNodeCounter = scalar(sizeof(uint32_t), "CLod Pure Compute Next Node Counter");
     f.leafCounter = scalar(sizeof(uint32_t), "CLod Pure Compute Leaf Counter");
@@ -247,6 +250,7 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
     bindings.programs = DeclarePrograms();
     m_programs = bindings.programs;
     bindings.maxVisibleClusters = m_config.maxVisibleClusters;
+    bindings.listCapacities = m_listCapacities;
     bindings.isFirstPass = m_config.isFirstPass;
     bindings.perViewDepthOcclusion = m_config.UsesPerViewDepthOcclusion();
     bindings.rtCoarseCut = m_config.rtCoarseCutDescriptor;
@@ -522,12 +526,12 @@ void ComputeCullingPass::Update(const org::UpdateExecutionContext& executionCont
     }
 
     auto& f = m_frontiers;
-    const uint32_t frontierCapacity = std::max(1u, m_config.maxVisibleClusters);
-    if (frontierCapacity != m_sizedFrontierCapacity) {
+    if (!m_listsSized) {
         ZoneScopedN("ComputeCullingPass::ResizeFrontiers");
-        m_sizedFrontierCapacity = frontierCapacity;
-        for (const auto& frontier : {f.currentNodes, f.nextNodes, f.leaves, f.clusters})
-            frontier->ResizeStructured(frontierCapacity);
+        m_listsSized = true;
+        for (const auto& nodes : {f.currentNodes, f.nextNodes}) nodes->ResizeStructured(m_listCapacities.of[CLOD_LIST_NODES]);
+        f.leaves->ResizeStructured(m_listCapacities.of[CLOD_LIST_LEAVES]);
+        f.clusters->ResizeStructured(m_listCapacities.of[CLOD_LIST_RUNS]);
         for (const auto& scalar : {f.currentNodeCounter, f.nextNodeCounter, f.leafCounter,
                  f.clusterCounter, f.nodeDispatchArgs, f.leafDispatchArgs, f.clusterDispatchArgs})
             scalar->ResizeStructured(1u);

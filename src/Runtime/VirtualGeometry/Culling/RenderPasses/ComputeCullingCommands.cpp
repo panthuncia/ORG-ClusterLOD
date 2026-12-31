@@ -201,7 +201,7 @@ private:
         m_context.Commands().Dispatch((count + 63u) / 64u, 1u, 1u);
     }
 
-    void BuildDispatchArgs(const Token& counter, const Token& arguments, uint32_t itemsPerGroup, uint32_t countLimit)
+    void BuildDispatchArgs(const Token& counter, const Token& arguments, uint32_t itemsPerGroup, uint32_t countLimit, uint32_t list)
     {
         Bind(m_programs->buildDispatchArgs);
         RootConstants constants = m_shared;
@@ -209,6 +209,7 @@ private:
         constants[CLOD_PC_DISPATCH_ARGS_DESCRIPTOR_INDEX] = Uav(arguments);
         constants[CLOD_PC_DISPATCH_THREADS_PER_GROUP] = itemsPerGroup;
         constants[CLOD_PC_DISPATCH_COUNT_LIMIT] = countLimit;
+        constants[CLOD_PC_DISPATCH_LIST] = list;
         Push(constants);
         Dispatch();
     }
@@ -217,7 +218,7 @@ private:
     {
         Bind(m_programs->buildReplayDispatchArgs);
         RootConstants constants{};
-        constants[CLOD_WG_VISIBLE_CLUSTERS_CAPACITY] = m_bindings.maxVisibleClusters;
+        constants[CLOD_PC_LIST_CAPACITIES] = m_bindings.listCapacities.Packed();
         constants[CLOD_WG_OCCLUSION_REPLAY_STATE_DESCRIPTOR_INDEX] = Uav(m_bindings.replayState);
         constants[CLOD_PC_DISPATCH_ARGS_DESCRIPTOR_INDEX] = Uav(arguments);
         constants[CLOD_PC_DISPATCH_THREADS_PER_GROUP] = threadsPerGroup;
@@ -245,6 +246,7 @@ private:
         shared[CLOD_WG_VIEW_RASTER_INFO_BUFFER_DESCRIPTOR_INDEX] = m_frame.viewRasterInfoTable;
         shared[CLOD_WG_VIEW_DEPTH_SRV_INDICES_DESCRIPTOR_INDEX] = b.perViewDepthOcclusion ? m_frame.viewDepthTable : 0u;
         shared[CLOD_WG_VISIBLE_CLUSTERS_CAPACITY] = b.maxVisibleClusters;
+        shared[CLOD_PC_LIST_CAPACITIES] = b.listCapacities.Packed();
         shared[CLOD_WG_RT_COARSE_CUT_DESCRIPTOR_INDEX] = b.rtCoarseCut;
         shared[CLOD_WG_RT_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX] = UavOrZero(b.rtVisibleClusters);
         shared[CLOD_WG_RT_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX] = UavOrZero(b.rtVisibleClusterTransformIndices);
@@ -376,7 +378,7 @@ private:
         const auto& frontiers = m_bindings.frontiers;
         ReclaimArgs(frontiers.clusterDispatchArgs, m_clusterArgsInUse);
         BuildDispatchArgs(frontiers.clusterCounter, frontiers.clusterDispatchArgs, 64u / m_frame.expansionFactor,
-            m_bindings.maxVisibleClusters);
+            m_bindings.listCapacities.of[CLOD_LIST_RUNS], CLOD_LIST_RUNS);
         UavToIndirect({frontiers.clusterDispatchArgs});
         Bind(m_programs->cullClusters);
         RootConstants constants = m_shared;
@@ -463,7 +465,7 @@ private:
             begin[CLOD_PC_DISPATCH_COUNTER_DESCRIPTOR_INDEX] = Srv(m_currentNodeCounter);
             begin[CLOD_PC_DISPATCH_ARGS_DESCRIPTOR_INDEX] = Uav(frontiers.nodeDispatchArgs);
             begin[CLOD_PC_DISPATCH_THREADS_PER_GROUP] = kTraverseThreadsPerGroup;
-            begin[CLOD_PC_DISPATCH_COUNT_LIMIT] = b.maxVisibleClusters;
+            begin[CLOD_PC_DISPATCH_COUNT_LIMIT] = b.listCapacities.of[CLOD_LIST_NODES];
             begin[CLOD_PC_FRONTIER_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(m_nextNodeCounter);
             Push(begin);
             Dispatch();
@@ -480,7 +482,8 @@ private:
         UavBarrier({frontiers.clusters, frontiers.clusterCounter, b.replay, b.replayState});
         NoteUnfinished(m_currentNodeCounter);
         ReclaimArgs(frontiers.leafDispatchArgs, m_leafArgsInUse);
-        BuildDispatchArgs(frontiers.leafCounter, frontiers.leafDispatchArgs, kTraverseThreadsPerGroup, b.maxVisibleClusters);
+        BuildDispatchArgs(frontiers.leafCounter, frontiers.leafDispatchArgs, kTraverseThreadsPerGroup,
+            b.listCapacities.of[CLOD_LIST_LEAVES], CLOD_LIST_LEAVES);
         UavToIndirect({frontiers.leafDispatchArgs});
         ExpandFrontier(m_programs->traverseLeaves, frontiers.leaves, frontiers.leafCounter, frontiers.leafDispatchArgs, "traverse leaves");
         m_leafArgsInUse = true;
@@ -511,7 +514,7 @@ private:
         UavToRead({frontiers.voxelLeaves, frontiers.voxelLeafCounter});
         ReclaimArgs(frontiers.leafDispatchArgs, m_leafArgsInUse);
         BuildDispatchArgs(frontiers.voxelLeafCounter, frontiers.leafDispatchArgs, kTraverseThreadsPerGroup,
-            CLOD_PC_VOXEL_LEAF_CAPACITY);
+            CLOD_PC_VOXEL_LEAF_CAPACITY, CLOD_LIST_KINDS);
         UavToIndirect({frontiers.leafDispatchArgs});
         Bind(m_programs->skinnedVoxelLeaves);
         RootConstants constants = m_shared;

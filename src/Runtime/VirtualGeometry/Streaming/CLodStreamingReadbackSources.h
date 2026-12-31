@@ -10,7 +10,7 @@ namespace org::clod {
 
 // What the streaming readback copies each frame. Each source has a buffer of its own in every staging slot.
 enum class CLodReadback : size_t {
-    RequestCount,          // 1 uint32
+    RequestCount,          // 1 uint32, then what culling's lists were asked to take (CLOD_LIST_DEMAND_FIRST)
     Requests,              // CLodStreamingRequest
     UseReport,             // clodUsedPagesRootConstants.h
     ShadowDependencyCount, // 1 uint32

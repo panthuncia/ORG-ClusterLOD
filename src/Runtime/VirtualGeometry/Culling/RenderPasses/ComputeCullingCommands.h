@@ -20,6 +20,7 @@
 #include "Render/DeclaredTableLayout.h"
 #include "VirtualGeometry/GraphIntegration/CLodViewTables.h"
 #include "RenderPasses/Base/TypedRenderGraphPass.h"
+#include <ORGClusterLOD/Runtime/CLodListDemand.h>
 #include <ORGClusterLOD/Runtime/CLodSceneInput.h>
 #include "VirtualGeometry/Culling/RenderPasses/CullingPassCommon.h"
 
@@ -99,6 +100,7 @@ struct ComputeCullingBindings {
     CLodViewRasterDeclaration viewRasterInfoLayout;
     org::DeclaredTableLayout<CLodViewDepthSRVIndex> viewDepthLayout;  // Per-view depth occlusion only.
     uint32_t maxVisibleClusters = 0u;
+    CLodListCapacities listCapacities;
     bool isFirstPass = true;
     bool perViewDepthOcclusion = false;
     uint32_t rtCoarseCut = 0u;

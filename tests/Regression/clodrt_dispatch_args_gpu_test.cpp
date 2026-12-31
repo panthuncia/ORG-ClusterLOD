@@ -57,6 +57,7 @@ std::vector<uint8_t> CompileArgsShader() {
 	}
 	text += "#include \"clodPureComputeCullingRootConstants.h\"\n#include \"orgDispatch.hlsli\"\n";
 	text += Function(source, "uint3 PureComputeDispatchGroups", "uint3") + "\n";
+	text += "void CLodNoteListWanted(uint list, uint wanted) {}\n";
 	text += Function(source, "void BuildPureComputeDispatchArgsCS", "[numthreads");
 	text += "\n";
 	const std::filesystem::path path = std::filesystem::temp_directory_path() / "clodrt_dispatch_args.hlsl";

@@ -12,6 +12,7 @@
 #include <optional>
 #include <vector>
 
+#include <ORGClusterLOD/Runtime/CLodListDemand.h>
 #include <ORGClusterLOD/Runtime/CLodFrame.h>
 #include "Interfaces/IDynamicDeclaredResources.h"
 #include "Render/PreparedTablePublisher.h"
@@ -67,7 +68,8 @@ private:
     mutable std::atomic<const org::PipelineStatePayload*> m_validatedPrograms{};
     ComputeCullingFrontiers m_frontiers;
     ComputeCullingWindCache m_windCache;
-    uint32_t m_sizedFrontierCapacity = 0u;
+    CLodListCapacities m_listCapacities; // this graph's
+    bool m_listsSized = false;
     // The deepest BVH level resident geometry reaches; one traversal step each.
     uint32_t m_traversalDepth = 0u;
 
