@@ -725,6 +725,11 @@ namespace {
 					const uint32_t refined = CLodPageNodeRefinedLink(node);
 					if (kind == CLOD_PAGE_NODE_INTERNAL) {
 						if (refined != 0u || CLodPageNodeFlags(node) != 0u || CLodPageNodeLevel(node) != 0u) Report("entry {}: internal node {} has what is a leaf's", entry, n);
+						uint32_t below = 0u;
+						for (uint32_t c = 0; c < CLodPageNodeChildCount(node); ++c) {
+							below |= CLodPageNodeBranches(pages[CLodNodeAddressEntry({ node.target })].part.Node(CLodNodeAddressBlock({ node.target }) - CLOD_PAGE_FIRST_NODE_BLOCK + c));
+						}
+						if (CLodPageNodeBranches(node) != below) Report("entry {}: internal node {} names branches {}, and {} are below it", entry, n, CLodPageNodeBranches(node), below);
 						continue;
 					}
 					if (CLodPageNodeFlags(node) != NodeFlags(node)) Report("entry {}: node {} has flags {:#x}, not {:#x}", entry, n, CLodPageNodeFlags(node), NodeFlags(node));

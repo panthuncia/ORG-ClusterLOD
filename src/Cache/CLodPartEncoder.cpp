@@ -732,6 +732,15 @@ struct PartEncoder::Impl
 	void MakeHierarchySections()
 	{
 		sections.resize(hierarchy.size());
+		std::vector<uint32_t> nodeBranches(tables.nodes.size(), 0u); // of all that is below a node
+		const auto readBranches = [&](uint32_t n, const auto& self) -> uint32_t {
+			if (nodeBranches[n] != 0u) return nodeBranches[n];
+			const ClusterLODNodeRange& range = tables.nodes[n].range;
+			if (range.kind != CLOD_NODE_INTERNAL) return nodeBranches[n] = ClusterLODGroupBranches(tables.groups[range.ownerGroupId].flags);
+			for (uint32_t c = 0; c <= range.countMinusOne; ++c) nodeBranches[n] |= self(range.indexOrOffset + c, self);
+			return nodeBranches[n];
+		};
+		for (uint32_t n = 0; n < nodeBranches.size(); ++n) readBranches(n, readBranches); // embedded meshes have tops of their own
 		bool sameNumbers = true;
 		uint32_t number = 0;
 		for (size_t h = 0; h < hierarchy.size(); ++h) {
@@ -752,7 +761,7 @@ struct PartEncoder::Impl
 				if (node.range.kind == CLOD_NODE_INTERNAL) {
 					const Place child = nodePlaces[node.range.indexOrOffset];
 					if (hasChannels == 0u) record.measuredError = record.quadricError, record.appearanceError = 0.0f;
-					record.kindAndFlags = CLodPackNodeKind(CLOD_PAGE_NODE_INTERNAL, 0u, hasChannels, node.range.countMinusOne + 1u, 0u, 0u, 0u);
+					record.kindAndFlags = CLodPackNodeKind(CLOD_PAGE_NODE_INTERNAL, nodeBranches[n], hasChannels, node.range.countMinusOne + 1u, 0u, 0u, 0u);
 					record.target = CLodPackNodeAddress(child.index + CLOD_PAGE_FIRST_NODE_BLOCK, hierarchyEntries[child.page]);
 					out.nodes.push_back(record);
 					continue;

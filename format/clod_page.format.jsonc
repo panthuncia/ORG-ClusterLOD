@@ -172,7 +172,7 @@
           { "name": "flags", "shift": 9, "width": 7, "get": "CLodPageNodeFlags" },
           { "name": "level", "shift": 16, "width": 6, "get": "CLodPageNodeLevel" },
           { "name": "voxelBoundary", "shift": 22, "width": 10, "get": "CLodPageNodeVoxelBoundary" }
-        ], "doc": "branches: the leaf's or portal's group's, 1 triangle, 2 voxel; 0 for an internal node. childCount: of an internal node. flags: CLOD_PAGE_NODE_FLAG_*, 0 for an internal node. level: the group's, 0 the finest; 0 for an internal node. voxelBoundary: 1 + the page's voxel boundary that replaces errors in the voxel branch, 0 for none" },
+        ], "doc": "branches: the leaf's or portal's group's, 1 triangle, 2 voxel; for an internal node those of all below it. childCount: of an internal node. flags: CLOD_PAGE_NODE_FLAG_*, 0 for an internal node. level: the group's, 0 the finest; 0 for an internal node. voxelBoundary: 1 + the page's voxel boundary that replaces errors in the voxel branch, 0 for none" },
         { "name": "target", "type": "u32", "doc": "internal: its first child (CLodPackNodeAddress). Leaf: its clusters' first run (CLodPackRunAddress). Portal: the page's portal" },
         { "name": "clusters", "type": "u32", "pack": "CLodPackClusterRange", "bits": [
           { "name": "first", "shift": 0, "width": 16, "get": "CLodPageNodeFirstCluster" },

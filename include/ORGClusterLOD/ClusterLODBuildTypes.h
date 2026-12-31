@@ -170,11 +170,6 @@ constexpr bool ClusterLODNodeSkinningInfoIsConsistent(const ClusterLODNodeSkinni
 static constexpr uint32_t CLOD_NODE_BONE_LIMIT_DEFAULT = 16u;
 static constexpr uint32_t CLOD_NODE_BONE_LIMIT_HARD_MAX = 64u;
 
-struct ClusterLODNodeRangeAlloc
-{
-	uint32_t offset = 0;
-	uint32_t count = 0;
-};
 
 // Disk / Cache types
 
@@ -333,8 +328,6 @@ struct ClusterLODPrebuiltData
 	std::vector<ClusterLODNodeSkinningInfo> nodeSkinningInfos;
 	std::vector<uint32_t> nodeBoneIndices;
 	uint32_t nodeBoneLimit = CLOD_NODE_BONE_LIMIT_DEFAULT;
-	std::vector<ClusterLODNodeRangeAlloc> lodNodeRanges;
-	std::vector<uint32_t> lodLevelRoots;
 	std::vector<ClusterLODAssemblyTransform> assemblyTransforms;
 	std::vector<ClusterLODAssemblyInstance> assemblyInstances;
 	// By instance (assemblyInstances), in its part's space: the error of the part's cut that is as good as what the portal replaces.

@@ -594,8 +594,6 @@ namespace CLodCache {
 			WriteVectorPod(out, prebuiltData.nodeSkinningInfos);
 			WriteVectorPod(out, prebuiltData.nodeBoneIndices);
 			WritePod(out, prebuiltData.nodeBoneLimit);
-			WriteVectorPod(out, prebuiltData.lodNodeRanges);
-			WriteVectorPod(out, prebuiltData.lodLevelRoots);
 			WriteVectorPod(out, prebuiltData.assemblyTransforms);
 			WriteVectorPod(out, prebuiltData.assemblyInstances);
 			WriteVectorPod(out, prebuiltData.assemblyBoneRemaps);
@@ -688,8 +686,6 @@ namespace CLodCache {
 			if (!ReadVectorPod(blob, offset, out.prebuiltData.nodeSkinningInfos)) return false;
 			if (!ReadVectorPod(blob, offset, out.prebuiltData.nodeBoneIndices)) return false;
 			if (!ReadPod(blob, offset, out.prebuiltData.nodeBoneLimit)) return false;
-			if (!ReadVectorPod(blob, offset, out.prebuiltData.lodNodeRanges)) return false;
-			if (!ReadVectorPod(blob, offset, out.prebuiltData.lodLevelRoots)) return false;
 			if (!ReadVectorPod(blob, offset, out.prebuiltData.assemblyTransforms)) return false;
 			if (!ReadVectorPod(blob, offset, out.prebuiltData.assemblyInstances)) return false;
 			if (!ReadVectorPod(blob, offset, out.prebuiltData.assemblyBoneRemaps)) return false;

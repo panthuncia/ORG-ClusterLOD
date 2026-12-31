@@ -153,6 +153,7 @@ add_library(CLodCacheFormat STATIC
     include/ORGClusterLOD/ClusterLODShaderTypes.h
     include/ORGClusterLOD/ClusterLODTextureColor.h
     include/ORGClusterLOD/ClusterLODTextureDecode.h
+    include/ORGClusterLOD/ClusterLODTraversalTree.h
     include/ORGClusterLOD/ClusterLODUvRemap.h
     include/ORGClusterLOD/DefaultCLodSettings.h
     include/ORGClusterLOD/VoxelSurfaceTrace.h
@@ -174,6 +175,7 @@ add_library(CLodCacheFormat STATIC
     src/Cache/CLodPageDecoder.cpp
     src/Build/ClusterLODTextureColor.cpp
     src/Build/ClusterLODTextureDecode.cpp
+    src/Build/ClusterLODTraversalTree.cpp
     src/Build/ClusterLODUvRemap.cpp
     src/Build/DefaultCLodSettings.cpp
     src/Voxels/VoxelSurfaceTrace.cpp

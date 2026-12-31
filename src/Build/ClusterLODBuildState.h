@@ -93,8 +93,6 @@ namespace org::clod::clod_detail {
 		std::vector<std::vector<uint32_t>> groupVertexGlobalIdChunks;
 
 		std::vector<ClusterLODNode> nodes;
-		std::vector<ClusterLODNodeRangeAlloc> lodNodeRanges;
-		std::vector<uint32_t> lodLevelRoots;
 		std::vector<uint8_t> traversalGroupMask;
 		// A portal: the group it opens from (CLOD_GROUP_FLAG_HAS_PORTALS) and its instance.
 		struct Portal { uint32_t group = 0; uint32_t instance = 0; };

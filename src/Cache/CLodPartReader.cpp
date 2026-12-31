@@ -86,7 +86,6 @@ namespace {
 			out.trianglePageCount = entry.trianglePageCount, out.voxelPageBase = entry.voxelPageBase, out.voxelPageCount = entry.voxelPageCount;
 			out.cacheSource = entry.cacheSource;
 			out.nodeBoneLimit = entry.nodeBoneLimit;
-			out.lodNodeRanges = entry.lodNodeRanges, out.lodLevelRoots = entry.lodLevelRoots;
 			out.skeletonSlots = entry.skeletonSlots;
 			out.partRecords = entry.partRecords, out.rootPartIndex = entry.rootPartIndex;
 			out.maxDepth = entry.maxDepth, out.maxTraversalDepth = entry.maxTraversalDepth;

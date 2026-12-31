@@ -411,8 +411,6 @@ std::shared_ptr<clod::CLodMeshAsset> ChainAsset(uint32_t groupCount) {
 	ClusterLODNode node{};
 	node.range.kind = CLOD_NODE_SEGMENT_LEAF;
 	data.nodes = { node };
-	data.lodNodeRanges = { { 0u, 1u } };
-	data.lodLevelRoots = { 0u };
 	data.maxDepth = 1;
 	return std::make_shared<clod::CLodMeshAsset>(std::optional<ClusterLODPrebuiltData>(std::move(data)));
 }

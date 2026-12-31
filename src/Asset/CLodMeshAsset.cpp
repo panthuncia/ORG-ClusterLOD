@@ -219,13 +219,13 @@ CLodMeshAsset::HostBytes CLodMeshAsset::CountHostBytes() const
 	if (m_prebuilt) {
 		const ClusterLODPrebuiltData& p = *m_prebuilt;
 		result.prebuiltCopy = bytes(p.groups, p.segments, p.segmentBounds, p.groupChunks, p.groupDiskLocators, p.pageDiskLocators, p.groupPageReferences,
-			p.groupPageReferenceOffsets, p.nodes, p.nodeSkinningInfos, p.nodeBoneIndices, p.lodNodeRanges, p.lodLevelRoots, p.assemblyTransforms,
+			p.groupPageReferenceOffsets, p.nodes, p.nodeSkinningInfos, p.nodeBoneIndices, p.assemblyTransforms,
 			p.assemblyInstances, p.portalEntryErrors, p.assemblyBoneRemaps, p.assemblyBoneRemapIndices, p.partRecords, p.assemblyTransformMaterialBases,
 			p.externalParts, p.paletteParts);
 	}
 	result.total = result.prebuiltCopy + bytes(m_groups, m_segments, m_groupChunks, m_runtimeSummary.groupChunkHints, m_groupDiskLocators,
-		m_pageDiskLocators, m_groupPageReferences, m_groupPageReferenceOffsets, m_nodes, m_nodeSkinningInfos, m_nodeBoneIndices, m_lodNodeRanges,
-		m_lodLevelRoots, m_assemblyTransforms, m_assemblyTransformMaterialBases, m_materialSlotScales, m_externalParts, m_paletteParts,
+		m_pageDiskLocators, m_groupPageReferences, m_groupPageReferenceOffsets, m_nodes, m_nodeSkinningInfos, m_nodeBoneIndices,
+		m_assemblyTransforms, m_assemblyTransformMaterialBases, m_materialSlotScales, m_externalParts, m_paletteParts,
 		m_assemblyInstances, m_portalEntryErrors, m_assemblyBoneRemaps, m_assemblyBoneRemapIndices, m_partRecords,
 		m_runtimeSummary.parents.offsets, m_runtimeSummary.parents.groups, m_runtimeSummary.voxelParents.offsets, m_runtimeSummary.voxelParents.groups);
 	if (m_partPages) result.total += bytes(m_partPages->pages, m_partPages->dependencyOffsets, m_partPages->dependencies, m_partPages->dependentOffsets,
@@ -380,8 +380,6 @@ void CLodMeshAsset::ApplyPrebuiltData(const ClusterLODPrebuiltData& data)
 	m_vertexFlags = data.vertexFlags;
 	m_vertexByteSize = data.vertexByteSize;
 	m_skinningVertexByteSize = data.skinningVertexByteSize;
-	m_lodNodeRanges = data.lodNodeRanges;
-	m_lodLevelRoots = data.lodLevelRoots;
 	m_assemblyTransforms = data.assemblyTransforms;
 	m_assemblyTransformMaterialBases = data.assemblyTransformMaterialBases;
 	m_materialSlotCount = (std::max)(data.materialSlotCount, 1u);
@@ -435,19 +433,6 @@ void CLodMeshAsset::ApplyPrebuiltData(const ClusterLODPrebuiltData& data)
 
 	m_maxDepth = data.maxDepth;
 	m_maxTraversalDepth = data.maxTraversalDepth;
-	if (m_lodLevelRoots.empty()) {
-		m_maxDepth = 0;
-		for (const auto& group : m_groups) {
-			m_maxDepth = std::max<uint32_t>(m_maxDepth, static_cast<uint32_t>(std::max(group.depth, 0)));
-		}
-		m_lodLevelRoots.resize(m_maxDepth + 1);
-		for (uint32_t depth = 0; depth <= m_maxDepth; ++depth) {
-			m_lodLevelRoots[depth] = 1u + depth;
-		}
-	}
-	if (m_lodNodeRanges.empty()) {
-		m_lodNodeRanges.resize(m_lodLevelRoots.size());
-	}
 	if (m_maxTraversalDepth == 0u && !m_nodes.empty()) {
 		m_maxTraversalDepth = ComputeCLodTraversalDepth(m_nodes, m_topNode);
 	}
@@ -529,7 +514,6 @@ CLodPartView CLodMeshAsset::Part() const {
 	part.m_transformMaterialBases = m_assemblyTransformMaterialBases;
 	part.m_boneRemaps = m_assemblyBoneRemaps;
 	part.m_boneRemapIndices = m_assemblyBoneRemapIndices;
-	part.m_levelTopNodes = m_lodLevelRoots;
 	part.m_groupPageReferences = m_groupPageReferences;
 	part.m_groupPageReferenceOffsets = m_groupPageReferenceOffsets;
 	part.m_externalParts = m_externalParts;
@@ -568,12 +552,6 @@ ClusterLODPrebuiltData CLodMeshAsset::GetPrebuiltData() const
 	out.vertexFlags = m_vertexFlags;
 	out.vertexByteSize = m_vertexByteSize;
 	out.skinningVertexByteSize = m_skinningVertexByteSize;
-	if (!m_lodNodeRanges.empty()) {
-		out.lodNodeRanges = m_lodNodeRanges;
-	}
-	if (!m_lodLevelRoots.empty()) {
-		out.lodLevelRoots = m_lodLevelRoots;
-	}
 	if (!m_assemblyTransforms.empty()) {
 		out.assemblyTransforms = m_assemblyTransforms;
 	}

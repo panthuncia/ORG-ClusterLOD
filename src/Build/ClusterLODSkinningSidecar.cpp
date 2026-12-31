@@ -190,15 +190,12 @@ namespace org::clod::clod_detail
 			else if (node.range.kind == CLOD_NODE_INTERNAL)
 			{
 				const uint32_t childCount = node.range.countMinusOne + 1u;
-				for (uint32_t child = 0u; child < childCount; ++child)
+				bool coarse = false; // a child without bounds of its bones comes before one with too many of them
+				for (uint32_t child = 0u; child < childCount; ++child) coarse |= (build(node.range.indexOrOffset + child).flags & CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK) != 0u;
+				if (coarse) result.flags = CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
+				for (uint32_t child = 0u; child < childCount && !coarse; ++child)
 				{
 					const NodeBoneSet& childSet = build(node.range.indexOrOffset + child);
-					if ((childSet.flags & CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK) != 0u)
-					{
-						result.flags = CLOD_NODE_SKINNING_FLAG_COARSE_FALLBACK;
-						result.bones.clear();
-						break;
-					}
 					if ((childSet.flags & CLOD_NODE_SKINNING_FLAG_OVERFLOW) != 0u)
 					{
 						result.flags = CLOD_NODE_SKINNING_FLAG_OVERFLOW;

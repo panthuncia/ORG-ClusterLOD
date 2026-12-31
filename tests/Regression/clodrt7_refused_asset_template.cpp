@@ -147,8 +147,6 @@ ClusterLODPrebuiltData OneGroupData() {
 	ClusterLODNode node{};
 	node.range.kind = CLOD_NODE_SEGMENT_LEAF;
 	data.nodes = { node };
-	data.lodNodeRanges = { { 0u, 1u } };
-	data.lodLevelRoots = { 0u };
 	data.maxDepth = 1;
 	return data;
 }

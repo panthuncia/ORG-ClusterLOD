@@ -153,8 +153,6 @@ Entry RandomEntry(Random& random, bool compact)
 		}
 	}
 	d.nodeBoneLimit = static_cast<uint32_t>(random.Next());
-	d.lodNodeRanges = RandomPods<ClusterLODNodeRangeAlloc>(random, n);
-	d.lodLevelRoots = RandomPods<uint32_t>(random, n);
 	d.assemblyTransforms = RandomPods<ClusterLODAssemblyTransform>(random, n);
 	d.assemblyInstances = RandomPods<ClusterLODAssemblyInstance>(random, n);
 	if (d.assemblyTransforms.empty()) d.assemblyInstances.clear();
@@ -237,8 +235,6 @@ std::vector<std::pair<const char*, std::string>> Fields(const ClusterLODPrebuilt
 	fields.emplace_back("nodeSkinningInfos", Raw(d.nodeSkinningInfos));
 	fields.emplace_back("nodeBoneIndices", Raw(d.nodeBoneIndices));
 	number("nodeBoneLimit", d.nodeBoneLimit);
-	fields.emplace_back("lodNodeRanges", Raw(d.lodNodeRanges));
-	fields.emplace_back("lodLevelRoots", Raw(d.lodLevelRoots));
 	fields.emplace_back("assemblyTransforms", Raw(d.assemblyTransforms));
 	fields.emplace_back("assemblyInstances", Raw(d.assemblyInstances));
 	fields.emplace_back("portalEntryErrors", Raw(d.portalEntryErrors));

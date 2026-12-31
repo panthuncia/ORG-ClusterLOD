@@ -234,7 +234,7 @@ CLodPartReference CLodPartReference_Load(ByteAddressBuffer slab, uint address)
 static const uint CLOD_PAGE_NODE_STRIDE = 64u;
 struct CLodPageNode
 {
-    uint kindAndFlags; // branches: the leaf's or portal's group's, 1 triangle, 2 voxel; 0 for an internal node. childCount: of an internal node. flags: CLOD_PAGE_NODE_FLAG_*, 0 for an internal node. level: the group's, 0 the finest; 0 for an internal node. voxelBoundary: 1 + the page's voxel boundary that replaces errors in the voxel branch, 0 for none
+    uint kindAndFlags; // branches: the leaf's or portal's group's, 1 triangle, 2 voxel; for an internal node those of all below it. childCount: of an internal node. flags: CLOD_PAGE_NODE_FLAG_*, 0 for an internal node. level: the group's, 0 the finest; 0 for an internal node. voxelBoundary: 1 + the page's voxel boundary that replaces errors in the voxel branch, 0 for none
     uint target; // internal: its first child (CLodPackNodeAddress). Leaf: its clusters' first run (CLodPackRunAddress). Portal: the page's portal
     uint clusters; // a leaf's, in the page of its run. They go on at the first cluster of the next entry when the page has fewer: a voxel leaf of a group on several pages
     uint group; // a leaf's or portal's group, for diagnosis

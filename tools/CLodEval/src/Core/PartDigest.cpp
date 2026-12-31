@@ -321,7 +321,6 @@ std::optional<PartDigest> DigestPart(const CachedMesh& mesh, std::string& outErr
 	};
 	Hasher hierarchy;
 	if (nodeCount != 0u) hierarchy.Word(visit(part.TopNode()));
-	for (const uint32_t top : part.LevelTopNodes()) hierarchy.Word(visit(top));
 	for (const ClusterLODPartRecord& record : data.partRecords) hierarchy.Word(visit(record.topNode));
 	out.hierarchy = hierarchy.Value();
 	if (broken) {

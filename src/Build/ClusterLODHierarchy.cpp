@@ -40,6 +40,7 @@
 #include <exception>
 #include <memory>
 #include <ORGClusterLOD/CLodVertexFormat.h>
+#include <ORGClusterLOD/ClusterLODTraversalTree.h>
 #include <ORGClusterLOD/SGGX.h>
 #include <ORGClusterLOD/VoxelGroupBuilder.h>
 #include <meshoptimizer.h>
@@ -54,32 +55,6 @@ namespace org::clod::clod_detail
 {
 	namespace
 	{
-		// Error channels (stage 3): an internal node holds the largest of its children's, present only when every child has them.
-		// A structural node is always opened, so its geometric channel carries the structural error as maxQuadricError does.
-		void MergeChildErrorChannels(ClusterLODNode& node, const ClusterLODNode* children, uint32_t childCount, bool structuralNode)
-		{
-			ClusterLODTraversalMetric& metric = node.traversalMetric;
-			metric.maxMeasuredGeometricError = 0.0f;
-			metric.maxAppearanceError = 0.0f;
-			metric.channelFlags = CLOD_NODE_CHANNELS_PRESENT;
-			for (uint32_t c = 0; c < childCount; ++c)
-			{
-				metric.maxMeasuredGeometricError = std::max(metric.maxMeasuredGeometricError, children[c].traversalMetric.maxMeasuredGeometricError);
-				metric.maxAppearanceError = std::max(metric.maxAppearanceError, children[c].traversalMetric.maxAppearanceError);
-				metric.channelFlags &= children[c].traversalMetric.channelFlags;
-			}
-			if ((metric.channelFlags & CLOD_NODE_CHANNELS_PRESENT) == 0u)
-			{
-				metric.maxMeasuredGeometricError = 0.0f;
-				metric.maxAppearanceError = 0.0f;
-				metric.channelFlags = 0u;
-			}
-			else if (structuralNode)
-			{
-				metric.maxMeasuredGeometricError = std::max(kClusterLODStructuralTraversalError, metric.maxMeasuredGeometricError);
-			}
-		}
-
 		// A forked DAG: each branch has its own parents. A group in one branch takes that branch's; a shared group keeps
 		// the triangle branch's in its record, and gets a shadow record (CLOD_GROUP_FLAG_BRANCH_SHADOW, appended after
 		// every group) for the voxel branch when its bounds or parent differ there.
@@ -343,61 +318,14 @@ namespace org::clod::clod_detail
 		// Error channels (stage 3) for every group, or none: a forked DAG's shadow records have none, and such meshes keep none.
 		const bool channelsPresent = !state.errorChannels.empty() && state.errorChannels.size() == state.groups.size();
 
-		state.lodNodeRanges.assign(lodLevelCount, {});
-		state.lodLevelRoots.resize(lodLevelCount);
-		for (uint32_t d = 0; d < lodLevelCount; ++d) {
-			state.lodLevelRoots[d] = 1 + d;
-		}
-
-		uint32_t nodeOffset = 1 + lodLevelCount;
-
+		std::vector<ClusterLODTraversalLeaf> leafNodes;
 		for (uint32_t depth = 0; depth < lodLevelCount; ++depth)
 		{
-			const uint32_t leafCount = uint32_t(leavesByDepth[depth].size());
-
-			if (leafCount == 1u)
+			for (const TraversalLeafInfo& info : leavesByDepth[depth])
 			{
-				state.lodNodeRanges[depth].offset = state.lodLevelRoots[depth];
-				state.lodNodeRanges[depth].count = 1u;
-				continue;
-			}
-
-			uint32_t nodeCount = leafCount;
-			uint32_t iterCount = leafCount;
-
-			while (iterCount > 1)
-			{
-				iterCount = (iterCount + preferredNodeWidth - 1) / preferredNodeWidth;
-				nodeCount += iterCount;
-			}
-
-			nodeCount--;
-
-			state.lodNodeRanges[depth].offset = nodeOffset;
-			state.lodNodeRanges[depth].count = nodeCount;
-			nodeOffset += nodeCount;
-		}
-
-		state.nodes.clear();
-		state.nodes.resize(nodeOffset);
-
-		for (uint32_t depth = 0; depth < lodLevelCount; ++depth)
-		{
-			const auto& leaves = leavesByDepth[depth];
-			const uint32_t leafCount = uint32_t(leaves.size());
-			const ClusterLODNodeRangeAlloc& range = state.lodNodeRanges[depth];
-
-			uint32_t writeOffset = range.offset;
-			uint32_t lastLayerOffset = writeOffset;
-
-			for (uint32_t i = 0; i < leafCount; ++i)
-			{
-				const TraversalLeafInfo& info = leaves[i];
 				const ClusterLODGroup& grp = state.groups[info.ownerGroupId];
 
-				ClusterLODNode& node = (leafCount == 1) ? state.nodes[1 + depth] : state.nodes[writeOffset++];
-
-				node = {};
+				ClusterLODNode node{};
 				node.range.kind = info.nodeKind;
 				node.range.indexOrOffset = info.indexOrOffset;
 				node.range.countMinusOne = (info.refinedGroup >= 0)
@@ -451,194 +379,13 @@ namespace org::clod::clod_detail
 					node.traversalMetric.maxAppearanceError = channels.appearance;
 					node.traversalMetric.channelFlags = CLOD_NODE_CHANNELS_PRESENT;
 				}
-			}
-
-			if (leafCount == 1)
-			{
-				if (range.offset != state.lodLevelRoots[depth] || range.count != 1u)
-				{
-					throw std::runtime_error("Cluster LOD: single-leaf traversal range mismatch.");
-				}
-				continue;
-			}
-
-			uint32_t iterCount = leafCount;
-
-			std::vector<uint32_t> partitioned;
-			std::vector<ClusterLODNode> scratch;
-
-			while (iterCount > 1)
-			{
-				const uint32_t lastCount = iterCount;
-				ClusterLODNode* lastNodes = &state.nodes[lastLayerOffset];
-
-				partitioned.resize(lastCount);
-				meshopt_spatialClusterPoints(
-					partitioned.data(),
-					&lastNodes->traversalMetric.cullingSphere.x,
-					lastCount,
-					sizeof(ClusterLODNode),
-					preferredNodeWidth);
-
-				scratch.assign(lastNodes, lastNodes + lastCount);
-				for (uint32_t n = 0; n < lastCount; ++n)
-					lastNodes[n] = scratch[partitioned[n]];
-
-				iterCount = (lastCount + preferredNodeWidth - 1) / preferredNodeWidth;
-
-				ClusterLODNode* newNodes = (iterCount == 1) ? &state.nodes[1 + depth] : &state.nodes[writeOffset];
-
-				for (uint32_t n = 0; n < iterCount; ++n)
-				{
-					ClusterLODNode& node = newNodes[n];
-
-					const uint32_t childBegin = n * preferredNodeWidth;
-					const uint32_t childEnd = std::min(childBegin + preferredNodeWidth, lastCount);
-					const uint32_t childCount = childEnd - childBegin;
-
-					ClusterLODNode* children = &lastNodes[childBegin];
-
-					node = {};
-					node.range.kind = 0;
-					node.range.indexOrOffset = lastLayerOffset + childBegin;
-					node.range.countMinusOne = childCount - 1;
-
-					float maxErr = 0.f;
-					for (uint32_t c = 0; c < childCount; ++c)
-						maxErr = std::max(maxErr, children[c].traversalMetric.maxQuadricError);
-					node.traversalMetric.maxQuadricError = maxErr;
-					MergeChildErrorChannels(node, children, childCount, false);
-
-					meshopt_Bounds mergedCull = meshopt_computeSphereBounds(
-						&children[0].traversalMetric.cullingSphere.x,
-						childCount,
-						sizeof(ClusterLODNode),
-						&children[0].traversalMetric.cullingSphere.w,
-						sizeof(ClusterLODNode));
-					meshopt_Bounds mergedLod = meshopt_computeSphereBounds(
-						&children[0].traversalMetric.lodBoundingSphere.x,
-						childCount,
-						sizeof(ClusterLODNode),
-						&children[0].traversalMetric.lodBoundingSphere.w,
-						sizeof(ClusterLODNode));
-
-					node.traversalMetric.cullingSphere = DirectX::XMFLOAT4(
-						mergedCull.center[0],
-						mergedCull.center[1],
-						mergedCull.center[2],
-						mergedCull.radius * (1.0f + 1e-5f));
-					node.traversalMetric.lodBoundingSphere = DirectX::XMFLOAT4(
-						mergedLod.center[0],
-						mergedLod.center[1],
-						mergedLod.center[2],
-						mergedLod.radius * (1.0f + 1e-5f));
-				}
-
-				lastLayerOffset = writeOffset;
-				writeOffset += iterCount;
-			}
-
-			writeOffset--;
-			if (range.offset + range.count != writeOffset) {
-				throw std::runtime_error("Cluster LOD: traversal node allocation mismatch (range/count).");
+				leafNodes.push_back({ node, ClusterLODGroupBranches(grp.flags) });
 			}
 		}
 
 		{
-			auto BuildInternalNode = [&](uint32_t childOffset, uint32_t childCount, bool structuralNode = false) -> ClusterLODNode {
-				if (childCount == 0)
-					throw std::runtime_error("Cluster LOD: internal node with zero children");
-
-				ClusterLODNode node{};
-				node.range.kind = 0;
-				node.range.indexOrOffset = childOffset;
-				node.range.countMinusOne = childCount - 1;
-
-				const ClusterLODNode* children = &state.nodes[childOffset];
-
-				float maxErr = 0.f;
-				for (uint32_t c = 0; c < childCount; ++c)
-					maxErr = std::max(maxErr, children[c].traversalMetric.maxQuadricError);
-				node.traversalMetric.maxQuadricError = structuralNode
-					? std::max(kClusterLODStructuralTraversalError, maxErr)
-					: maxErr;
-				MergeChildErrorChannels(node, children, childCount, structuralNode);
-
-				meshopt_Bounds mergedCull = meshopt_computeSphereBounds(
-					&children[0].traversalMetric.cullingSphere.x,
-					childCount,
-					sizeof(ClusterLODNode),
-					&children[0].traversalMetric.cullingSphere.w,
-					sizeof(ClusterLODNode));
-				meshopt_Bounds mergedLod = meshopt_computeSphereBounds(
-					&children[0].traversalMetric.lodBoundingSphere.x,
-					childCount,
-					sizeof(ClusterLODNode),
-					&children[0].traversalMetric.lodBoundingSphere.w,
-					sizeof(ClusterLODNode));
-
-				node.traversalMetric.cullingSphere = DirectX::XMFLOAT4(
-					mergedCull.center[0],
-					mergedCull.center[1],
-					mergedCull.center[2],
-					mergedCull.radius * (1.0f + 1e-5f));
-				node.traversalMetric.lodBoundingSphere = DirectX::XMFLOAT4(
-					mergedLod.center[0],
-					mergedLod.center[1],
-					mergedLod.center[2],
-					mergedLod.radius * (1.0f + 1e-5f));
-
-				return node;
-			};
-
-			std::vector<uint32_t> currentLayer;
-			currentLayer.reserve(lodLevelCount);
-			for (uint32_t depth = 0; depth < lodLevelCount; ++depth)
-				currentLayer.push_back(state.lodLevelRoots[depth]);
-
-			while (currentLayer.size() > preferredNodeWidth)
-			{
-				std::vector<uint32_t> nextLayer;
-				nextLayer.reserve((currentLayer.size() + preferredNodeWidth - 1) / preferredNodeWidth);
-
-				for (uint32_t begin = 0; begin < currentLayer.size(); begin += preferredNodeWidth)
-				{
-					const uint32_t childCount = std::min<uint32_t>(preferredNodeWidth, uint32_t(currentLayer.size()) - begin);
-					const uint32_t childOffset = currentLayer[begin];
-
-					for (uint32_t c = 1; c < childCount; ++c)
-					{
-						if (currentLayer[begin + c] != childOffset + c)
-						{
-							throw std::runtime_error("Cluster LOD: expected contiguous node ids while building top hierarchy");
-						}
-					}
-
-					ClusterLODNode parent = BuildInternalNode(childOffset, childCount, true);
-					const uint32_t parentId = uint32_t(state.nodes.size());
-					state.nodes.push_back(parent);
-					nextLayer.push_back(parentId);
-				}
-
-				currentLayer = std::move(nextLayer);
-			}
-
-			if (currentLayer.empty())
-				throw std::runtime_error("Cluster LOD: top hierarchy has no roots");
-
-			const uint32_t rootChildOffset = currentLayer.front();
-			const uint32_t rootChildCount = uint32_t(currentLayer.size());
-
-			for (uint32_t c = 1; c < rootChildCount; ++c)
-			{
-				if (currentLayer[c] != rootChildOffset + c)
-				{
-					throw std::runtime_error("Cluster LOD: expected contiguous root children in top hierarchy");
-				}
-			}
-
-			ClusterLODNode& root = state.nodes[0];
-			root = BuildInternalNode(rootChildOffset, rootChildCount, true);
+			ClusterLODTraversalTree tree = BuildClusterLODTraversalTree(leafNodes, preferredNodeWidth, kClusterLODStructuralTraversalError);
+			state.nodes = std::move(tree.nodes);
 
 			state.topNode = 0;
 			state.maxTraversalDepth = ComputeCLodTraversalDepth(state.nodes, state.topNode);
@@ -942,18 +689,9 @@ namespace org::clod::clod_detail
 					segmentLeavesAtDepth += (leaf.nodeKind == 2u) ? 1u : 0u;
 				}
 
-				const uint32_t topNodeId = state.lodLevelRoots[depth];
-				const ClusterLODNode& topNode = state.nodes[topNodeId];
-				const ClusterLODNodeRangeAlloc range = state.lodNodeRanges[depth];
 				spdlog::debug(
-					"ClusterLOD runtime hierarchy level: depth={} root={} root_kind={} root_children={} root_error={} range_offset={} range_count={} groups={} voxel_groups={} triangle_groups={} refined_edges={} leaves={} voxel_leaves={} segment_leaves={} min_group_error={} max_group_error={}",
+					"ClusterLOD runtime hierarchy level: depth={} groups={} voxel_groups={} triangle_groups={} refined_edges={} leaves={} voxel_leaves={} segment_leaves={} min_group_error={} max_group_error={}",
 					depth,
-					topNodeId,
-					topNode.range.kind,
-					(topNode.range.kind == 0u) ? (topNode.range.countMinusOne + 1u) : 0u,
-					topNode.traversalMetric.maxQuadricError,
-					range.offset,
-					range.count,
 					groupsAtDepth,
 					voxelGroupsAtDepth,
 					triangleGroupsAtDepth,
@@ -1003,40 +741,6 @@ namespace org::clod::clod_detail
 					childNode.traversalMetric.maxQuadricError,
 					childNode.traversalMetric.lodBoundingSphere.w,
 					(childNode.range.kind == 0u) ? -1 : static_cast<int32_t>(childNode.range.ownerGroupId));
-			}
-
-			for (uint32_t depth = 0; depth < lodLevelCount; ++depth)
-			{
-				const uint32_t nodeId = state.lodLevelRoots[depth];
-				const ClusterLODNode& depthRoot = state.nodes[nodeId];
-				const uint32_t nodeKind = depthRoot.range.kind;
-				const uint32_t childCount = (nodeKind == 0u) ? (depthRoot.range.countMinusOne + 1u) : 0u;
-				int32_t ownerGroupId = -1;
-				float ownerGroupError = -1.0f;
-				uint32_t ownerGroupFlags = 0u;
-				uint32_t ownerGroupSegments = 0u;
-
-				if (nodeKind != 0u && depthRoot.range.ownerGroupId < state.groups.size())
-				{
-					ownerGroupId = static_cast<int32_t>(depthRoot.range.ownerGroupId);
-					const ClusterLODGroup& ownerGroup = state.groups[depthRoot.range.ownerGroupId];
-					ownerGroupError = ownerGroup.bounds.error;
-					ownerGroupFlags = ownerGroup.flags;
-					ownerGroupSegments = ownerGroup.segmentCount;
-				}
-
-				spdlog::debug(
-					"ClusterLOD traversal depth root: depth={} node_id={} kind={} child_count={} max_error={} lod_radius={} owner_group={} owner_error={} owner_flags=0x{:X} owner_segments={}",
-					depth,
-					nodeId,
-					nodeKind,
-					childCount,
-					depthRoot.traversalMetric.maxQuadricError,
-					depthRoot.traversalMetric.lodBoundingSphere.w,
-					ownerGroupId,
-					ownerGroupError,
-					ownerGroupFlags,
-					ownerGroupSegments);
 			}
 		}
 	}

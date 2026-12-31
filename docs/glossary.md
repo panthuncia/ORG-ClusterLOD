@@ -19,7 +19,7 @@ Names go as the code they belong to is replaced (BasicRenderer `docs/clod-unifie
 | **Placement** | One part as reached through one portal under one draw | (draw, assembly transform) |
 | **Merged part** | A part whose geometry was simplified from other parts. Matters to the builder only | merged mesh |
 | **Base** | The pages that must be in memory before a part can draw at all | `CLodStreamedPart::keepBase`, pinned pages |
-| **Top node** | Where traversal of a part starts | `topNode`; `RootNodeIndex()` and `lodLevelRoots` on the CPU |
+| **Top node** | Where traversal of a part starts | `topNode`; `RootNodeIndex()` on the CPU |
 | **Group** | The unit of level-of-detail choice: what appears and disappears together. On the GPU it is a group record in a page | `ClusterLODGroup` in caches |
 | **Wanted** | A group whose error on screen is above the view's threshold | `clodPageWalk.hlsli` |
 | **Resident** | A page that its part's directory gives a place. The pages it waits for are then in too | `CLodPageStreamer::IsPublished` |

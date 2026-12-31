@@ -3316,8 +3316,6 @@ ClusterLODPrebuildArtifacts BuildClusterLODArtifactsFromGeometry(
 	artifacts.prebuiltData.nodeSkinningInfos = std::move(nodeSkinningInfos);
 	artifacts.prebuiltData.nodeBoneIndices = std::move(nodeBoneIndices);
 	artifacts.prebuiltData.nodeBoneLimit = std::clamp(settings.nodeBoneLimit, 1u, CLOD_NODE_BONE_LIMIT_HARD_MAX);
-	artifacts.prebuiltData.lodNodeRanges = std::move(state.lodNodeRanges);
-	artifacts.prebuiltData.lodLevelRoots = std::move(state.lodLevelRoots);
 	artifacts.prebuiltData.maxDepth = state.maxDepth;
 	artifacts.prebuiltData.maxTraversalDepth = state.maxTraversalDepth;
 	artifacts.prebuiltData.uvRemapClusters = state.uvRemapClustersWritten;

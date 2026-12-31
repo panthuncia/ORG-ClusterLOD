@@ -78,7 +78,7 @@ namespace org::clod {
 			m_nodeSkinningInfos(data.nodeSkinningInfos), m_nodeBoneIndices(data.nodeBoneIndices), m_portals(data.assemblyInstances),
 			m_portalEntryErrors(data.portalEntryErrors),
 			m_transforms(data.assemblyTransforms), m_transformMaterialBases(data.assemblyTransformMaterialBases),
-			m_boneRemaps(data.assemblyBoneRemaps), m_boneRemapIndices(data.assemblyBoneRemapIndices), m_levelTopNodes(data.lodLevelRoots),
+			m_boneRemaps(data.assemblyBoneRemaps), m_boneRemapIndices(data.assemblyBoneRemapIndices),
 			m_groupPageReferences(data.groupPageReferences), m_groupPageReferenceOffsets(data.groupPageReferenceOffsets),
 			m_externalParts(data.externalParts), m_topNode(data.rootPartIndex < data.partRecords.size() ? data.partRecords[data.rootPartIndex].topNode : 0u)
 		{
@@ -89,7 +89,6 @@ namespace org::clod {
 		uint32_t TopNode() const { return m_topNode; }
 		CLodPartTable<ClusterLODNode> Nodes() const { return CLodPartTable(m_nodes); }
 		// The node traversal starts from when it is forced to one level.
-		CLodPartTable<uint32_t> LevelTopNodes() const { return CLodPartTable(m_levelTopNodes); }
 		// Per node, its place in NodeBoneIndices. Empty for a part without skinning.
 		CLodPartTable<ClusterLODNodeSkinningInfo> NodeSkinningInfos() const { return CLodPartTable(m_nodeSkinningInfos); }
 		CLodPartTable<uint32_t> NodeBoneIndices() const { return CLodPartTable(m_nodeBoneIndices); }
@@ -143,7 +142,6 @@ namespace org::clod {
 		std::span<const uint32_t> m_transformMaterialBases;
 		std::span<const ClusterLODAssemblyBoneRemap> m_boneRemaps;
 		std::span<const uint32_t> m_boneRemapIndices;
-		std::span<const uint32_t> m_levelTopNodes;
 		std::span<const uint32_t> m_groupPageReferences;
 		std::span<const uint32_t> m_groupPageReferenceOffsets;
 		std::span<const ClusterLODExternalPart> m_externalParts;

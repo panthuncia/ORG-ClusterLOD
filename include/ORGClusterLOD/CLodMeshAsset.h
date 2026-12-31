@@ -57,12 +57,9 @@ namespace org::clod {
 		const std::vector<ClusterLODNodeSkinningInfo>& NodeSkinningInfos() const { return m_nodeSkinningInfos; }
 		const std::vector<uint32_t>& NodeBoneIndices() const { return m_nodeBoneIndices; }
 		uint32_t NodeBoneLimit() const { return m_nodeBoneLimit; }
-		const std::vector<ClusterLODNodeRangeAlloc>& LodNodeRanges() const { return m_lodNodeRanges; }
-		const std::vector<uint32_t>& LodLevelRoots() const { return m_lodLevelRoots; }
 		uint32_t MaxDepth() const { return m_maxDepth; }
 		uint32_t MaxTraversalDepth() const { return m_maxTraversalDepth; }
 		uint32_t RootNodeIndex() const { return m_topNode; }  // for the hierarchy cut
-		uint32_t CoarsestLodRootNodeIndex() const { return m_lodLevelRoots.back(); }  // for DAG traversal
 
 		const std::vector<ClusterLODAssemblyTransform>& AssemblyTransforms() const { return m_assemblyTransforms; }
 		const std::vector<uint32_t>& AssemblyTransformMaterialBases() const { return m_assemblyTransformMaterialBases; }
@@ -135,8 +132,6 @@ namespace org::clod {
 		uint32_t m_vertexByteSize = 0;
 		uint32_t m_skinningVertexByteSize = 0;
 		uint32_t m_nodeBoneLimit = CLOD_NODE_BONE_LIMIT_DEFAULT;
-		std::vector<ClusterLODNodeRangeAlloc> m_lodNodeRanges;  // per depth
-		std::vector<uint32_t> m_lodLevelRoots;                  // node index per depth (== 1+depth)
 		std::vector<ClusterLODAssemblyTransform> m_assemblyTransforms;
 		std::vector<uint32_t> m_assemblyTransformMaterialBases;
 		uint32_t m_materialSlotCount = 1;

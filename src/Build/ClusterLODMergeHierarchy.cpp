@@ -2154,8 +2154,6 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 	data.nodeSkinningInfos = std::move(nodeSkinningInfos);
 	data.nodeBoneIndices = std::move(nodeBoneIndices);
 	data.nodeBoneLimit = nodeBoneLimit;
-	data.lodNodeRanges = std::move(state.lodNodeRanges);
-	data.lodLevelRoots = std::move(state.lodLevelRoots);
 	data.assemblyTransforms = std::move(transforms);
 	data.assemblyTransformMaterialBases = std::move(materialBases);
 	data.assemblyInstances = std::move(instances);
@@ -2284,8 +2282,6 @@ ClusterLODPrebuildArtifacts JoinClusterLODMeshes(std::span<const ClusterLODPrebu
 	data.segmentBounds = std::move(state.segmentBounds);
 	data.groupChunks = std::move(state.groupChunks);
 	data.nodes = std::move(state.nodes);
-	data.lodNodeRanges = std::move(state.lodNodeRanges);
-	data.lodLevelRoots = std::move(state.lodLevelRoots);
 	data.maxDepth = state.maxDepth;
 	data.maxTraversalDepth = state.maxTraversalDepth;
 	data.uvRemapClusters = state.uvRemapClustersWritten;

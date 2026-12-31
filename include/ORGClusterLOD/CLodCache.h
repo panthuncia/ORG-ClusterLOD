@@ -64,7 +64,8 @@ bool PageIsIntact(const ClusterLODGroupDiskLocator& locator, std::span<const std
 // place of the page locators, which are filled from it. External parts can carry their material.
 // 89: nodes link to what replaces their clusters and say what rays can draw, portals name what stands for them in each branch, and a root
 // page has room for the part's references in front of its directory (CLodPartReference).
-inline constexpr uint32_t kSchemaVersion = 90;
+// 91: a hierarchy's internal nodes say of which branches anything is below them, which the walk asks first.
+inline constexpr uint32_t kSchemaVersion = 91;
 
 // Bump when the builder's output changes for the same settings and page layout, and say in OutdatedByBuilder (CLodCache.cpp) which
 // older entries that concerns: those are rebuilt, the others stay in use. Not part of an entry's key.

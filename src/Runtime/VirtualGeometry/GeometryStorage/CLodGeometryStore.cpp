@@ -680,7 +680,7 @@ std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::
 			clodMeshMetadata.coarseCutRefineError = refineError;
 			clodMeshMetadata.coarseCutMinError = coarsestMinError;
 		}
-		clodMeshMetadata.lodLevelCount = static_cast<uint32_t>(asset.LodLevelRoots().size());
+		clodMeshMetadata.lodLevelCount = asset.MaxDepth() + 1u;
 		clodMeshMetadata.maxDepth = asset.MaxDepth();
 		const uint64_t meshIdentity = registration.meshIdentity;
 		clodMeshMetadata.meshIdentityLo = static_cast<uint32_t>(meshIdentity);
@@ -700,11 +700,10 @@ std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::
 		for (CLodStreamedPart::EarlyPage& early : sharedState->earlyPages) early.page = CLodPackEntryName(early.page, sharedState->clodMeshMetadataIndex);
 		{
 			const auto& nodes = asset.Nodes();
-			const auto& lodLevelRootsForLog = asset.LodLevelRoots();
 			const uint32_t topNode = asset.RootNodeIndex();
 			const ClusterLODNode* root = topNode < nodes.size() ? &nodes[topNode] : nullptr;
 			spdlog::debug(
-				"CLOD mesh upload root: mesh={} groups={} nodes={} topNode={} rootKind={} rootChildren={} rootError={} rootCullSphere=({},{},{},{}) rootLodSphere=({},{},{},{}) lodLevels={} maxDepth={} maxTraversalDepth={}",
+				"CLOD mesh upload root: mesh={} groups={} nodes={} topNode={} rootKind={} rootChildren={} rootError={} rootCullSphere=({},{},{},{}) rootLodSphere=({},{},{},{}) maxDepth={} maxTraversalDepth={}",
 				registration.meshIdentity,
 				asset.Groups().size(),
 				nodes.size(),
@@ -720,23 +719,8 @@ std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::
 				root != nullptr ? root->traversalMetric.lodBoundingSphere.y : 0.0f,
 				root != nullptr ? root->traversalMetric.lodBoundingSphere.z : 0.0f,
 				root != nullptr ? root->traversalMetric.lodBoundingSphere.w : 0.0f,
-				lodLevelRootsForLog.size(),
 				asset.MaxDepth(),
 				asset.MaxTraversalDepth());
-			for (uint32_t levelIndex = 0u; levelIndex < std::min<uint32_t>(static_cast<uint32_t>(lodLevelRootsForLog.size()), 8u); ++levelIndex)
-			{
-				const uint32_t levelRootNode = lodLevelRootsForLog[levelIndex];
-				const ClusterLODNode* levelRoot = levelRootNode < nodes.size() ? &nodes[levelRootNode] : nullptr;
-				spdlog::debug(
-					"CLOD mesh upload lod root: mesh={} level={} node={} kind={} children={} error={} lodRadius={}",
-					registration.meshIdentity,
-					levelIndex,
-					levelRootNode,
-					levelRoot != nullptr ? levelRoot->range.kind : 0xFFFFFFFFu,
-					(levelRoot != nullptr && levelRoot->range.kind == CLOD_NODE_INTERNAL) ? (levelRoot->range.countMinusOne + 1u) : 0u,
-					levelRoot != nullptr ? levelRoot->traversalMetric.maxQuadricError : 0.0f,
-					levelRoot != nullptr ? levelRoot->traversalMetric.lodBoundingSphere.w : 0.0f);
-			}
 		}
 		sharedState->groupCount = groupCount;
 		if (named != nullptr) {

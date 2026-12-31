@@ -672,8 +672,6 @@ ClusterLODPrebuildArtifacts FinishClusterLODPieces(std::vector<ClusterLODBuiltPi
 	data.nodeSkinningInfos = std::move(nodeSkinningInfos);
 	data.nodeBoneIndices = std::move(nodeBoneIndices);
 	data.nodeBoneLimit = CLOD_NODE_BONE_LIMIT_DEFAULT;
-	data.lodNodeRanges = std::move(state.lodNodeRanges);
-	data.lodLevelRoots = std::move(state.lodLevelRoots);
 	data.maxDepth = state.maxDepth;
 	data.maxTraversalDepth = state.maxTraversalDepth;
 	data.vertexFlags = surface.flags;

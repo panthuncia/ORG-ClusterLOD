@@ -192,7 +192,7 @@ static_assert(offsetof(CLodPartReference, rootSlot) == 4u);
 // A node of the hierarchy. Siblings follow each other. The part's top node is the first of its root page.
 struct CLodPageNode
 {
-	uint32_t kindAndFlags = 0; // [0] branches: the leaf's or portal's group's, 1 triangle, 2 voxel; 0 for an internal node. childCount: of an internal node. flags: CLOD_PAGE_NODE_FLAG_*, 0 for an internal node. level: the group's, 0 the finest; 0 for an internal node. voxelBoundary: 1 + the page's voxel boundary that replaces errors in the voxel branch, 0 for none
+	uint32_t kindAndFlags = 0; // [0] branches: the leaf's or portal's group's, 1 triangle, 2 voxel; for an internal node those of all below it. childCount: of an internal node. flags: CLOD_PAGE_NODE_FLAG_*, 0 for an internal node. level: the group's, 0 the finest; 0 for an internal node. voxelBoundary: 1 + the page's voxel boundary that replaces errors in the voxel branch, 0 for none
 	uint32_t target = 0; // [1] internal: its first child (CLodPackNodeAddress). Leaf: its clusters' first run (CLodPackRunAddress). Portal: the page's portal
 	uint32_t clusters = 0; // [2] a leaf's, in the page of its run. They go on at the first cluster of the next entry when the page has fewer: a voxel leaf of a group on several pages
 	uint32_t group = 0; // [3] a leaf's or portal's group, for diagnosis
