@@ -87,6 +87,7 @@ constexpr const char* kUsage = R"(CLodEval: measure CLod hierarchies.
       widths in pixels and why no coarser level is drawn; cuts at other thresholds; voxels of one place; what a pixel-wide grid would need.
       --splits [--materials a,b,...] [--only-splits]: cubes and full clusters if refined groups, nodes, levels, placements, bones or materials
       (by palette slot, a number for each) no longer kept voxels apart; pixels of the cubes' rectangles; area against the finest triangles.
+  CLodEval voxel-outline <mesh.clodmeta>... [--distances a,b,...] [--elevation degrees] [--turns degrees,...]   outlines of caches of one asset, and holes in what is solid
   CLodEval voxel-levels <mesh.clodmeta> <levels> [<levels before thinning>] [--distances a,b,...] [--elevation degrees] [--outline]
       Trial levels of the whole mesh (Core/TreeLevels.h) against what it draws now. --thin: ways to thin the first file's cells, against the
       second's. --mixes: how many materials cubes and clusters hold. --forest x,y,z,pitch [--sample n]: a forest of the mesh on a 2560 x 1600 screen.
@@ -155,7 +156,7 @@ Arguments ParseArguments(int argc, char** argv)
 	static const std::vector<std::string> kFlags = { "--force", "--json", "--all", "--reuse-builds", "--open-edges", "--levels", "--splits", "--only-splits", "--outline", "--thin", "--mixes" };
 	static const std::vector<std::string> kValued = {
 		"--variant", "--workspace", "--filter", "--analyzer", "--group", "--cells", "--triangles", "--out", "--asset", "--threshold", "--budget", "--cache-tool", "--size", "--script", "--parts",
-		"--threads", "--groups", "--reach-cut", "--branch", "--meshes", "--metric", "--top", "--tag", "--baseline", "--eye", "--distances", "--elevation", "--height", "--directions", "--materials", "--forest", "--sample" };
+		"--threads", "--groups", "--reach-cut", "--branch", "--meshes", "--metric", "--top", "--tag", "--baseline", "--eye", "--distances", "--elevation", "--height", "--directions", "--materials", "--forest", "--sample", "--turns" };
 	Arguments arguments;
 	for (int index = 2; index < argc; ++index) {
 		const std::string argument = argv[index];
@@ -1233,6 +1234,22 @@ std::string FormatOutlines(const Silhouette& triangles, uint32_t samplesPerPixel
 		text += std::format("  {:34} {:9.1f} x{:.3f} ; bands", name, area[5], area[5] / of[5]);
 		for (size_t band = 0; band < 5u; ++band) text += std::format(" {:.3f}", area[band] / std::max(of[band], 1e-9));
 		text += std::format(" ; of the triangles' area it leaves out {:.1f}%", 100.0 * static_cast<double>(missed) * pixel / of[5]);
+		// Pixels that the triangles cover at least half of and these not at all: holes in what is solid, such as a trunk.
+		std::array<uint64_t, 6> solid{}, open{};
+		for (int64_t y = 0; y + samplesPerPixelSide <= side; y += samplesPerPixelSide) {
+			for (int64_t x = 0; x + samplesPerPixelSide <= side; x += samplesPerPixelSide) {
+				int64_t a = 0, b = 0;
+				for (int64_t row = y; row < y + samplesPerPixelSide; ++row) {
+					for (int64_t column = x; column < x + samplesPerPixelSide; ++column) a += triangles.covered[static_cast<size_t>(row * side + column)], b += s.covered[static_cast<size_t>(row * side + column)];
+				}
+				if (2 * a < int64_t{ samplesPerPixelSide } * samplesPerPixelSide) continue;
+				const auto band = static_cast<size_t>(std::clamp<int64_t>((y - low) * 5 / std::max<int64_t>(high - low + 1, 1), 0, 4));
+				++solid[band], ++solid[5];
+				if (b == 0) ++open[band], ++open[5];
+			}
+		}
+		text += std::format(" ; holes {} of {} solid pixels, bands", open[5], solid[5]);
+		for (size_t band = 0; band < 5u; ++band) text += std::format(" {}/{}", open[band], solid[band]);
 		// How far the covered share of a square of pixels is off, over the squares that either covers any of.
 		for (const int64_t wide : { int64_t{ 1 }, int64_t{ 4 } }) {
 			const int64_t step = wide * samplesPerPixelSide;
@@ -1464,6 +1481,48 @@ int CommandVoxelLevels(const Arguments& arguments)
 		}
 		if (arguments.Has("--outline")) std::cout << FormatOutlines(SilhouetteOf(cuts, fine, halfAt(away)), kSamples, outlines);
 		std::cout << std::flush;
+	}
+	return kExitOk;
+}
+
+// The outlines of several caches of one asset against the finest triangles of the first, seen from several sides.
+int CommandVoxelOutline(const Arguments& arguments)
+{
+	if (arguments.positional.empty()) throw std::runtime_error("voxel-outline needs cache files");
+	std::vector<std::unique_ptr<CachedMesh>> meshes;
+	std::vector<std::unique_ptr<VoxelCuts>> cuts;
+	for (const std::string& file : arguments.positional) {
+		std::string error;
+		meshes.push_back(CachedMesh::Open(file, error));
+		if (!meshes.back()) { std::cerr << error << '\n'; return kExitError; }
+		cuts.push_back(std::make_unique<VoxelCuts>(*meshes.back()));
+		for (const std::string& problem : cuts.back()->Problems()) std::cerr << problem << '\n';
+	}
+	constexpr uint32_t kSamples = 8u;
+	const float elevation = DirectX::XMConvertToRadians(std::stof(arguments.Value("--elevation", "0"))), pixelWorld = 2.0f * std::tan(DirectX::XMConvertToRadians(30.0f)) / 1600.0f;
+	const DirectX::XMFLOAT4 sphere = cuts.front()->Sphere();
+	std::istringstream distances(arguments.Value("--distances", "140,200,280,400,600"));
+	for (std::string item; std::getline(distances, item, ',');) {
+		const float away = std::stof(item);
+		std::istringstream turns(arguments.Value("--turns", "25,145"));
+		for (std::string turn; std::getline(turns, turn, ',');) {
+			const float around = DirectX::XMConvertToRadians(std::stof(turn));
+			const DirectX::XMFLOAT3 eye(sphere.x + away * std::cos(elevation) * std::cos(around), sphere.y + away * std::sin(elevation), sphere.z + away * std::cos(elevation) * std::sin(around));
+			const VoxelView view{ .eye = eye, .forward = { sphere.x - eye.x, sphere.y - eye.y, sphere.z - eye.z }, .pixel = pixelWorld };
+			VoxelView fine = view;
+			fine.pixel = pixelWorld / static_cast<float>(kSamples);
+			const int64_t half = static_cast<int64_t>(std::ceil(sphere.w * 1.2f / (away * pixelWorld))) * kSamples;
+			std::cout << std::format("== {} m, turned {}\n", item, turn);
+			std::vector<std::pair<std::string, Silhouette>> outlines;
+			for (size_t c = 0; c < cuts.size(); ++c) {
+				const DrawnVoxels cut = cuts[c]->Draw(eye, pixelWorld, 1.0f, VoxelCuts::Rule::Error);
+				std::string line = FormatCubePixels(std::format("cache {}", c), cut, view);
+				line.pop_back();
+				std::cout << line << std::format(" ; triangles beside them {}\n", cut.triangles);
+				outlines.emplace_back(std::format("cache {}", c), SilhouetteOf(cut, fine, half));
+			}
+			std::cout << FormatOutlines(SilhouetteOf(*cuts.front(), fine, half), kSamples, outlines) << std::flush;
+		}
 	}
 	return kExitOk;
 }
@@ -2079,6 +2138,7 @@ int Run(int argc, char** argv)
 		return CommandVoxelFill(arguments);
 	}
 	if (command == "voxel-levels") return CommandVoxelLevels(arguments);
+	if (command == "voxel-outline") return CommandVoxelOutline(arguments);
 	if (command == "voxel-limits") {
 		return CommandVoxelLimits(arguments);
 	}
