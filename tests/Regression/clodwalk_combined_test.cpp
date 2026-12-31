@@ -515,7 +515,7 @@ int Agree(World& world, uint32_t seed, uint32_t count)
 // in, a view uses each page that it would ask for.
 int Settles(World& world, uint32_t seed, uint32_t count)
 {
-	for (const char* name : { "raster_voxels", "raster_triangles", "rays_keeping" }) {
+	for (const char* name : { "raster_voxels", "raster_triangles", "rays_keeping", "raster_voxels_routes", "raster_triangles_routes" }) {
 		const Walk& walk = Find(name);
 		const auto look = [&](Lists& lists) {
 			walk.phase1(world, lists);
@@ -523,7 +523,7 @@ int Settles(World& world, uint32_t seed, uint32_t count)
 		};
 		uint32_t used = 0u, unused = 0u, asked = 0u;
 		for (uint32_t scene = seed; scene < seed + count; ++scene) {
-			Builder builder(world, scene);
+			Builder builder(world, scene, std::string(name).ends_with("_routes"));
 			builder.Build(scene, true);
 			Lists all;
 			look(all);
