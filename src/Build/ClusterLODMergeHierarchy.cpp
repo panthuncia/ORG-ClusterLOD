@@ -839,10 +839,23 @@ namespace
 		std::vector<uint32_t> passThrough; // made for the node being built
 		// Voxels of nodes not built yet, by their children: they take most of the time, so those of several nodes are made side by side.
 		std::map<std::vector<uint32_t>, NodeVoxels> readyVoxels;
-		const auto makeVoxelsAhead = [&](std::vector<std::vector<uint32_t>> nodes) {
-			std::erase_if(nodes, [&](const std::vector<uint32_t>& children) {
-				return (!settings.sharedItemBorders && mixed(children)) || std::ranges::none_of(children, [&](uint32_t child) { return entities[child].hasVoxels; });
-			});
+		const auto voxelsOf = [&](const std::vector<uint32_t>& children) {
+			auto ready = readyVoxels.extract(children);
+			return ready.empty() ? MakeNodeVoxels(entities, children, items, settings) : std::move(ready.mapped());
+		};
+		const auto makeVoxelsAhead = [&](const std::vector<std::vector<uint32_t>>& groupings) {
+			std::vector<std::vector<uint32_t>> nodes;
+			for (const std::vector<uint32_t>& children : groupings) {
+				if (std::ranges::none_of(children, [&](uint32_t child) { return entities[child].hasVoxels; })) continue;
+				if (settings.sharedItemBorders || !mixed(children)) {
+					nodes.push_back(children);
+					continue;
+				}
+				// Its items get nodes of their own first (wrapLeaves), and its own voxels depend on those.
+				for (const uint32_t child : children) {
+					if (entities[child].leaf && entities[child].hasVoxels) nodes.push_back({ child });
+				}
+			}
 			std::vector<NodeVoxels> made(nodes.size());
 			org::clod::ParallelFor("ClusterLODMergeHierarchy::NodeVoxels", nodes.size(), [&](size_t i) { made[i] = MakeNodeVoxels(entities, nodes[i], items, settings); });
 			readyVoxels.clear();
@@ -857,7 +870,7 @@ namespace
 			node.memberSets = { { item } };
 			node.rep = entities[item].voxel ? entities[item].rep : items.Triangles(item);
 			node.rep.error = (std::min)(node.rep.error * 1.0001f + 1e-7f, node.rep.error + (maxError - node.rep.error) * 0.5f); // below maxError
-			if (!TakeVoxels(entities, node, MakeNodeVoxels(entities, node.children, items, settings), settings)) return UINT32_MAX;
+			if (!TakeVoxels(entities, node, voxelsOf(node.children), settings)) return UINT32_MAX;
 			node.clusters = BuildNodeClusters(node.rep, {});
 			if (node.clusters.size() > kMergeGroupMaxClusters) return UINT32_MAX;
 			passThrough.push_back(static_cast<uint32_t>(entities.size()));
@@ -892,14 +905,7 @@ namespace
 			bool sloppy = false;
 			uint32_t kept = 0;
 			node.rep = BuildNodeRepresentation(entities, node.children, items, budget, settings, shared, skeleton, sloppy, kept);
-			NodeVoxels voxels;
-			if (const auto ready = readyVoxels.find(node.children); ready != readyVoxels.end()) {
-				voxels = std::move(ready->second);
-				readyVoxels.erase(ready);
-			} else {
-				voxels = MakeNodeVoxels(entities, node.children, items, settings);
-			}
-			if (!TakeVoxels(entities, node, std::move(voxels), settings) || (capped && node.rep.error > cap)) return reject();
+			if (!TakeVoxels(entities, node, voxelsOf(node.children), settings) || (capped && node.rep.error > cap)) return reject();
 			// Children that would draw over too narrow a range of cut dissolve into this node, recursively. Those of a set of nodes stay
 			// when that would mix it with items or give it too many clusters.
 			std::vector<uint32_t> dissolved;
@@ -1050,7 +1056,7 @@ namespace
 					for (size_t node = first; node < order.size() && nodes.size() < kNodesAhead; node += fanout) {
 						if (order.size() - node >= 2u) nodes.push_back(childrenFrom(node));
 					}
-					makeVoxelsAhead(std::move(nodes));
+					makeVoxelsAhead(nodes);
 				}
 				if (end - first < 2u) {
 					next.push_back(candidates[order[first]]);
