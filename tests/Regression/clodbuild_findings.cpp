@@ -42,6 +42,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <random>
 #include <set>
 #include <string>
 #include <system_error>
@@ -448,6 +449,139 @@ int MergeCutout()
 		}
 	}
 	return kPass;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// merge-thinned: a merged node with more source triangles than ClusterLODMergeSettings::nodeVoxelSourceTriangles voxelizes a share of them,
+// grown to the same area. Its voxels cover what those of all triangles cover, for every bone and material,
+// and what a material cuts out stays hidden, whichever UV set it reads.
+// The builder keeps one cell for each voxel width squared of cover, so cells count what is covered.
+struct ThinnedNode {
+	float width = 0.0f;
+	std::map<std::pair<uint32_t, uint32_t>, uint32_t> cells; // by material slot and bone name
+	uint32_t all = 0;
+	uint32_t strays = 0; // with no source triangle near
+	uint32_t hidden = 0; // with a texture coordinate that is cut out
+};
+
+int MergeThinned(bool cutout)
+{
+	constexpr uint32_t kClumps = 60, kLeaves = 400, kItems = 8;
+	// Clumps of leaves far smaller than a voxel; the even clumps follow the first of the geometry's two bones, the others the second.
+	const auto foliage = [](uint32_t seed) {
+		ClusterLODMergeGeometry made;
+		made.error = 0.1f;
+		made.moreUvSets = 1u;
+		std::mt19937 state(seed);
+		const auto random = [&] { return static_cast<float>(state() >> 8u) * 0x1p-23f - 1.0f; }; // -1 to 1
+		const auto somewhere = [&] { const float x = random(), y = random(), z = random(); return DirectX::XMVectorSet(x, y, z, 0.0f); };
+		for (uint32_t clump = 0; clump < kClumps; ++clump) {
+			const DirectX::XMVECTOR middle = somewhere();
+			for (uint32_t leaf = 0; leaf < kLeaves; ++leaf) {
+				const DirectX::XMVECTOR centre = DirectX::XMVectorAdd(middle, DirectX::XMVectorScale(somewhere(), 0.2f));
+				const DirectX::XMVECTOR u = DirectX::XMVector3Normalize(somewhere()), n = DirectX::XMVector3Normalize(DirectX::XMVector3Cross(u, somewhere()));
+				const DirectX::XMVECTOR v = DirectX::XMVector3Cross(n, u);
+				const uint32_t base = static_cast<uint32_t>(made.positions.size());
+				for (const auto& [a, b] : { std::pair{ 0.0f, 0.0f }, std::pair{ 1.0f, 0.0f }, std::pair{ 1.0f, 1.0f }, std::pair{ 0.0f, 1.0f } }) {
+					DirectX::XMStoreFloat3(&made.positions.emplace_back(), DirectX::XMVectorAdd(centre, DirectX::XMVectorAdd(DirectX::XMVectorScale(u, (a - 0.5f) * 0.02f), DirectX::XMVectorScale(v, (b - 0.5f) * 0.02f))));
+					DirectX::XMStoreFloat3(&made.normals.emplace_back(), n);
+					made.uvs.push_back({ a, b });
+					made.moreUvs.push_back({ a + 0.5f, b });
+					ClusterLODMergeInfluences& of = made.influences.emplace_back();
+					of.joints[0] = clump % 2u;
+					of.weights[0] = 1.0f;
+				}
+				made.indices.insert(made.indices.end(), { base, base + 1u, base + 2u, base, base + 2u, base + 3u });
+			}
+		}
+		return made;
+	};
+	const std::vector<ClusterLODMergeGeometry> geometries{ foliage(7u), foliage(8u) };
+	// Two skeletons of four items each: a root, and two joints for each item.
+	std::vector<ClusterLODMergeItem> items(kItems);
+	std::array<std::vector<ClusterLODMergeJoint>, 2> joints{ std::vector<ClusterLODMergeJoint>(1u), std::vector<ClusterLODMergeJoint>(1u) };
+	std::vector<std::array<uint32_t, 2>> bones(kItems);
+	std::set<std::pair<uint32_t, uint32_t>> expected; // material slot and bone name
+	for (uint32_t i = 0; i < kItems; ++i) {
+		const uint32_t skeleton = i / 4u;
+		const XMFLOAT3 at{ 1.5f * static_cast<float>(i % 4u), 3.0f * static_cast<float>(skeleton), 0.0f };
+		items[i].geometry = items[i].voxelGeometry = items[i].materialBase = i % 2u;
+		items[i].partLodSphere = { 0.0f, 0.0f, 0.0f, 2.1f };
+		items[i].boneRemap = i;
+		items[i].skinBase = skeleton;
+		DirectX::XMStoreFloat4x4(&items[i].partToHierarchy, DirectX::XMMatrixTranslation(at.x, at.y, at.z));
+		for (uint32_t& bone : bones[i]) {
+			bone = static_cast<uint32_t>(joints[skeleton].size());
+			joints[skeleton].push_back({ .parent = 0u, .pivot = at });
+			expected.emplace(i % 2u, CLodPackJointName(bone, skeleton));
+		}
+	}
+	const std::vector<std::span<const uint32_t>> remaps(bones.begin(), bones.end());
+	const std::array<std::span<const ClusterLODMergeJoint>, 2> skeletons{ joints[0], joints[1] };
+
+	// Both draw the right half of the texture alone. Set 1 is u + 0.5, so the second material draws the left half of the leaves.
+	const auto rightHalf = [](const VoxelCoverageHit& hit) { return VoxelCoverageMaterialSample{ .accepted = hit.uv.x - std::floor(hit.uv.x) >= 0.5f }; };
+	const std::array coverage{ VoxelCoverageMaterial{ rightHalf, 0u, "right" }, VoxelCoverageMaterial{ rightHalf, 1u, "left" } };
+
+	ClusterLODMergeStats stats{};
+	const auto build = [&](uint32_t most) {
+		std::vector<ThinnedNode> nodes;
+		ClusterLODMergeSettings settings;
+		settings.assembly = true;
+		settings.materialSlotCount = 2u;
+		settings.boneRemaps = remaps;
+		settings.skeletons = skeletons;
+		settings.nodeVoxelSourceTriangles = most;
+		if (cutout) settings.slotCoverage = coverage;
+		settings.onNode = [&](const ClusterLODMergeNodeView& view) {
+			if (!view.voxelBranch || view.voxels.size() != 2u) return; // both materials, in the order of their slots
+			ThinnedNode& node = nodes.emplace_back();
+			for (uint32_t slot = 0; slot < 2u; ++slot) {
+				const VoxelGroupPayload& voxels = *view.voxels[slot].payload;
+				node.width = voxels.voxelWidth;
+				for (const VoxelCell& cell : voxels.activeCells) {
+					++node.all;
+					++node.cells[{ slot, cell.dominantBoneIndex }];
+					node.hidden += (slot == 0u ? cell.uv.x < 0.499f : cell.uv.x > 0.501f) ? 1u : 0u;
+					const auto beside = [&](float at, float low, uint32_t index) { return std::fabs(at - low - (static_cast<float>(index) + 0.5f) * voxels.voxelWidth) <= voxels.voxelWidth; };
+					node.strays += std::ranges::any_of(view.items.positions, [&](const XMFLOAT3& p) {
+						return beside(p.x, voxels.aabbMin.x, cell.x) && beside(p.y, voxels.aabbMin.y, cell.y) && beside(p.z, voxels.aabbMin.z, cell.z);
+					}) ? 0u : 1u;
+				}
+			}
+		};
+		stats = {};
+		(void)BuildClusterLODMergeHierarchy(geometries, items, settings, &stats);
+		return nodes;
+	};
+	const uint32_t itemTriangles = static_cast<uint32_t>(geometries[0].indices.size() / 3u);
+	const std::vector<ThinnedNode> whole = build(UINT32_MAX);
+	if (whole.empty() || stats.thinnedVoxelNodes != 0u) return Broken("nodes with voxels of both materials, none thinned");
+	std::set<std::pair<uint32_t, uint32_t>> seen;
+	for (const ThinnedNode& node : whole) {
+		for (const auto& [of, cells] : node.cells) seen.insert(of);
+	}
+	if (seen != expected) return Broken("the voxels of all triangles name every bone, with its material");
+	if ((whole[0].hidden == 0u) != cutout) return Broken("the voxels of all triangles show the cut out half only without the materials");
+	std::printf("CONTROL ok\n");
+
+	std::vector<ThinnedNode> thinned = build(itemTriangles * 4u / 10u);
+	if (stats.thinnedVoxelNodes != stats.voxelNodes || thinned.size() != whole.size()) {
+		std::printf("BUG merge-thinned: %u of %u nodes are thinned, %zu of %zu compared\n", stats.thinnedVoxelNodes, stats.voxelNodes, thinned.size(), whole.size());
+		return kBug;
+	}
+	bool ok = true;
+	for (size_t n = 0; n < whole.size(); ++n) {
+		double worst = 0.0;
+		for (const auto& [of, cells] : whole[n].cells) {
+			const auto found = thinned[n].cells.find(of);
+			worst = (std::max)(worst, found == thinned[n].cells.end() ? 1.0 : std::fabs(static_cast<double>(found->second) / cells - 1.0));
+		}
+		std::printf("node %zu: width %.3f and %.3f, cells %u and %u, a bone's off by %.3f at most, %u strays, %u hidden\n", n, whole[n].width, thinned[n].width, whole[n].all, thinned[n].all, worst, thinned[n].strays, thinned[n].hidden);
+		ok &= whole[n].width == thinned[n].width && std::fabs(static_cast<double>(thinned[n].all) / whole[n].all - 1.0) < 0.05 && worst < 0.3 && thinned[n].strays == 0u && (!cutout || thinned[n].hidden == 0u);
+	}
+	if (!ok) std::printf("BUG merge-thinned: expected voxels that cover what those of all triangles do, bone by bone\n");
+	return ok ? kPass : kBug;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -1051,6 +1185,8 @@ int main(int argc, char** argv)
 		{ "corrupt-count", &CorruptCount },
 		{ "merge-mirror", &MergeMirror },
 		{ "merge-cutout", &MergeCutout },
+		{ "merge-thinned", [] { return MergeThinned(false); } },
+		{ "merge-thinned-cutout", [] { return MergeThinned(true); } },
 		{ "voxel-wrap", &VoxelWrap },
 		{ "shared-borders", &SharedBorders },
 		{ "several-parents", &SeveralParents },

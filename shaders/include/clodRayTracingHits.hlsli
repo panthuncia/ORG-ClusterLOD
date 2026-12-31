@@ -156,8 +156,10 @@ struct CLodRtCandidateThrough
     CLodRtTranslucency translucency;
 };
 
+// culledFace: the ray culls back faces, and this is one. An instance keeps both faces when any of its materials needs them, so the
+// clusters of its other materials are culled here, as they are in an instance of their own.
 CLodRtCandidateThrough CLodRtTriangleThroughAt(CLodRtClasInfo info, uint drawRecord, uint transformIndex, uint primitive, float2 barycentrics, float3 rayDirection,
-    float t, float coneSpread)
+    float t, float coneSpread, bool culledFace)
 {
     CLodRtCandidateThrough through = (CLodRtCandidateThrough)0;
     CLodRasterSample sample;
@@ -168,16 +170,20 @@ CLodRtCandidateThrough CLodRtTriangleThroughAt(CLodRtClasInfo info, uint drawRec
         return through;
     }
     through.transparent = ClodHostRayThrough(sample, footprintUv, facing, CLodRtClasHasMicromaps(info), through.translucent, through.translucency);
+    [branch]
+    if (culledFace && !through.transparent && !through.translucent) {
+        through.transparent = !ClodHostRayDoubleSided(sample.rasterMaterial);
+    }
     return through;
 }
 
 // coneSpread: how fast the ray footprint grows with distance, in radians.
 // instanceID and instanceIndex are the candidate's InstanceID() and InstanceIndex().
 CLodRtCandidateThrough CLodRtCandidateThroughOf(StructuredBuffer<CLodRtClasInfo> clasInfo, uint instanceID, uint instanceIndex, uint slot, uint primitive,
-    float2 barycentrics, float3 rayDirection, float t, float coneSpread)
+    float2 barycentrics, float3 rayDirection, float t, float coneSpread, bool culledFace)
 {
     return CLodRtTriangleThroughAt(clasInfo[slot], CLodRtInstanceDraw(instanceID), CLodRtInstanceTransform(instanceID, instanceIndex),
-        primitive, barycentrics, rayDirection, t, coneSpread);
+        primitive, barycentrics, rayDirection, t, coneSpread, culledFace);
 }
 
 float CLodRtLuminance(float3 c)
@@ -231,9 +237,9 @@ float CLodRtCandidateRandom(float3 rayOrigin, float3 rayDirection, float t, uint
 
 // takenWeight: CLodRtTakenWeight, for a candidate that is not passed.
 bool CLodRtCandidateIsTransparent(StructuredBuffer<CLodRtClasInfo> clasInfo, uint instanceID, uint instanceIndex, uint slot, uint primitive, float2 barycentrics,
-    float3 rayOrigin, float3 rayDirection, float t, float coneSpread, out float takenWeight)
+    float3 rayOrigin, float3 rayDirection, float t, float coneSpread, bool culledFace, out float takenWeight)
 {
-    const CLodRtCandidateThrough through = CLodRtCandidateThroughOf(clasInfo, instanceID, instanceIndex, slot, primitive, barycentrics, rayDirection, t, coneSpread);
+    const CLodRtCandidateThrough through = CLodRtCandidateThroughOf(clasInfo, instanceID, instanceIndex, slot, primitive, barycentrics, rayDirection, t, coneSpread, culledFace);
     takenWeight = CLodRtTakenWeight(through);
     return CLodRtThroughPasses(through, through.translucent ? CLodRtCandidateRandom(rayOrigin, rayDirection, t, primitive) : 0.0f, false);
 }
@@ -250,7 +256,7 @@ CLodRtHit CLodRtTrace(RaytracingAccelerationStructure scene, StructuredBuffer<CL
         if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE
             && !CLodRtCandidateIsTransparent(clasInfo, query.CandidateInstanceID(), query.CandidateInstanceIndex(), query.CandidateClusterID(),
                 query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(), ray.Origin, ray.Direction, query.CandidateTriangleRayT(), coneSpread,
-                takenWeight)) {
+                (rayFlags & RAY_FLAG_CULL_BACK_FACING_TRIANGLES) != 0u && !query.CandidateTriangleFrontFace(), takenWeight)) {
             if (takenWeight != 1.0f) {
                 weighedT = query.CandidateTriangleRayT();
                 weight = takenWeight;
@@ -293,7 +299,7 @@ float3 CLodRtTraceTransmittance(RaytracingAccelerationStructure scene, Structure
         }
         const CLodRtCandidateThrough through = CLodRtCandidateThroughOf(clasInfo, query.CandidateInstanceID(), query.CandidateInstanceIndex(),
             query.CandidateClusterID(), query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(), ray.Direction,
-            query.CandidateTriangleRayT(), coneSpread);
+            query.CandidateTriangleRayT(), coneSpread, (rayFlags & RAY_FLAG_CULL_BACK_FACING_TRIANGLES) != 0u && !query.CandidateTriangleFrontFace());
         if (!through.translucent) {
             if (!through.transparent) {
                 query.CommitNonOpaqueTriangleHit();

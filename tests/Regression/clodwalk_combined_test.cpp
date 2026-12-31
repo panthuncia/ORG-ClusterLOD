@@ -1,6 +1,6 @@
 // One walk of the cluster hierarchy for raster and rays gives what two walks give (BasicRenderer/docs/clod-combined-culling.md).
 //
-//   clodwalk_combined_test agree|faults [seed] [count]
+//   clodwalk_combined_test agree|faults|settles [seed] [count]
 //
 // The shaders themselves are run, turned into C++ (clodwalk_hlsl_to_cpp.cpp, clodwalk_variant.cpp): the object, node, leaf and cluster
 // kernels for raster alone, for rays alone and for both, and raster's phase 2. The hierarchies are random and need not make sense: pages
@@ -64,7 +64,8 @@ public:
 	// `routes`: some draws have materials that do not write depth.
 	Builder(World& world, uint32_t seed, bool routes) : m_world(world), m_routes(routes) { m_random.engine.seed(seed); }
 
-	void Build(uint32_t seed)
+	// everythingIn: no page is missing.
+	void Build(uint32_t seed, bool everythingIn = false)
 	{
 		World& w = m_world;
 		w.seed = seed;
@@ -91,8 +92,18 @@ public:
 			}
 		}
 		for (uint32_t part = static_cast<uint32_t>(m_parts.size()); part-- > 0u;) BuildPart(part);
-		Store(place);
+		Store(place, everythingIn);
 		BuildDraws();
+	}
+
+	uint32_t PartCount() const { return static_cast<uint32_t>(m_parts.size()); }
+	uint32_t EntryCount(uint32_t part) const { return static_cast<uint32_t>(m_parts[part].pages.size()); }
+	uint32_t Address(uint32_t part, uint32_t entry) const { return m_parts[part].pages[entry].address; }
+	// Not of a root page, which is not in its own directory.
+	void SetIn(uint32_t part, uint32_t entry, bool in)
+	{
+		const uint32_t root = Address(part, 0u);
+		m_world.heap[kSlab0 + (root >> kPoolBufferBits)][(root & ((1u << kPoolBufferBits) - 1u)) * 1024u + kDirectory / 4u + entry] = in ? Address(part, entry) : 0u;
 	}
 
 private:
@@ -230,10 +241,10 @@ private:
 	}
 
 	// Which pages are in, and all of it in the heap.
-	void Store(uint32_t pages)
+	void Store(uint32_t pages, bool everythingIn)
 	{
 		World& w = m_world;
-		const uint32_t allIn = m_random.Chance(25) ? 100u : 88u;
+		const uint32_t allIn = m_random.Chance(25) || everythingIn ? 100u : 88u;
 		std::vector<uint32_t>& roots = w.heap[kRootPages];
 		std::vector<uint32_t>& metadata = w.heap[kMetadata];
 		roots.assign(m_parts.size(), 0u);
@@ -500,6 +511,53 @@ int Agree(World& world, uint32_t seed, uint32_t count)
 	return 0;
 }
 
+// A page that nothing uses goes. If that made a view ask for it, it would be read and go for ever while the camera stands still. So with every page
+// in, a view uses each page that it would ask for.
+int Settles(World& world, uint32_t seed, uint32_t count)
+{
+	for (const char* name : { "raster_voxels", "raster_triangles", "rays_keeping", "raster_voxels_routes", "raster_triangles_routes" }) {
+		const Walk& walk = Find(name);
+		const auto look = [&](Lists& lists) {
+			walk.phase1(world, lists);
+			if (std::string(name) != "rays_keeping") walk.phase2(world, lists);
+		};
+		uint32_t used = 0u, unused = 0u, asked = 0u;
+		for (uint32_t scene = seed; scene < seed + count; ++scene) {
+			Builder builder(world, scene, std::string(name).ends_with("_routes"));
+			builder.Build(scene, true);
+			Lists all;
+			look(all);
+			if (all.dropped != 0u) continue;
+			if (!all.requests.empty()) {
+				std::printf("BROKEN: every page is in, and %s, seed %u, asks for one\n", name, scene);
+				return 2;
+			}
+			for (uint32_t part = 0u; part < builder.PartCount(); ++part) {
+				for (uint32_t entry = 1u; entry < builder.EntryCount(part); ++entry) {
+					const uint32_t address = builder.Address(part, entry);
+					const bool isUsed = (all.used[address >> 5u] & 1u << (address & 31u)) != 0u;
+					builder.SetIn(part, entry, false);
+					Lists without;
+					look(without);
+					builder.SetIn(part, entry, true);
+					if (!isUsed && !without.requests.empty()) {
+						std::printf("FAIL %s, seed %u: page %u of part %u is not used, and is asked for once it is gone\n", name, scene, entry, part);
+						return 1;
+					}
+					++(isUsed ? used : unused);
+					asked += without.requests.empty() ? 0u : 1u;
+				}
+			}
+		}
+		std::printf("%s: %u pages used, %u not; %u asked for once they were gone\n", name, used, unused, asked);
+		if (used == 0u || unused == 0u || asked == 0u) {
+			std::printf("BROKEN: the scenes leave something out\n");
+			return 2;
+		}
+	}
+	return 0;
+}
+
 int Faults(World& world, uint32_t seed, uint32_t count)
 {
 	int missed = 0;
@@ -532,6 +590,7 @@ int main(int argc, char** argv)
 	Prepare(world);
 	if (mode == "agree") return Agree(world, seed, count);
 	if (mode == "faults") return Faults(world, seed, count);
-	std::puts("usage: clodwalk_combined_test agree|faults [seed] [count]");
+	if (mode == "settles") return Settles(world, seed, count);
+	std::puts("usage: clodwalk_combined_test agree|faults|settles [seed] [count]");
 	return 2;
 }

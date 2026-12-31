@@ -62,6 +62,8 @@ add_library(CLodEvalCore STATIC
     "src/Core/Process.h"
     "src/Core/Results.cpp"
     "src/Core/Results.h"
+    "src/Core/SharingCensus.cpp"
+    "src/Core/SharingCensus.h"
     "src/Core/SourceTextures.cpp"
     "src/Core/SourceTextures.h"
     "src/Core/TriangleGrid.cpp"

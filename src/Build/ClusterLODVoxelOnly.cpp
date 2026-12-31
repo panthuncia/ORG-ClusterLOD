@@ -84,6 +84,7 @@ namespace clod_detail
 		uint32_t raysPerCell,
 		const std::vector<std::byte>* skinningVertices,
 		const VoxelCoverageMaterialSampler* coverageMaterialSampler,
+		MergeVoxelCoverage& coverage,
 		MergeVoxelization& out)
 	{
 		ZoneScopedN("ClusterLODUtilities::VoxelizeMergeTriangles");
@@ -115,18 +116,20 @@ namespace clod_detail
 		const DirectX::XMFLOAT3 gridMax(center.x + 0.5f * extent, center.y + 0.5f * extent, center.z + 0.5f * extent);
 
 		// One refinement domain; AppendMergeVoxelGroup names the real one.
-		const std::vector<int32_t> refinedGroups(indices.size() / 3u, 0);
-		VoxelSourceTriangleBVH coverage;
-		coverage.Build(&vertices, vertexStrideBytes, &indices, skinningVertices, skinningVertices ? sizeof(MergeSkinVertex) : 0u, &refinedGroups, true);
+		if (coverage.refinedGroups.empty())
+		{
+			coverage.refinedGroups.assign(indices.size() / 3u, 0);
+			coverage.triangles.Build(&vertices, vertexStrideBytes, &indices, skinningVertices, skinningVertices ? sizeof(MergeSkinVertex) : 0u, &coverage.refinedGroups, true);
+		}
 		VoxelizeTrianglesInput input{};
 		input.vertices = &vertices;
 		input.vertexStrideBytes = vertexStrideBytes;
 		input.triangleIndices = &indices;
-		input.triangleRefinedGroupIds = &refinedGroups;
+		input.triangleRefinedGroupIds = &coverage.refinedGroups;
 		input.skinningVertices = skinningVertices;
 		input.skinningVertexStrideBytes = skinningVertices ? sizeof(MergeSkinVertex) : 0u;
 		input.doubleSidedTriangles = true;
-		input.coverageSourceTriangles = coverage.IsValid() ? &coverage : nullptr;
+		input.coverageSourceTriangles = coverage.triangles.IsValid() ? &coverage.triangles : nullptr;
 		input.coverageMaterialSampler = coverageMaterialSampler;
 		input.aabbMin = gridMin;
 		input.aabbMax = gridMax;

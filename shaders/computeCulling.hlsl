@@ -968,11 +968,11 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     const CLodNodeAddress firstChild = { node.target };
     uint childPage = nodeLocalId & CLOD_PAGE_ADDRESS_MASK;
     if (CLodNodeAddressEntry(firstChild) != nodePageHeader.entry) {
-        // Not in: what is behind it is not either, and the clusters that refine into that draw.
+        // Not in: what is behind it is not either, and the clusters that refine into that draw. In: used, also when no child is seen.
         CLodWalkMissing missingHierarchy = (CLodWalkMissing)0;
         const uint directory = CLodEnterPageOwner(nodeLocalId, nodePageHeader);
         if (!CLodEntryUsable(directory, nodePageHeader.owner, CLodNodeAddressEntry(firstChild), walkView,
-                CLodWalkPriority(nodeErrors), CLodWalkAsks(walkedFor), false, missingHierarchy)) {
+                CLodWalkPriority(nodeErrors), CLodWalkAsks(walkedFor), CLodWalkKeeps(walkedFor), missingHierarchy)) {
             return;
         }
         childPage = CLodPageInPart(directory, CLodNodeAddressEntry(firstChild));

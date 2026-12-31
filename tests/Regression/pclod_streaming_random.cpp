@@ -18,6 +18,8 @@
 //   tickcost    a service pass costs the same with ten times the pages in, all in use and nothing changing
 //   budget      AllocateProportionalBudget: bounds, quanta, sums, flags and shares
 //   pagepool    PagePool's pages never overlap, stay where they are and always have memory while slabs come, go and change class
+//   fullpool    with every class wanting more than there is, each gets pages and the slabs come to rest
+//   pack        the pages of a whole cache take what their classes say, and few slabs more
 //
 // The device is WARP and gets no command list: it only backs the buffers and timelines those classes own.
 // Exit code: 0 pass, 1 bug, 2 broken control or setup.
@@ -845,17 +847,20 @@ struct SceneKind {
 	bool forgetSecondParents = false;
 };
 
+uint32_t SlabBytesFor(const clod::PagePool::Config& pool, uint32_t size) { return size <= pool.largestSmallPage ? std::min(pool.smallSlabSize, pool.slabSize) : pool.slabSize; }
 // The slabs that all pages of a class together need, if nothing else is in them.
 uint32_t SlabsFor(const clod::PagePool::Config& pool, const std::vector<uint32_t>& pageBytes) {
 	uint32_t slabs = 0;
+	uint64_t smallBytes = 0; // bytes of small slabs
 	uint32_t below = 0;
 	for (const uint32_t size : pool.pageSizes) {
-		if (size <= below) continue;
 		const uint32_t count = static_cast<uint32_t>(std::ranges::count_if(pageBytes, [&](uint32_t bytes) { return bytes > below && bytes <= size; }));
-		slabs += (count + pool.slabSize / size - 1u) / (pool.slabSize / size);
+		const uint32_t slab = SlabBytesFor(pool, size), needed = (count + slab / size - 1u) / (slab / size);
+		if (slab < pool.slabSize) smallBytes += uint64_t{ needed } * slab;
+		else slabs += needed;
 		below = size;
 	}
-	return slabs;
+	return slabs + static_cast<uint32_t>((smallBytes + pool.slabSize - 1u) / pool.slabSize);
 }
 
 // The sizes of all pages that a group's page needs, with it: what it waits for, and the base.
@@ -899,7 +904,7 @@ FakeMesh MakeMesh(Random& random, const randompart::Shape& wanted, const clod::P
 			AddClosure(mesh, mesh.EntryOf(local), entries);
 			std::map<uint32_t, uint32_t> classes;
 			for (const uint32_t bytes : BytesOf(mesh, entries)) ++classes[*std::ranges::lower_bound(pool.pageSizes, bytes)];
-			for (const auto& [size, count] : classes) fits &= count <= pool.slabSize / size;
+			for (const auto& [size, count] : classes) fits &= count <= SlabBytesFor(pool, size) / size;
 			fits &= mesh.Ancestors(local, 3u).size() <= 8u;
 		}
 		if (fits) {
@@ -915,11 +920,12 @@ Scene MakeScene(uint64_t seed, const SceneKind& kind) {
 	Scene scene;
 	const bool large = random.Chance(30);
 	scene.pool.slabSize = 256u * 1024u;
+	scene.pool.smallSlabSize = scene.pool.slabSize >> random.Below(2u);
 	scene.pool.pinnedSlabSize = 256u * 1024u;
-	scene.pool.pageSizes.back() = 128u * 1024u; // a slab has two pages at least
+	for (uint32_t c = 8u; c < scene.pool.pageSizes.size(); ++c) scene.pool.pageSizes[c] = (c - 7u) * 16u * 1024u + 64u * 1024u; // to 128 KiB: a slab has two pages at least
 	scene.pool.pinnedBytes = 16ull << 20u; // more than a scene pins
 	// As many slabs as there are classes, or a few more.
-	scene.slabs = (large ? 5u : 4u) + (random.Chance(50) ? 0u : random.Below(4u));
+	scene.slabs = (large ? 7u : 6u) + (random.Chance(50) ? 0u : random.Below(4u));
 	scene.pool.streamingBytes = uint64_t{ scene.slabs } * scene.pool.slabSize;
 	scene.memories = fakeslabs::Install(scene.pool);
 	scene.pool.debugName = "PclodPool";
@@ -1737,7 +1743,7 @@ std::string CaseIdle(uint64_t seed, std::string& text) {
 	const uint32_t everything = countUsable(0u, 60u);
 	uint32_t entries = 0;
 	for (const FakeMesh& mesh : storage.Meshes()) entries += mesh.Pages().EntryCount();
-	if (!pool.CanGrow()) return "a pool that can grow";
+	if (!pool.CanGrow(0u)) return "a pool that can grow";
 	if (everything != entries) return "every page in, got " + std::to_string(everything) + " of " + std::to_string(entries);
 	const uint64_t slabBytes = pool.GetGeneralSlabBytes(), pageBytes = pool.GetGeneralPageBytes();
 	const uint32_t always = countUsable(0u, 1u), firstHalf = countUsable(1u, 30u), secondHalf = countUsable(30u, 60u);
@@ -1878,8 +1884,9 @@ std::string CasePagePool(uint64_t seed, std::string& text) {
 	using Role = clod::PagePool::Role;
 	clod::PagePool::Config config;
 	config.slabSize = 512u * 1024u << random.Below(2u);
+	config.smallSlabSize = config.slabSize >> random.Below(3u);
 	config.pinnedSlabSize = 512u * 1024u;
-	config.streamingBytes = uint64_t{ config.slabSize } * random.Range(1u, 8u);
+	config.streamingBytes = uint64_t{ config.slabSize } * random.Range(1u, 8u) + uint64_t{ config.smallSlabSize } * random.Below(4u);
 	config.pinnedBytes = uint64_t{ config.pinnedSlabSize } * random.Range(1u, 6u);
 	config.bufferBytes = 4ull << 20u;
 	config.settleTicks = random.Below(8u);
@@ -1901,6 +1908,10 @@ std::string CasePagePool(uint64_t seed, std::string& text) {
 	pool.SetUploadBatch(batch);
 	const std::vector<std::byte> bytes(128u);
 	uint32_t left = 0u, moves = 0u;
+	std::set<uint32_t> had; // the addresses that had pages, until their slab is said to be gone
+	const auto update = [&](const clod::PagePool::Tick& tick) {
+		for (const auto& [first, last] : pool.Update(tick).gone) had.erase(had.lower_bound(first), had.upper_bound(last));
+	};
 	const uint32_t steps = random.Range(50u, 400u);
 	for (uint32_t step = 0; step < steps; ++step) {
 		text = std::to_string(taken.size()) + " pages taken, step " + std::to_string(step);
@@ -1921,7 +1932,7 @@ std::string CasePagePool(uint64_t seed, std::string& text) {
 			const uint32_t page = pool.TakePage(role, c);
 			if (page == clod::PagePool::kNoPage) {
 				pool.Want(role, c, pool.GetClassPageSize(c));
-				if (role == Role::Streaming && !pool.CanGrow() && pool.MoveSlabTo(c)) ++moves;
+				if (role == Role::Streaming && !pool.CanGrow(c) && pool.MoveSlabTo(c)) ++moves;
 				continue;
 			}
 			const uint32_t address = pool.GetPageAddress(page);
@@ -1930,6 +1941,7 @@ std::string CasePagePool(uint64_t seed, std::string& text) {
 				uint64_t{ address & ((1u << clod::PagePool::kPageAddressOffsetBits) - 1u) } << clod::PagePool::kPageAddressStepShift != place.offset)
 				return "an address that names the place of page " + std::to_string(page) + ", got " + std::to_string(address);
 			if (place.size != pool.GetClassPageSize(c) || pool.IsPinned(page) != place.pinned) return "a page of the class and kind asked for, got another";
+			had.insert(address);
 			if (!taken.try_emplace(page, place).second) return "a page nobody has, got page " + std::to_string(page) + " again";
 			if (random.Chance(70)) {
 				pool.UploadPage(page, bytes, 1u);
@@ -1954,7 +1966,7 @@ std::string CasePagePool(uint64_t seed, std::string& text) {
 		std::erase_if(uploads, [&](const auto& upload) { return upload.second <= arrived; });
 		clod::PagePool::Tick tick{ .seconds = step * 0.016, .arrivedUploads = arrived };
 		tick.ahead.fill(random.Chance(80));
-		pool.Update(tick);
+		update(tick);
 		if (random.Chance(70)) fakeslabs::Settle(pool); // or it comes later
 		std::map<std::pair<uint32_t, uint64_t>, uint32_t> places;
 		uint64_t streaming = 0u, pinned = 0u;
@@ -1980,10 +1992,168 @@ std::string CasePagePool(uint64_t seed, std::string& text) {
 		pool.GivePage(page);
 	}
 	for (uint32_t i = 0; i < 40u; ++i) {
-		pool.Update({ .seconds = steps * 0.016 + 1.0 + i, .arrivedUploads = batch });
+		update({ .seconds = steps * 0.016 + 1.0 + i, .arrivedUploads = batch });
 		fakeslabs::Settle(pool);
 	}
 	if (pool.GetGeneralSlabBytes() + pool.GetPinnedSlabBytes() != 0u) return "an empty pool without memory, got " + std::to_string(pool.GetGeneralSlabBytes() + pool.GetPinnedSlabBytes()) + " bytes";
+	if (!had.empty()) return "every place named that went, got " + std::to_string(had.size()) + " left out, the first " + std::to_string(*had.begin());
+	return {};
+}
+
+// ---- fullpool
+
+// Contract (PagePool::MoveSlabTo): at the limit, with every class wanting more than there is and nothing cold, every class gets a slab's pages and
+// then nothing moves any more. What some class no longer needs goes to those that do.
+std::string CaseFullPool(uint64_t seed, std::string& text) {
+	Random random(seed);
+	using Role = clod::PagePool::Role;
+	constexpr uint32_t kClasses = clod::PagePool::kPageSizeClassCount;
+	clod::PagePool::Config config;
+	config.slabSize = 512u * 1024u;
+	config.pinnedSlabSize = 512u * 1024u;
+	config.smallSlabSize = config.slabSize / 4u;
+	const uint32_t slabs = random.Range(kClasses, 2u * kClasses);
+	config.streamingBytes = uint64_t{ config.slabSize } * slabs;
+	config.pinnedBytes = config.pinnedSlabSize;
+	config.settleTicks = random.Below(8u);
+	config.quietTicks = random.Below(4u);
+	config.debugName = "PclodFullPool";
+	fakeslabs::Install(config, false);
+	clod::PagePool pool(config);
+	std::array<std::set<uint32_t>, kClasses> taken;
+	std::array<uint64_t, kClasses> want{};
+	// The first ones come in any order and fill the pool before the others ask.
+	std::array<uint32_t, kClasses> from{};
+	for (uint32_t& tick : from) tick = random.Chance(50) ? 0u : random.Below(200u);
+	want.fill(UINT64_MAX);
+	std::array<bool, kClasses> greedy{}; // misses more in a tick than a slab has
+	for (bool& each : greedy) each = random.Chance(50);
+	uint32_t moves = 0u, lastMove = 0u, tick = 0u;
+	double seconds = 0.0;
+	const auto run = [&](uint32_t ticks) {
+		for (const uint32_t end = tick + ticks; tick < end; ++tick) {
+			for (uint32_t c = 0u, first = random.Below(kClasses); c < kClasses; ++c) {
+				const uint32_t each = (first + c) % kClasses;
+				if (tick < from[each]) continue;
+				while (taken[each].size() < want[each]) {
+					const uint32_t page = pool.TakePage(Role::Streaming, each);
+					if (page == clod::PagePool::kNoPage) {
+						pool.Want(Role::Streaming, each, greedy[each] ? 4u * config.slabSize : pool.GetClassPageSize(each));
+						if (!pool.CanGrow(each) && pool.MoveSlabTo(each)) ++moves, lastMove = tick;
+						break;
+					}
+					taken[each].insert(page);
+				}
+			}
+			if (pool.Leaving().pageCount != 0u) {
+				for (auto& pages : taken) {
+					for (auto it = pages.lower_bound(pool.Leaving().firstPage); it != pages.end() && pool.IsPageLeaving(*it); it = pages.erase(it)) pool.GivePage(*it);
+				}
+			}
+			pool.Update({ .seconds = seconds += 0.016 });
+			fakeslabs::Settle(pool);
+		}
+	};
+	const auto check = [&](const char* when) -> std::string {
+		text = std::to_string(slabs) + " slabs, " + std::to_string(moves) + " moves, the last in tick " + std::to_string(lastMove) + " of " + std::to_string(tick);
+		for (uint32_t c = 0u; c < kClasses; ++c)
+			if (want[c] != 0u && taken[c].empty()) return std::string("pages for every class ") + when + ", got none of " + std::to_string(pool.GetClassPageSize(c) / 1024u) + " KiB";
+		if (lastMove + 200u > tick) return std::string("slabs at rest ") + when + ", got a move " + std::to_string(tick - lastMove) + " ticks ago";
+		if (pool.GetGeneralSlabBytes() > config.streamingBytes) return "no more than the limit";
+		return {};
+	};
+	run(1000u);
+	if (std::string error = check("once all want them"); !error.empty()) return error;
+	// Some want nothing any more. Their slabs go to the others.
+	for (uint32_t c = 0u; c < kClasses; ++c) {
+		if (c == kClasses - 1u || random.Chance(50)) continue;
+		want[c] = 0u;
+		for (const uint32_t page : std::exchange(taken[c], {})) pool.GivePage(page);
+	}
+	run(1000u);
+	if (std::string error = check("after some went"); !error.empty()) return error;
+	uint64_t free = config.streamingBytes - pool.GetGeneralSlabBytes();
+	for (uint32_t c = 0u; c < kClasses; ++c) {
+		const auto use = pool.GetClassUse(Role::Streaming, c);
+		free += uint64_t{ use.pages - use.used } * pool.GetClassPageSize(c);
+	}
+	if (free > config.slabSize) return "the whole pool in use again, got " + std::to_string(free) + " bytes free";
+	return {};
+}
+
+// ---- pack
+
+// The pages of a whole Skyrim cache (2026-12-30, docs/clod-stage-9-study.md) by their size in 4 KiB steps: all that classes can tell apart.
+constexpr std::array<uint32_t, 64> kPackBase{
+		15282, 5088, 2150, 1474, 1194, 968, 1030, 947, 886, 614, 603, 519, 471, 459, 416, 373, 428, 374, 330, 293, 277, 246,
+		254, 250, 208, 251, 183, 195, 181, 160, 182, 147, 150, 126, 98, 95, 92, 81, 75, 72, 49, 59, 47, 41,
+		54, 38, 30, 31, 43, 32, 33, 34, 35, 40, 19, 18, 27, 25, 29, 19, 19, 20, 89, 318 };
+constexpr std::array<uint32_t, 64> kPackOther{
+		268, 12721, 7239, 4978, 3801, 3199, 2424, 1939, 1813, 1379, 1477, 1344, 1349, 1395, 1367, 1728, 849, 631, 664, 696, 579, 558,
+		588, 560, 701, 702, 543, 491, 552, 595, 714, 618, 338, 294, 258, 292, 257, 277, 264, 272, 270, 331, 373, 414,
+		439, 435, 514, 583, 451, 555, 502, 506, 589, 752, 910, 1078, 1122, 1424, 1586, 1764, 1940, 1831, 2093, 2585 };
+
+// Contract: a page gets the smallest class that holds it, and the pool holds what the study counted, with at most a slab per class that
+// is part-filled and no slab without a page.
+std::string CasePack(uint64_t, std::string& text) {
+	using Role = clod::PagePool::Role;
+	constexpr uint32_t kClasses = clod::PagePool::kPageSizeClassCount;
+	const auto measure = [&](Role role, const std::array<uint32_t, 64>& pack, uint32_t oneOf, uint64_t& pageBytes, uint64_t& slabBytes) -> std::string {
+		clod::PagePool::Config config;
+		config.streamingBytes = 2ull << 30u;
+		config.pinnedBytes = 2ull << 30u;
+		config.settleTicks = 4u; // room that was asked for ahead goes again
+		config.debugName = "PclodPackPool";
+		fakeslabs::Install(config, false);
+		clod::PagePool pool(config);
+		pageBytes = 0u;
+		std::array<uint64_t, kClasses> wanted{};
+		std::array<uint32_t, kClasses> pages{};
+		for (uint32_t steps = 1u; steps <= pack.size(); ++steps) {
+			for (const uint32_t bytes : { steps * 4096u - 4095u, steps * 4096u }) {
+				const uint32_t c = pool.SelectPageSizeClassIndex(bytes);
+				uint32_t least = kClasses - 1u;
+				for (uint32_t each = 0u; each < kClasses; ++each)
+					if (clod::kPageClassBytes[each] >= bytes) least = std::min(least, each);
+				if (c != least) return "the smallest class that holds " + std::to_string(bytes) + " bytes, got " + std::to_string(pool.GetClassPageSize(c));
+				if (bytes % 4096u != 0u) continue;
+				const uint32_t count = (pack[steps - 1u] + oneOf - 1u) / oneOf;
+				pages[c] += count;
+				wanted[c] += uint64_t{ count } * pool.GetClassPageSize(c);
+			}
+		}
+		for (uint32_t tick = 0u; tick < 60u; ++tick) {
+			for (uint32_t c = 0u; c < kClasses; ++c) {
+				for (; pages[c] != 0u && pool.TakePage(role, c) != clod::PagePool::kNoPage; --pages[c]) {}
+				if (pages[c] != 0u) pool.Want(role, c, uint64_t{ pages[c] } * pool.GetClassPageSize(c));
+			}
+			pool.Update({ .seconds = tick * 0.1 });
+			fakeslabs::Settle(pool);
+		}
+		uint64_t most = 0u; // the memory whole slabs of each class need, and the room each keeps
+		for (uint32_t c = 0u; c < kClasses; ++c) {
+			const auto use = pool.GetClassUse(role, c);
+			if (pages[c] != 0u) return "every page in, got some of " + std::to_string(pool.GetClassPageSize(c)) + " bytes left";
+			const uint64_t size = pool.GetClassPageSize(c), slab = role == Role::Pinned ? config.pinnedSlabSize : size <= config.largestSmallPage ? config.smallSlabSize : config.slabSize;
+			if (wanted[c] != 0u) most += ((wanted[c] / size + 1u + slab / size - 1u) / (slab / size) + 1u) * slab;
+			if (use.used * size != wanted[c]) return "as many pages as were taken";
+			pageBytes += use.used * size;
+		}
+		slabBytes = role == Role::Pinned ? pool.GetPinnedSlabBytes() : pool.GetGeneralSlabBytes();
+		if (slabBytes < pageBytes || slabBytes > most) return "at most a slab more than each class fills, got " + std::to_string(slabBytes >> 20u) + " MiB for " + std::to_string(pageBytes >> 20u);
+		return {};
+	};
+	struct Side {
+		uint64_t pages = 0u, slabs = 0u;
+	} base, other;
+	if (std::string error = measure(Role::Pinned, kPackBase, 1u, base.pages, base.slabs); !error.empty()) return "base: " + error;
+	if (std::string error = measure(Role::Streaming, kPackOther, 16u, other.pages, other.slabs); !error.empty()) return "streaming: " + error;
+	const auto mib = [](uint64_t bytes) { return static_cast<double>(bytes) / 1048576.0; };
+	char figures[160];
+	std::snprintf(figures, sizeof(figures), "base %.1f MiB in slabs of %.0f; a sixteenth of the others %.1f in %.0f", mib(base.pages), mib(base.slabs), mib(other.pages), mib(other.slabs));
+	text = figures;
+	std::printf("pack: %s\n", figures);
+	if (std::fabs(mib(base.pages) - 1322.1) > 0.06) return "the study's 1322.1 MiB, got " + text;
 	return {};
 }
 
@@ -2017,13 +2187,15 @@ const Property kProperties[] = {
 	{ "idle", &CaseIdle, 8u, {} },
 	{ "budget", &CaseBudget, 200000u, {} },
 	{ "pagepool", &CasePagePool, 100u, {} },
+	{ "fullpool", &CaseFullPool, 60u, {} },
+	{ "pack", &CasePack, 1u, {} },
 };
 
 int RunProperty(int argc, char** argv, org::Runtime& runtime) {
 	const std::string_view name = argc > 1 ? argv[1] : "";
 	const auto property = std::find_if(std::begin(kProperties), std::end(kProperties), [&](const Property& p) { return name == p.name; });
 	if (property == std::end(kProperties)) {
-		std::puts("usage: pclod_streaming_random residency|cancelled|parents|portals|lateparts|smallpool|model|tickcost|idle|budget|pagepool [seed] [count]");
+		std::puts("usage: pclod_streaming_random residency|cancelled|parents|portals|lateparts|smallpool|model|tickcost|idle|budget|pagepool|fullpool|pack [seed] [count]");
 		return kBroken;
 	}
 	const uint64_t firstSeed = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 1000u;
