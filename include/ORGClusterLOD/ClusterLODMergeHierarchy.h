@@ -141,6 +141,9 @@ struct ClusterLODMergeSettings
 	// empty.
 	std::vector<ClusterLODExternalPart> externalParts;
 	std::vector<uint32_t> paletteParts;
+	// What each palette slot's material lets through: a node's voxels are made from the rest. Slots past the end, and those of embedded
+	// meshes, let nothing through. Not copied.
+	std::span<const VoxelCoverageMaterial> slotCoverage;
 	// The merged meshes items embed (ClusterLODMergeItem::embeddedMesh). Not copied: they must outlive the build.
 	std::span<const ClusterLODMergeEmbeddedMesh> embeddedMeshes;
 	// One mesh of all items: built also when nothing merges, and of a single item.

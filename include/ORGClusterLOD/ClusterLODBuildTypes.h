@@ -42,6 +42,7 @@ struct VoxelCoverageHit
 	DirectX::XMFLOAT3 trianglePositions[3]{};
 	DirectX::XMFLOAT2 triangleUvs[3]{};
 	float barycentrics[3]{};
+	const std::byte* vertices[3]{}; // the corners as the builder was given them, whole
 };
 
 struct VoxelCoverageMaterialSample
@@ -53,6 +54,15 @@ struct VoxelCoverageMaterialSample
 };
 
 using VoxelCoverageMaterialSampler = std::function<VoxelCoverageMaterialSample(const VoxelCoverageHit&)>;
+
+// What a material lets through, for the voxels of the triangles that have it (MeshIngest::SetCoverageMaterial,
+// ClusterLODMergeSettings::slotCoverage).
+struct VoxelCoverageMaterial
+{
+	VoxelCoverageMaterialSampler sampler; // empty: nothing. Called from several threads at once.
+	uint32_t uvSet = 0; // the UV set that VoxelCoverageHit::uv and triangleUvs hold for it. The voxels themselves keep set 0.
+	std::string identity; // names what the sampler does, for the caller's cache identities. The builder does not read it.
+};
 
 namespace clod_texture { struct Texture; }
 

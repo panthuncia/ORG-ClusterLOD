@@ -1905,6 +1905,11 @@ namespace
 					.triangleUvs = { uv0, uv1, uv2 },
 					.barycentrics = { hitW, hitU, hitV },
 				};
+				for (uint32_t corner = 0; corner < 3u; ++corner)
+				{
+					materialHit.vertices[corner] = sourceTriangles.Vertices()->data() +
+						static_cast<size_t>((*sourceTriangles.TriangleIndices())[size_t{ triLocalIdx } * 3u + corner]) * sourceTriangles.VertexStrideBytes();
+				}
 				if (!ApplyCoverageMaterialSample(materialSampler, materialHit, candidateNormal, candidateWeight))
 				{
 					traceTMin = nextTraceTMin;

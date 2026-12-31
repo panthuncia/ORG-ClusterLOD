@@ -178,6 +178,9 @@ namespace org::clod::clod_detail {
 		VoxelGroupPayload payload;
 		uint32_t cubes = 0;
 	};
+	// The material's sampler for vertices that hold its UV set at this byte offset.
+	VoxelCoverageMaterialSampler VoxelCoverageSamplerAt(VoxelCoverageMaterialSampler sampler, size_t uvOffset);
+
 	// The triangles to trace, made by the first voxelization of them and used again for other widths.
 	struct MergeVoxelCoverage
 	{
@@ -193,6 +196,7 @@ namespace org::clod::clod_detail {
 		float voxelWidth,
 		uint32_t raysPerCell,
 		const std::vector<std::byte>* skinningVertices, // MergeSkinVertex by vertex, or null
+		const VoxelCoverageMaterialSampler* coverageMaterialSampler, // or null
 		MergeVoxelCoverage& coverage,
 		MergeVoxelization& out);
 	// An accepted voxelization as group `groupIndex`, every cell refining into refinedGroup: its packed records go into

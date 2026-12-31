@@ -129,6 +129,7 @@ CLodGeometryStore::CLodGeometryStore() {
 
 CLodGeometryStore::~CLodGeometryStore() {
 	StopPartLoads();
+	m_clodDiskStreaming.reset(); // its reads use the pool and the parts
 }
 
 std::vector<CLodStoreTable> CLodGeometryStore::PublishedTables() const {

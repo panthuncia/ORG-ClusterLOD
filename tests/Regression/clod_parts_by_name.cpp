@@ -149,24 +149,32 @@ class HeldTasks final : public clod::ICLodTaskRunner {
 	};
 	struct Scope final : clod::ICLodTaskScope {
 		explicit Scope(HeldTasks& owner) : tasks(owner) {}
-		void Cancel() noexcept override { tasks.m_held.clear(); }
+		void Cancel() noexcept override {
+			cancelled = true;
+			std::erase_if(tasks.m_held, [](const Held& held) { return held.scope != nullptr && held.scope->cancelled; });
+		}
 		void Wait() override {}
 		void CancelAndWait() override { Cancel(); }
 		HeldTasks& tasks;
+		bool cancelled = false;
+	};
+	struct Held {
+		std::shared_ptr<Scope> scope;
+		clod::CLodTask task;
 	};
 
 public:
 	std::shared_ptr<clod::ICLodTaskScope> CreateScope(std::string_view) override { return std::make_shared<Scope>(*this); }
-	bool Submit(const std::shared_ptr<clod::ICLodTaskScope>&, clod::CLodTaskLane, clod::CLodTaskKind, std::string_view, clod::CLodTask task) override {
-		m_held.push_back(std::move(task));
+	bool Submit(const std::shared_ptr<clod::ICLodTaskScope>& scope, clod::CLodTaskLane, clod::CLodTaskKind, std::string_view, clod::CLodTask task) override {
+		m_held.push_back({ std::static_pointer_cast<Scope>(scope), std::move(task) });
 		return true;
 	}
-	bool SubmitBlockingIo(const std::shared_ptr<clod::ICLodTaskScope>&, clod::CLodTaskKind, std::string_view, clod::CLodTask operation, clod::CLodTaskLane,
+	bool SubmitBlockingIo(const std::shared_ptr<clod::ICLodTaskScope>& scope, clod::CLodTaskKind, std::string_view, clod::CLodTask operation, clod::CLodTaskLane,
 		clod::CLodTask continuation) override {
-		m_held.push_back([operation = std::move(operation), continuation = std::move(continuation)](const clod::CLodTaskContext& context) {
-			operation(context);
-			continuation(context);
-		});
+		m_held.push_back({ std::static_pointer_cast<Scope>(scope), [operation = std::move(operation), continuation = std::move(continuation)](const clod::CLodTaskContext& context) {
+							  operation(context);
+							  continuation(context);
+						  } });
 		return true;
 	}
 	void ParallelFor(std::string_view, size_t count, const std::function<void(size_t)>& func) override {
@@ -177,14 +185,15 @@ public:
 	bool RunOne(std::mt19937_64& random) {
 		if (m_held.empty()) return false;
 		const size_t index = random() % m_held.size();
-		const clod::CLodTask task = std::move(m_held[index]);
+		const clod::CLodTask task = std::move(m_held[index].task);
 		m_held.erase(m_held.begin() + static_cast<std::ptrdiff_t>(index));
 		task(Context{});
 		return true;
 	}
+	bool Empty() const { return m_held.empty(); }
 
 private:
-	std::vector<clod::CLodTask> m_held;
+	std::vector<Held> m_held;
 };
 
 std::shared_ptr<HeldTasks> g_tasks = std::make_shared<HeldTasks>();
@@ -1276,6 +1285,10 @@ int RunLife(uint64_t first, uint32_t count, bool faulty) {
 	for (uint64_t seed = first; seed < first + count && failures < 3; ++seed, ++cases) {
 		if (std::chrono::steady_clock::now() - begin > std::chrono::seconds(40)) break;
 		org::DeletionManager::GetInstance().DrainAll(); // what the case before left: no queue runs
+		if (!g_tasks->Empty()) {
+			std::printf("BUG clod-life: expected no task of a store that has gone [before seed %llu]\n", static_cast<unsigned long long>(seed));
+			return kBug;
+		}
 		LifeRun run(seed, reference, faulty);
 		const std::string error = run.Play(200u + static_cast<uint32_t>(seed * 7919u % 2500u), seed % 4u != 0u);
 		returns += run.returns, reused += run.reused, resets += run.resets, checks += run.checks, released += run.released, waited += run.waited, held += run.held;

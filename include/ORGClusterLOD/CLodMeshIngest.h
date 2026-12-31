@@ -97,6 +97,15 @@ public:
 		return m_materialAppearance;
 	}
 
+	// What the mesh's material lets through: BuildClusterLODArtifacts makes the voxels from the rest, unless it is given a sampler.
+	void SetCoverageMaterial(std::shared_ptr<const VoxelCoverageMaterial> material) {
+		m_coverageMaterial = std::move(material);
+	}
+
+	const std::shared_ptr<const VoxelCoverageMaterial>& GetCoverageMaterial() const {
+		return m_coverageMaterial;
+	}
+
 	const std::vector<AttributeSetData>& GetAttributeSets() const {
 		return m_attributeSets;
 	}
@@ -184,6 +193,7 @@ protected:
 	std::vector<uint32_t> m_indices;
 	std::vector<AttributeSetData> m_attributeSets;
 	std::shared_ptr<const ClusterLODMaterialAppearance> m_materialAppearance;
+	std::shared_ptr<const VoxelCoverageMaterial> m_coverageMaterial;
 	ClusterLODBuilderSettings m_clusterLODBuilderSettings{};
 };
 
