@@ -57,7 +57,8 @@ public:
 		size_t skinningVertexStrideBytes = 0,
 		const std::vector<int32_t>* triangleRefinedGroupIds = nullptr,
 		bool doubleSidedTriangles = false,
-		bool buildRefinedGroupScenes = true);
+		bool buildRefinedGroupScenes = true,
+		std::span<const uint32_t> firstTriangles = {}); // where each placement of a mesh begins: no UV chart goes on into the next
 	void SetRefinedGroupDomainMap(std::vector<std::vector<int32_t>> refinedGroupDomainMap);
 
 	bool IsValid() const;
@@ -198,6 +199,8 @@ struct PackVoxelGroupInput
 	uint32_t dominantBoneIndex = CLOD_VOXEL_STATIC_BONE_INDEX;
 	// A cube for each bone among the cells of a place, so that every cell follows its own. Otherwise they all follow the one with the most.
 	bool cubePerBone = false;
+	// Cubes along the Morton curve rather than in rows, so that clusters cut from them are compact.
+	bool cubesAlongCurve = false;
 	uint32_t firstCube = 0;
 	uint32_t firstAttribute = 0;
 };
@@ -211,7 +214,8 @@ struct PackedVoxelGroupBuildResult
 };
 
 PackedVoxelGroupBuildResult PackVoxelGroupToCubes(const PackVoxelGroupInput& input);
-void BuildVoxelClustersFromCubes(PackedVoxelGroupBuildResult& packed, uint32_t maxCubesPerCluster);
+// maxBonesPerCluster: a cluster ends before the cube that would give it more bones.
+void BuildVoxelClustersFromCubes(PackedVoxelGroupBuildResult& packed, uint32_t maxCubesPerCluster, uint32_t maxBonesPerCluster = std::numeric_limits<uint32_t>::max());
 
 // Morton sorting: returns a permutation of [0, count) that places positions
 // in 3D Morton (Z-order) order within the given AABB.

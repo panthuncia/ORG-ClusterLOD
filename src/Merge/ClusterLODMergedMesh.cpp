@@ -209,6 +209,67 @@ ClusterLODMergePartInfo DescribeClusterLODMergePart(const ClusterLODPrebuiltData
 	return info;
 }
 
+// ClusterLODMergeGeometry::cuts of a part without portals.
+static std::vector<ClusterLODMergePartCut> CutsFrom(const ClusterLODPrebuiltData& data, const std::function<std::span<const std::byte>(uint32_t)>& pageBlob,
+	const CLodCache::PartTargets& targets, uint32_t branch, float error)
+{
+	constexpr float kStep = 1.1f; // from one cut to the next
+	const CLodPartView part(data);
+	const BranchView view(part, branch);
+	struct Drawn
+	{
+		float from, to; // drawn at the errors in between
+		uint32_t clusters, primitives;
+	};
+	std::vector<Drawn> segments;
+	std::vector<float> errors;
+	std::unordered_map<uint32_t, CLodCache::TrianglePage> trianglePages;
+	std::unordered_map<uint32_t, CLodCache::VoxelPage> voxelPages;
+	for (uint32_t g = 0; g < part.Groups().size(); ++g) {
+		const ClusterLODGroup& group = part.Groups()[g];
+		if (!view.InBranch(g) || (group.flags & kNotClusters) != 0u) continue;
+		const float replaced = view.ReplacementError(g);
+		if (replaced <= error) continue;
+		for (uint32_t s = 0; s < group.segmentCount; ++s) {
+			const ClusterLODGroupSegment& segment = part.Segments()[group.firstSegment + s];
+			uint32_t number = 0;
+			if (!CLodCache::ResolveSegmentMeshPage(data, g, segment, number)) return {};
+			Drawn drawn{ view.Error(segment), replaced, segment.meshletCount, 0u };
+			if (view.IsVoxel(g)) {
+				const auto [page, added] = voxelPages.try_emplace(number);
+				if (added && !CLodCache::VoxelPage::Parse(pageBlob(number), page->second)) return {};
+				if (segment.firstMeshletInPage + segment.meshletCount > page->second.ClusterCount()) return {};
+				for (uint32_t c = 0; c < segment.meshletCount; ++c) drawn.primitives += page->second.Cluster(segment.firstMeshletInPage + c).cubeCount;
+			} else {
+				const auto [page, added] = trianglePages.try_emplace(number);
+				if (added && !CLodCache::TrianglePage::Parse(pageBlob(number), page->second)) return {};
+				if (segment.firstMeshletInPage + segment.meshletCount > page->second.MeshletCount()) return {};
+				for (uint32_t c = 0; c < segment.meshletCount; ++c) drawn.primitives += page->second.Meshlet(segment.firstMeshletInPage + c).triangleCount;
+			}
+			segments.push_back(drawn);
+			if (drawn.from > error) errors.push_back(drawn.from);
+		}
+	}
+	std::ranges::sort(errors);
+	std::vector<ClusterLODMergePartCut> cuts;
+	const auto add = [&](float at) {
+		ClusterLODMergePartCut cut{ .error = at };
+		for (const Drawn& drawn : segments) {
+			if (drawn.from > at || drawn.to <= at) continue;
+			cut.clusters += drawn.clusters;
+			cut.primitives += drawn.primitives;
+		}
+		cut.entryPages = targets.Enter(CLodCache::PartTargets::kWholePart, at, branch).entries;
+		cuts.push_back(std::move(cut));
+	};
+	add(error);
+	for (size_t i = 0; i < errors.size(); ++i) {
+		// The last of those within a step, which is the coarsest.
+		if (errors[i] > cuts.back().error && (i + 1u == errors.size() || errors[i + 1u] > cuts.back().error * kStep)) add(errors[i]);
+	}
+	return cuts;
+}
+
 // page: a page of the mesh by number, null when it cannot be read.
 static ClusterLODMergeCut ExtractCut(const ClusterLODPrebuiltData& data, const std::function<std::span<const std::byte>(uint32_t)>& pageBlob,
 	uint32_t branch, float maxError, const ClusterLODPortalPartCut& portalPart)
@@ -356,6 +417,7 @@ ClusterLODMergeCut ExtractClusterLODMergeCut(
 	if (cut.valid && CLodPartView(part->Tables()).Portals().empty()) {
 		const CLodCache::PartTargets targets(part->Tables(), part->Index(), CLodCache::PartTargets::EntriesOf(part->Tables(), part->Index()));
 		cut.geometry.entryPages = targets.Enter(CLodCache::PartTargets::kWholePart, cut.geometry.error, branch).entries;
+		if (branch == CLOD_BRANCH_VOXEL) cut.geometry.cuts = CutsFrom(part->Tables(), [&](uint32_t page) { return part->Page(page); }, targets, branch, cut.geometry.error);
 	}
 	return cut;
 }
@@ -427,10 +489,12 @@ static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> p
 			// A cluster can wait for no more pages than a link names, so a portal into a large part opens at a coarser cut.
 			for (auto coarser = std::ranges::upper_bound(info.cutErrors, key.first); extracted.valid; ++coarser) {
 				extracted.geometry.entryPages = described[p].targets.Enter(CLodCache::PartTargets::kWholePart, extracted.geometry.error, branch).entries;
-				if (extracted.geometry.entryPages.size() <= CLOD_LINK_MAX_TARGETS || coarser == info.cutErrors.end()) break;
+				// A voxel node chooses among the cuts itself.
+				if (branch == CLOD_BRANCH_VOXEL || extracted.geometry.entryPages.size() <= CLOD_LINK_MAX_TARGETS || coarser == info.cutErrors.end()) break;
 				extracted = ExtractCut(*parts[p].tables, parts[p].page, branch, *coarser, {});
 			}
 			if (!extracted.valid) throw std::runtime_error("ClusterLOD assembly: " + extracted.reason);
+			if (branch == CLOD_BRANCH_VOXEL) extracted.geometry.cuts = CutsFrom(*parts[p].tables, parts[p].page, described[p].targets, branch, extracted.geometry.error);
 			it->second = static_cast<uint32_t>(geometries.size());
 			geometries.push_back(std::move(extracted.geometry));
 		}
@@ -462,7 +526,7 @@ static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> p
 		if (item.keepOpen == 0u) {
 			const float entry = ClusterLODMergeEntryError(settings, part.info.radius, item.partToHierarchy);
 			item.geometry = cut(spec.partIndex, CLOD_BRANCH_TRIANGLE, entry);
-			if (part.voxels) item.voxelGeometry = cut(spec.partIndex, CLOD_BRANCH_VOXEL, entry);
+			if (part.voxels) item.voxelGeometry = cut(spec.partIndex, CLOD_BRANCH_VOXEL, ClusterLODMergeVoxelEntryError(settings, part.info.radius, item.partToHierarchy));
 			voxels |= part.voxels;
 		}
 		items.push_back(std::move(item));

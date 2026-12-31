@@ -14,7 +14,9 @@
 #include <mutex>
 #include <numeric>
 #include <random>
+#include <set>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -22,7 +24,6 @@
 
 #include <embree4/rtcore.h>
 #include <oneapi/tbb/enumerable_thread_specific.h>
-#include <oneapi/tbb/parallel_invoke.h>
 #include <oneapi/tbb/parallel_sort.h>
 #include <oneapi/tbb/task_arena.h>
 #include <spdlog/spdlog.h>
@@ -556,6 +557,31 @@ namespace
 		{
 			chartIds[triangleIndex] = componentMinimum[charts.Find(triangleIndex)];
 		}
+		return chartIds;
+	}
+
+	// The same for the triangles from each of `first` to the next on their own, side by side. The weld is most of the time and has one thread each.
+	std::vector<uint32_t> BuildTriangleUvChartIds(const std::vector<std::byte>& vertices, size_t vertexStrideBytes, const std::vector<uint32_t>& triangleIndices,
+		std::span<const uint32_t> first)
+	{
+		if (first.size() < 2u || vertexStrideBytes == 0u)
+		{
+			return BuildTriangleUvChartIds(vertices, vertexStrideBytes, triangleIndices);
+		}
+		std::vector<uint32_t> chartIds(triangleIndices.size() / 3u);
+		org::clod::ParallelFor("VoxelGroupBuilder::UvCharts", first.size(), [&](size_t i)
+		{
+			const auto begin = triangleIndices.begin() + size_t{ first[i] } * 3u;
+			const auto end = i + 1u < first.size() ? triangleIndices.begin() + size_t{ first[i + 1u] } * 3u : triangleIndices.end();
+			if (begin == end) return;
+			const auto [low, high] = std::minmax_element(begin, end);
+			const uint32_t base = *low;
+			const std::vector<std::byte> own(vertices.begin() + base * vertexStrideBytes, vertices.begin() + (size_t{ *high } + 1u) * vertexStrideBytes);
+			std::vector<uint32_t> indices(begin, end);
+			for (uint32_t& index : indices) index -= base;
+			const std::vector<uint32_t> charts = BuildTriangleUvChartIds(own, vertexStrideBytes, indices);
+			for (size_t t = 0; t < charts.size(); ++t) chartIds[first[i] + t] = first[i] + charts[t];
+		});
 		return chartIds;
 	}
 
@@ -2188,7 +2214,8 @@ void VoxelSourceTriangleBVH::Build(
 	size_t skinningVertexStrideBytes,
 	const std::vector<int32_t>* triangleRefinedGroupIds,
 	bool doubleSidedTriangles,
-	bool buildRefinedGroupScenes)
+	bool buildRefinedGroupScenes,
+	std::span<const uint32_t> firstTriangles)
 {
 	ZoneScopedN("VoxelSourceTriangleBVH::Build");
 	m_vertices = vertices;
@@ -2232,18 +2259,27 @@ void VoxelSourceTriangleBVH::Build(
 			refinedGroupScene.refinedGroup = refinedGroup;
 			refinedGroupScene.sourceTriangleIndices = std::move(sourceTriangleIndices);
 			const std::vector<uint32_t>& triangles = refinedGroupScene.sourceTriangleIndices;
+			(void)rtcGetDeviceError(device); // this thread's; cleared by reading it
 			refinedGroupScene.scene = rtcNewScene(device);
 			RTCGeometry geometry = rtcNewGeometry(device, RTC_GEOMETRY_TYPE_TRIANGLE);
-			DirectX::XMFLOAT3* embreeVertices = static_cast<DirectX::XMFLOAT3*>(rtcSetNewGeometryBuffer(
-				geometry,
-				RTC_BUFFER_TYPE_VERTEX,
-				0,
-				RTC_FORMAT_FLOAT3,
-				sizeof(DirectX::XMFLOAT3),
-				sourceVertexCount));
-			for (size_t vertexIndex = 0; embreeVertices != nullptr && vertexIndex < sourceVertexCount; ++vertexIndex)
+			// Every scene has all the vertices, so they are not copied where they can be read in place: Embree reads 16 bytes for each.
+			if (vertexStrideBytes >= 16u && vertexStrideBytes % 4u == 0u)
 			{
-				embreeVertices[vertexIndex] = ToXM(ReadPosition(*vertices, vertexStrideBytes, static_cast<uint32_t>(vertexIndex)));
+				rtcSetSharedGeometryBuffer(geometry, RTC_BUFFER_TYPE_VERTEX, 0, RTC_FORMAT_FLOAT3, vertices->data(), 0, vertexStrideBytes, sourceVertexCount);
+			}
+			else
+			{
+				DirectX::XMFLOAT3* embreeVertices = static_cast<DirectX::XMFLOAT3*>(rtcSetNewGeometryBuffer(
+					geometry,
+					RTC_BUFFER_TYPE_VERTEX,
+					0,
+					RTC_FORMAT_FLOAT3,
+					sizeof(DirectX::XMFLOAT3),
+					sourceVertexCount));
+				for (size_t vertexIndex = 0; embreeVertices != nullptr && vertexIndex < sourceVertexCount; ++vertexIndex)
+				{
+					embreeVertices[vertexIndex] = ToXM(ReadPosition(*vertices, vertexStrideBytes, static_cast<uint32_t>(vertexIndex)));
+				}
 			}
 
 			EmbreeScene::Triangle* embreeTriangleBuffer = static_cast<EmbreeScene::Triangle*>(rtcSetNewGeometryBuffer(
@@ -2262,7 +2298,15 @@ void VoxelSourceTriangleBVH::Build(
 			rtcAttachGeometry(refinedGroupScene.scene, geometry);
 			rtcReleaseGeometry(geometry);
 			rtcCommitScene(refinedGroupScene.scene);
+			// Such a scene must not be traced: it misses every ray, or worse.
+			const RTCError failure = rtcGetDeviceError(device);
+			const size_t sceneTriangles = triangles.size();
 			embreeScene->refinedGroupScenes.push_back(std::move(refinedGroupScene));
+			if (failure != RTC_ERROR_NONE)
+			{
+				throw std::runtime_error("voxel coverage: the ray tree of " + std::to_string(sceneTriangles) + " triangles could not be built, " +
+					(failure == RTC_ERROR_OUT_OF_MEMORY ? "out of memory" : "Embree error " + std::to_string(static_cast<int>(failure))));
+			}
 			return true;
 		};
 
@@ -2310,9 +2354,10 @@ void VoxelSourceTriangleBVH::Build(
 		}
 	};
 	oneapi::tbb::this_task_arena::isolate([&] {
-		oneapi::tbb::parallel_invoke(
-			[&] { triangleUvChartIds = BuildTriangleUvChartIds(*vertices, vertexStrideBytes, *triangleIndices); },
-			buildScenes);
+		org::clod::ParallelFor("VoxelSourceTriangleBVH::Build", 2, [&](size_t i) {
+			if (i == 0u) triangleUvChartIds = BuildTriangleUvChartIds(*vertices, vertexStrideBytes, *triangleIndices, firstTriangles);
+			else buildScenes();
+		});
 	});
 	embreeScene->triangleUvChartIds = std::move(triangleUvChartIds);
 
@@ -3099,6 +3144,7 @@ PackedVoxelGroupBuildResult PackVoxelGroupToCubes(const PackVoxelGroupInput& inp
 	};
 
 	std::map<std::tuple<int32_t, uint32_t, uint32_t>, CubeAccum> cubeMap; // by refined group, place and bone (cubePerBone), as the cubes are ordered
+	const auto placeInOrder = [&](uint32_t x, uint32_t y, uint32_t z) { return input.cubesAlongCurve ? Morton3D(x, y, z) : PackCubeCoord(x, y, z); };
 
 	for (const VoxelCell& cell : payload.activeCells)
 	{
@@ -3115,7 +3161,7 @@ PackedVoxelGroupBuildResult PackVoxelGroupToCubes(const PackVoxelGroupInput& inp
 		const uint32_t localZ = cell.z & 3u;
 		const uint32_t localBit = localX | (localY << 2u) | (localZ << 4u);
 		const uint32_t cubeCoord = PackCubeCoord(cubeX, cubeY, cubeZ);
-		CubeAccum& accum = cubeMap[{ cell.refinedGroup, cubeCoord, input.cubePerBone ? cell.dominantBoneIndex : 0u }];
+		CubeAccum& accum = cubeMap[{ cell.refinedGroup, placeInOrder(cubeX, cubeY, cubeZ), input.cubePerBone ? cell.dominantBoneIndex : 0u }];
 		accum.cubeCoord = cubeCoord;
 		accum.refinedGroup = cell.refinedGroup;
 		accum.mask |= (uint64_t{ 1 } << localBit);
@@ -3176,7 +3222,7 @@ PackedVoxelGroupBuildResult PackVoxelGroupToCubes(const PackVoxelGroupInput& inp
 	return result;
 }
 
-void BuildVoxelClustersFromCubes(PackedVoxelGroupBuildResult& packed, uint32_t maxCubesPerCluster)
+void BuildVoxelClustersFromCubes(PackedVoxelGroupBuildResult& packed, uint32_t maxCubesPerCluster, uint32_t maxBonesPerCluster)
 {
 	ZoneScopedN("VoxelGroupBuilder::BuildVoxelClustersFromCubes");
 	packed.clusterRecords.clear();
@@ -3207,9 +3253,19 @@ void BuildVoxelClustersFromCubes(PackedVoxelGroupBuildResult& packed, uint32_t m
 			runEnd++;
 		}
 
-		for (uint32_t clusterBegin = runBegin; clusterBegin < runEnd; clusterBegin += clusterLimit)
+		for (uint32_t clusterBegin = runBegin, clusterEnd = runBegin; clusterBegin < runEnd; clusterBegin = clusterEnd)
 		{
-			const uint32_t clusterEnd = std::min(runEnd, clusterBegin + clusterLimit);
+			clusterEnd = std::min(runEnd, clusterBegin + clusterLimit);
+			if (maxBonesPerCluster < clusterEnd - clusterBegin)
+			{
+				std::set<uint32_t> bones;
+				for (uint32_t cubeIndex = clusterBegin; cubeIndex < clusterEnd; ++cubeIndex)
+				{
+					const uint32_t bone = packed.cubeRecords[cubeIndex].dominantBoneIndex;
+					if (bone == CLOD_VOXEL_STATIC_BONE_INDEX || !bones.insert(bone).second || bones.size() <= maxBonesPerCluster) continue;
+					clusterEnd = cubeIndex;
+				}
+			}
 			DirectX::XMFLOAT3 clusterMin{
 				std::numeric_limits<float>::max(),
 				std::numeric_limits<float>::max(),

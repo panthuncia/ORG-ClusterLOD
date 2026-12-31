@@ -4,6 +4,7 @@
 #include <ORGClusterLOD/ClusterLODUtilities.h>
 #include <meshoptimizer.h>
 #include <optional>
+#include <span>
 #include <vector>
 #include <ORGClusterLOD/VoxelGroupBuilder.h>
 #include <ORGClusterLOD/clodPageFormat.h>
@@ -173,9 +174,19 @@ namespace org::clod::clod_detail {
 	// A merge node's voxel children voxelized together (ClusterLODMergeHierarchy.cpp), before it is accepted.
 	struct MergeVoxelization
 	{
-		VoxelGroupPayload payload;
+		VoxelGroupPayload payload; // a cell's refinedGroup: which of the groups given to AppendMergeVoxelGroup
 		uint32_t cubes = 0;
 	};
+	// Cut into pieces that make at most this many clusters each.
+	std::vector<MergeVoxelization> SplitMergeVoxels(MergeVoxelization&& voxels, uint32_t maxClusters, uint32_t nodeBoneLimit);
+	struct MergeVoxelCost
+	{
+		uint32_t clusters = 0;
+		uint32_t clustersAtBoneLimit = 0; // ended before another bone
+		uint32_t leaves = 0; // one for each group it refines into
+		uint64_t bytes = 0;  // of its pages
+	};
+	MergeVoxelCost MeasureMergeVoxels(const MergeVoxelization& voxels, uint32_t nodeBoneLimit);
 	// The material's sampler for vertices that hold its UV set at this byte offset.
 	VoxelCoverageMaterialSampler VoxelCoverageSamplerAt(const VoxelCoverageMaterial& material, size_t uvOffset);
 
@@ -184,6 +195,7 @@ namespace org::clod::clod_detail {
 	{
 		VoxelSourceTriangleBVH triangles;
 		std::vector<int32_t> refinedGroups;
+		std::vector<uint32_t> firstTriangles; // of each placement, or empty
 	};
 	// Voxelizes triangles (org::clod::VertexLayout: position, normal, then UV set 0) at voxelWidth. False when nothing is
 	// covered or the grid would be too large. The same coverage goes with the same triangles, which it points into.
@@ -196,11 +208,12 @@ namespace org::clod::clod_detail {
 		const std::vector<std::byte>* skinningVertices, // MergeSkinVertex by vertex, or null
 		const VoxelCoverageMaterialSampler* coverageMaterialSampler, // or null
 		MergeVoxelCoverage& coverage,
-		MergeVoxelization& out);
-	// An accepted voxelization as group `groupIndex`, every cell refining into refinedGroup: its packed records go into
+		MergeVoxelization& out,
+		std::span<const int32_t> refinedGroups = {}); // by triangle; empty: all 0
+	// An accepted voxelization as group `groupIndex`, a cell refining into the one of refinedGroups that it names: its packed records go into
 	// state's voxel mapping, and the group (CLOD_GROUP_FLAG_IS_VOXEL; bounds, depth and firstSegment are the caller's)
 	// with its segments and pages is returned.
-	MergeGroupOutput AppendMergeVoxelGroup(ClusterLODBuildState& state, const MergeVoxelization& voxels, uint32_t groupIndex, int32_t refinedGroup,
+	MergeGroupOutput AppendMergeVoxelGroup(ClusterLODBuildState& state, const MergeVoxelization& voxels, uint32_t groupIndex, std::span<const int32_t> refinedGroups,
 		uint32_t nodeBoneLimit = CLOD_NODE_BONE_LIMIT_DEFAULT);
 
 	// At most how many bytes of a page that group takes, as its pages are planned (ClusterLODPagePlanner.h); a page's size when it needs several.

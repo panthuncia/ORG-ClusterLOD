@@ -53,6 +53,15 @@ struct ClusterLODMergeJoint
 	DirectX::XMFLOAT3 pivot{ 0, 0, 0 }; // its place in the bind pose, in hierarchy space
 };
 
+// What a portal into a part draws where only a coarser error is asked of it.
+struct ClusterLODMergePartCut
+{
+	float error = 0.0f;               // in part space
+	uint32_t clusters = 0;
+	uint32_t primitives = 0;          // triangles and voxel cubes
+	std::vector<uint32_t> entryPages; // as ClusterLODMergeGeometry::entryPages
+};
+
 // An item's geometry: a cut of its part (ExtractClusterLODMergeCut), in part space.
 struct ClusterLODMergeGeometry
 {
@@ -67,6 +76,8 @@ struct ClusterLODMergeGeometry
 	std::vector<ClusterLODMergeInfluences> influences; // empty: no bone moves it
 	float error = 0.0f;                    // these triangles' error against the part's finest, in part space
 	std::vector<uint32_t> entryPages;      // what a portal that enters the part at this error waits for: pages by their place in the part's index. Empty: one, say
+	// This cut and the part's coarser ones, by rising error, each a fair step coarser than the one before. Empty: only this one is known.
+	std::vector<ClusterLODMergePartCut> cuts;
 };
 
 struct ClusterLODMergeItem
@@ -79,7 +90,7 @@ struct ClusterLODMergeItem
 	DirectX::XMFLOAT4 partLodSphere = {};      // part-space LOD sphere of what the portal opens
 	uint32_t materialBase = 0;       // root palette index of the part's slot 0
 	uint32_t flags = 0;              // added to the portal's ClusterLODAssemblyInstance::flags
-	// A forked part's voxel branch: its cut (into the geometries span). The triangles are those the cut's voxels were made from, and
+	// A forked part's voxel branch: its cut (into the geometries span, ClusterLODMergeVoxelEntryError). The triangles are those the cut's voxels were made from, and
 	// the error is the cut's. UINT32_MAX: the part has no voxel branch.
 	uint32_t voxelGeometry = UINT32_MAX;
 	// Into ClusterLODMergeSettings::embeddedMeshes: the item is that merged mesh, embedded rather than opened. Its
@@ -124,6 +135,22 @@ struct ClusterLODMergeNodeView
 // The most clusters a group of a merge hierarchy may hold, all nodes of a member set together: what a cluster acceleration structure
 // group can (CLOD_RT_CACHE_MAX_GROUP_CLUSTERS). A grouping with more is split.
 inline constexpr uint32_t kMergeGroupMaxClusters = 512;
+
+// One width of the voxel branch's nodes.
+struct ClusterLODMergeVoxelLevel
+{
+	float width = 0.0f;
+	uint32_t entities = 0;  // items and nodes that could merge at it
+	uint32_t regions = 0;   // that they make
+	uint32_t traced = 0;    // of those, the ones that could have paid
+	uint32_t nodes = 0;     // of those, the ones that did
+	uint32_t sets = 0;      // of the nodes: what refines apart
+	uint32_t clusters = 0;
+	uint32_t clustersAtBoneLimit = 0; // ended by nodeBoneLimit
+	uint64_t cubes = 0;
+	uint64_t bytes = 0;
+	double seconds = 0.0; // to make it
+};
 
 struct ClusterLODMergeSettings
 {
@@ -170,18 +197,27 @@ struct ClusterLODMergeSettings
 	// A level takes at least a full fanout of the smallest entities, but never ones over errorGrowth^this times the
 	// smallest: siblings switch together, so the finest is opened early by that factor.
 	float maxSiblingSpreadLevels = 3.0f;
-	// Voxel branch: whether nodes voxelize their voxel children (false: voxel items stay portals there), the most cubes
-	// a node's voxels may take, and the coverage rays per cell.
+	// Voxel branch: whether nodes voxelize their voxel children (false: voxel items stay portals there).
 	bool voxelNodes = true;
 	// The items are pieces of one surface that meet at shared vertices: bit-equal positions, in hierarchy space, in every cut of
 	// both (ClusterLODBuilderSettings::lockExteriorEdges). A node keeps those it shares with an item outside it, so neighbours
 	// meet exactly at any pair of levels, and simplifies across those only its own items share. Its budget grows by one triangle
 	// for each vertex kept. Nothing is welded, so such vertices stay where they are. Triangles only.
 	bool sharedItemBorders = false;
-	uint32_t nodeVoxelCubeBudget = 512;
+	// A node of voxels covers a sphere of at most this many voxels in radius. At a pixel a voxel (1080 lines, 60 degrees) it is drawn from 935
+	// voxels on, so its far side is then at most 1.4 times as far as its near one, a step from one width to the next: one width does for all.
+	float voxelRegionRadius = 200.0f;
+	// Whether it replaces its children (VoxelMergePays), by what they and it cost to draw, in cubes: one a cube or triangle, and these a cluster
+	// and a leaf of the traversal. It must cost less by the factor, and take no more bytes than the last for each cube saved, on top of half of
+	// what its children take: all placements of a part share the part's pages, but no two share a merged node's, so the first merge of
+	// a place has to earn them. A coarser one over it adds little.
+	float voxelClusterCost = 64.0f;
+	float voxelLeafCost = 64.0f;
+	float voxelMergeGain = 1.25f;
+	float voxelMergeBytes = 64.0f;
 	uint32_t voxelRaysPerCell = 8;
 	// The most source triangles a node's voxels are made from; more are thinned out. That is about a hundred for each cell of a usual node
-	// (30 for one that fills nodeVoxelCubeBudget). All the triangles of a tree would take tens of gigabytes.
+	// of voxels. All the triangles of a tree would take tens of gigabytes.
 	uint32_t nodeVoxelSourceTriangles = 1'000'000;
 	// Child nodes with few clusters refine together, as one member set, up to this many clusters: every set is a group to visit,
 	// request and load.
@@ -189,6 +225,7 @@ struct ClusterLODMergeSettings
 	// The mesh's skeletons, which boneRemaps name. Items with bones merge only when they are given.
 	std::span<const std::span<const ClusterLODMergeJoint>> skeletons;
 	std::function<void(const ClusterLODMergeNodeView&)> onNode; // called for every node that is built
+	std::vector<ClusterLODMergeVoxelLevel>* voxelLevels = nullptr; // the levels of voxels are added here, by width, over all skeletons
 };
 
 struct ClusterLODMergeStats
@@ -223,6 +260,7 @@ struct ClusterLODMergeStats
 	uint64_t voxelCubes = 0;
 	uint64_t voxelBranchNodeTriangles = 0;
 	uint32_t voxelBranchTopPortals = 0;
+	uint32_t voxelBranchTops = 0;       // nodes and portals of the voxel branch with no parent
 	// Nesting: items that embed a merged mesh (and still draw through it: an embedded item inside a folded node is not
 	// copied), and the groups those copies added.
 	uint32_t embeddedItems = 0;
@@ -232,8 +270,10 @@ struct ClusterLODMergeStats
 
 // The largest error, in part space, of the cut an item should start from: entryErrorRadiusFraction of the placement's own radius,
 // and at most half of maxNodeError, so that a node over it (errorGrowth above) can still stay under the cap. partRadius is the part's
-// (ClusterLODMergePartInfo::radius); both branches of a forked part take the same.
+// (ClusterLODMergePartInfo::radius).
 [[nodiscard]] float ClusterLODMergeEntryError(const ClusterLODMergeSettings& settings, float partRadius, const DirectX::XMFLOAT4X4& partToHierarchy);
+// The same for ClusterLODMergeItem::voxelGeometry: also under the width of the first node that can hold the item (voxelRegionRadius).
+[[nodiscard]] float ClusterLODMergeVoxelEntryError(const ClusterLODMergeSettings& settings, float partRadius, const DirectX::XMFLOAT4X4& partToHierarchy);
 
 // An item whose cut is exact (error 0) needs no portal when it merges
 // with other such items while their union fits the budget: the node keeps their exact triangles (a folded node).

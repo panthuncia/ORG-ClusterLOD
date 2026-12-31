@@ -84,12 +84,11 @@ struct ClusterLODAssemblyInstanceSpec
 	bool keepOpen = false;                  // at every distance: no merged node stands for it
 };
 
-// For an assembly's build. It is one mesh and not thousands of regions, so its voxels are traced finely enough that their normals do not
-// come from a few rays.
+// For an assembly's build. It is one mesh and not thousands of regions, so its voxels are traced with as many rays as its parts'.
 [[nodiscard]] inline ClusterLODMergeSettings ClusterLODAssemblySettings()
 {
 	ClusterLODMergeSettings settings;
-	settings.voxelRaysPerCell = 512u;
+	settings.voxelRaysPerCell = 64u;
 	settings.nodeVoxelSourceTriangles = 3'000'000; // foliage thinned to less than a third or so covers more than it did
 	settings.nodeBoneLimit = CLOD_NODE_BONE_LIMIT_HARD_MAX; // a node over many placements has the bones of all
 	return settings;
