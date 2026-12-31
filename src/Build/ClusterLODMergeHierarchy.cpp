@@ -1141,6 +1141,14 @@ namespace
 			}
 			return leaves && nodes;
 		};
+		// The items a mixed set gives a node of their own. A node for each would be voxel groups and leaves of its own for a few cubes.
+		const auto itemsOfMixed = [&](const std::vector<uint32_t>& children) {
+			std::vector<uint32_t> leaves;
+			for (const uint32_t child : children) {
+				if (entities[child].leaf && together(entities[child])) leaves.push_back(child);
+			}
+			return leaves;
+		};
 		std::vector<uint32_t> passThrough; // made for the node being built
 		// Voxels of nodes not built yet, by their children: they take most of the time, so those of several nodes are made side by side.
 		std::map<std::vector<uint32_t>, NodeVoxels> readyVoxels;
@@ -1156,10 +1164,8 @@ namespace
 					nodes.push_back(children);
 					continue;
 				}
-				// Its items get nodes of their own first (wrapLeaves), and its own voxels depend on those.
-				for (const uint32_t child : children) {
-					if (entities[child].leaf && entities[child].hasVoxels) nodes.push_back({ child });
-				}
+				// Its items get a node of their own first (wrapLeaves), and its own voxels depend on that.
+				nodes.push_back(itemsOfMixed(children));
 			}
 			std::vector<NodeVoxels> made(nodes.size());
 			// A few at a time: each holds up to nodeVoxelSourceTriangles triangles and what rays need of them.
@@ -1171,15 +1177,22 @@ namespace
 			readyVoxels.clear();
 			for (size_t i = 0; i < nodes.size(); ++i) readyVoxels.emplace(std::move(nodes[i]), std::move(made[i]));
 		};
-		// A node over one item, which stands for exactly what its portal enters. UINT32_MAX when it cannot be built.
-		const auto makePassThroughNode = [&](uint32_t item, float maxError) -> uint32_t {
+		// A node over items alone, that stands for what their portals enter: one item with triangles, or any number whose voxels are made
+		// together. UINT32_MAX when it cannot be built.
+		const auto makePassThroughNode = [&](std::vector<uint32_t> members, float maxError) -> uint32_t {
 			Entity node;
 			node.leaf = false;
 			node.skinBase = skinBase;
 			node.level = level;
-			node.children = { item };
-			node.memberSets = { { item } };
-			node.rep = entities[item].voxel ? entities[item].rep : items.Triangles(item);
+			node.children = std::move(members);
+			node.memberSets = { node.children };
+			const uint32_t first = node.children.front();
+			node.rep = entities[first].voxel ? entities[first].rep : items.Triangles(first);
+			for (const uint32_t item : node.children) {
+				node.rep.sphere = MergeSpheres(node.rep.sphere, entities[item].rep.sphere);
+				node.rep.error = (std::max)(node.rep.error, entities[item].rep.error);
+			}
+			if (PagesOfSet(entities, node.children) > CLOD_LINK_MAX_TARGETS) return UINT32_MAX;
 			node.rep.error = (std::min)(node.rep.error * 1.0001f + 1e-7f, node.rep.error + (maxError - node.rep.error) * 0.5f); // below maxError
 			if (!TakeVoxels(entities, node, voxelsOf(node.children), settings)) return UINT32_MAX;
 			node.clusters = BuildNodeClusters(node.rep, {});
@@ -1189,9 +1202,15 @@ namespace
 			return passThrough.back();
 		};
 		const auto wrapLeaves = [&](std::vector<uint32_t>& children, float maxError) {
+			if (!settings.sharedItemBorders) {
+				const uint32_t wrapped = makePassThroughNode(itemsOfMixed(children), maxError);
+				std::erase_if(children, [&](uint32_t child) { return entities[child].leaf && together(entities[child]); });
+				children.push_back(wrapped);
+				return wrapped != UINT32_MAX;
+			}
 			for (uint32_t& child : children) {
 				if (!entities[child].leaf || !together(entities[child])) continue;
-				const uint32_t wrapped = makePassThroughNode(child, maxError);
+				const uint32_t wrapped = makePassThroughNode({ child }, maxError);
 				if (wrapped == UINT32_MAX) return false;
 				child = wrapped;
 			}
@@ -1309,7 +1328,9 @@ namespace
 			if (node.folded) {
 				for (const uint32_t child : node.children) entities[child].absorbed = !entities[child].leaf;
 			}
-			for (const uint32_t e : passThrough) entities[entities[e].children[0]].parent = e;
+			for (const uint32_t e : passThrough) {
+				for (const uint32_t child : entities[e].children) entities[child].parent = e;
+			}
 			passThroughNodes += static_cast<uint32_t>(passThrough.size());
 			const uint32_t index = static_cast<uint32_t>(entities.size());
 			for (const uint32_t child : node.children) entities[child].parent = index;

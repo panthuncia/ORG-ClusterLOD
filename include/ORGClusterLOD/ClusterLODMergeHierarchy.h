@@ -214,7 +214,7 @@ struct ClusterLODMergeStats
 	uint64_t nodeClusters = 0;    // of nodeTriangles
 	uint32_t memberSets = 0;      // of all nodes: what refines apart from the rest
 	uint32_t setsWithoutStandIn = 0; // both branches: member sets none of whose triangles are left in their node
-	uint32_t passThroughNodes = 0;   // both branches: nodes over one item, beside other nodes of a member set
+	uint32_t passThroughNodes = 0;   // both branches: nodes over items alone, beside other nodes of a member set
 	// Voxel forks. The counts above are the triangle branch's; these are the voxel branch's.
 	uint32_t voxelItems = 0;            // items with a voxel branch
 	uint32_t voxelBranchNodes = 0;      // nodes of the voxel branch
