@@ -72,7 +72,7 @@ void CLodAppendVoxelRasterClusterWork(
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
     const bool instanceInvalidatedThisFrame = CLodVirtualShadowInstanceInvalidatedThisFrame(drawRecordIndex);
     voxelUsesDynamicSkinnedRaster =
-        CLodVirtualShadowViewUsesDynamicSkinnedCasters(viewId) ||
+        CLodVirtualShadowViewDeformsMesh(viewId, clodMeshMetadata.vertexFlags) ||
         instanceInvalidatedThisFrame;
 #endif
     const uint voxelSkinningInstanceSlot = voxelUsesDynamicSkinnedRaster

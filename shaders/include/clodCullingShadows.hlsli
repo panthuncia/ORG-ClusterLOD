@@ -4,6 +4,7 @@
 // Virtual shadow map tests of culling: the slice a view renders, page and receiver tests, blocks, and predictive invalidation.
 
 #include "CLodShaders/include/clodCullingTelemetry.hlsli"
+#include "CLodShaders/include/vertexFlags.hlsli"
 
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
 static const uint CLOD_VIRTUAL_SHADOW_PREDICTIVE_CANDIDATE_CAPACITY = (1u << 16);
@@ -202,6 +203,20 @@ bool CLodVirtualShadowViewHasActivePages(uint viewId, bool dynamicLayer)
     // A local face: mips 1-7 are in its second slice.
     return (dirtyHierarchy.Load(
         int4(0, 0, clipmapInfo.pageTableLayer + 1u, hierarchyTopMip)) & hierarchyMask) != 0u;
+}
+
+// Active pages in any layer that a skinned draw of the view can go to (CLodVirtualShadowClipDeformsMesh).
+bool CLodVirtualShadowViewHasSkinnedCasterPages(uint viewId)
+{
+    uint clipmapIndex = 0u;
+    VsmClipmapInfo clipmapInfo;
+    if (!CLodVirtualShadowFindClipmapForView(viewId, clipmapIndex, clipmapInfo))
+    {
+        return true;
+    }
+    const bool dynamicLayer = VsmClipmapUsesDynamicSkinnedCasters(clipmapInfo);
+    return CLodVirtualShadowViewHasActivePages(viewId, dynamicLayer) ||
+        (dynamicLayer && VsmClipmapDeformationIsAtRest(clipmapInfo) && CLodVirtualShadowViewHasActivePages(viewId, false));
 }
 
 bool CLodVirtualShadowViewHasDirtyPages(uint viewId)
@@ -427,20 +442,27 @@ bool CLodVirtualShadowMeshletTouchesDirtyPages(float3 worldCenter, float radiusW
     return CLodVirtualShadowBoundsTouchDirtyPages(worldCenter, radiusWorld, viewId);
 }
 
-bool CLodVirtualShadowClipUsesDynamicSkinnedCasters(uint clipmapIndex)
+// Whether the clip draws a mesh posed, into its dynamic layer, every frame. Elsewhere it is drawn at its stored positions and
+// cached; so is a mesh that only the wind moves, while there is none. Every test of a draw against a clip's layers goes through this.
+bool CLodVirtualShadowClipDeformsMesh(uint clipmapIndex, uint meshVertexFlags)
 {
+    if ((meshVertexFlags & VERTEX_SKINNED) == 0u)
+    {
+        return false;
+    }
     VsmClipmapInfo clipmapInfo;
     if (!CLodVirtualShadowLoadClipmap(clipmapIndex, clipmapInfo))
     {
         // Missing descriptors must remain conservative.
         return true;
     }
-    return VsmClipmapUsesDynamicSkinnedCasters(clipmapInfo);
+    return VsmClipmapUsesDynamicSkinnedCasters(clipmapInfo) &&
+        !((meshVertexFlags & VERTEX_TRACED_AT_REST) != 0u && VsmClipmapDeformationIsAtRest(clipmapInfo));
 }
 
-bool CLodVirtualShadowViewUsesDynamicSkinnedCasters(uint viewId)
+bool CLodVirtualShadowViewDeformsMesh(uint viewId, uint meshVertexFlags)
 {
-    return CLodVirtualShadowClipUsesDynamicSkinnedCasters(CLodVirtualShadowClipmapIndexForView(viewId));
+    return CLodVirtualShadowClipDeformsMesh(CLodVirtualShadowClipmapIndexForView(viewId), meshVertexFlags);
 }
 
 bool CLodVirtualShadowUvBoundsTouchReceiverOccupancy(

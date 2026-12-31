@@ -223,10 +223,6 @@ void ClusterCullBody(
     // The run's view is one clip: found once for its meshlets' page tests and visible-cluster records.
     const uint bucketShadowClipmapIndex =
         hasBucket ? CLodVirtualShadowClipmapIndexForView(b.viewId) : kVsmInvalidSlice;
-	if (hasBucket) {
-		shadowClipmapAllowsSkinnedDeformation =
-			CLodVirtualShadowClipUsesDynamicSkinnedCasters(bucketShadowClipmapIndex);
-	}
 #endif
 
     if (hasBucket && b.pageAddress != CLOD_PAGE_NONE) {
@@ -286,6 +282,10 @@ void ClusterCullBody(
         const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndex(drawRecord);
         clodMeshMetadata = CLodLoadMeshMetadata(clodMeshMetadataIndex);
         meshVertexFlags = clodMeshMetadata.vertexFlags;
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+        shadowClipmapAllowsSkinnedDeformation =
+            CLodVirtualShadowClipDeformsMesh(bucketShadowClipmapIndex, meshVertexFlags);
+#endif
         templateHasPalette = CLodTemplateHasPalette(instanceData);
 #if !CLOD_WG_RIGID_ONLY
         if ((meshVertexFlags & VERTEX_SKINNED) != 0u &&

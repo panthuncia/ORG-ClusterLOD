@@ -46,6 +46,7 @@
 #include "CLodShaders/include/clodResolveMeshlet.hlsli"
 #include "CLodShaders/include/clodResolveReyes.hlsli"
 #include "CLodShaders/include/clodFetchVoxel.hlsli"
+#include "CLodShaders/include/clodVoxelRasterCube.hlsli"
 #include "CLodShaders/include/clodNormalSpread.hlsli"
 // The material slot and ClodGeometrySample::featureFlags' bits (CLOD_GEOMETRY_FEATURE_*).
 #include "CLodShaders/include/clodMaterialSlot.hlsli"
@@ -664,50 +665,44 @@ bool ClodFetchVoxel(
     }
     const float3 cubeMinObject = voxelCluster.aabbMinAndVoxelWidth.xyz + float3(cubeCoord) * (voxelWidth * 4.0f);
 
+    // The cube as the rasterizer placed it: from the assembly's space, posed there, to the view.
+    VoxelRasterCells cells = VoxelRasterCubeCells(
+        VoxelRasterClusterCells(LoadAssemblyTransformOrIdentity(assemblyTransformIndex), voxelCluster.aabbMinAndVoxelWidth), cubeCoord);
     float4x4 skinMatrix = IdentitySkinMatrix();
     float4x4 previousSkinMatrix = IdentitySkinMatrix();
-    float4x4 inverseSkinMatrix = IdentitySkinMatrix();
     if (cube.dominantBoneIndex != CLOD_VOXEL_STATIC_BONE_INDEX)
     {
         const uint expandedBoneIndex = ResolveAssemblyBoneIndex(
             cube.dominantBoneIndex,
             assemblyTransformIndex);
+        const row_major float4x4 pose = ClodHostLoadSkinMatrixForSlot(instanceData.skinningInstanceSlot, expandedBoneIndex);
+        cells = VoxelRasterTransformCells(cells, (float3x3)pose, pose[3].xyz);
         skinMatrix = LoadAssemblyLocalBoneSkinMatrix(
             instanceData.skinningInstanceSlot, expandedBoneIndex, assemblyTransformIndex);
         previousSkinMatrix = LoadPreviousAssemblyLocalBoneSkinMatrix(
             instanceData.skinningInstanceSlot, expandedBoneIndex, assemblyTransformIndex);
-        inverseSkinMatrix = LoadAssemblyLocalBoneInverseSkinMatrix(
-            instanceData.skinningInstanceSlot, expandedBoneIndex, assemblyTransformIndex);
     }
     const row_major matrix localToWorld = mul(skinMatrix, obj.model);
-    const row_major matrix worldToLocal = mul(obj.modelInverse, inverseSkinMatrix);
 
     ConstantBuffer<ClodFrameConstants> perFrame = ClodFrame();
     const float2 winSize = float2(perFrame.screenResX, perFrame.screenResY);
-    const float2 pixelUv = (float2(pixel) + 0.5f) / winSize;
-    const float2 ndc = float2(pixelUv.x * 2.0f - 1.0f, 1.0f - pixelUv.y * 2.0f);
-    // Match voxelSoftwareRaster's ray construction. With reverse-Z, clip Z=0
-    // can be the infinite far plane; unprojecting it as a point and subtracting
-    // two transformed positions loses substantial precision for large instances.
-    // Clip Z=1 is finite, and transforming the ray as a vector also avoids the
-    // translation/subtraction cancellation entirely.
-    float4 viewNear = mul(float4(ndc, 1.0f, 1.0f), cam.projectionInverse);
-    viewNear.xyz /= max(viewNear.w, 1e-6f);
-    const float3 rayOriginWS = cam.positionWorldSpace.xyz;
-    const float3 rayOriginObject = mul(float4(rayOriginWS, 1.0f), worldToLocal).xyz;
-    const float3 rayDirWS = mul(float4(viewNear.xyz, 0.0f), cam.viewInverse).xyz;
-    const float3 rayDirObject = normalize(mul(float4(rayDirWS, 0.0f), worldToLocal).xyz);
-    const float3 rayOriginCube = (rayOriginObject - cubeMinObject) / voxelWidth;
-    const float3 rayDirCube = rayDirObject / voxelWidth;
-
-    float tHitCube = 0.0f;
+    const row_major float4x4 instanceModel = ClodHostLoadInstanceTransform(ClodHostLoadDrawRecord(drawRecordIndex).instanceTransformIndex).model;
+    const float3x3 worldToView = VoxelRasterWorldToView(cam.viewInverse);
+    cells = VoxelRasterTransformCells(
+        cells, mul((float3x3)instanceModel, worldToView), mul(instanceModel[3].xyz - cam.positionWorldSpace.xyz, worldToView));
+    const VoxelRasterScreen screen = VoxelRasterBuildScreen(cam.projectionInverse, cam.isOrtho, uint2(winSize), int2(0, 0), int2(winSize) - 1);
+    float3 rayOriginCube;
+    float3 rayDirCube;
+    VoxelRasterPixelRay(screen, VoxelRasterBuildCubeRays(VoxelRasterViewCube(cells)), pixel, rayOriginCube, rayDirCube);
     uint cellIndex = 0u;
-    if (!ResolveRaycastVoxelCubeDDA(rayOriginCube, rayDirCube, cube.occupancyMask, tHitCube, cellIndex))
+    const float hitDepth = VoxelRasterFirstCell(rayOriginCube, rayDirCube, cube.occupancyMask, cube.activeBounds, cellIndex);
+    float3 hitCube = rayOriginCube + rayDirCube * (hitDepth > 0.0f ? hitDepth : linearDepth);
+    if (hitDepth <= 0.0f)
     {
-        return false;
+        cellIndex = VoxelRasterNearestCell(cube.occupancyMask, hitCube);
     }
 
-    const float3 objectPosition = rayOriginObject + rayDirObject * tHitCube;
+    const float3 objectPosition = cubeMinObject + hitCube * voxelWidth;
     const float3 previousSkinnedObjectPosition = mul(float4(objectPosition, 1.0f), previousSkinMatrix).xyz;
     const float3 worldPosition = mul(float4(objectPosition, 1.0f), localToWorld).xyz;
 
@@ -722,7 +717,7 @@ bool ClodFetchVoxel(
         primID * 0x68BC21EBu ^
         cellIndex * 0xB5297A4Du);
     const float2 sggxXi = CLodVoxelSGGXSpatiotemporalSample(pixel, perFrame.frameIndex, sampleSeed);
-    const float3 viewDirObject = -rayDirObject;
+    const float3 viewDirObject = -normalize(rayDirCube);
     float3 normalOS = CLodVoxelSampleSGGXVNDF(
         sggxAxisAndSigmas,
         viewDirObject,

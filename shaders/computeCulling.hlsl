@@ -344,10 +344,7 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
     {
         if (CLOD_PC_OBJECT_CULL_SHADOW_CASTER_CLASS == 2u)
         {
-            viewHasCasterPages = CLodVirtualShadowViewHasActivePages(
-                CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX,
-                CLodVirtualShadowViewUsesDynamicSkinnedCasters(
-                    CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX));
+            viewHasCasterPages = CLodVirtualShadowViewHasSkinnedCasterPages(CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX);
             if (!viewHasCasterPages &&
                 CLOD_PC_OBJECT_CULL_INVALIDATION_COUNT_SRV_INDEX != 0u)
             {
@@ -405,14 +402,12 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
     const row_major matrix objectModelMatrix = instanceTransform.model;
     const uint clodMeshMetadataIndex = ClodLoadMeshMetadataIndex(drawRecord);
     const CLodMeshMetadata clodMeshMetadata = CLodLoadMeshMetadata(clodMeshMetadataIndex);
-    const bool objectIsSkinned =
-        (clodMeshMetadata.vertexFlags & VERTEX_SKINNED) != 0u;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
 	const bool objectInvalidatedThisFrame =
 		CLodVirtualShadowInstanceInvalidatedThisFrame(drawRecordIndex);
 	const bool objectUsesDynamicShadowLayer =
-		(objectIsSkinned && CLodVirtualShadowViewUsesDynamicSkinnedCasters(
-			CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX)) ||
+		CLodVirtualShadowViewDeformsMesh(
+			CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX, clodMeshMetadata.vertexFlags) ||
 		objectInvalidatedThisFrame;
     // Static and dynamic page activity occupy separate bits in the same
     // hierarchy. Rigid draws target admitted dirty pages; skinned draws target
@@ -638,7 +633,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     // The record's view is one clip: found once for the node's and its children's page tests.
     const uint shadowClipmapIndex = CLodVirtualShadowClipmapIndexForView(rec.viewId);
 	deformForTraversal = isSkinned &&
-		CLodVirtualShadowClipUsesDynamicSkinnedCasters(shadowClipmapIndex);
+		CLodVirtualShadowClipDeformsMesh(shadowClipmapIndex, clodMeshMetadata.vertexFlags);
 #endif
     const row_major matrix objectModelMatrix = ClodComposeAssemblyModel(instanceTransformIndex, rec.assemblyTransformIndex);
     StructuredBuffer<ClodCamera> cameras =
@@ -1104,7 +1099,8 @@ void PureComputeSkinnedVoxelLeavesCS(const uint3 dispatchThreadID : SV_DispatchT
     // As in traversal: a leaf that is here only because its instance was invalidated draws into every page it covers.
     dirtyPageCullingEnabled =
         CLodWorkGraphShadowDirtyPageCullingEnabled() &&
-        CLodVirtualShadowViewUsesDynamicSkinnedCasters(rec.viewId);
+        (CLodVirtualShadowViewDeformsMesh(rec.viewId, clodMeshMetadata.vertexFlags) ||
+            !CLodVirtualShadowInstanceInvalidatedThisFrame(rec.drawRecordIndex));
 #endif
     CLodAppendVoxelRasterWorkForLeaf(
         clodMeshMetadata,

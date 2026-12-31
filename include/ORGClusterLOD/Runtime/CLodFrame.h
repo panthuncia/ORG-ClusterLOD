@@ -116,6 +116,8 @@ namespace org::clod {
 		// The world-space distance from the camera within which deformed (skinned, wind-animated) casters animate in shadows
 		// (BasicRenderer: proceduralWind.outerRadius), as the host has it: not clamped.
 		float deformationShadowRadius = 0.0f;
+		// The scene's wind has no force: meshes with kVertexTracedAtRest stand at their stored positions, and shadows cache them.
+		bool deformationAtRest = false;
 		// The shadowed lights; null when the host published no light table for the frame.
 		std::shared_ptr<const CLodShadowLights> shadowLights;
 		// The frame's scene publication as CLod's draw-list source. Never null in a frame a source made; its ReadFrame returns
