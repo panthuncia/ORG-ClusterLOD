@@ -177,6 +177,9 @@ namespace org::clod::clod_detail {
 		VoxelGroupPayload payload;
 		uint32_t cubes = 0;
 	};
+	// The material's sampler for vertices that hold its UV set at this byte offset.
+	VoxelCoverageMaterialSampler VoxelCoverageSamplerAt(VoxelCoverageMaterialSampler sampler, size_t uvOffset);
+
 	// Voxelizes triangles (org::clod::VertexLayout: position, normal, then UV set 0) at voxelWidth. False when nothing is
 	// covered or the grid would be too large.
 	bool VoxelizeMergeTriangles(
@@ -186,6 +189,7 @@ namespace org::clod::clod_detail {
 		float voxelWidth,
 		uint32_t raysPerCell,
 		const std::vector<std::byte>* skinningVertices, // MergeSkinVertex by vertex, or null
+		const VoxelCoverageMaterialSampler* coverageMaterialSampler, // or null
 		MergeVoxelization& out);
 	// An accepted voxelization as group `groupIndex`, every cell refining into refinedGroup: its packed records go into
 	// state's voxel mapping, and the group (CLOD_GROUP_FLAG_IS_VOXEL; bounds, depth and firstSegment are the caller's)

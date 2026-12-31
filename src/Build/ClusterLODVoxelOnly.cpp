@@ -60,6 +60,22 @@ using namespace clod_detail;
 
 namespace clod_detail
 {
+	VoxelCoverageMaterialSampler VoxelCoverageSamplerAt(VoxelCoverageMaterialSampler sampler, size_t uvOffset)
+	{
+		return [sampler = std::move(sampler), uvOffset](const VoxelCoverageHit& hit) {
+			VoxelCoverageHit moved = hit;
+			moved.uv = {};
+			for (uint32_t corner = 0; corner < 3u; ++corner)
+			{
+				DirectX::XMFLOAT2& uv = moved.triangleUvs[corner];
+				std::memcpy(&uv, hit.vertices[corner] + uvOffset, sizeof(uv));
+				moved.uv.x += uv.x * hit.barycentrics[corner];
+				moved.uv.y += uv.y * hit.barycentrics[corner];
+			}
+			return sampler(moved);
+		};
+	}
+
 	bool VoxelizeMergeTriangles(
 		const std::vector<std::byte>& vertices,
 		size_t vertexStrideBytes,
@@ -67,6 +83,7 @@ namespace clod_detail
 		float voxelWidth,
 		uint32_t raysPerCell,
 		const std::vector<std::byte>* skinningVertices,
+		const VoxelCoverageMaterialSampler* coverageMaterialSampler,
 		MergeVoxelization& out)
 	{
 		ZoneScopedN("ClusterLODUtilities::VoxelizeMergeTriangles");
@@ -110,6 +127,7 @@ namespace clod_detail
 		input.skinningVertexStrideBytes = skinningVertices ? sizeof(MergeSkinVertex) : 0u;
 		input.doubleSidedTriangles = true;
 		input.coverageSourceTriangles = coverage.IsValid() ? &coverage : nullptr;
+		input.coverageMaterialSampler = coverageMaterialSampler;
 		input.aabbMin = gridMin;
 		input.aabbMax = gridMax;
 		input.voxelWidth = voxelWidth;

@@ -353,6 +353,104 @@ int CorruptCount()
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
+// merge-cutout: a merged node's voxels are made from what each palette slot's material lets through, read at the UV set it names. The set
+// 1 of these cards is u + 0.5, so the material of slot 1, which lets the same half of the texture through, shows the other half of them.
+int MergeCutout()
+{
+	constexpr uint32_t kCards = 300;
+	const auto cards = [](uint16_t slot) {
+		ClusterLODMergeGeometry made;
+		made.moreUvSets = 1u;
+		made.error = 0.01f;
+		uint32_t state = 7u + slot;
+		const auto random = [&] {
+			state = state * 1664525u + 1013904223u;
+			return static_cast<float>(state >> 16u) / 65535.0f * 2.0f - 1.0f;
+		};
+		for (uint32_t card = 0; card < kCards; ++card) {
+			const DirectX::XMVECTOR centre = DirectX::XMVectorSet(random(), random(), random(), 0.0f);
+			const DirectX::XMVECTOR u = DirectX::XMVector3Normalize(DirectX::XMVectorSet(random(), random(), random() + 0.01f, 0.0f));
+			const DirectX::XMVECTOR n = DirectX::XMVector3Normalize(DirectX::XMVector3Cross(u, DirectX::XMVectorSet(random(), random() + 0.01f, random(), 0.0f)));
+			const DirectX::XMVECTOR v = DirectX::XMVector3Cross(n, u);
+			const uint32_t base = card * 4u;
+			for (const auto& [a, b] : { std::pair{ 0.0f, 0.0f }, std::pair{ 1.0f, 0.0f }, std::pair{ 1.0f, 1.0f }, std::pair{ 0.0f, 1.0f } }) {
+				XMFLOAT3 position, normal;
+				DirectX::XMStoreFloat3(&position, DirectX::XMVectorAdd(centre, DirectX::XMVectorAdd(DirectX::XMVectorScale(u, (a - 0.5f) * 0.5f), DirectX::XMVectorScale(v, (b - 0.5f) * 0.5f))));
+				DirectX::XMStoreFloat3(&normal, n);
+				made.positions.push_back(position);
+				made.normals.push_back(normal);
+				made.uvs.push_back({ a, b });
+				made.moreUvs.push_back({ a + 0.5f, b });
+			}
+			made.indices.insert(made.indices.end(), { base, base + 1u, base + 2u, base, base + 2u, base + 3u });
+		}
+		return made;
+	};
+	const std::vector<ClusterLODMergeGeometry> geometries{ cards(0), cards(1) };
+	std::vector<ClusterLODMergeItem> items(16);
+	for (uint32_t i = 0; i < items.size(); ++i) {
+		items[i].geometry = items[i].voxelGeometry = items[i].materialBase = i % 2u;
+		items[i].partLodSphere = { 0.0f, 0.0f, 0.0f, 2.1f };
+		DirectX::XMStoreFloat4x4(&items[i].partToHierarchy, DirectX::XMMatrixTranslation(2.5f * static_cast<float>(i % 4u), 2.5f * static_cast<float>(i / 4u), 0.0f));
+	}
+	const auto rightHalf = [](const VoxelCoverageHit& hit) { return VoxelCoverageMaterialSample{ .accepted = hit.uv.x - std::floor(hit.uv.x) >= 0.5f }; };
+	const std::array coverage{ VoxelCoverageMaterial{ rightHalf, 0u, "right" }, VoxelCoverageMaterial{ rightHalf, 1u, "left" } };
+
+	// Of each slot, the cells of the merged nodes, those whose own texture coordinate is in the half that is cut out, and their cover.
+	struct Cells {
+		std::array<uint32_t, 2> all{}, hidden{};
+		std::array<double, 2> cover{};
+	};
+	const auto build = [&](std::span<const VoxelCoverageMaterial> slots) {
+		ClusterLODMergeSettings settings;
+		settings.materialSlotCount = 2u;
+		settings.slotCoverage = slots;
+		const ClusterLODPrebuildArtifacts built = BuildClusterLODMergeHierarchy(geometries, items, settings);
+		Cells cells;
+		const CLodPartView view(built.prebuiltData);
+		for (uint32_t g = 0; g < built.prebuiltData.groups.size(); ++g) {
+			const ClusterLODGroup& group = built.prebuiltData.groups[g];
+			if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) == 0u) continue;
+			const uint32_t slot = group.flags >> CLOD_GROUP_VOXEL_MATERIAL_SLOT_SHIFT;
+			for (uint32_t s = 0; s < group.segmentCount; ++s) {
+				const ClusterLODGroupSegment& segment = built.prebuiltData.segments[group.firstSegment + s];
+				uint32_t meshPage = 0;
+				CLodCache::VoxelPage page;
+				if (!CLodCache::ResolveSegmentMeshPage(view, g, segment, meshPage) || !CLodCache::VoxelPage::Parse(built.cacheBuildData.meshPageBlobs[meshPage], page)) continue;
+				for (uint32_t c = 0; c < segment.meshletCount; ++c) {
+					const CLodVoxelClusterRecord cluster = page.Cluster(segment.firstMeshletInPage + c);
+					for (uint32_t k = 0; k < cluster.cubeCount; ++k) {
+						const CLodVoxelCubeRecord cube = page.Cube(cluster.firstCube + k);
+						const uint32_t occupied = static_cast<uint32_t>(std::popcount(cube.occupancyMask));
+						for (uint32_t a = 0; a < occupied; ++a) {
+							const CLodVoxelAttributeSample cell = page.Attribute(cube.firstAttribute + a);
+							++cells.all[slot];
+							cells.hidden[slot] += (cell.uv.x < 0.5f) == (slot == 0u) ? 1u : 0u;
+							cells.cover[slot] += cell.opacity * cluster.aabbMinAndVoxelWidth.w * cluster.aabbMinAndVoxelWidth.w;
+						}
+					}
+				}
+			}
+		}
+		return cells;
+	};
+	const Cells whole = build({});
+	for (uint32_t slot = 0; slot < 2u; ++slot) {
+		if (whole.all[slot] < 100u || whole.hidden[slot] * 4u < whole.all[slot]) return Broken("whole cards have cells in both halves of the texture");
+	}
+	std::printf("CONTROL ok\n");
+	const Cells cut = build(coverage);
+	for (uint32_t slot = 0; slot < 2u; ++slot) {
+		std::printf("slot %u: cells %u -> %u, hidden %u -> %u, cover %.2f -> %.2f\n", slot, whole.all[slot], cut.all[slot], whole.hidden[slot], cut.hidden[slot], whole.cover[slot], cut.cover[slot]);
+		if (cut.all[slot] == 0u || cut.hidden[slot] != 0u || cut.cover[slot] > 0.75 * whole.cover[slot]) {
+			std::printf("BUG merge-cutout: expected cells in the half that slot %u's material draws alone, with about half the cover\n", slot);
+			return kBug;
+		}
+	}
+	return kPass;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
 // merge-mirror: a mirrored item's triangles keep facing outwards in a merged node. The runtime flips the winding of a mirroring
 // portal transform (clodAssemblyTransforms.hlsli); a merged node is drawn without one, so its baked triangles must be turned.
 int MergeMirror()
@@ -952,6 +1050,7 @@ int main(int argc, char** argv)
 		{ "stale-skeleton", &StaleSkeleton },
 		{ "corrupt-count", &CorruptCount },
 		{ "merge-mirror", &MergeMirror },
+		{ "merge-cutout", &MergeCutout },
 		{ "voxel-wrap", &VoxelWrap },
 		{ "shared-borders", &SharedBorders },
 		{ "several-parents", &SeveralParents },

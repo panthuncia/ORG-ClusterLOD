@@ -265,6 +265,7 @@ namespace
 		std::span<const ClusterLODMergeItem> items;
 		const ClusterLODMergeSettings& settings;
 		uint32_t moreUvSets = 0;
+		uint32_t coverageUvSets = 0; // the further UV sets that ClusterLODMergeSettings::slotCoverage reads
 
 		Representation Of(uint32_t item, uint32_t geometry, uint32_t uvSets) const
 		{
@@ -272,7 +273,7 @@ namespace
 			return LeafRepresentation(items[item].keepOpen != 0u ? none : geometries[geometry], items[item], settings.sharedItemBorders ? 0u : item, settings, uvSets);
 		}
 		Representation Triangles(uint32_t item) const { return Of(item, items[item].geometry, moreUvSets); }
-		Representation VoxelSource(uint32_t item) const { return Of(item, items[item].voxelGeometry, 0u); } // voxels hold no further UV sets
+		Representation VoxelSource(uint32_t item) const { return Of(item, items[item].voxelGeometry, coverageUvSets); }
 	};
 
 	// sharedItemBorders: the positions more than one item has, with those items.
@@ -544,19 +545,21 @@ namespace
 
 	constexpr uint32_t kVertexStride = org::clod::VertexLayout::VertexSize(kVertexFlags);
 
-	// Adds the vertices as the builder reads them (kVertexFlags).
-	void AppendVertexBytes(std::vector<std::byte>& bytes, const std::vector<Vertex>& vertices)
+	// Adds the vertices as the builder reads them (kVertexFlags), each with its uvSets values of moreUvs behind it.
+	void AppendVertexBytes(std::vector<std::byte>& bytes, const std::vector<Vertex>& vertices, std::span<const XMFLOAT2> moreUvs = {}, uint32_t uvSets = 0)
 	{
 		const size_t first = bytes.size();
-		bytes.resize(first + vertices.size() * kVertexStride);
+		const size_t stride = kVertexStride + uvSets * sizeof(XMFLOAT2);
+		bytes.resize(first + vertices.size() * stride);
 		for (size_t i = 0; i < vertices.size(); ++i) {
-			std::byte* dst = bytes.data() + first + i * kVertexStride;
+			std::byte* dst = bytes.data() + first + i * stride;
 			const Vertex& v = vertices[i];
 			std::memcpy(dst + org::clod::VertexLayout::PositionOffset, &v.position, sizeof(XMFLOAT3));
 			std::memcpy(dst + org::clod::VertexLayout::NormalOffset, &v.normal, sizeof(XMFLOAT3));
 			std::memcpy(dst + org::clod::VertexLayout::TexcoordOffset(kVertexFlags), &v.uv, sizeof(XMFLOAT2));
 			const XMFLOAT4 color(v.color.x, v.color.y, v.color.z, 1.0f);
 			std::memcpy(dst + org::clod::VertexLayout::ColorOffset(kVertexFlags), &color, sizeof(color));
+			if (uvSets != 0u) std::memcpy(dst + kVertexStride, moreUvs.data() + i * uvSets, uvSets * sizeof(XMFLOAT2));
 		}
 	}
 
@@ -577,17 +580,19 @@ namespace
 	// What a node's voxels are made from: the source triangles of all its voxel items.
 	struct VoxelSource
 	{
-		std::vector<std::byte> vertices; // kVertexFlags
+		size_t stride = kVertexStride;
+		std::vector<std::byte> vertices; // kVertexFlags, then ItemGeometry::coverageUvSets UV sets
 		std::vector<std::byte> skin;     // MergeSkinVertex by vertex, or empty
 		std::map<uint32_t, std::vector<uint32_t>> indices; // by palette slot
 
 		VoxelSource(const Entity& node, const ItemGeometry& items)
 		{
-			vertices.reserve(node.voxelVertices * kVertexStride);
+			stride += items.coverageUvSets * sizeof(XMFLOAT2);
+			vertices.reserve(node.voxelVertices * stride);
 			for (const uint32_t item : node.voxelItems) {
 				const Representation rep = items.VoxelSource(item);
-				const auto base = static_cast<uint32_t>(vertices.size() / kVertexStride);
-				AppendVertexBytes(vertices, rep.vertices);
+				const auto base = static_cast<uint32_t>(vertices.size() / stride);
+				AppendVertexBytes(vertices, rep.vertices, rep.moreUvs, items.coverageUvSets);
 				if (skin.empty() && !rep.influences.empty()) skin.reserve(node.voxelVertices * sizeof(clod_detail::MergeSkinVertex));
 				AppendSkinBytes(skin, rep, node.skinBase, base);
 				for (size_t t = 0; t + 2u < rep.indices.size(); t += 3u) {
@@ -595,17 +600,17 @@ namespace
 					list.insert(list.end(), { base + rep.indices[t], base + rep.indices[t + 1u], base + rep.indices[t + 2u] });
 				}
 			}
-			if (!skin.empty()) skin.resize(vertices.size() / kVertexStride * sizeof(clod_detail::MergeSkinVertex));
+			if (!skin.empty()) skin.resize(vertices.size() / stride * sizeof(clod_detail::MergeSkinVertex));
 		}
 		XMFLOAT3 Position(size_t vertex) const
 		{
 			XMFLOAT3 p;
-			std::memcpy(&p, vertices.data() + vertex * kVertexStride + org::clod::VertexLayout::PositionOffset, sizeof(p));
+			std::memcpy(&p, vertices.data() + vertex * stride + org::clod::VertexLayout::PositionOffset, sizeof(p));
 			return p;
 		}
 		auto Positions() const
 		{
-			return std::views::iota(size_t{ 0 }, vertices.size() / kVertexStride) | std::views::transform([this](size_t v) { return Position(v); });
+			return std::views::iota(size_t{ 0 }, vertices.size() / stride) | std::views::transform([this](size_t v) { return Position(v); });
 		}
 	};
 
@@ -656,9 +661,16 @@ namespace
 			}
 		}
 		// Children that enter their parts at a fine level start far under any width the budget allows: tracing those grids would cost
-		// gigabytes. Skip the widths that are clearly over it.
+		// gigabytes. Skip the widths that are clearly over it, by what the triangles cross: what their materials let through is not known here.
 		while (width < sphere.w && FewestVoxelCubes(source, largestTriangleArea, width, budget * size_t{ 2 }) >= budget * size_t{ 2 }) {
 			width *= 1.5f;
+		}
+		std::map<uint32_t, VoxelCoverageMaterialSampler> samplers; // by slot, of those that let something through
+		for (const auto& [slot, indices] : source.indices) {
+			if (slot >= settings.slotCoverage.size() || !settings.slotCoverage[slot].sampler) continue;
+			const VoxelCoverageMaterial& material = settings.slotCoverage[slot];
+			samplers.emplace(slot, material.uvSet == 0u ? material.sampler
+				: clod_detail::VoxelCoverageSamplerAt(material.sampler, kVertexStride + (material.uvSet - 1u) * sizeof(XMFLOAT2)));
 		}
 		for (uint32_t attempt = 0; attempt < 12u; ++attempt) {
 			if (std::isfinite(cap) && width > cap) break;
@@ -667,7 +679,9 @@ namespace
 			bool ok = true;
 			for (const auto& [slot, indices] : source.indices) {
 				clod_detail::MergeVoxelization voxelization;
-				if (!clod_detail::VoxelizeMergeTriangles(source.vertices, kVertexStride, indices, width, settings.voxelRaysPerCell, source.skin.empty() ? nullptr : &source.skin, voxelization)) {
+				const auto sampler = samplers.find(slot);
+				if (!clod_detail::VoxelizeMergeTriangles(source.vertices, source.stride, indices, width, settings.voxelRaysPerCell,
+						source.skin.empty() ? nullptr : &source.skin, sampler != samplers.end() ? &sampler->second : nullptr, voxelization)) {
 					// Nothing covered at this width (sub-cell geometry) is fine; a grid too large is not.
 					if (voxelization.cubes == 0u && indices.size() > 0u) {
 						const float extent = sphere.w * 2.0f + width;
@@ -1292,7 +1306,10 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 	uint32_t moreUvSets = 0;
 	for (const ClusterLODMergeGeometry& geometry : geometries) moreUvSets = (std::max)(moreUvSets, geometry.moreUvSets);
 
-	const ItemGeometry itemGeometry{ geometries, items, settings, moreUvSets };
+	uint32_t coverageUvSets = 0;
+	for (const VoxelCoverageMaterial& material : settings.slotCoverage) coverageUvSets = (std::max)(coverageUvSets, material.sampler ? material.uvSet : 0u);
+
+	const ItemGeometry itemGeometry{ geometries, items, settings, moreUvSets, coverageUvSets };
 
 	// One pass per branch: the triangle pass alone without voxel items (its groups untagged).
 	struct Pass
