@@ -465,7 +465,7 @@ void WG_TraverseNodes(
                 // animated part: it is always wanted, and meshlet bounds cull it.
                 const CLodWalkPortal portal = CLodWalkOpenPortal(node, nodeName, nodePageHeader,
                     CLodWalkPageOf(nodeName, nodePageHeader, CLodEnterPageOwner(nodeName, nodePageHeader)),
-                    skinnedAssemblyPortal || forceLodDecision, walkView);
+                    skinnedAssemblyPortal, forceLodDecision, walkView);
                 if (!portal.open)
                 {
                     WGTelemetryAdd(WG_COUNTER_TRAVERSE_REJECTED_BY_ERROR_RECORDS, 1);

@@ -666,8 +666,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
     CLodTelemetryTraverseWaveClassification(nodeIsInternal, isSkinned);
 #if !CLOD_PC_LEAF_ONLY
     // A portal of a part with bones: only placed parts have both.
-    const bool skinnedAssemblyPortal = nodeIsPortal && deformForTraversal
-        ;
+    const bool skinnedAssemblyPortal = nodeIsPortal && deformForTraversal;
 #endif
     const bool assemblyPortalTraversal = rec.assemblyTransformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL;
     if (assemblyPortalTraversal)
@@ -745,12 +744,9 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         {
             WGTelemetryAdd(WG_COUNTER_PART_PORTAL_RECORDS, 1);
         }
-        // Animated part portals use bind-pose proxy bounds, so their LOD test can
-        // hide currently visible deformed geometry. They are always wanted: defer the
-        // precise visibility decision to animated meshlet bounds.
         const CLodWalkPortal portal = CLodWalkOpenPortal(node, nodeLocalId, nodePageHeader,
             CLodWalkPageOf(nodeLocalId, nodePageHeader, CLodEnterPageOwner(nodeLocalId, nodePageHeader)),
-            skinnedAssemblyPortal || forceLodDecision, walkView);
+            skinnedAssemblyPortal, forceLodDecision, walkView);
         if (!portal.open) {
             WGTelemetryAdd(WG_COUNTER_TRAVERSE_REJECTED_BY_ERROR_RECORDS, 1);
             return;

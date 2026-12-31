@@ -459,8 +459,10 @@ struct CLodWalkPortal
     uint instanceName; // the transform of all that is below
 };
 
-// alwaysWanted: for portals whose bounds say nothing about where their part is (animated parts), and for a forced level.
-CLodWalkPortal CLodWalkOpenPortal(CLodPageNode node, uint nodeName, CLodPartPageHeader header, CLodWalkPage page, bool alwaysWanted, CLodWalkView view)
+// posed: the portal's bounds say nothing about where its part is, so nothing keeps it closed where no merged cluster stands for the part.
+// Where one does, the errors decide for both: it is drawn exactly where they close the portal.
+CLodWalkPortal CLodWalkOpenPortal(CLodPageNode node, uint nodeName, CLodPartPageHeader header, CLodWalkPage page, bool posed, bool forcedLevel,
+    CLodWalkView view)
 {
     CLodWalkPortal portal = (CLodWalkPortal)0;
     const CLodWalkFor asked = CLodWalkInBranches(node, CLodWalkPurposes());
@@ -474,9 +476,7 @@ CLodWalkPortal CLodWalkOpenPortal(CLodPageNode node, uint nodeName, CLodPartPage
     float radius;
     const CLodWalkErrors errors = CLodWalkNodeErrors(node, nodeName, header, view, asked, center, radius);
     CLodWalkFor wanted = CLodWalkAbove(errors, view, asked);
-    wanted.raster = asked.raster && (alwaysWanted || wanted.raster);
-    wanted.rays = asked.rays && (alwaysWanted || voxelsStandIn || wanted.rays);
-    if (!CLodWalkForAny(wanted))
+    if (!CLodWalkForAny(wanted) && !posed && !forcedLevel && !(asked.rays && voxelsStandIn))
     {
         return portal;
     }
@@ -491,6 +491,12 @@ CLodWalkPortal CLodWalkOpenPortal(CLodPageNode node, uint nodeName, CLodPartPage
 #else
     const uint rasterSource = record.sourceEntry;
 #endif
+    wanted.raster = asked.raster && (forcedLevel || (posed && rasterSource == CLOD_PORTAL_SLOT_NONE) || wanted.raster);
+    wanted.rays = asked.rays && (forcedLevel || (posed && record.sourceEntry == CLOD_PORTAL_SLOT_NONE) || voxelsStandIn || wanted.rays);
+    if (!CLodWalkForAny(wanted))
+    {
+        return portal;
+    }
     const bool apart = CLodWalkLinksDiffer(record.link) || rasterSource != record.sourceEntry;
     CLOD_WALK_LOOP
     for (uint round = 0u; round < CLOD_WALK_ROUNDS; ++round)

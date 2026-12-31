@@ -13,6 +13,8 @@ static const uint CLOD_NODE_CULL_OVERFLOW_FALLBACK = 2u;
 static const uint CLOD_NODE_CULL_ASSEMBLY_FALLBACK = 3u;
 static const uint CLOD_NODE_CULL_INVALID_FALLBACK = 4u;
 
+static const float CLOD_NODE_REACH_FACTOR = 16.0f; // the grown sphere is at most 1/16 larger
+
 static const uint CLOD_MESHLET_BOUNDS_STATIC = 0u;
 static const uint CLOD_MESHLET_BOUNDS_SKINNED_LIVE = 1u;
 static const uint CLOD_MESHLET_BOUNDS_SKINNED_INVALID_SLOT_FALLBACK = 2u;
@@ -88,6 +90,17 @@ uint CLodResolveAnimatedNodeCullSphereForPose(
         return CLOD_NODE_CULL_INVALID_FALLBACK;
 	if (skinningInstanceSlot >= ClodHostSkinningInstanceCount())
 		return CLOD_NODE_CULL_INVALID_FALLBACK;
+    // Where no pose can move a point far beside the node's size, the grown bind sphere decides the same as its bones would, and a merged
+    // node has the bones of all its placements.
+    float reach = ClodHostSkinReach(sourceSkinningInstanceSlot);
+    if (reach > 0.0f && assemblyTransformIndex != CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
+        reach *= SkinningMaxAxisScale_RowVector(
+            CLodAssemblyTransformToMatrix(CLodInvertAssemblyTransform(CLodLoadAssemblyTransform(assemblyTransformIndex))));
+    if (reach * CLOD_NODE_REACH_FACTOR <= bindSphere.w)
+    {
+        resolvedBounds.sphere = float4(bindSphere.xyz, (bindSphere.w + reach) * (1.0f + 1.0e-5f));
+        return CLOD_NODE_CULL_EXPLICIT_LIVE_BOUNDS;
+    }
     const ClodSkinningInfo skinningInfo = ClodHostLoadSkinningInfo(skinningInstanceSlot);
 	const uint boneMatrixDimension = ClodHostBoneMatrixCount();
 	const CLodAssemblyPlacement placement = CLodLoadAssemblyPlacement(assemblyTransformIndex);
