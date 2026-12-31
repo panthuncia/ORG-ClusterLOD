@@ -20,6 +20,7 @@
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <random>
 #include <set>
 #include <span>
 #include <sstream>
@@ -40,6 +41,8 @@
 #include "Core/MergeHierarchy.h"
 #include "Core/PartsCensus.h"
 #include "Core/VoxelFill.h"
+#include "Core/TreeLevels.h"
+#include "Core/VoxelLimits.h"
 #include "Core/SharingCensus.h"
 #include "Core/ViewCost.h"
 #include "Core/Process.h"
@@ -79,6 +82,14 @@ constexpr const char* kUsage = R"(CLodEval: measure CLod hierarchies.
       Every merge root in a tree through hierarchy.merge, in parallel: results files, one row per root, totals and worst roots.
   CLodEval voxel-fill <cache.clodmeta|directory> [--filter text] [--threads N]  (and the parts of each)
       How full voxel clusters are, by level: cubes a cluster, clusters a refined run, runs a group, and cubes that share their place.
+  CLodEval voxel-limits <mesh.clodmeta> --distances a,b,... [--elevation degrees] [--height 1600] [--directions 64] [--levels]
+      The voxels a view draws (field of view 60, --height pixels high) against what its pixels, and pictures from all around, can show; voxel
+      widths in pixels and why no coarser level is drawn; cuts at other thresholds; voxels of one place; what a pixel-wide grid would need.
+      --splits [--materials a,b,...] [--only-splits]: cubes and full clusters if refined groups, nodes, levels, placements, bones or materials
+      (by palette slot, a number for each) no longer kept voxels apart; pixels of the cubes' rectangles; area against the finest triangles.
+  CLodEval voxel-levels <mesh.clodmeta> <levels> [<levels before thinning>] [--distances a,b,...] [--elevation degrees] [--outline]
+      Trial levels of the whole mesh (Core/TreeLevels.h) against what it draws now. --thin: ways to thin the first file's cells, against the
+      second's. --mixes: how many materials cubes and clusters hold. --forest x,y,z,pitch [--sample n]: a forest of the mesh on a 2560 x 1600 screen.
   CLodEval view-cost <mesh.clodmeta> --eye x,y,z [--eye ...] | --distances a,b,... [--threshold 1] [--branch triangle|voxel] [--open-edges] [--json]
       What a part and the parts it opens draw from a point at 1080 lines and 60 degrees, all around, nothing culled; and with
       --open-edges, whether the drawn surface is closed (cracks between levels or pieces).
@@ -141,10 +152,10 @@ struct Arguments {
 // an error: a mistyped --filter that was quietly ignored would report on the wrong thing.
 Arguments ParseArguments(int argc, char** argv)
 {
-	static const std::vector<std::string> kFlags = { "--force", "--json", "--all", "--reuse-builds", "--open-edges" };
+	static const std::vector<std::string> kFlags = { "--force", "--json", "--all", "--reuse-builds", "--open-edges", "--levels", "--splits", "--only-splits", "--outline", "--thin", "--mixes" };
 	static const std::vector<std::string> kValued = {
 		"--variant", "--workspace", "--filter", "--analyzer", "--group", "--cells", "--triangles", "--out", "--asset", "--threshold", "--budget", "--cache-tool", "--size", "--script", "--parts",
-		"--threads", "--groups", "--reach-cut", "--branch", "--meshes", "--metric", "--top", "--tag", "--baseline", "--eye", "--distances" };
+		"--threads", "--groups", "--reach-cut", "--branch", "--meshes", "--metric", "--top", "--tag", "--baseline", "--eye", "--distances", "--elevation", "--height", "--directions", "--materials", "--forest", "--sample" };
 	Arguments arguments;
 	for (int index = 2; index < argc; ++index) {
 		const std::string argument = argv[index];
@@ -1186,6 +1197,423 @@ int CommandVoxelFill(const Arguments& arguments)
 	return ok ? kExitOk : kExitError;
 }
 
+// Areas in pixels of the triangles, and of others against them, whole and in five bands from the bottom up.
+std::string FormatOutlines(const Silhouette& triangles, uint32_t samplesPerPixelSide, std::span<const std::pair<std::string, Silhouette>> others)
+{
+	const int64_t side = 2 * triangles.half;
+	int64_t low = side, high = -1;
+	for (int64_t row = 0; row < side; ++row) {
+		if (std::any_of(triangles.covered.begin() + row * side, triangles.covered.begin() + (row + 1) * side, [](uint8_t c) { return c != 0u; })) low = std::min(low, row), high = row;
+	}
+	const double pixel = 1.0 / static_cast<double>(samplesPerPixelSide * samplesPerPixelSide);
+	std::string text;
+	std::array<double, 6> of{};
+	const auto measure = [&](const Silhouette& s) {
+		std::array<double, 6> area{}; // the bands, then all
+		for (int64_t row = 0; row < side; ++row) {
+			const auto count = static_cast<double>(std::count(s.covered.begin() + row * side, s.covered.begin() + (row + 1) * side, uint8_t{ 1 })) * pixel;
+			area[static_cast<size_t>(std::clamp<int64_t>((row - low) * 5 / std::max<int64_t>(high - low + 1, 1), 0, 4))] += count, area[5] += count;
+		}
+		return area;
+	};
+	of = measure(triangles);
+	uint64_t touched = 0;
+	for (int64_t y = 0; y + samplesPerPixelSide <= side; y += samplesPerPixelSide) {
+		for (int64_t x = 0; x + samplesPerPixelSide <= side; x += samplesPerPixelSide) {
+			bool any = false;
+			for (int64_t s = 0; s < int64_t{ samplesPerPixelSide } * samplesPerPixelSide && !any; ++s) any = triangles.covered[static_cast<size_t>((y + s / samplesPerPixelSide) * side + x + s % samplesPerPixelSide)] != 0u;
+			touched += any ? 1u : 0u;
+		}
+	}
+	text += std::format("outline, area in pixels: triangles {:.1f} ({:.2f} of the {} pixels they touch), bands {:.1f} {:.1f} {:.1f} {:.1f} {:.1f}\n", of[5], of[5] / static_cast<double>(std::max<uint64_t>(touched, 1u)), touched, of[0], of[1], of[2], of[3], of[4]);
+	for (const auto& [name, s] : others) {
+		const std::array<double, 6> area = measure(s);
+		uint64_t missed = 0;
+		for (size_t i = 0; i < s.covered.size(); ++i) missed += triangles.covered[i] != 0u && s.covered[i] == 0u ? 1u : 0u;
+		text += std::format("  {:34} {:9.1f} x{:.3f} ; bands", name, area[5], area[5] / of[5]);
+		for (size_t band = 0; band < 5u; ++band) text += std::format(" {:.3f}", area[band] / std::max(of[band], 1e-9));
+		text += std::format(" ; of the triangles' area it leaves out {:.1f}%", 100.0 * static_cast<double>(missed) * pixel / of[5]);
+		// How far the covered share of a square of pixels is off, over the squares that either covers any of.
+		for (const int64_t wide : { int64_t{ 1 }, int64_t{ 4 } }) {
+			const int64_t step = wide * samplesPerPixelSide;
+			double sum = 0.0;
+			uint64_t squares = 0;
+			for (int64_t y = 0; y + step <= side; y += step) {
+				for (int64_t x = 0; x + step <= side; x += step) {
+					int64_t a = 0, b = 0;
+					for (int64_t row = y; row < y + step; ++row) {
+						for (int64_t column = x; column < x + step; ++column) a += triangles.covered[static_cast<size_t>(row * side + column)], b += s.covered[static_cast<size_t>(row * side + column)];
+					}
+					if (a == 0 && b == 0) continue;
+					const double off = static_cast<double>(b - a) / static_cast<double>(step * step);
+					sum += off * off, ++squares;
+				}
+			}
+			text += std::format(" ; rms of {} px {:.3f}", wide, std::sqrt(sum / static_cast<double>(std::max<uint64_t>(squares, 1u))));
+		}
+		text += '\n';
+	}
+	return text;
+}
+
+std::string FormatCubePixels(const std::string& name, const DrawnVoxels& voxels, const VoxelView& view)
+{
+	std::vector<uint8_t> seen;
+	const VoxelCoverage picture = DrawVoxels(voxels, view, seen);
+	const CubePixels cubes = CountCubePixels(voxels, view);
+	return std::format("  {:34} voxels {:7} cubes {:7} clusters {:5} ; rectangles {:8} cube hits {:8} voxel hits {:8} ; picture {:6} ; a picture pixel: rectangles {:.1f} cube hits {:.1f} voxel hits {:.1f}\n", name, voxels.centers.size(),
+		voxels.cubes.size(), voxels.clusters.size(), cubes.rectangle, cubes.covered, picture.samples, picture.pixels, static_cast<double>(cubes.rectangle) / static_cast<double>(picture.pixels),
+		static_cast<double>(cubes.covered) / static_cast<double>(picture.pixels), static_cast<double>(picture.samples) / static_cast<double>(picture.pixels));
+}
+
+std::vector<uint32_t> NumbersIn(const std::string& list)
+{
+	std::vector<uint32_t> out;
+	std::istringstream in(list);
+	for (std::string item; std::getline(in, item, ',');) out.push_back(static_cast<uint32_t>(std::stoul(item)));
+	return out;
+}
+
+int CommandVoxelLevels(const Arguments& arguments)
+{
+	std::string error;
+	const std::unique_ptr<CachedMesh> mesh = CachedMesh::Open(arguments.positional.at(0), error);
+	if (!mesh) { std::cerr << error << '\n'; return kExitError; }
+	const VoxelCuts cuts(*mesh);
+	const std::map<float, TreeLevel> levels = ReadTreeLevels(arguments.positional.at(1));
+	const float elevation = DirectX::XMConvertToRadians(std::stof(arguments.Value("--elevation", "0"))), pixelWorld = 2.0f * std::tan(DirectX::XMConvertToRadians(30.0f)) / 1600.0f;
+	const DirectX::XMFLOAT4 sphere = cuts.Sphere();
+	constexpr uint32_t kSamples = 8u;
+	const auto viewAt = [&](float away, float pixel) {
+		const DirectX::XMFLOAT3 eye(sphere.x + away * std::cos(elevation), sphere.y + away * std::sin(elevation), sphere.z);
+		return VoxelView{ .eye = eye, .forward = { sphere.x - eye.x, sphere.y - eye.y, sphere.z - eye.z }, .pixel = pixel };
+	};
+	const auto halfAt = [&](float away) { return static_cast<int64_t>(std::ceil(sphere.w * 1.2f / (away * pixelWorld))) * kSamples; };
+	const auto over = [](size_t a, uint64_t b) { return static_cast<double>(a) / static_cast<double>(std::max<uint64_t>(b, 1u)); };
+	const auto splitsOf = [&](const std::string& name, const TreeLevel& level, const std::vector<LevelCell>& cells, const std::vector<LevelCell>& together) {
+		const DrawnVoxels both = CubesOf(cells, level, true, true), material = CubesOf(cells, level, false, true), bone = CubesOf(together, level, true, false), none = CubesOf(together, level, false, false);
+		std::string text = std::format("  {:22}", name);
+		for (const DrawnVoxels* v : { &both, &material, &bone, &none }) text += std::format(" | {:6} {:6} {:4} {:5.2f}", v->centers.size(), v->cubes.size(), FullClusters(*v), over(v->centers.size(), v->cubes.size()));
+		return text;
+	};
+	std::cout << "voxels cubes clusters v/cube, split by | material and bone | material | bone, one voxelization | nothing, one voxelization | today: voxels cubes clusters v/cube\n";
+	for (const auto& [width, level] : levels) {
+		const float away = width / pixelWorld;
+		const DrawnVoxels cut = cuts.Draw(viewAt(away, pixelWorld).eye, pixelWorld, 1.0f, VoxelCuts::Rule::Error);
+		std::cout << splitsOf(std::format("{:.2f} at {:.0f} m", width, away), level, level.byMaterial, level.together) << std::format(" | {:7} {:6} {:4} {:5.2f}\n", cut.centers.size(), cut.cubes.size(), cut.clusters.size(), over(cut.centers.size(), cut.cubes.size()));
+	}
+	if (arguments.Has("--mixes")) {
+		// Materials in a cube of cells, with every cell once for each material it holds, in full clusters along the Morton curve, and in the tree.
+		for (const auto& [width, level] : levels) {
+			std::map<uint64_t, std::set<uint32_t>> cubes;
+			std::set<uint32_t> tree;
+			std::map<std::tuple<uint32_t, uint32_t, uint32_t>, std::set<uint32_t>> places;
+			for (const LevelCell& c : level.byMaterial) {
+				uint64_t key = 0;
+				for (uint32_t bit = 0; bit < 12u; ++bit) key |= uint64_t{ c.x >> 2 >> bit & 1u } << (3u * bit + 2u) | uint64_t{ c.y >> 2 >> bit & 1u } << (3u * bit + 1u) | uint64_t{ c.z >> 2 >> bit & 1u } << (3u * bit);
+				cubes[key].insert(c.slot), tree.insert(c.slot), places[{ c.x, c.y, c.z }].insert(c.slot);
+			}
+			std::array<uint64_t, 9> ofCube{}, ofCluster{}, limited{};
+			std::set<uint32_t> cluster;
+			uint64_t n = 0;
+			for (const auto& [key, slots] : cubes) {
+				++ofCube[std::min<size_t>(slots.size(), 8u)];
+				for (const size_t most : { 1u, 2u, 4u, 8u }) limited[most] += (slots.size() + most - 1u) / most;
+				cluster.insert(slots.begin(), slots.end());
+				if (++n % CLOD_VOXEL_MAX_CUBES_PER_CLUSTER == 0u || n == cubes.size()) ++ofCluster[std::min<size_t>(cluster.size(), 8u)], cluster.clear();
+			}
+			const auto shared = std::ranges::count_if(places, [](const auto& place) { return place.second.size() > 1u; });
+			std::cout << std::format("mixes at {:.2f}: tree {} ; cubes {} with 1/2/3/4 materials {} {} {} {} ; clusters with 1/2/3/4 {} {} {} {} ; cubes if a set holds 1/2/4/8 {} {} {} {} ; cells {} of them with several {}\n", width, tree.size(), cubes.size(),
+				ofCube[1], ofCube[2], ofCube[3], ofCube[4], ofCluster[1], ofCluster[2], ofCluster[3], ofCluster[4], limited[1], limited[2], limited[4], limited[8], places.size(), shared);
+		}
+		return kExitOk;
+	}
+	if (arguments.Has("--forest")) {
+		// The trees of Scripting/Scenarios/VoxelForest.cs, 72 x 72 at 9 m, moved and turned by another random sequence; every n-th in view.
+		const std::map<float, TreeLevel> all = arguments.positional.size() > 2u ? ReadTreeLevels(arguments.positional.at(2)) : std::map<float, TreeLevel>{};
+		struct Set { std::string name; std::map<float, DrawnVoxels> levels; };
+		std::vector<Set> sets{ { "levels, both splits", {} }, { "levels, material", {} }, { "levels, nothing", {} }, { "levels, q3", {} } };
+		for (const auto& [width, level] : levels) {
+			sets[0].levels[width] = CubesOf(level.byMaterial, level, true, true), sets[1].levels[width] = CubesOf(level.byMaterial, level, false, true), sets[2].levels[width] = CubesOf(level.together, level, false, false);
+			if (all.contains(width)) sets[3].levels[width] = CubesOf(ThinnedByCubes(all.at(width).together, 3u, 1.0), level, false, false);
+		}
+		std::vector<float> camera; // x, y, z, pitch
+		std::istringstream in(arguments.Value("--forest"));
+		for (std::string item; std::getline(in, item, ',');) camera.push_back(std::stof(item));
+		const uint32_t nth = static_cast<uint32_t>(std::stoul(arguments.Value("--sample", "10")));
+		const float pitch = DirectX::XMConvertToRadians(camera.at(3)), slope = std::tan(DirectX::XMConvertToRadians(30.0f));
+		std::mt19937 random(1);
+		std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+		using Sums = std::array<double, 5>; // clusters, cubes, voxels, rectangles, covered
+		std::array<std::map<std::string, Sums>, 2> sums; // nearer than 100 m, and past it
+		std::map<std::string, Sums> centred;
+		std::array<uint32_t, 2> trees{};
+		uint32_t inView = 0;
+		for (uint32_t i = 0; i < 72u * 72u; ++i) {
+			const float x = (static_cast<float>(i % 72u) - 35.5f + (unit(random) - 0.5f) * 0.5f) * 9.0f, z = -(static_cast<float>(i / 72u) + (unit(random) - 0.5f) * 0.5f) * 9.0f, turn = unit(random) * 6.2831853f;
+			const DirectX::XMFLOAT3 to(x - camera[0], sphere.y - camera[1], z - camera[2]);
+			const float depth = -to.z * std::cos(pitch) + to.y * std::sin(pitch), up = to.y * std::cos(pitch) + to.z * std::sin(pitch), away = std::sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
+			constexpr float kReach = 13.0f;
+			if (depth < -kReach || std::abs(up) > depth * slope + kReach * std::sqrt(1.0f + slope * slope) || std::abs(to.x) > depth * slope * 1.6f + kReach * std::sqrt(1.0f + slope * slope * 2.56f)) continue;
+			const uint32_t band = away >= 100.0f ? 1u : 0u;
+			++trees[band];
+			if (inView++ % nth != 0u) continue;
+			// The camera in the tree's space.
+			const auto turned = [&](const DirectX::XMFLOAT3& v) { return DirectX::XMFLOAT3(v.x * std::cos(turn) - v.z * std::sin(turn), v.y, v.x * std::sin(turn) + v.z * std::cos(turn)); };
+			const VoxelView view{ .eye = turned({ camera[0] - x, camera[1], camera[2] - z }), .forward = turned({ 0.0f, std::sin(pitch), -std::cos(pitch) }), .pixel = pixelWorld, .halfWidth = 1280, .halfHeight = 800 };
+			const VoxelView towards{ .eye = view.eye, .forward = { sphere.x - view.eye.x, sphere.y - view.eye.y, sphere.z - view.eye.z }, .pixel = pixelWorld };
+			const auto add = [&](const std::string& name, const DrawnVoxels& voxels, bool full) {
+				const CubePixels n = CountCubePixels(voxels, view), c = CountCubePixels(voxels, towards, false);
+				Sums& to = sums[band][name];
+				to[0] += static_cast<double>(full ? n.cubes : n.clusters * 128u) * nth / 128.0, to[1] += static_cast<double>(n.cubes) * nth, to[2] += static_cast<double>(n.voxels) * nth, to[3] += static_cast<double>(n.rectangle) * nth, to[4] += static_cast<double>(n.covered) * nth;
+				centred[name][3] += static_cast<double>(c.rectangle) * nth;
+			};
+			const DrawnVoxels cut = cuts.Draw(view.eye, pixelWorld, 1.0f, VoxelCuts::Rule::Error);
+			add("today", cut, false);
+			if (band == 0u) {
+				for (const Set& set : sets) add(set.name, cut, false); // what the levels do not replace
+				continue;
+			}
+			for (const Set& set : sets) {
+				if (set.levels.empty()) continue;
+				auto level = set.levels.upper_bound(pixelWorld * std::max(away - kReach, 1.0f));
+				add(set.name, (level == set.levels.begin() ? level : std::prev(level))->second, true);
+			}
+		}
+		std::cout << std::format("forest from {}: trees in view {} nearer than 100 m, {} past it, each {}th measured\n", arguments.Value("--forest"), trees[0], trees[1], nth);
+		for (uint32_t band = 0; band < 2u; ++band) {
+			for (const auto& [name, s] : sums[band]) std::cout << std::format("  {} 100 m, {:20} clusters K {:7.1f} cubes M {:6.2f} voxels M {:6.1f} rectangles M {:6.1f} cube hits M {:6.1f}\n", band == 0u ? "nearer than" : "past", name, s[0] / 1e3, s[1] / 1e6, s[2] / 1e6, s[3] / 1e6, s[4] / 1e6);
+		}
+		for (const auto& [name, s] : centred) std::cout << std::format("  every tree in the middle of an endless screen, {:20} rectangles M {:6.1f}\n", name, s[3] / 1e6);
+		return kExitOk;
+	}
+	if (arguments.Has("--thin")) {
+		// Against the levels as the builder thins them (the third file): as thick as those, and as the triangles.
+		const std::map<float, TreeLevel> usual = ReadTreeLevels(arguments.positional.at(2));
+		for (const auto& [width, level] : levels) {
+			const float away = width / pixelWorld;
+			const VoxelView fine = viewAt(away, pixelWorld / static_cast<float>(kSamples));
+			const int64_t half = halfAt(away);
+			const auto areaOf = [](const Silhouette& s) { return static_cast<double>(std::ranges::count(s.covered, uint8_t{ 1 })); };
+			const Silhouette triangles = SilhouetteOf(cuts, fine, half);
+			const auto outline = [&](const std::vector<LevelCell>& cells) { return SilhouetteOf(CubesOf(cells, level, false, false), fine, half); };
+			std::cout << std::format("== thinning at {:.2f}, seen at {:.0f} m\n", width, away);
+			std::vector<std::pair<std::string, Silhouette>> outlines;
+			outlines.emplace_back("the builder's thinning", outline(usual.at(width).byMaterial));
+			outlines.emplace_back("none", outline(level.byMaterial));
+			std::cout << splitsOf("the builder's thinning", level, usual.at(width).byMaterial, usual.at(width).together) << '\n' << splitsOf("none", level, level.byMaterial, level.together) << '\n';
+			const DrawnVoxels cut = cuts.Draw(fine.eye, pixelWorld, 1.0f, VoxelCuts::Rule::Error);
+			std::cout << FormatCubePixels("   today", cut, viewAt(away, pixelWorld)) << FormatCubePixels("   builder's, both", CubesOf(usual.at(width).byMaterial, level, true, true), viewAt(away, pixelWorld))
+				<< FormatCubePixels("   builder's, nothing", CubesOf(usual.at(width).together, level, false, false), viewAt(away, pixelWorld));
+			const double same = areaOf(outlines[0].second);
+			outlines.emplace_back("today", SilhouetteOf(cut, fine, half));
+			for (const auto& [how, name] : { std::pair(Thinning::WholeCubes, "sparse cubes"), std::pair(Thinning::WholeCubesEvenly, "sparse cubes, evenly"), std::pair(Thinning::LowCells, "low cells") }) {
+				for (const bool exact : { false, true }) {
+					const double goal = exact ? areaOf(triangles) : same;
+					double low = 0.0, high = 1.0;
+					for (uint32_t step = 0; step < 14u; ++step) {
+						const double share = 0.5 * (low + high);
+						(areaOf(outline(Thinned(level, how, share))) > goal ? high : low) = share;
+					}
+					const std::vector<LevelCell> cells = Thinned(level, how, high);
+					const std::string title = std::string(name) + (exact ? " =tri" : " =bld");
+					outlines.emplace_back(title, outline(cells));
+					std::cout << splitsOf(title, level, cells, cells) << '\n' << FormatCubePixels("   " + title, CubesOf(cells, level, false, false), viewAt(away, pixelWorld));
+				}
+			}
+			for (const uint32_t q : { 1u, 3u, 4u, 8u }) {
+				for (const bool exact : { false, true }) {
+					double low = 0.0, high = exact ? 2.0 : 1.0;
+					for (uint32_t step = 0; exact && step < 14u; ++step) {
+						const double scale = 0.5 * (low + high);
+						(areaOf(outline(ThinnedByCubes(level.together, q, scale))) > areaOf(triangles) ? high : low) = scale;
+					}
+					const std::vector<LevelCell> cells = ThinnedByCubes(level.together, q, high);
+					const std::string title = std::format("q={} {}", q, exact ? "=tri" : "all due");
+					outlines.emplace_back(title, outline(cells));
+					std::cout << splitsOf(title, level, cells, cells) << '\n' << FormatCubePixels("   " + title, CubesOf(cells, level, false, false), viewAt(away, pixelWorld));
+				}
+			}
+			std::cout << FormatOutlines(triangles, kSamples, outlines) << std::flush;
+		}
+		return kExitOk;
+	}
+	const std::map<float, TreeLevel> whole = arguments.positional.size() > 2u ? ReadTreeLevels(arguments.positional.at(2)) : std::map<float, TreeLevel>{}; // not thinned
+	std::istringstream list(arguments.Value("--distances", "100,200,400"));
+	for (std::string item; std::getline(list, item, ',');) {
+		const float away = std::stof(item);
+		const VoxelView view = viewAt(away, pixelWorld);
+		const DrawnVoxels cut = cuts.Draw(view.eye, pixelWorld, 1.0f, VoxelCuts::Rule::Error);
+		std::cout << std::format("== {} m, a pixel is {:.3f}\n", item, away * pixelWorld) << FormatCubePixels("today", cut, view);
+		std::vector<std::pair<std::string, Silhouette>> outlines;
+		const VoxelView fine = viewAt(away, pixelWorld / static_cast<float>(kSamples));
+		if (arguments.Has("--outline")) outlines.emplace_back("today", SilhouetteOf(cut, fine, halfAt(away)));
+		for (const auto& [width, level] : levels) {
+			const float wide = width / (away * pixelWorld);
+			if (wide > 2.1f || wide < 0.45f) continue;
+			for (const auto& [name, bone, material] : { std::tuple("both", true, true), std::tuple("material", false, true), std::tuple("nothing", false, false), std::tuple("q3", false, false), std::tuple("q4", false, false), std::tuple("q8", false, false) }) {
+				const uint32_t q = name[0] == 'q' ? static_cast<uint32_t>(name[1] - '0') : 0u;
+				if (q != 0u && !whole.contains(width)) continue;
+				DrawnVoxels voxels = q != 0u ? CubesOf(ThinnedByCubes(whole.at(width).together, q, 1.0), level, false, false) : CubesOf(material ? level.byMaterial : level.together, level, bone, material);
+				const uint64_t clusters = FullClusters(voxels);
+				std::string line = FormatCubePixels(std::format("width {:.2f} = {:.3f} pixels, {}", width, wide, name), voxels, view);
+				line.pop_back();
+				std::cout << line << std::format(" ; full {}\n", clusters);
+				if (bone == material && arguments.Has("--outline")) outlines.emplace_back(std::format("width {:.2f} = {:.2f} pixels, {}", width, wide, name), SilhouetteOf(voxels, fine, halfAt(away)));
+			}
+		}
+		if (arguments.Has("--outline")) std::cout << FormatOutlines(SilhouetteOf(cuts, fine, halfAt(away)), kSamples, outlines);
+		std::cout << std::flush;
+	}
+	return kExitOk;
+}
+
+int CommandVoxelLimits(const Arguments& arguments)
+{
+	if (arguments.positional.empty() || (!arguments.Has("--distances") && !arguments.Has("--levels"))) throw std::runtime_error("voxel-limits needs a cache file and --distances a,b,... or --levels");
+	std::string error;
+	const std::unique_ptr<CachedMesh> mesh = CachedMesh::Open(arguments.positional.front(), error);
+	if (!mesh) {
+		std::cerr << error << '\n';
+		return kExitError;
+	}
+	const VoxelCuts cuts(*mesh);
+	for (const std::string& problem : cuts.Problems()) std::cerr << problem << '\n';
+	if (arguments.Has("--levels")) std::cout << cuts.FormatLevels();
+	const float height = arguments.Has("--height") ? std::stof(arguments.Value("--height")) : 1600.0f;
+	const float elevation = DirectX::XMConvertToRadians(arguments.Has("--elevation") ? std::stof(arguments.Value("--elevation")) : 0.0f);
+	const uint32_t directions = arguments.Has("--directions") ? static_cast<uint32_t>(std::stoul(arguments.Value("--directions"))) : 64u;
+	const float pixelWorld = 2.0f * std::tan(DirectX::XMConvertToRadians(30.0f)) / height;
+	const DirectX::XMFLOAT4 sphere = cuts.Sphere();
+	std::cout << std::format("sphere {:.2f},{:.2f},{:.2f} radius {:.2f}\n", sphere.x, sphere.y, sphere.z, sphere.w);
+	std::istringstream list(arguments.Has("--distances") ? arguments.Value("--distances") : std::string());
+	for (std::string item; std::getline(list, item, ',');) {
+		const float away = std::stof(item);
+		const DirectX::XMFLOAT3 eye(sphere.x + away * std::cos(elevation), sphere.y + away * std::sin(elevation), sphere.z);
+		const DirectX::XMFLOAT3 forward(sphere.x - eye.x, sphere.y - eye.y, sphere.z - eye.z);
+		const auto cubesOf = [](const DrawnVoxels& drawn) { uint64_t n = 0; for (const DrawnVoxelCluster& c : drawn.clusters) n += c.cubes; return n; };
+		const DrawnVoxels drawn = cuts.Draw(eye, pixelWorld, 1.0f, VoxelCuts::Rule::Error);
+		const double count = static_cast<double>(std::max<size_t>(drawn.centers.size(), 1u));
+		std::vector<uint8_t> seen;
+		const VoxelCoverage picture = DrawVoxels(drawn, { .eye = eye, .forward = forward, .pixel = pixelWorld }, seen);
+		std::cout << std::format("\n== {} m, {:.0f} degrees up: voxels {} cubes {} clusters {} portals {} triangles {}\n", item, DirectX::XMConvertToDegrees(elevation), drawn.centers.size(), cubesOf(drawn),
+			drawn.clusters.size(), drawn.openedPortals, drawn.triangles);
+		const double pixels = static_cast<double>(std::max<uint64_t>(picture.pixels, 1u));
+		std::cout << std::format("covered pixels {} ; voxels a pixel {:.2f} ; samples a pixel {:.2f} ; nearest somewhere {} ({:.1f}%)\n", picture.pixels, count / pixels, static_cast<double>(picture.samples) / pixels,
+			picture.visible, 100.0 * static_cast<double>(picture.visible) / count);
+		const float pixel = pixelWorld * away;
+		if (arguments.Has("--splits")) {
+			const std::vector<uint32_t> materials = arguments.Has("--materials") ? NumbersIn(arguments.Value("--materials")) : std::vector<uint32_t>{};
+			std::cout << FormatCubePixels("cube pixels", drawn, { .eye = eye, .forward = forward, .pixel = pixelWorld });
+			constexpr std::array<std::pair<uint32_t, const char*>, 6> kNames{ { { kSplitRefined, "refined" }, { kSplitNode, "node" }, { kSplitLevel, "level" }, { kSplitPlacement, "placement" }, { kSplitBone, "bone" }, { kSplitMaterial, "material" } } };
+			const auto nameOf = [&](uint32_t splits) { std::string name; for (const auto& [bit, text] : kNames) { if (splits & bit) name += std::string(name.empty() ? "" : "+") + text; } return name.empty() ? std::string("none") : name; };
+			std::vector<uint32_t> chosen{ kSplitAll };
+			for (const auto& [bit, text] : kNames) chosen.push_back(kSplitAll & ~bit);
+			chosen.push_back(kSplitAll & ~(kSplitRefined | kSplitNode));
+			for (uint32_t gone = 0, i = 0; i < kNames.size(); ++i) chosen.push_back(kSplitAll & ~(gone |= kNames[i].first));
+			for (const auto& [bit, text] : kNames) chosen.push_back(bit);
+			chosen.push_back(kSplitMaterial | kSplitBone), chosen.push_back(kSplitMaterial | kSplitPlacement);
+			for (const float width : { 0.0f, pixel }) {
+				std::cout << std::format("splits, {}: voxels cubes clusters v/cube\n", width == 0.0f ? "today's widths to a quarter octave, on grids along the axes" : "cells of a pixel");
+				std::set<uint32_t> done;
+				const SplitCounts slots = CountSplit(drawn, width, kSplitAll, {});
+				std::cout << std::format("  {:46} {:7} {:7} {:6} {:5.2f}\n", "all, and every material slot apart", slots.voxels, slots.cubes, slots.clusters, static_cast<double>(slots.voxels) / static_cast<double>(std::max<uint64_t>(slots.cubes, 1u)));
+				for (const uint32_t splits : chosen) {
+					if (!done.insert(splits).second) continue;
+					const SplitCounts n = CountSplit(drawn, width, splits, materials);
+					std::cout << std::format("  {:46} {:7} {:7} {:6} {:5.2f}\n", nameOf(splits), n.voxels, n.cubes, n.clusters, static_cast<double>(n.voxels) / static_cast<double>(std::max<uint64_t>(n.cubes, 1u)));
+				}
+			}
+			constexpr uint32_t kSamples = 8u;
+			const auto half = static_cast<int64_t>(std::ceil(sphere.w * 1.2f / pixel)) * kSamples;
+			const VoxelView view{ .eye = eye, .forward = forward, .pixel = pixelWorld / static_cast<float>(kSamples) };
+			std::vector<std::pair<std::string, Silhouette>> outlines;
+			outlines.emplace_back("today", SilhouetteOf(drawn, view, half));
+			for (const float wide : { 0.5f, 1.0f }) outlines.emplace_back(std::format("cells of {} pixels", wide), SilhouetteOf(CellsOf(drawn, wide * pixel), view, half));
+			std::cout << FormatOutlines(SilhouetteOf(cuts, view, half), kSamples, outlines) << std::flush;
+			if (arguments.Has("--only-splits")) continue;
+		}
+		for (const float fine : { 1.0f, 0.5f, 0.25f }) {
+			const std::vector<uint8_t> around = SeenFromAround(drawn, pixel * fine, directions);
+			const auto any = static_cast<uint64_t>(std::ranges::count(around, uint8_t{ 1 }));
+			std::cout << std::format("seen from any of {} directions, sampled each {} pixel: {} ({:.1f}%), never {}\n", directions, fine, any, 100.0 * static_cast<double>(any) / count, drawn.centers.size() - any);
+		}
+
+		// Widths, and what keeps the next level from being drawn.
+		constexpr std::array<float, 9> kEdges{ 0.125f, 0.25f, 0.5f, 0.75f, 1.0f, 1.5f, 2.0f, 4.0f, 1.0e9f };
+		std::array<uint64_t, 9> widths{};
+		enum Why { kNoParent, kTooWide, kErrorOverWidth, kNearSide, kWhyCount };
+		std::array<std::array<uint64_t, kWhyCount>, 2> why{}; // in merged nodes and in parts
+		uint64_t whole = 0; // of parts' coarsest levels
+		std::map<uint32_t, std::array<uint64_t, 4>> bySource, bySlot, byDepth; // voxels, cubes, clusters, nearest somewhere
+		std::vector<uint8_t> counted(drawn.clusters.size());
+		for (size_t v = 0; v < drawn.centers.size(); ++v) {
+			const DrawnVoxelCluster& c = drawn.clusters[drawn.clusterOf[v]];
+			const DirectX::XMFLOAT3 at = drawn.centers[v];
+			const float size = pixelWorld * std::sqrt((at.x - eye.x) * (at.x - eye.x) + (at.y - eye.y) * (at.y - eye.y) + (at.z - eye.z) * (at.z - eye.z));
+			for (size_t e = 0; e < kEdges.size(); ++e) {
+				if (c.width <= kEdges[e] * size) { ++widths[e]; break; }
+			}
+			++why[c.part != 0u ? 1u : 0u][c.parentWidth <= 0.0f ? kNoParent : c.parentWidth > size ? kTooWide : c.error > size ? kErrorOverWidth : kNearSide];
+			whole += c.part != 0u && c.top ? 1u : 0u;
+			const bool first = !counted[drawn.clusterOf[v]];
+			counted[drawn.clusterOf[v]] = 1u;
+			for (auto* row : { &bySource[c.part], &bySlot[c.part * 100u + c.slot], &byDepth[(c.part != 0u ? 100u : 0u) + c.depth] }) {
+				++(*row)[0], (*row)[1] += first ? c.cubes : 0u, (*row)[2] += first ? 1u : 0u, (*row)[3] += seen[v];
+			}
+		}
+		std::cout << "voxel width in pixels, % of voxels:";
+		for (size_t e = 0; e < kEdges.size(); ++e) std::cout << (e + 1u < kEdges.size() ? std::format(" <={} {:.1f}", kEdges[e], 100.0 * static_cast<double>(widths[e]) / count) : std::format(" over {:.1f}", 100.0 * static_cast<double>(widths[e]) / count));
+		std::cout << '\n';
+		for (uint32_t part = 0; part < 2u; ++part) {
+			const auto share = [&](Why reason) { return 100.0 * static_cast<double>(why[part][reason]) / count; };
+			std::cout << std::format("why no coarser, {}, % of voxels: the next voxels are over a pixel {:.1f} ; error over a pixel though they are not {:.1f} ; the group's near side is {:.1f} ; nothing coarser of voxels {:.1f}\n",
+				part == 0u ? "merged nodes" : "parts", share(kTooWide), share(kErrorOverWidth), share(kNearSide), share(kNoParent));
+		}
+		std::cout << std::format("in the coarsest level of an open part {:.1f}%\n", 100.0 * static_cast<double>(whole) / count);
+		for (const VoxelCuts::Rule rule : { VoxelCuts::Rule::Error, VoxelCuts::Rule::Width }) {
+			for (const float threshold : { 1.0f, 1.5f, 2.0f, 3.0f }) {
+				const DrawnVoxels other = cuts.Draw(eye, pixelWorld, threshold, rule);
+				double sum = 0.0;
+				for (const uint32_t c : other.clusterOf) sum += other.clusters[c].width;
+				std::cout << std::format("cut by {} at {} pixels: voxels {} cubes {} clusters {} portals {} mean width {:.2f} pixels\n", rule == VoxelCuts::Rule::Error ? "error" : "voxel width", threshold,
+					other.centers.size(), cubesOf(other), other.clusters.size(), other.openedPortals, sum / static_cast<double>(std::max<size_t>(other.centers.size(), 1u)) / pixel);
+			}
+		}
+		const auto rows = [&](const char* title, const auto& table, const auto& name) {
+			std::vector<std::pair<uint32_t, std::array<uint64_t, 4>>> sorted(table.begin(), table.end());
+			std::ranges::stable_sort(sorted, std::greater{}, [](const auto& row) { return row.second[0]; });
+			std::cout << title << '\n';
+			for (size_t i = 0; i < std::min<size_t>(sorted.size(), 8u); ++i) {
+				const auto& [key, row] = sorted[i];
+				std::cout << std::format("  {:52} voxels {:7} ({:4.1f}%) cubes {:7} clusters {:6} nearest {:6}\n", name(key), row[0], 100.0 * static_cast<double>(row[0]) / count, row[1], row[2], row[3]);
+			}
+		};
+		rows("by source:", bySource, [&](uint32_t key) { return cuts.PartName(key); });
+		rows("by material slot:", bySlot, [&](uint32_t key) { return std::format("{} slot {}", key / 100u == 0u ? std::string("merged nodes") : std::format("part {}", key / 100u), key % 100u); });
+		rows("by level:", byDepth, [&](uint32_t key) { return std::format("{} level {}", key >= 100u ? "parts" : "merged nodes", key % 100u); });
+
+		for (const float wide : { 0.5f, 1.0f, 1.5f, 2.0f }) {
+			const float width = pixel * wide;
+			std::vector<uint32_t> voxelsOf, clustersOf;
+			const DrawnVoxels cells = CellsOf(drawn, width, &voxelsOf, &clustersOf);
+			const std::vector<uint8_t> around = SeenFromAround(cells, 0.5f * width, directions);
+			const auto any = static_cast<uint64_t>(std::ranges::count(around, uint8_t{ 1 }));
+			std::vector<uint8_t> none;
+			const VoxelCoverage grid = DrawVoxels(cells, { .eye = eye, .forward = forward, .pixel = pixelWorld }, none);
+			const uint64_t blocks = BlocksOf(cells, width, 4u, around), clusters = (blocks + CLOD_VOXEL_MAX_CUBES_PER_CLUSTER - 1u) / CLOD_VOXEL_MAX_CUBES_PER_CLUSTER;
+			uint64_t taken = 0, shared = 0;
+			for (const uint32_t n : clustersOf) taken += n != 0u ? 1u : 0u, shared += n > 1u ? 1u : 0u;
+			std::cout << std::format("grid of {} pixels: cells {} ; seen from around {} ; cubes of all {} of seen {} ; full clusters {} ; its picture {} pixels, {} cells nearest\n", wide, cells.centers.size(), any,
+				BlocksOf(cells, width, 4u, {}), blocks, clusters, grid.pixels, grid.visible);
+			std::cout << std::format("  cells with a voxel's centre {} ; voxels in each {:.2f} ; with voxels of several clusters {} ({:.1f}%)\n", taken, count / static_cast<double>(std::max<uint64_t>(taken, 1u)), shared,
+				100.0 * static_cast<double>(shared) / static_cast<double>(std::max<uint64_t>(taken, 1u)));
+		}
+		std::cout << std::flush;
+	}
+	return kExitOk;
+}
+
 int CommandViewCost(const Arguments& arguments)
 {
 	if (arguments.positional.empty() || arguments.Has("--eye") == arguments.Has("--distances")) {
@@ -1649,6 +2077,10 @@ int Run(int argc, char** argv)
 	}
 	if (command == "voxel-fill") {
 		return CommandVoxelFill(arguments);
+	}
+	if (command == "voxel-levels") return CommandVoxelLevels(arguments);
+	if (command == "voxel-limits") {
+		return CommandVoxelLimits(arguments);
 	}
 	if (command == "view-cost") {
 		return CommandViewCost(arguments);
