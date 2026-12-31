@@ -1,4 +1,5 @@
-// Rasterizes voxel clusters: cubes of 4x4x4 cells, each traced in the pixels its occupied cells can cover. Under
+// Rasterizes voxel clusters: cubes of 4x4x4 cells, each traced in the pixels its occupied cells can cover. In a view's visibility buffer, a cube
+// whose cells are small is drawn cell by cell instead, which gives a pixel the same depth. Under
 // CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW into the pages of the virtual shadow maps, else into a view's visibility buffer.
 // docs/voxel-raster-optimization-experiments.md in BasicRenderer has what was measured for it.
 #include "ORGModuleServices/Modules/orgModuleAbi.hlsli"
@@ -32,6 +33,12 @@ _Static_assert(sizeof(CLodVoxelRasterWork) == CLOD_VOXEL_RASTER_WORK_STRIDE, "th
 // A cube of more pixels than this is traced by the whole wave, a smaller one by the lane that holds it.
 #ifndef CLOD_VOXEL_RASTER_LARGE_CUBE_PIXELS
 #define CLOD_VOXEL_RASTER_LARGE_CUBE_PIXELS 32u
+#endif
+
+// A cube is drawn cell by cell when the rectangle around one cell is smaller than this, in pixels; 0 traces every cube. Shadows always trace:
+// cell by cell was no faster there, and writes a texel once for each cell over it.
+#ifndef CLOD_VOXEL_RASTER_DIRECT_CELL_PIXELS
+#define CLOD_VOXEL_RASTER_DIRECT_CELL_PIXELS 4.0f
 #endif
 
 // One group traces all of a cube's rectangle, and the rectangle ends at the view's edges. This is a whole 7680 x 4320 view: a cube around the
@@ -253,6 +260,72 @@ void VoxelRasterDrawPixel(uint2 pixel, bool testPage, uint nearDepthBits, in con
 #endif
 }
 
+#if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+// Whether anything of a cube can be seen. Reads its rectangle up to the first pixel that is not nearer than the cube, 32 pixels at most.
+bool VoxelRasterCubeSeen(int2 rectMin, int2 rectMax, uint pixelCount, uint nearDepthBits, RWTexture2D<uint64_t> visibilityBuffer)
+{
+    bool seen = pixelCount > 32u;
+    int2 pixel = rectMin;
+    [loop]
+    for (uint i = 0u; i < min(pixelCount, 32u) && !seen; ++i)
+    {
+        seen = VoxelRasterPassesDepthPretestBits(uint2(pixel), nearDepthBits, visibilityBuffer);
+        ++pixel.x;
+        if (pixel.x > rectMax.x)
+        {
+            pixel.x = rectMin.x;
+            ++pixel.y;
+        }
+    }
+    return seen;
+}
+
+// A cube cell by cell: each occupied cell in the pixels around its place, by the ray the trace has there. Where cells cover a pixel together,
+// the nearest one's depth stays, which is the trace's.
+void VoxelRasterDrawCells(in const VoxelRasterCellPlaces places, int2 rectMin, int2 rectMax, uint nearDepthBits, in const VoxelRasterScreen screen,
+    in const VoxelRasterCubeRays rays, uint2 cells, uint visibleClusterIndex, uint cubeOffset, RWTexture2D<uint64_t> visibilityBuffer)
+{
+    [loop]
+    for (uint n = 0u; n < 64u && any(cells != 0u); ++n)
+    {
+        const bool lower = cells.x != 0u;
+        const uint bits = lower ? cells.x : cells.y;
+        const uint cell = firstbitlow(bits) + (lower ? 0u : 32u);
+        cells = lower ? uint2(bits & (bits - 1u), cells.y) : uint2(0u, bits & (bits - 1u));
+        const float3 at = float3(cell & 3u, (cell >> 2u) & 3u, cell >> 4u);
+        int2 low;
+        int2 high;
+        VoxelRasterCellPixels(places, at, rectMin, rectMax, low, high);
+        [loop]
+        for (int y = low.y; y <= high.y; ++y)
+        {
+            [loop]
+            for (int x = low.x; x <= high.x; ++x)
+            {
+                const uint2 pixel = uint2(x, y);
+                VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_PROJECTED_PIXELS, 1u);
+                if (!VoxelRasterPassesDepthPretestBits(pixel, nearDepthBits, visibilityBuffer))
+                {
+                    VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_DEPTH_REJECTED, 1u);
+                    continue;
+                }
+                VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_QUEUED_PIXELS, 1u);
+                float3 origin;
+                float3 direction;
+                VoxelRasterPixelRay(screen, rays, pixel, origin, direction);
+                const float depth = VoxelRasterEnterCell(origin, direction, at + 0.5f);
+                if (depth <= 0.0f)
+                {
+                    VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_DDA_MISSES, 1u);
+                    continue;
+                }
+                VoxelRasterWriteHit(pixel, depth, visibleClusterIndex, cubeOffset, visibilityBuffer);
+            }
+        }
+    }
+}
+#endif
+
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
 // A cube over many pages, by the whole wave: finds the pages that take its layer, 32 at a time, and traces only those.
 void VoxelRasterDrawPages(uint lane, int2 rectMin, int2 rectMax, uint nearDepthBits, in const VoxelRasterScreen screen, in const VoxelRasterCubeRays rays,
@@ -397,6 +470,10 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
         uint2 cells = 0u;
         uint bounds = 0u;
         VoxelRasterCubeRays rays = (VoxelRasterCubeRays)0;
+        bool direct = false;
+#if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+        VoxelRasterCellPlaces places = (VoxelRasterCellPlaces)0;
+#endif
         if (cubeOffset < cubeCount)
         {
             const uint address = firstCubeAddress + cubeOffset * CLOD_VOXEL_CUBE_RECORD_STRIDE;
@@ -433,7 +510,14 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
                 const uint3 span = cellEnd - cellMin;
                 VoxelRasterTelemetryRecordDistribution(
                     nearDepth, float(max(size.x, size.y)) / float(max(span.x, max(span.y, span.z))), countbits(cells.x) + countbits(cells.y));
-                VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_PROJECTED_PIXELS, pixelCount);
+#if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+                if (VoxelRasterPlaceCells(screen, cube, places))
+                {
+                    const float2 width = places.reach * 2.0f;
+                    direct = width.x * width.y < CLOD_VOXEL_RASTER_DIRECT_CELL_PIXELS;
+                }
+#endif
+                VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_PROJECTED_PIXELS, direct ? 0u : pixelCount);
             }
             else
             {
@@ -442,9 +526,23 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
         }
 
         const uint nearDepthBits = asuint(nearDepth) >> 1u;
-        const bool large = pixelCount > CLOD_VOXEL_RASTER_LARGE_CUBE_PIXELS;
+        const bool large = !direct && pixelCount > CLOD_VOXEL_RASTER_LARGE_CUBE_PIXELS;
+#if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+        if (direct)
+        {
+            if (!VoxelRasterCubeSeen(rectMin, rectMax, pixelCount, nearDepthBits, visibilityBuffer))
+            {
+                VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_PROJECTED_PIXELS, pixelCount);
+                VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_DEPTH_REJECTED, pixelCount);
+            }
+            else
+            {
+                VoxelRasterDrawCells(places, rectMin, rectMax, nearDepthBits, screen, rays, cells, visibleClusterIndex, cubeOffset, visibilityBuffer);
+            }
+        }
+#endif
         // A small cube is its lane's.
-        if (!large)
+        if (!direct && !large)
         {
             int2 pixel = rectMin;
             [loop]

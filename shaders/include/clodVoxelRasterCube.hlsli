@@ -231,6 +231,62 @@ float VoxelRasterFirstCell(float3 origin, float3 direction, uint2 cells, uint ac
     return -1.0f;
 }
 
+// Where the cells of a small, distant cube are on the screen: a cell's middle is at at.xy / at.z in pixel indices, with
+// at = first + x * perX + y * perY + z * perZ, and a pixel its ray can hit is at most reach away from it.
+struct VoxelRasterCellPlaces
+{
+    float3 first;    // cell (0, 0, 0)
+    float3 perX;
+    float3 perY;
+    float3 perZ;
+    float2 reach;
+};
+
+// A point or an edge of the view in pixel indices times its depth (perspective), or in pixel indices (orthographic: point's third is 1, an edge's 0).
+float3 VoxelRasterToPixels(in const VoxelRasterScreen screen, float3 v, float isPoint)
+{
+    const float weight = screen.parallel != 0.0f ? isPoint : v.z;
+    return float3(v.xy * screen.invPerPixel - weight * (screen.origin * screen.invPerPixel + 0.5f), weight);
+}
+
+// False when the cube is too near: its cells then differ in size on the screen, and one reach does not hold for all of them.
+bool VoxelRasterPlaceCells(in const VoxelRasterScreen screen, in const VoxelRasterCube cube, out VoxelRasterCellPlaces places)
+{
+    places.perX = VoxelRasterToPixels(screen, cube.edgeX, 0.0f);
+    places.perY = VoxelRasterToPixels(screen, cube.edgeY, 0.0f);
+    places.perZ = VoxelRasterToPixels(screen, cube.edgeZ, 0.0f);
+    const float3 halfCell = (places.perX + places.perY + places.perZ) * 0.5f;
+    places.first = VoxelRasterToPixels(screen, cube.corner, 1.0f) + halfCell;
+    const float3 middle = places.first + halfCell * 3.0f;
+    // Half the cube's extent in depth, as a share of its distance: by about that a cell's size differs from the middle one's.
+    const float depthShare = 2.0f * (abs(places.perX.z) + abs(places.perY.z) + abs(places.perZ.z)) / middle.z;
+    const float2 slope = middle.xy / middle.z;
+    const float2 extent = abs(places.perX.xy - slope * places.perX.z) + abs(places.perY.xy - slope * places.perY.z) + abs(places.perZ.xy - slope * places.perZ.z);
+    places.reach = extent * (0.5f / middle.z) * (1.0f + 4.0f * depthShare) + 1.0f / 64.0f;
+    return middle.z > 0.0f && depthShare < 1.0f / 32.0f;
+}
+
+// The pixels of the cube's rectangle whose rays can hit a cell. None when low is past high.
+void VoxelRasterCellPixels(in const VoxelRasterCellPlaces places, float3 cell, int2 rectMin, int2 rectMax, out int2 low, out int2 high)
+{
+    const float3 at = places.first + cell.x * places.perX + cell.y * places.perY + cell.z * places.perZ;
+    const float2 middle = at.xy * rcp(at.z);
+    low = max(int2(ceil(middle - places.reach)), rectMin);
+    high = min(int2(floor(middle + places.reach)), rectMax);
+}
+
+// The depth at which the ray enters one cell; negative when it passes it by.
+float VoxelRasterEnterCell(float3 origin, float3 direction, float3 cellMiddle)
+{
+    const float3 inv = rcp(select(abs(direction) < 1.0e-12f, 1.0e-12f, direction));
+    const float3 middle = (cellMiddle - origin) * inv;
+    const float3 extent = abs(inv) * 0.5f;
+    const float3 enter = middle - extent;
+    const float3 leave = middle + extent;
+    const float depth = max(enter.x, max(enter.y, enter.z));
+    return depth < min(leave.x, min(leave.y, leave.z)) ? depth : -1.0f;
+}
+
 // The occupied cell whose center is nearest to a point in cell coordinates; pointInCells moves into it. For a pixel whose ray, rounded
 // another way than the rasterizer's, passes the cell by.
 uint VoxelRasterNearestCell(uint2 cells, inout float3 pointInCells)

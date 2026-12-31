@@ -4,6 +4,7 @@
 //   the rectangle holds every pixel whose ray hits a cell, also far from the view axis;
 //   the trace hits where the reference hits, at its depth, and the cell it names is occupied and is the one the ray enters there;
 //   the cube's near depth is not behind a hit;
+//   a cube small enough for it, drawn cell by cell, gives each pixel the depth of the trace: no pixel more, none less;
 //   in perspective and orthographic views, with a jittered projection and camera axes that are not quite of unit length.
 //
 // Rays that pass a cell's edge by less than a hundredth of a cell may go either way.
@@ -24,8 +25,9 @@ namespace {
 
 using namespace limits_test;
 
-constexpr uint32_t kCases = 256, kSize = 64, kPixels = kSize * kSize;
-constexpr uint32_t kInputWords = 48, kOutputWords = 5u + 2u * kPixels; // rectangle, near depth, then depth and cell per pixel
+constexpr uint32_t kCases = 768, kSize = 64, kPixels = kSize * kSize;
+constexpr uint32_t kInputWords = 48, kOutputWords = 7u + 3u * kPixels; // rectangle, near depth, whether cell by cell and the tests that took, then depth, cell and
+                                                                                  // the depth cell by cell per pixel
 constexpr double kEdge = 0.01; // cells
 constexpr double kNone = std::numeric_limits<double>::infinity();
 
@@ -50,18 +52,20 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const uint2 mask = uint2(input[at + 37u], input[at + 38u]);
     const uint bounds = input[at + 39u];
     const bool parallel = input[at + 40u] != 0u;
+    const int2 window = int2(input[at + 41u], input[at + 42u]); // the pixels looked at, in a target of the size after it
+    const uint targetSize = input[at + 43u];
 
     const VoxelRasterCube cube = VoxelRasterViewCube(VoxelRasterTransformCells(cells, VoxelRasterWorldToView(viewInverse), 0.0f));
-    const VoxelRasterScreen screen = VoxelRasterBuildScreen(projectionInverse, parallel, TEST_SIZE.xx, int2(0, 0), int2(TEST_SIZE.xx) - 1);
+    const VoxelRasterScreen screen = VoxelRasterBuildScreen(projectionInverse, parallel, targetSize.xx, window, window + int(TEST_SIZE) - 1);
     int2 low;
     int2 high;
     float nearDepth;
     const bool covers = VoxelRasterCubePixels(
         screen, cube, float3(VoxelRasterBoundsMin(bounds)), float3(VoxelRasterBoundsEnd(bounds)), low, high, nearDepth);
-    output[to] = covers ? uint(low.x) : 1u;
-    output[to + 1u] = covers ? uint(low.y) : 1u;
-    output[to + 2u] = covers ? uint(high.x) : 0u;
-    output[to + 3u] = covers ? uint(high.y) : 0u;
+    output[to] = covers ? uint(low.x - window.x) : 1u;
+    output[to + 1u] = covers ? uint(low.y - window.y) : 1u;
+    output[to + 2u] = covers ? uint(high.x - window.x) : 0u;
+    output[to + 3u] = covers ? uint(high.y - window.y) : 0u;
     output[to + 4u] = asuint(nearDepth);
     const VoxelRasterCubeRays rays = VoxelRasterBuildCubeRays(cube);
     [loop]
@@ -69,11 +73,47 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     {
         float3 origin;
         float3 direction;
-        VoxelRasterPixelRay(screen, rays, uint2(i % TEST_SIZE, i / TEST_SIZE), origin, direction);
+        VoxelRasterPixelRay(screen, rays, uint2(window) + uint2(i % TEST_SIZE, i / TEST_SIZE), origin, direction);
         uint cell;
-        output[to + 5u + 2u * i] = asuint(VoxelRasterFirstCell(origin, direction, mask, bounds, cell));
-        output[to + 6u + 2u * i] = cell;
+        output[to + 7u + 3u * i] = asuint(VoxelRasterFirstCell(origin, direction, mask, bounds, cell));
+        output[to + 8u + 3u * i] = cell;
+        output[to + 9u + 3u * i] = 0x7F800000u;
     }
+    VoxelRasterCellPlaces places;
+    const bool direct = VoxelRasterPlaceCells(screen, cube, places);
+    uint tests = 0u;
+    [loop]
+    for (uint cellIndex = 0u; cellIndex < 64u && direct && covers; ++cellIndex)
+    {
+        if ((((cellIndex < 32u ? mask.x : mask.y) >> (cellIndex & 31u)) & 1u) == 0u)
+        {
+            continue;
+        }
+        const float3 cellAt = float3(cellIndex & 3u, (cellIndex >> 2u) & 3u, cellIndex >> 4u);
+        int2 first;
+        int2 last;
+        VoxelRasterCellPixels(places, cellAt, low, high, first, last);
+        [loop]
+        for (int y = first.y; y <= min(last.y, first.y + int(TEST_SIZE)); ++y)
+        {
+            [loop]
+            for (int x = first.x; x <= min(last.x, first.x + int(TEST_SIZE)); ++x)
+            {
+                float3 origin;
+                float3 direction;
+                VoxelRasterPixelRay(screen, rays, uint2(x, y), origin, direction);
+                const float depth = VoxelRasterEnterCell(origin, direction, cellAt + 0.5f);
+                const uint at_ = to + 9u + 3u * (uint(y - window.y) * TEST_SIZE + uint(x - window.x));
+                ++tests;
+                if (depth > 0.0f)
+                {
+                    output[at_] = min(output[at_], asuint(depth));
+                }
+            }
+        }
+    }
+    output[to + 5u] = direct ? 1u : 0u;
+    output[to + 6u] = tests;
 }
 )";
 
@@ -91,6 +131,7 @@ struct Case {
 	std::array<float, 40> f{}; // the input's floats, in its order
 	uint32_t maskLow = 0, maskHigh = 0, bounds = 0;
 	bool parallel = false;
+	uint32_t window[2]{}, size = kSize;
 	Vec At(size_t i) const { return { f[i], f[i + 1], f[i + 2] }; }
 };
 
@@ -104,23 +145,31 @@ Case Make(std::mt19937& random, uint32_t index) {
 	Case test;
 	test.parallel = index % 2 == 1;
 	const bool wide = index % 4 >= 2;
+	const bool distant = index % 3 == 2; // the widths that are drawn cell by cell, and in a wide view of many pixels
 	Vec right, up, back, x, y, z;
 	axes(right, up, back);
 	up = up * between(0.998, 1.002);
-	const double cell = between(0.02, 30.0), cellPixels = between(0.5, 10.0);
+	const double cell = between(0.02, 30.0), cellPixels = distant ? between(0.3, 2.5) : between(0.5, 10.0);
 	double distance = cell * between(50.0, 3000.0), half = 32.0 * cell / cellPixels;
 	if (!test.parallel) {
-		if (wide) distance = half, half = 1.0; // a view of 90 degrees, the cube near its edge
+		if (wide && distant) {
+			half = 1.2, test.size = 4096, distance = cell / cellPixels * test.size / (2.0 * half);
+			for (uint32_t& at : test.window) at = random() % (test.size - kSize);
+		}
+		else if (wide) distance = half, half = 1.0; // a view of 90 degrees, the cube near its edge
 		else half /= distance;
 	}
 	distance = std::max(distance, 5.0 * cell);
-	const double jitterX = between(-1, 1) / kSize * half, jitterY = between(-1, 1) / kSize * half;
+	// The window's middle and half its width, as shares of half the view.
+	const double middleX = (test.window[0] + kSize * 0.5) / test.size * 2.0 - 1.0, middleY = 1.0 - (test.window[1] + kSize * 0.5) / test.size * 2.0;
+	const double share = double(kSize) / test.size;
+	const double jitterX = between(-1, 1) / test.size * half, jitterY = between(-1, 1) / test.size * half;
 	const float inverse[16] = { static_cast<float>(half), 0, 0, 0, 0, static_cast<float>(half), 0, 0, 0, 0, test.parallel ? -1.0e5f : 0.0f,
 		test.parallel ? 0.0f : 10.0f, static_cast<float>(jitterX), static_cast<float>(jitterY), test.parallel ? -0.1f : -1.0f, test.parallel ? 1.0f : 0.0f };
 	axes(x, y, z);
 	x = x * cell, y = y * (cell * between(0.8, 1.2)), z = z * (index % 8 < 2 ? -cell : cell);
 	const double spread = half * (test.parallel ? 1.0 : distance);
-	const Vec middle = right * (between(-1, 1) * spread) + up * (between(-1, 1) * spread) - back * distance;
+	const Vec middle = right * ((middleX + between(-1, 1) * share) * spread) + up * ((middleY + between(-1, 1) * share) * spread) - back * distance;
 	const Vec corner = middle - (x + y + z) * 2.0;
 	const auto put = [&](size_t at, Vec v) { test.f[at] = static_cast<float>(v.x), test.f[at + 1] = static_cast<float>(v.y), test.f[at + 2] = static_cast<float>(v.z); };
 	put(0, right), put(3, up), put(6, back), put(25, corner), put(28, x), put(31, y), put(34, z);
@@ -154,7 +203,7 @@ struct Ray {
 };
 
 Ray PixelRay(const Case& test, uint32_t pixelX, uint32_t pixelY) {
-	const double x = (pixelX + 0.5) / kSize * 2.0 - 1.0, y = 1.0 - (pixelY + 0.5) / kSize * 2.0;
+	const double x = (test.window[0] + pixelX + 0.5) / test.size * 2.0 - 1.0, y = 1.0 - (test.window[1] + pixelY + 0.5) / test.size * 2.0;
 	std::array<double, 4> clip{};
 	for (int k = 0; k < 4; ++k) clip[k] = x * test.f[9 + k] + y * test.f[13 + k] + test.f[17 + k] + test.f[21 + k];
 	const Vec right = test.At(0), up = test.At(3), back = test.At(6);
@@ -187,7 +236,7 @@ int Run() {
 		const Case& test = tests.back();
 		uint32_t* words = &input[i * kInputWords];
 		for (size_t k = 0; k < 37; ++k) words[k] = std::bit_cast<uint32_t>(test.f[k]);
-		words[37] = test.maskLow, words[38] = test.maskHigh, words[39] = test.bounds, words[40] = test.parallel ? 1u : 0u;
+		words[37] = test.maskLow, words[38] = test.maskHigh, words[39] = test.bounds, words[40] = test.parallel ? 1u : 0u, words[41] = test.window[0], words[42] = test.window[1], words[43] = test.size;
 	}
 	Gpu gpu;
 	const auto pipeline = gpu.Compile("VoxelCubeGeometry", "CSMain", text, {});
@@ -197,11 +246,14 @@ int Run() {
 	gpu.Run(pipeline.Get(), {}, { kCases, 1u, 1u });
 	const auto output = gpu.Read(0);
 
+	uint32_t direct = 0, directTests = 0, directHits = 0, directEdges = 0, directMissed = 0, directInvented = 0, directDepth = 0, directDiffers = 0;
 	uint32_t hits[2]{}, passes[2]{}, edges = 0, outside = 0, missed = 0, invented = 0, wrongCell = 0, wrongDepth = 0, behind = 0;
 	for (uint32_t i = 0; i < kCases; ++i) {
 		const Case& test = tests[i];
 		const uint32_t* words = &output[i * kOutputWords];
 		const double nearDepth = std::bit_cast<float>(words[4]);
+		const bool cellByCell = words[5] != 0u;
+		direct += cellByCell, directTests += words[6];
 		for (uint32_t p = 0; p < kPixels; ++p) {
 			const uint32_t x = p % kSize, y = p / kSize;
 			const bool inside = x >= words[0] && y >= words[1] && x <= words[2] && y <= words[3];
@@ -214,9 +266,19 @@ int Run() {
 			// Half a cell along the ray, in depth: a cell's edge moves a grazing ray's entry by far more than the edge.
 			const double speed = std::sqrt(ray.direction[0] * ray.direction[0] + ray.direction[1] * ray.direction[1] + ray.direction[2] * ray.direction[2]);
 			const double tolerance = 0.05 / speed;
-			const double depth = std::bit_cast<float>(words[5 + 2 * p]);
-			const uint32_t cell = words[6 + 2 * p];
+			const double depth = std::bit_cast<float>(words[7 + 3 * p]);
+			const uint32_t cell = words[8 + 3 * p];
 			const bool hit = depth > 0.0;
+			if (cellByCell) {
+				const double own = std::bit_cast<float>(words[9 + 3 * p]);
+				const bool ownHit = own != kNone;
+				directHits += ownHit;
+				directDiffers += ownHit != hit || (hit && std::abs(own - depth) > tolerance);
+				if (sure != kNone) directMissed += !ownHit, directDepth += ownHit && own > sure + tolerance;
+				else if (possible == kNone) directInvented += ownHit;
+				else ++directEdges;
+				directDepth += ownHit && possible != kNone && own < possible - tolerance;
+			}
 			if (sure != kNone) {
 				++hits[test.parallel];
 				outside += !inside, missed += !hit;
@@ -235,6 +297,15 @@ int Run() {
 		}
 	}
 	std::printf("perspective: %u hits, %u misses in the rectangles; orthographic: %u and %u; %u at an edge\n", hits[0], passes[0], hits[1], passes[1], edges);
+	std::printf("cell by cell: %u cubes, %u tests, %u hits, %u pixels at an edge; %u pixels are not as the trace has them\n", direct, directTests, directHits, directEdges, directDiffers);
+	if (direct < 200u || directHits < 5000u || directDiffers > directHits / 200u) {
+		std::puts("BUG: cubes drawn cell by cell are too few or differ from the trace");
+		return 1;
+	}
+	if (directMissed + directInvented + directDepth != 0u) {
+		std::printf("BUG, cell by cell: %u hits missed, %u invented, %u at a wrong depth\n", directMissed, directInvented, directDepth);
+		return 1;
+	}
 	if (hits[0] < 5000u || hits[1] < 5000u || passes[0] < 2000u || passes[1] < 2000u || edges > (hits[0] + hits[1]) / 5u) {
 		std::puts("CONTROL broken: the cases do not hold enough hits and misses");
 		return 2;
