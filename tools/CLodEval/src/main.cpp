@@ -22,6 +22,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,7 @@
 #include "Core/PartDigest.h"
 #include "Core/MergeHierarchy.h"
 #include "Core/PartsCensus.h"
+#include "Core/VoxelFill.h"
 #include "Core/SharingCensus.h"
 #include "Core/ViewCost.h"
 #include "Core/Process.h"
@@ -75,7 +77,9 @@ constexpr const char* kUsage = R"(CLodEval: measure CLod hierarchies.
       Describe merge-hierarchy roots: the merge tree by level, portals and parts, and what each cut draws.
   CLodEval merge-census <cache tree> --out prefix [--threads N] [--reach-cut 440] [--branch triangle|voxel]
       Every merge root in a tree through hierarchy.merge, in parallel: results files, one row per root, totals and worst roots.
-  CLodEval view-cost <mesh.clodmeta> --eye x,y,z [--eye ...] [--threshold 1] [--branch triangle|voxel] [--open-edges] [--json]
+  CLodEval voxel-fill <cache.clodmeta|directory> [--filter text] [--threads N]  (and the parts of each)
+      How full voxel clusters are, by level: cubes a cluster, clusters a refined run, runs a group, and cubes that share their place.
+  CLodEval view-cost <mesh.clodmeta> --eye x,y,z [--eye ...] | --distances a,b,... [--threshold 1] [--branch triangle|voxel] [--open-edges] [--json]
       What a part and the parts it opens draw from a point at 1080 lines and 60 degrees, all around, nothing culled; and with
       --open-edges, whether the drawn surface is closed (cracks between levels or pieces).
   CLodEval parts-census <cache tree> --out rows.csv [--threads N]
@@ -140,7 +144,7 @@ Arguments ParseArguments(int argc, char** argv)
 	static const std::vector<std::string> kFlags = { "--force", "--json", "--all", "--reuse-builds", "--open-edges" };
 	static const std::vector<std::string> kValued = {
 		"--variant", "--workspace", "--filter", "--analyzer", "--group", "--cells", "--triangles", "--out", "--asset", "--threshold", "--budget", "--cache-tool", "--size", "--script", "--parts",
-		"--threads", "--groups", "--reach-cut", "--branch", "--meshes", "--metric", "--top", "--tag", "--baseline", "--eye" };
+		"--threads", "--groups", "--reach-cut", "--branch", "--meshes", "--metric", "--top", "--tag", "--baseline", "--eye", "--distances" };
 	Arguments arguments;
 	for (int index = 2; index < argc; ++index) {
 		const std::string argument = argv[index];
@@ -1152,10 +1156,40 @@ int CommandMergeReport(const Arguments& arguments)
 	return kExitOk;
 }
 
+int CommandVoxelFill(const Arguments& arguments)
+{
+	if (arguments.positional.empty()) {
+		throw std::runtime_error("voxel-fill needs a cache file or directory");
+	}
+	const uint32_t threadCount = arguments.Has("--threads") ? static_cast<uint32_t>(std::stoul(arguments.Value("--threads"))) : std::max(1u, std::thread::hardware_concurrency());
+	bool ok = true;
+	std::vector<fs::path> paths;
+	for (const fs::path& path : FindCacheMetadata(arguments.positional.front())) {
+		if (!arguments.Has("--filter") || path.generic_string().find(arguments.Value("--filter")) != std::string::npos) paths.push_back(path);
+	}
+	for (size_t next = 0; next < paths.size(); ++next) {
+		std::string error;
+		const std::unique_ptr<CachedMesh> mesh = CachedMesh::Open(paths[next], error);
+		if (!mesh) {
+			std::cerr << error << '\n';
+			ok = false;
+			continue;
+		}
+		const fs::path tree = mesh->MetadataPath().parent_path().parent_path().parent_path();
+		for (const ClusterLODExternalPart& part : mesh->Part().ExternalParts()) {
+			const fs::path of = tree / CLodCache::RelativeMetadataPath({ part.sourceIdentifier, part.primPath, part.subsetName }, part.buildConfigHash);
+			if (std::ranges::none_of(paths, [&](const fs::path& known) { return known.lexically_normal() == of.lexically_normal(); })) paths.push_back(of);
+		}
+		const std::vector<VoxelLevelFill> levels = MeasureVoxelFill(*mesh, threadCount);
+		if (!levels.empty()) std::cout << FormatVoxelFill(*mesh, levels);
+	}
+	return ok ? kExitOk : kExitError;
+}
+
 int CommandViewCost(const Arguments& arguments)
 {
-	if (arguments.positional.empty() || !arguments.Has("--eye")) {
-		throw std::runtime_error("view-cost needs a cache file and --eye x,y,z");
+	if (arguments.positional.empty() || arguments.Has("--eye") == arguments.Has("--distances")) {
+		throw std::runtime_error("view-cost needs a cache file and --eye x,y,z or --distances a,b,...");
 	}
 	std::string error;
 	const std::unique_ptr<CachedMesh> mesh = CachedMesh::Open(arguments.positional.front(), error);
@@ -1168,25 +1202,37 @@ int CommandViewCost(const Arguments& arguments)
 	const float threshold = arguments.Has("--threshold") ? std::stof(arguments.Value("--threshold")) : 1.0f;
 	const float pixelWorld = 2.0f * std::tan(DirectX::XMConvertToRadians(30.0f)) / 1080.0f;
 	// Without a branch, the groups of both: a view draws one of them.
-	uint32_t skipped = 0u;
+	uint32_t chosen = CLOD_BRANCH_ALL;
 	if (arguments.Has("--branch")) {
 		const std::string branch = arguments.Value("--branch");
 		if (branch != "triangle" && branch != "voxel") throw std::runtime_error("--branch needs triangle or voxel");
-		skipped = CLOD_GROUP_FLAG_BRANCH_SHADOW | (branch == "voxel" ? CLOD_GROUP_FLAG_BRANCH_TRIANGLE : CLOD_GROUP_FLAG_BRANCH_VOXEL);
+		chosen = branch == "voxel" ? CLOD_BRANCH_VOXEL : CLOD_BRANCH_TRIANGLE;
 	}
 	nlohmann::json all = nlohmann::json::array();
-	for (const std::string& text : arguments.Values("--eye")) {
+	std::vector<std::string> eyes = arguments.Values("--eye");
+	if (arguments.Has("--distances")) {
+		// Beside the part's middle, along x, at its height.
+		const DirectX::XMFLOAT4 sphere = mesh->Part().Nodes()[mesh->Part().TopNode()].traversalMetric.cullingSphere;
+		std::istringstream list(arguments.Value("--distances"));
+		for (std::string item; std::getline(list, item, ',');) eyes.push_back(std::format("{},{},{}", sphere.x + std::stof(item), sphere.y, sphere.z));
+		std::cout << std::format("sphere {:.1f},{:.1f},{:.1f} radius {:.1f}\n", sphere.x, sphere.y, sphere.z, sphere.w);
+	}
+	for (const std::string& text : eyes) {
 		DirectX::XMFLOAT3 eye{};
 		if (std::sscanf(text.c_str(), "%f,%f,%f", &eye.x, &eye.y, &eye.z) != 3) throw std::runtime_error("--eye needs x,y,z");
-		const ViewCost cost = measurer.Measure(eye, pixelWorld, threshold, arguments.Has("--open-edges"), skipped);
+		const ViewCost cost = measurer.Measure(eye, pixelWorld, threshold, arguments.Has("--open-edges"), chosen);
 		if (arguments.Has("--json")) {
 			all.push_back({ { "eye", text }, { "triangles", cost.triangles }, { "clusters", cost.clusters }, { "mergedTriangles", cost.mergedTriangles },
 				{ "openedPortals", cost.openedPortals }, { "groups", cost.groups }, { "pages", cost.pages }, { "pageBytes", cost.pageBytes },
+				{ "cubes", cost.cubes }, { "voxels", cost.voxels }, { "innerNodes", cost.innerNodes }, { "emptyNodes", cost.emptyNodes }, { "nodeLevels", cost.nodeLevels },
+				{ "replacedNodes", cost.replacedNodes }, { "mergedInnerNodes", cost.mergedInnerNodes }, { "mergedClusters", cost.mergedClusters },
+				{ "leaves", cost.leaves }, { "hiddenLeaves", cost.hiddenLeaves }, { "looked", cost.looked },
 				{ "openEdges", cost.openEdges }, { "openEdgeLength", cost.openEdgeLength } });
 			continue;
 		}
-		std::cout << std::format("{}: triangles {} (merged {}) clusters {} portals {} groups {} pages {} ({:.1f} MiB)", text, cost.triangles, cost.mergedTriangles,
-			cost.clusters, cost.openedPortals, cost.groups, cost.pages, static_cast<double>(cost.pageBytes) / 1048576.0);
+		std::cout << std::format("{}: triangles {} (merged {}) clusters {} (merged {}) portals {} groups {} pages {} ({:.1f} MiB) cubes {} voxels {} inner {} (levels {}, merged {}, empty {}, replaced {}) looked {} leaves {} (hidden {})", text, cost.triangles, cost.mergedTriangles,
+			cost.clusters, cost.mergedClusters, cost.openedPortals, cost.groups, cost.pages, static_cast<double>(cost.pageBytes) / 1048576.0, cost.cubes, cost.voxels,
+			cost.innerNodes, cost.nodeLevels, cost.mergedInnerNodes, cost.emptyNodes, cost.replacedNodes, cost.looked, cost.leaves, cost.hiddenLeaves);
 		if (arguments.Has("--open-edges")) {
 			std::cout << std::format(" open edges {} ({:.0f} long)", cost.openEdges, cost.openEdgeLength);
 			for (const DirectX::XMFLOAT3& p : cost.openEdgeSamples) std::cout << std::format(" at {:.0f},{:.0f},{:.0f}", p.x, p.y, p.z);
@@ -1600,6 +1646,9 @@ int Run(int argc, char** argv)
 	}
 	if (command == "merge-census") {
 		return CommandMergeCensus(arguments);
+	}
+	if (command == "voxel-fill") {
+		return CommandVoxelFill(arguments);
 	}
 	if (command == "view-cost") {
 		return CommandViewCost(arguments);

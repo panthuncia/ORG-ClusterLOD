@@ -15,6 +15,7 @@ namespace org::clod::eval {
 
 namespace {
 	using DirectX::XMFLOAT3;
+	using DirectX::XMFLOAT4;
 	using Key = std::array<uint32_t, 3>;
 
 	Key KeyOf(const XMFLOAT3& p) { return { std::bit_cast<uint32_t>(p.x + 0.0f), std::bit_cast<uint32_t>(p.y + 0.0f), std::bit_cast<uint32_t>(p.z + 0.0f) }; }
@@ -38,19 +39,50 @@ namespace {
 	}
 }
 
-void ViewCostMeasurer::CountTriangles(Opened& part)
+void ViewCostMeasurer::CountContents(Opened& part)
 {
 	const CLodPartView view = part.mesh->Part();
 	part.segmentTriangles.assign(view.Segments().size(), 0u);
+	part.segmentCubes.assign(view.Segments().size(), 0u);
+	part.segmentVoxels.assign(view.Segments().size(), 0u);
 	for (uint32_t g = 0; g < view.Groups().size(); ++g) {
 		const ClusterLODGroup group = view.Groups()[g];
-		if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) continue;
+		if ((group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u) {
+			for (uint32_t s = group.firstSegment; s < group.firstSegment + group.segmentCount; ++s) {
+				const ClusterLODGroupSegment segment = view.Segments()[s];
+				uint32_t meshPage = 0;
+				CLodCache::VoxelPage page;
+				if (segment.meshletCount == 0u || !CLodCache::ResolveSegmentMeshPage(part.mesh->Prebuilt(), g, segment, meshPage) ||
+					!CLodCache::VoxelPage::Parse(part.mesh->Page(meshPage), page)) continue;
+				for (uint32_t c = segment.firstMeshletInPage; c < segment.firstMeshletInPage + segment.meshletCount; ++c) {
+					const CLodVoxelClusterRecord cluster = page.Cluster(c);
+					part.segmentCubes[s] += cluster.cubeCount;
+					for (uint32_t i = 0; i < cluster.cubeCount; ++i) part.segmentVoxels[s] += static_cast<uint32_t>(std::popcount(page.Cube(cluster.firstCube + i).occupancyMask));
+				}
+			}
+			continue;
+		}
 		for (uint32_t s = group.firstSegment; s < group.firstSegment + group.segmentCount; ++s) {
 			part.mesh->VisitSegmentMeshlets(g, view.Segments()[s], [&](const CLodCache::TrianglePage&, const CLodCache::TriangleMeshlet& meshlet) {
 				part.segmentTriangles[s] += meshlet.triangleCount;
 			});
 		}
 	}
+}
+
+void ViewCostMeasurer::ReadNodes(Opened& part)
+{
+	const CLodPartView view = part.mesh->Part();
+	part.nodes.assign(view.Nodes().begin(), view.Nodes().end());
+	part.nodeBranches.assign(part.nodes.size(), 0u);
+	const auto read = [&](uint32_t n, const auto& self) -> uint8_t {
+		const ClusterLODNodeRange range = part.nodes[n].range;
+		if (range.kind != CLOD_NODE_INTERNAL) return part.nodeBranches[n] = static_cast<uint8_t>(ClusterLODGroupBranches(view.Groups()[range.ownerGroupId].flags));
+		uint8_t below = 0u;
+		for (uint32_t c = range.indexOrOffset; c <= range.indexOrOffset + range.countMinusOne; ++c) below |= self(c, self);
+		return part.nodeBranches[n] = below;
+	};
+	read(view.TopNode(), read);
 }
 
 ViewCostMeasurer::ViewCostMeasurer(const CachedMesh& root)
@@ -71,7 +103,10 @@ ViewCostMeasurer::ViewCostMeasurer(const CachedMesh& root)
 					part.owned = CachedMesh::Open(tree / CLodCache::RelativeMetadataPath({ name.sourceIdentifier, name.primPath, name.subsetName }, name.buildConfigHash), errors[i]);
 					part.mesh = part.owned.get();
 				}
-				if (part.mesh) CountTriangles(part);
+				if (part.mesh) {
+					CountContents(part);
+					ReadNodes(part);
+				}
 			}
 		});
 	}
@@ -81,12 +116,12 @@ ViewCostMeasurer::ViewCostMeasurer(const CachedMesh& root)
 	}
 }
 
-ViewCost ViewCostMeasurer::Measure(const XMFLOAT3& eye, float pixelWorld, float threshold, bool checkEdges, uint32_t skippedGroupFlags) const
+ViewCost ViewCostMeasurer::Measure(const XMFLOAT3& eye, float pixelWorld, float threshold, bool checkEdges, uint32_t branch) const
 {
 	ViewCost cost;
 	std::unordered_map<std::pair<Key, Key>, uint32_t, EdgeHash> edges;
 	std::unordered_set<uint64_t> surface;
-	const auto measure = [&](const Opened& part, const ClusterLODAssemblyTransform& t, bool merged, const auto& self) -> void {
+	const auto measure = [&](const Opened& part, const ClusterLODAssemblyTransform& t, bool merged, uint32_t levelsAbove, const auto& self) -> void {
 		if (!part.mesh) return;
 		const CLodPartView view = part.mesh->Part();
 		const auto place = [&](float x, float y, float z) {
@@ -99,8 +134,9 @@ ViewCost ViewCostMeasurer::Measure(const XMFLOAT3& eye, float pixelWorld, float 
 		std::vector<uint8_t> wanted(view.Groups().size());
 		std::set<uint32_t> pages;
 		for (uint32_t g = 0; g < wanted.size(); ++g) {
-			if ((view.Groups()[g].flags & skippedGroupFlags) != 0u) continue;
-			const clodBounds b = view.Groups()[g].bounds;
+			const ClusterLODGroup group = view.Groups()[g];
+			if ((ClusterLODGroupBranches(group.flags) & branch) == 0u) continue;
+			const clodBounds b = branch == CLOD_BRANCH_VOXEL && group.branchGroupId >= 0 ? view.Groups()[static_cast<uint32_t>(group.branchGroupId)].bounds : group.bounds;
 			const XMFLOAT3 c = place(b.center[0], b.center[1], b.center[2]);
 			const float distance = std::max(std::sqrt((c.x - eye.x) * (c.x - eye.x) + (c.y - eye.y) * (c.y - eye.y) + (c.z - eye.z) * (c.z - eye.z)) - b.radius * scale, 1.0f);
 			wanted[g] = b.error * scale > threshold * pixelWorld * distance;
@@ -118,7 +154,9 @@ ViewCost ViewCostMeasurer::Measure(const XMFLOAT3& eye, float pixelWorld, float 
 				if (segment.refinedGroup >= 0 && wanted[static_cast<uint32_t>(segment.refinedGroup)]) continue;
 				cost.triangles += part.segmentTriangles[s];
 				cost.clusters += segment.meshletCount;
-				if (merged) cost.mergedTriangles += part.segmentTriangles[s];
+				cost.cubes += part.segmentCubes[s];
+				cost.voxels += part.segmentVoxels[s];
+				if (merged) cost.mergedTriangles += part.segmentTriangles[s], cost.mergedClusters += segment.meshletCount;
 				if (!checkEdges) continue;
 				part.mesh->VisitSegmentMeshlets(g, segment, [&](const CLodCache::TrianglePage& page, const CLodCache::TriangleMeshlet& meshlet) {
 					for (uint32_t i = 0; i < meshlet.triangleCount; ++i) {
@@ -151,19 +189,62 @@ ViewCost ViewCostMeasurer::Measure(const XMFLOAT3& eye, float pixelWorld, float 
 				});
 			}
 		}
+		const auto& nodes = part.nodes;
+		uint32_t ownLevels = 0;
+		const auto opens = [&](const ClusterLODNode& node) {
+			const XMFLOAT4 s = node.traversalMetric.lodBoundingSphere;
+			const XMFLOAT3 c = place(s.x, s.y, s.z);
+			const float distance = std::max(std::sqrt((c.x - eye.x) * (c.x - eye.x) + (c.y - eye.y) * (c.y - eye.y) + (c.z - eye.z) * (c.z - eye.z)) - s.w * scale, 1.0f);
+			const float error = std::max({ node.traversalMetric.maxQuadricError, node.traversalMetric.maxMeasuredGeometricError, node.traversalMetric.maxAppearanceError });
+			return error * scale > threshold * pixelWorld * distance;
+		};
+		std::vector<std::pair<uint32_t, uint32_t>> open{ { view.TopNode(), levelsAbove + 1u } }; // node, level
+		while (!open.empty()) {
+			const auto [node, level] = open.back();
+			const ClusterLODNodeRange range = nodes[node].range;
+			open.pop_back();
+			++cost.innerNodes;
+			cost.nodeLevels = std::max(cost.nodeLevels, level);
+			if (merged) ownLevels = std::max(ownLevels, level);
+			cost.mergedInnerNodes += merged ? 1u : 0u;
+			bool any = false;
+			uint32_t listed = 0, hidden = 0;
+			for (uint32_t c = range.indexOrOffset; c <= range.indexOrOffset + range.countMinusOne; ++c) {
+				const ClusterLODNode child = nodes[c];
+				++cost.looked;
+				if (child.range.kind == CLOD_NODE_INTERNAL) {
+					if ((part.nodeBranches[c] & branch) == 0u || !opens(child)) continue;
+					open.push_back({ c, level + 1u });
+				}
+				else {
+					if (!wanted[child.range.ownerGroupId]) continue;
+					if (child.range.kind != CLOD_NODE_PORTAL) {
+						++cost.leaves;
+						const int32_t refined = ClusterLODLeafRefinedGroup(child.range);
+						const bool replaced = refined >= 0 && wanted[static_cast<uint32_t>(refined)];
+						cost.hiddenLeaves += replaced ? 1u : 0u;
+						hidden += replaced ? 1u : 0u;
+					}
+				}
+				++listed;
+				any = true;
+			}
+			cost.emptyNodes += any ? 0u : 1u;
+			cost.replacedNodes += listed != 0u && listed == hidden ? 1u : 0u;
+		}
 		if (!merged) return;
 		for (const auto& [group, portal] : view.GroupPortals()) {
 			if (!wanted[group]) continue;
 			++cost.openedPortals;
 			const ClusterLODAssemblyInstance instance = view.Portals()[portal];
-			if (instance.stackDepth + 1u < m_parts.size()) self(m_parts[instance.stackDepth + 1u], view.Transforms()[instance.transformIndex], false, self);
+			if (instance.stackDepth + 1u < m_parts.size()) self(m_parts[instance.stackDepth + 1u], view.Transforms()[instance.transformIndex], false, ownLevels, self);
 		}
 	};
 	ClusterLODAssemblyTransform identity{};
 	identity.row0 = { 1, 0, 0, 0 };
 	identity.row1 = { 0, 1, 0, 0 };
 	identity.row2 = { 0, 0, 1, 0 };
-	measure(m_parts[0], identity, !m_parts[0].mesh->Part().ExternalParts().empty(), measure);
+	measure(m_parts[0], identity, !m_parts[0].mesh->Part().ExternalParts().empty(), 0u, measure);
 
 	for (const auto& [edge, count] : edges) {
 		if (count != 1u) continue;

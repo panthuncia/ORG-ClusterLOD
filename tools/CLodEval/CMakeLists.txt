@@ -51,6 +51,7 @@ add_library(CLodEvalCore STATIC
     "src/Core/Image.h"
     "src/Core/MergeHierarchy.cpp"
     "src/Core/ViewCost.cpp"
+    "src/Core/VoxelFill.cpp"
     "src/Core/MergeHierarchy.h"
     "src/Core/Metrics.cpp"
     "src/Core/Metrics.h"
