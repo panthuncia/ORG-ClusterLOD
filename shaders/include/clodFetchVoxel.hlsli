@@ -62,9 +62,12 @@ bool ResolveRayBoxIntersect(float3 rayOrigin, float3 rayDir, float3 boxMin, floa
     return tExit >= 0.0f;
 }
 
-bool ResolveRaycastVoxelCubeDDA(float3 rayOrigin, float3 rayDir, uint2 occupancyMask, out float tHit)
+// cellHit is the occupied cell the ray stops in. Do not work it out again from the position at tHit: far from the camera that rounds
+// across the face the ray entered by, into a cell that holds nothing.
+bool ResolveRaycastVoxelCubeDDA(float3 rayOrigin, float3 rayDir, uint2 occupancyMask, out float tHit, out uint cellHit)
 {
     tHit = 0.0f;
+    cellHit = 0u;
 
     float tEnter = 0.0f;
     float tExit = 0.0f;
@@ -104,6 +107,7 @@ bool ResolveRaycastVoxelCubeDDA(float3 rayOrigin, float3 rayDir, uint2 occupancy
         if (ResolveVoxelMaskTest(occupancyMask, cellIndex))
         {
             tHit = currentT;
+            cellHit = cellIndex;
             return true;
         }
 

@@ -689,7 +689,8 @@ bool ClodFetchVoxel(
     const float3 rayDirCube = rayDirObject / voxelWidth;
 
     float tHitCube = 0.0f;
-    if (!ResolveRaycastVoxelCubeDDA(rayOriginCube, rayDirCube, cube.occupancyMask, tHitCube))
+    uint cellIndex = 0u;
+    if (!ResolveRaycastVoxelCubeDDA(rayOriginCube, rayDirCube, cube.occupancyMask, tHitCube, cellIndex))
     {
         return false;
     }
@@ -697,9 +698,6 @@ bool ClodFetchVoxel(
     const float3 objectPosition = rayOriginObject + rayDirObject * tHitCube;
     const float3 previousSkinnedObjectPosition = mul(float4(objectPosition, 1.0f), previousSkinMatrix).xyz;
     const float3 worldPosition = mul(float4(objectPosition, 1.0f), localToWorld).xyz;
-
-    const int3 cell = clamp(int3(floor((objectPosition - cubeMinObject) / voxelWidth)), int3(0, 0, 0), int3(3, 3, 3));
-    const uint cellIndex = (uint)cell.x | ((uint)cell.y << 2u) | ((uint)cell.z << 4u);
 
     CLodVoxelAttributeSample attributeSample = CLodLoadVoxelAttributeSampleFromPage(page, pageHeader, cube, cellIndex);
     const float4 sggxAxisAndSigmas = float4(
