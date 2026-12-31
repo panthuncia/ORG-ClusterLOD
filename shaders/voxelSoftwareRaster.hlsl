@@ -32,11 +32,11 @@
 #define CLOD_VOXEL_RASTER_LARGE_CUBE_PIXELS 32u
 #endif
 
-// One group traces all of a cube's rectangle, so its size bounds how long a group runs. This holds a whole 1920 x 1080 view.
-#define CLOD_VOXEL_RASTER_MAX_CUBE_PIXELS 2097152u
+// One group traces all of a cube's rectangle, and the rectangle ends at the view's edges. This is a whole 7680 x 4320 view: a cube around the
+// camera covers its view. A shadow view is larger, but most of it has no page to draw into: see VoxelRasterDrawPages.
+#define CLOD_VOXEL_RASTER_MAX_CUBE_PIXELS 33554432u
 
 static const uint WG_COUNTER_VOXEL_RASTER_WORK_GROUPS = 105u;
-static const uint WG_COUNTER_VOXEL_RASTER_PROJECTION_REJECTED = 110u;
 static const uint WG_COUNTER_VOXEL_RASTER_SCISSOR_REJECTED = 111u;
 static const uint WG_COUNTER_VOXEL_RASTER_DEPTH_REJECTED = 112u;
 static const uint WG_COUNTER_VOXEL_RASTER_DDA_MISSES = 113u;
@@ -157,6 +157,14 @@ void VoxelRasterWriteHit(
 {
     VoxelRasterWriteVirtualShadow(pixel, linearDepth, clipmapInfo, pageTable, physicalPages);
 }
+
+// Whether the page under a pixel takes this cluster's layer.
+bool VoxelRasterPageTakesPixel(uint2 pixel, VsmClipmapInfo clipmapInfo, RWTexture2DArray<uint> pageTable)
+{
+    const float2 shadowUv = (float2(pixel + g_voxelRasterVirtualShadowPixelOffset) + 0.5f) / float(kVsmFixedVirtualResolution);
+    const uint2 page = VsmWrappedPageCoords(VsmVirtualPageCoordsFromUv(shadowUv, clipmapInfo), clipmapInfo);
+    return VsmPageEntryCanRasterLayer(pageTable[uint3(page, clipmapInfo.pageTableLayer)], g_voxelRasterDynamicShadowLayer);
+}
 #else
 bool VoxelRasterPassesDepthPretestBits(uint2 pixel, uint cubeMinDepthBits, RWTexture2D<uint64_t> visibilityBuffer)
 {
@@ -208,11 +216,17 @@ void VoxelRasterBuildDispatchArgsCS()
     args[0].dispatchZ = groups.z;
 }
 
-// A pixel of a cube: the depth test before the trace, the trace, the write.
-void VoxelRasterDrawPixel(uint2 pixel, uint nearDepthBits, in const VoxelRasterScreen screen, in const VoxelRasterCubeRays rays, uint2 cells, uint bounds,
+// A pixel of a cube: the test before the trace, the trace, the write. testPage: the cube crosses pages, and not all of them may take it.
+void VoxelRasterDrawPixel(uint2 pixel, bool testPage, uint nearDepthBits, in const VoxelRasterScreen screen, in const VoxelRasterCubeRays rays, uint2 cells, uint bounds,
     uint visibleClusterIndex, uint cubeOffset VOXEL_RASTER_OUTPUT_TARGET_PARAMS)
 {
-#if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+    if (testPage && !VoxelRasterPageTakesPixel(pixel, clipmapInfo, pageTable))
+    {
+        VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_DEPTH_REJECTED, 1u);
+        return;
+    }
+#else
     if (!VoxelRasterPassesDepthPretestBits(pixel, nearDepthBits, visibilityBuffer))
     {
         VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_DEPTH_REJECTED, 1u);
@@ -236,6 +250,39 @@ void VoxelRasterDrawPixel(uint2 pixel, uint nearDepthBits, in const VoxelRasterS
     VoxelRasterWriteHit(pixel, depth, visibleClusterIndex, cubeOffset, visibilityBuffer);
 #endif
 }
+
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+// A cube over many pages, by the whole wave: finds the pages that take its layer, 32 at a time, and traces only those.
+void VoxelRasterDrawPages(uint lane, int2 rectMin, int2 rectMax, uint nearDepthBits, in const VoxelRasterScreen screen, in const VoxelRasterCubeRays rays,
+    uint2 cells, uint bounds, uint visibleClusterIndex, uint cubeOffset VOXEL_RASTER_OUTPUT_TARGET_PARAMS)
+{
+    const uint2 firstPage = uint2(rectMin) / kVsmPhysicalPageSize;
+    const uint2 pages = uint2(rectMax) / kVsmPhysicalPageSize - firstPage + 1u;
+    const uint pageCount = min(pages.x * pages.y, kVsmFixedVirtualPageCountPerAxis * kVsmFixedVirtualPageCountPerAxis);
+    [loop]
+    for (uint base = 0u; base < pageCount; base += 32u)
+    {
+        const uint index = base + lane;
+        const uint2 page = firstPage + uint2(index % pages.x, index / pages.x);
+        uint taking = WaveActiveBallot(index < pageCount && VoxelRasterPageTakesPixel(page * kVsmPhysicalPageSize, clipmapInfo, pageTable)).x;
+        [loop]
+        while (taking != 0u)
+        {
+            const uint2 corner = WaveReadLaneAt(page, firstbitlow(taking)) * kVsmPhysicalPageSize;
+            taking &= taking - 1u;
+            [loop]
+            for (uint texel = lane; texel < kVsmPhysicalPageSize * kVsmPhysicalPageSize; texel += 32u)
+            {
+                const uint2 pixel = corner + uint2(texel % kVsmPhysicalPageSize, texel / kVsmPhysicalPageSize);
+                if (all(int2(pixel) >= rectMin) && all(int2(pixel) <= rectMax))
+                {
+                    VoxelRasterDrawPixel(pixel, false, nearDepthBits, screen, rays, cells, bounds, visibleClusterIndex, cubeOffset VOXEL_RASTER_OUTPUT_TARGET_ARGS);
+                }
+            }
+        }
+    }
+}
+#endif
 
 // One group rasterizes one cluster. Every lane loads what the cluster's cubes share, then takes every 32nd cube.
 [WaveSize(32)]
@@ -331,6 +378,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
         int2 rectMin = 0;
         int2 rectMax = 0;
         float nearDepth = 0.0f;
+        bool testPage = false;
         uint pixelCount = 0u;
         uint2 cells = 0u;
         uint bounds = 0u;
@@ -359,12 +407,15 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
             {
                 const int2 size = rectMax - rectMin + 1;
                 pixelCount = uint(size.x) * uint(size.y);
-                if (pixelCount > CLOD_VOXEL_RASTER_MAX_CUBE_PIXELS)
+                rays = VoxelRasterBuildCubeRays(cube);
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+                // Most cubes lie in one page, and one test decides for all of the cube.
+                testPage = any(uint2(rectMin) / kVsmPhysicalPageSize != uint2(rectMax) / kVsmPhysicalPageSize);
+                if (!testPage && !VoxelRasterPageTakesPixel(uint2(rectMin), clipmapInfo, pageTable))
                 {
-                    VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_PROJECTION_REJECTED, 1u);
                     pixelCount = 0u;
                 }
-                rays = VoxelRasterBuildCubeRays(cube);
+#endif
                 const uint3 span = cellEnd - cellMin;
                 VoxelRasterTelemetryRecordDistribution(
                     nearDepth, float(max(size.x, size.y)) / float(max(span.x, max(span.y, span.z))), countbits(cells.x) + countbits(cells.y));
@@ -385,7 +436,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
             [loop]
             for (uint i = 0u; i < pixelCount; ++i)
             {
-                VoxelRasterDrawPixel(uint2(pixel), nearDepthBits, screen, rays, cells, bounds, work.visibleClusterIndex, cubeOffset VOXEL_RASTER_OUTPUT_TARGET_ARGS);
+                VoxelRasterDrawPixel(uint2(pixel), testPage, nearDepthBits, screen, rays, cells, bounds, work.visibleClusterIndex, cubeOffset VOXEL_RASTER_OUTPUT_TARGET_ARGS);
                 ++pixel.x;
                 if (pixel.x > rectMax.x)
                 {
@@ -403,8 +454,9 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
             largeLanes &= largeLanes - 1u;
             const int2 ownerMin = WaveReadLaneAt(rectMin, owner);
             const uint width = uint(WaveReadLaneAt(rectMax.x, owner) - ownerMin.x + 1);
-            const uint count = WaveReadLaneAt(pixelCount, owner);
+            const uint count = min(WaveReadLaneAt(pixelCount, owner), CLOD_VOXEL_RASTER_MAX_CUBE_PIXELS);
             const uint ownerDepthBits = WaveReadLaneAt(nearDepthBits, owner);
+            const bool ownerTestPage = WaveReadLaneAt(testPage, owner);
             const uint2 ownerCells = WaveReadLaneAt(cells, owner);
             const uint ownerBounds = WaveReadLaneAt(bounds, owner);
             VoxelRasterCubeRays ownerRays;
@@ -413,10 +465,18 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
             ownerRays.perY = WaveReadLaneAt(rays.perY, owner);
             ownerRays.perDepth = WaveReadLaneAt(rays.perDepth, owner);
             const uint ownerCube = cubeOffset - lane + owner;
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+            if (count >= kVsmPhysicalPageSize * kVsmPhysicalPageSize)
+            {
+                VoxelRasterDrawPages(lane, ownerMin, WaveReadLaneAt(rectMax, owner), ownerDepthBits, screen, ownerRays, ownerCells, ownerBounds,
+                    work.visibleClusterIndex, ownerCube VOXEL_RASTER_OUTPUT_TARGET_ARGS);
+                continue;
+            }
+#endif
             [loop]
             for (uint i = lane; i < count; i += 32u)
             {
-                VoxelRasterDrawPixel(uint2(ownerMin) + uint2(i % width, i / width), ownerDepthBits, screen, ownerRays, ownerCells, ownerBounds,
+                VoxelRasterDrawPixel(uint2(ownerMin) + uint2(i % width, i / width), ownerTestPage, ownerDepthBits, screen, ownerRays, ownerCells, ownerBounds,
                     work.visibleClusterIndex, ownerCube VOXEL_RASTER_OUTPUT_TARGET_ARGS);
             }
         }

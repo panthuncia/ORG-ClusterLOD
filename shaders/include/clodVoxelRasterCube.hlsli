@@ -134,16 +134,12 @@ bool VoxelRasterCubePixels(
     float2 high = center.xy + reach.xy;
     if (screen.parallel == 0.0f)
     {
-        // Each side's slope is greatest at one of the two depths. A box around the camera's plane has none: it covers the screen.
+        // Each side's slope is greatest at one of the two depths. In a box that
+        // crosses the camera's plane, the near one is endless: its rectangle ends only on the sides that do not reach across the view's axis.
         const float invNear = rcp(max(nearDepth, 1.0e-20f));
         const float invFar = rcp(max(farDepth, 1.0e-20f));
         low *= select(low < 0.0f, invNear, invFar);
         high *= select(high < 0.0f, invFar, invNear);
-        if (nearDepth <= 0.0f)
-        {
-            low = -1.0e6f;
-            high = 1.0e6f;
-        }
     }
     const float2 a = (low - screen.origin) * screen.invPerPixel;
     const float2 b = (high - screen.origin) * screen.invPerPixel;
