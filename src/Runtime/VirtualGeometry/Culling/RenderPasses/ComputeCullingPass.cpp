@@ -126,6 +126,7 @@ ComputeCullingPrograms ComputeCullingPass::DeclarePrograms() const
         { L"CLOD_WG_ENABLE_VOXEL_OUTPUT", m_voxelQueueTable.Enabled() ? L"1" : L"0" },
         { L"CLOD_COMPUTE_INCLUDE_ONLY", L"1" },
         { L"CLOD_WG_VOXEL_RASTER_QUEUE_DESCRIPTOR_BUFFER_ID", voxelTableDefine },
+        { org::clod::CLodVoxelRasterWorkStrideDefine, std::to_wstring(org::clod::CLodVoxelRasterWorkStrideBytes) },
         { L"CLOD_RT_VIEW", m_config.rayTracingView ? L"1" : L"0" },
         { L"CLOD_RT_VIEW_STREAMS", m_config.rayTracingViewStreams ? L"1" : L"0" },
         { L"CLOD_RT_VIEW_PATH_TRACED", m_config.rayTracingViewPathTraced ? L"1" : L"0" },
@@ -372,7 +373,6 @@ ComputeCullingFrame ComputeCullingPass::Prepare(
         descriptors.rigidWorkRecordCounterUAVDescriptorIndex = view(queues[1]);
         descriptors.skinnedWorkRecordsUAVDescriptorIndex = view(queues[2]);
         descriptors.skinnedWorkRecordCounterUAVDescriptorIndex = view(queues[3]);
-        descriptors.workRecordCapacity = m_resources.voxelQueues.capacity;
         m_voxelQueueTable.Upload(descriptors, Uploader());
     }
 

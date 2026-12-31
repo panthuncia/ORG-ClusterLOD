@@ -173,30 +173,14 @@ struct CLodVoxelRasterQueueDescriptors
     uint32_t rigidWorkRecordCounterUAVDescriptorIndex = 0xFFFFFFFFu;
     uint32_t skinnedWorkRecordsUAVDescriptorIndex = 0xFFFFFFFFu;
     uint32_t skinnedWorkRecordCounterUAVDescriptorIndex = 0xFFFFFFFFu;
-    uint32_t workRecordCapacity = 0u;
-    uint32_t pad0 = 0u;
-    uint32_t pad1 = 0u;
-    uint32_t pad2 = 0u;
 };
 
-static_assert(sizeof(CLodVoxelRasterQueueDescriptors) == 32u, "CLodVoxelRasterQueueDescriptors size must match HLSL");
+static_assert(sizeof(CLodVoxelRasterQueueDescriptors) == 16u, "CLodVoxelRasterQueueDescriptors size must match HLSL");
 
-struct CLodVoxelRasterWorkRecord
-{
-    uint32_t visibleClusterIndex = 0u;
-    uint32_t instanceIndex = 0u;
-    uint32_t viewId = 0u;
-    uint32_t assemblyTransformIndex = 0xFFFFFFFFu;
-    uint32_t skinningInstanceSlot = 0xFFFFFFFFu;
-    uint32_t slabDescriptorIndex = 0u;
-    uint32_t slabByteOffset = 0u;
-    uint32_t cubeRecordsOffset = 0u;
-    uint32_t firstCube = 0u;
-    uint32_t cubeCount = 0u;
-    std::array<float, 4> aabbMinAndVoxelWidth{};
-};
-
-static_assert(sizeof(CLodVoxelRasterWorkRecord) == 56u, "CLodVoxelRasterWorkRecord size must match HLSL");
+// The size of CLodVoxelRasterWork (clodStructs.hlsli). Every shader that touches the queue gets it as a define and does not compile when its
+// struct has another size: a program and shaders that disagreed read garbage cubes and hung the GPU (2026-12-31).
+inline constexpr uint32_t CLodVoxelRasterWorkStrideBytes = 4u;
+inline constexpr const wchar_t* CLodVoxelRasterWorkStrideDefine = L"CLOD_VOXEL_RASTER_WORK_STRIDE";
 
 struct CLodVoxelRasterDispatchCommand
 {
@@ -610,7 +594,6 @@ inline constexpr uint32_t CLodPureComputeNodeFrontierStrideBytes = 12u;
 inline constexpr uint32_t CLodPureComputeClusterFrontierStrideBytes = 20u;
 inline constexpr uint32_t CLodReyesSplitReplayStrideBytes = sizeof(CLodReyesSplitQueueEntry);
 inline constexpr uint32_t CLodReyesDiceReplayStrideBytes = sizeof(CLodReyesDiceQueueEntry);
-inline constexpr uint32_t CLodVoxelRasterThreadsPerGroup = 64u;
 inline constexpr uint32_t CLodReplayBufferNumUints = CLodReplayBufferSizeBytes / sizeof(uint32_t);
 inline constexpr uint32_t CLodMaxViewDepthIndices = 512u;
 inline constexpr uint32_t CLodStreamingRequestCapacity = (1u << 16);
@@ -620,11 +603,6 @@ inline constexpr uint32_t CLodUsedPageBitsWordCount = (1u << 20u) / 32u;
 constexpr uint32_t CLodBitsetWordCount(uint32_t bitCount)
 {
     return (bitCount + 31u) / 32u;
-}
-
-inline uint32_t CLodVoxelRasterWorkCapacity(uint32_t maxVisibleClusters)
-{
-    return std::max(1u, maxVisibleClusters /** 16u*/);
 }
 
 // What the buffers below state about their contents. One the graph may alias is written before it is read every frame. The others

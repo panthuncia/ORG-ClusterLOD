@@ -20,6 +20,8 @@
 #endif
 
 #if CLOD_WG_ENABLE_VOXEL_OUTPUT
+_Static_assert(sizeof(CLodVoxelRasterWork) == CLOD_VOXEL_RASTER_WORK_STRIDE, "the program and this shader disagree on the voxel queue's entry");
+
 void CLodAppendVoxelRasterClusterWork(
     CLodMeshMetadata clodMeshMetadata,
     uint drawRecordIndex,
@@ -86,18 +88,17 @@ void CLodAppendVoxelRasterClusterWork(
     if (queueDescriptors.rigidWorkRecordsUAVDescriptorIndex == 0xFFFFFFFFu ||
         queueDescriptors.rigidWorkRecordCounterUAVDescriptorIndex == 0xFFFFFFFFu ||
         queueDescriptors.skinnedWorkRecordsUAVDescriptorIndex == 0xFFFFFFFFu ||
-        queueDescriptors.skinnedWorkRecordCounterUAVDescriptorIndex == 0xFFFFFFFFu ||
-        queueDescriptors.workRecordCapacity == 0u)
+        queueDescriptors.skinnedWorkRecordCounterUAVDescriptorIndex == 0xFFFFFFFFu)
     {
         WGTelemetryAdd(WG_COUNTER_VOXEL_RASTER_QUEUE_OVERFLOW, 1);
         return;
     }
 
-    RWStructuredBuffer<CLodVoxelRasterWorkRecord> rigidWorkRecords =
+    RWStructuredBuffer<CLodVoxelRasterWork> rigidWorkRecords =
         ResourceDescriptorHeap[queueDescriptors.rigidWorkRecordsUAVDescriptorIndex];
     RWStructuredBuffer<uint> rigidWorkRecordCounter =
         ResourceDescriptorHeap[queueDescriptors.rigidWorkRecordCounterUAVDescriptorIndex];
-    RWStructuredBuffer<CLodVoxelRasterWorkRecord> skinnedWorkRecords =
+    RWStructuredBuffer<CLodVoxelRasterWork> skinnedWorkRecords =
         ResourceDescriptorHeap[queueDescriptors.skinnedWorkRecordsUAVDescriptorIndex];
     RWStructuredBuffer<uint> skinnedWorkRecordCounter =
         ResourceDescriptorHeap[queueDescriptors.skinnedWorkRecordCounterUAVDescriptorIndex];
@@ -226,6 +227,7 @@ void CLodAppendVoxelRasterClusterWork(
             continue;
         }
 
+        // Each queue has a place for each place in the visible list, so whoever got one there gets one here.
         uint baseSlot = 0u;
         if (clusterUsesSkinnedCubes)
         {
@@ -234,19 +236,6 @@ void CLodAppendVoxelRasterClusterWork(
         else
         {
             InterlockedAdd(rigidWorkRecordCounter[0], 1u, baseSlot);
-        }
-        if (baseSlot >= queueDescriptors.workRecordCapacity)
-        {
-            if (clusterUsesSkinnedCubes)
-            {
-                InterlockedMin(skinnedWorkRecordCounter[0], queueDescriptors.workRecordCapacity);
-            }
-            else
-            {
-                InterlockedMin(rigidWorkRecordCounter[0], queueDescriptors.workRecordCapacity);
-            }
-            ++droppedCount;
-            continue;
         }
 
         uint visibleBase = 0u;
@@ -273,25 +262,13 @@ void CLodAppendVoxelRasterClusterWork(
         // A voxel group is one material: its slot, through the portal's material base, in the root's palette.
         visibleClusterTransformIndices[visibleClusterIndex] = uint2(assemblyTransformIndex, voxelPaletteIndex);
 
-        CLodVoxelRasterWorkRecord record;
-        record.visibleClusterIndex = visibleClusterIndex;
-        record.drawRecordIndex = drawRecordIndex;
-        record.viewId = viewId;
-        record.assemblyTransformIndex = assemblyTransformIndex;
-        record.skinningInstanceSlot = clusterSkinningRow;
-        record.slabDescriptorIndex = voxelPage.slabDescriptorIndex;
-        record.slabByteOffset = voxelPage.slabByteOffset;
-        record.cubeRecordsOffset = voxelPageHeader.cubeRecordsOffset;
-        record.firstCube = voxelCluster.firstCube;
-        record.cubeCount = voxelCluster.cubeCount;
-        record.aabbMinAndVoxelWidth = voxelCluster.aabbMinAndVoxelWidth;
         if (clusterUsesSkinnedCubes)
         {
-            skinnedWorkRecords[baseSlot] = record;
+            skinnedWorkRecords[baseSlot].visibleClusterIndex = visibleClusterIndex;
         }
         else
         {
-            rigidWorkRecords[baseSlot] = record;
+            rigidWorkRecords[baseSlot].visibleClusterIndex = visibleClusterIndex;
         }
         ++appendedCount;
     }

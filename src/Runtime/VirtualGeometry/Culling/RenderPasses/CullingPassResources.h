@@ -93,15 +93,14 @@ struct CullingOcclusionReplayBuffers {
     std::shared_ptr<org::Buffer> nodeGpuInputs;
 };
 
-// Clusters routed to voxel rasterization. Disabled when capacity is zero.
+// Clusters routed to voxel rasterization. Disabled without the buffers.
 struct CullingVoxelRasterQueues {
     std::shared_ptr<org::Buffer> rigidWork;
     std::shared_ptr<org::Buffer> rigidWorkCounter;
     std::shared_ptr<org::Buffer> skinnedWork;
     std::shared_ptr<org::Buffer> skinnedWorkCounter;
-    uint32_t capacity = 0u;
 
-    bool Enabled() const { return capacity != 0u; }
+    bool Enabled() const { return rigidWork != nullptr; }
 };
 
 // Virtual shadow map state that culling reads and writes. Empty for other outputs.

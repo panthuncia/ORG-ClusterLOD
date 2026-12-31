@@ -113,25 +113,13 @@ struct CLodVoxelRasterQueueDescriptors
     uint rigidWorkRecordCounterUAVDescriptorIndex;
     uint skinnedWorkRecordsUAVDescriptorIndex;
     uint skinnedWorkRecordCounterUAVDescriptorIndex;
-    uint workRecordCapacity;
-    uint pad0;
-    uint pad1;
-    uint pad2;
 };
 
-struct CLodVoxelRasterWorkRecord
+// A cluster of the voxel raster's queue. All else is loaded through the visible list. With the skinning row and the addresses in the page
+// here too (16 bytes) the raster is 4% faster (0.15 ms of 3.5) and the queues take 180 MiB more.
+struct CLodVoxelRasterWork
 {
     uint visibleClusterIndex;
-    uint drawRecordIndex;
-    uint viewId;
-    uint assemblyTransformIndex;
-    uint skinningInstanceSlot;
-    uint slabDescriptorIndex;
-    uint slabByteOffset;
-    uint cubeRecordsOffset;
-    uint firstCube;
-    uint cubeCount;
-    float4 aabbMinAndVoxelWidth;
 };
 
 struct CLodVoxelRasterDispatchCommand

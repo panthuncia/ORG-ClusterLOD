@@ -122,6 +122,7 @@ VoxelRasterBindings VoxelSoftwareRasterizationPass::Declare(org::PassBuilder& de
     std::vector<org::modules::PipelineShaderDefine> defines = {
         { L"CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW", m_outputKind == CLodRasterOutputKind::VirtualShadow ? L"1" : L"0" },
         { L"CLOD_VSM_TWO_LAYER_VOXEL_VERSION", m_outputKind == CLodRasterOutputKind::VirtualShadow ? L"2" : L"0" },
+        { org::clod::CLodVoxelRasterWorkStrideDefine, std::to_wstring(org::clod::CLodVoxelRasterWorkStrideBytes) },
     };
     auto skinnedDefines = defines;
     skinnedDefines.push_back({ L"PSO_SKINNED", L"1" });

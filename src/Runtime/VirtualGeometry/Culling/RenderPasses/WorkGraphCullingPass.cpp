@@ -207,6 +207,7 @@ org::modules::WorkGraphPipelineDesc WorkGraphCullingPass::WorkGraphDesc(const or
         { L"CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW", virtualShadow ? L"1" : L"0" },
         { L"CLOD_VSM_TWO_LAYER_WORKGRAPH_VERSION", virtualShadow ? L"2" : L"0" },
         { L"CLOD_WG_VOXEL_RASTER_QUEUE_DESCRIPTOR_BUFFER_ID", m_voxelQueueTable.ShaderDefine() },
+        { org::clod::CLodVoxelRasterWorkStrideDefine, std::to_wstring(org::clod::CLodVoxelRasterWorkStrideBytes) },
         { L"CLOD_FORCE_VIEW_BRANCH", GetClusterLODForcedViewBranch() == 1u ? L"1" : GetClusterLODForcedViewBranch() == 2u ? L"2" : L"0" },
     };
     org::clod::AppendMaterialRouteDefines(desc.defines, m_config);
@@ -495,7 +496,6 @@ WorkGraphCullingFrame WorkGraphCullingPass::Prepare(
         descriptors.rigidWorkRecordCounterUAVDescriptorIndex = view(queues[1]);
         descriptors.skinnedWorkRecordsUAVDescriptorIndex = view(queues[2]);
         descriptors.skinnedWorkRecordCounterUAVDescriptorIndex = view(queues[3]);
-        descriptors.workRecordCapacity = m_resources.voxelQueues.capacity;
         m_voxelQueueTable.Upload(descriptors, Uploader());
     }
 

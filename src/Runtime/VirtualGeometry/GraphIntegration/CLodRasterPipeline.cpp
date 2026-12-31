@@ -798,22 +798,19 @@ void CLodRasterPipeline::InitializeCoreResources()
     m_swVisibleClustersCounterBufferPhase2->SetName(MakeVariantResourceName(traits, "SW Visible Clusters Counter Buffer Phase2"));
 
     if (m_options.enableVoxelRasterization) {
-        m_voxelRasterWorkCapacity = std::clamp(
-            m_options.voxelRasterWorkCapacity,
-            1u,
-            m_visibleClusterCapacity);
-        m_voxelRasterWorkBuffer = CreateAliasedUnmaterializedStructuredBuffer(m_voxelRasterWorkCapacity, sizeof(CLodVoxelRasterWorkRecord), true, false, false, true);
+        // An entry names a cluster of the visible list, so a queue as long as the list is never the one that is full.
+        m_voxelRasterWorkBuffer = CreateAliasedUnmaterializedStructuredBuffer(m_visibleClusterCapacity, CLodVoxelRasterWorkStrideBytes, true, false, false, true);
         m_voxelRasterWorkBuffer->SetName(MakeVariantResourceName(traits, "Voxel Raster Work Buffer Rigid"));
 
         m_voxelRasterWorkCounterBuffer = CreateAliasedUnmaterializedStructuredBuffer(1, sizeof(uint32_t), true, false, false, false);
         m_voxelRasterWorkCounterBuffer->SetName(MakeVariantResourceName(traits, "Voxel Raster Work Counter Buffer Rigid"));
 
-        m_skinnedVoxelRasterWorkBuffer = CreateAliasedUnmaterializedStructuredBuffer(m_voxelRasterWorkCapacity, sizeof(CLodVoxelRasterWorkRecord), true, false, false, true);
+        m_skinnedVoxelRasterWorkBuffer = CreateAliasedUnmaterializedStructuredBuffer(m_visibleClusterCapacity, CLodVoxelRasterWorkStrideBytes, true, false, false, true);
         m_skinnedVoxelRasterWorkBuffer->SetName(MakeVariantResourceName(traits, "Voxel Raster Work Buffer Skinned"));
         if (traits.usesPhase2OcclusionReplay) {
-            m_voxelRasterWorkBufferPhase2 = CreateAliasedUnmaterializedStructuredBuffer(m_voxelRasterWorkCapacity, sizeof(CLodVoxelRasterWorkRecord), true, false, false, true);
+            m_voxelRasterWorkBufferPhase2 = CreateAliasedUnmaterializedStructuredBuffer(m_visibleClusterCapacity, CLodVoxelRasterWorkStrideBytes, true, false, false, true);
             m_voxelRasterWorkBufferPhase2->SetName(MakeVariantResourceName(traits, "Voxel Raster Work Buffer Rigid Phase2"));
-            m_skinnedVoxelRasterWorkBufferPhase2 = CreateAliasedUnmaterializedStructuredBuffer(m_voxelRasterWorkCapacity, sizeof(CLodVoxelRasterWorkRecord), true, false, false, true);
+            m_skinnedVoxelRasterWorkBufferPhase2 = CreateAliasedUnmaterializedStructuredBuffer(m_visibleClusterCapacity, CLodVoxelRasterWorkStrideBytes, true, false, false, true);
             m_skinnedVoxelRasterWorkBufferPhase2->SetName(MakeVariantResourceName(traits, "Voxel Raster Work Buffer Skinned Phase2"));
         }
 
@@ -826,11 +823,11 @@ void CLodRasterPipeline::InitializeCoreResources()
         m_skinnedVoxelRasterIndirectArgsBuffer = CreateAliasedUnmaterializedStructuredBuffer(1, sizeof(CLodVoxelRasterDispatchCommand), true, false, false, true);
         m_skinnedVoxelRasterIndirectArgsBuffer->SetName(MakeVariantResourceName(traits, "Voxel Raster Indirect Args Buffer Skinned"));
 
-        const uint64_t queueBytes = static_cast<uint64_t>(m_voxelRasterWorkCapacity) * sizeof(CLodVoxelRasterWorkRecord);
+        const uint64_t queueBytes = static_cast<uint64_t>(m_visibleClusterCapacity) * CLodVoxelRasterWorkStrideBytes;
         spdlog::info(
             "CLod voxel raster allocation '{}': capacity={} perQueueMiB={:.2f} pairMiB={:.2f}",
             traits.resourcePrefix,
-            m_voxelRasterWorkCapacity,
+            m_visibleClusterCapacity,
             static_cast<double>(queueBytes) / (1024.0 * 1024.0),
             static_cast<double>(queueBytes * 2u) / (1024.0 * 1024.0));
     }
@@ -1316,8 +1313,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
         resources.telemetry = m_workGraphTelemetryBuffer;
         resources.pagePoolSlabs = slabGroup;
         resources.voxelQueues = {phaseBuffer(m_voxelRasterWorkBuffer, m_voxelRasterWorkBufferPhase2, isPhase1), m_voxelRasterWorkCounterBuffer,
-            phaseBuffer(m_skinnedVoxelRasterWorkBuffer, m_skinnedVoxelRasterWorkBufferPhase2, isPhase1), m_skinnedVoxelRasterWorkCounterBuffer,
-            m_voxelRasterWorkCapacity};
+            phaseBuffer(m_skinnedVoxelRasterWorkBuffer, m_skinnedVoxelRasterWorkBufferPhase2, isPhase1), m_skinnedVoxelRasterWorkCounterBuffer};
         if (isShadow) {
             resources.virtualShadow = {
                 .dirtyPageHierarchy = m_vsm.dirtyPageHierarchy,
@@ -1830,7 +1826,7 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                     m_vsm.staticPhysicalPages,
                     m_vsm.physicalPages,
                     slabGroup,
-                    m_voxelRasterWorkCapacity));
+                    m_visibleClusterCapacity));
         if (phaseFeedsPrimaryVisibility(phaseIndex)) {
             auto voxelInsertPoint = org::ExternalInsertPoint::After(lastRasterPassName);
             voxelInsertPoint.AlsoBefore(std::string(org::clod::kAnchorVisibilityRead));

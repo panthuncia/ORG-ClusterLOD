@@ -62,7 +62,6 @@ struct CLodExtensionOptions {
     // meaning for raster. False without CLOD_WITH_VIRTUAL_SHADOWS.
     bool shadeWithVirtualShadowMap = false;
     bool enableVoxelRasterization = false;
-    uint32_t voxelRasterWorkCapacity = 0u;
     std::shared_ptr<CLodStreamingSystem> streamingSystem;
     // The scene may have materials that do not write depth or cast no shadow map shadow (ClodHostMaterialRoutes), on every variant.
     // False: no material's route is read, and the culling programs are those of a renderer without routes.

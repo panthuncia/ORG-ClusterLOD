@@ -15,6 +15,8 @@
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodVoxelRasterCube.hlsli"
 
+_Static_assert(sizeof(CLodVoxelRasterWork) == CLOD_VOXEL_RASTER_WORK_STRIDE, "the program and this shader disagree on the voxel queue's entry");
+
 #ifndef CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
 #define CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW 0
 #endif
@@ -294,8 +296,13 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
     {
         return;
     }
-    StructuredBuffer<CLodVoxelRasterWorkRecord> workRecords = ResourceDescriptorHeap[CLOD_RASTER_VOXEL_WORK_RECORDS_DESCRIPTOR_INDEX];
-    const CLodVoxelRasterWorkRecord work = workRecords[workIndex];
+    // The queue names clusters of the visible list. The rest is read from there, as the resolve reads it.
+    StructuredBuffer<CLodVoxelRasterWork> workRecords = ResourceDescriptorHeap[CLOD_RASTER_VOXEL_WORK_RECORDS_DESCRIPTOR_INDEX];
+    const uint visibleClusterIndex = workRecords[workIndex].visibleClusterIndex;
+    ByteAddressBuffer visibleClusters = ResourceDescriptorHeap[CLOD_RASTER_VOXEL_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX];
+    StructuredBuffer<uint2> transformIndices = ResourceDescriptorHeap[CLOD_RASTER_VOXEL_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
+    const uint4 packedCluster = CLodLoadVisibleClusterPacked(visibleClusters, visibleClusterIndex);
+    const uint viewId = CLodVisibleClusterViewID(packedCluster);
     const uint lane = WaveGetLaneIndex();
     if (lane == 0u)
     {
@@ -304,7 +311,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
     }
 
     StructuredBuffer<ClodViewRasterInfo> viewRasterInfoBuffer = ResourceDescriptorHeap[CLOD_RASTER_VIEW_RASTER_INFO_BUFFER_DESCRIPTOR_INDEX];
-    const ClodViewRasterInfo rasterInfo = viewRasterInfoBuffer[work.viewId];
+    const ClodViewRasterInfo rasterInfo = viewRasterInfoBuffer[viewId];
     int2 pixelMin = int2(rasterInfo.scissorMinX, rasterInfo.scissorMinY);
     int2 pixelMax = int2(rasterInfo.scissorMaxX, rasterInfo.scissorMaxY) - 1;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
@@ -312,14 +319,13 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
     StructuredBuffer<VsmClipmapInfo> clipmapInfos = VsmSlicesBuffer();
     VsmClipmapInfo clipmapInfo = (VsmClipmapInfo)0;
     StructuredBuffer<uint> viewSlices = VsmViewSlicesBuffer();
-    if (!VsmTryGetClipmapInfoForView(work.viewId, viewSlices, clipmapInfos, clipmapInfo))
+    if (!VsmTryGetClipmapInfoForView(viewId, viewSlices, clipmapInfos, clipmapInfo))
     {
         return;
     }
     RWTexture2DArray<uint> pageTable = ResourceDescriptorHeap[CLOD_RASTER_VIRTUAL_SHADOW_PAGE_TABLE_DESCRIPTOR_INDEX];
 #if !PSO_SKINNED
-    ByteAddressBuffer visibleClusters = ResourceDescriptorHeap[CLOD_RASTER_VOXEL_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX];
-    g_voxelRasterDynamicShadowLayer = CLodVisibleClusterUsesDynamicShadowLayer(CLodLoadVisibleClusterPacked(visibleClusters, work.visibleClusterIndex));
+    g_voxelRasterDynamicShadowLayer = CLodVisibleClusterUsesDynamicShadowLayer(packedCluster);
 #endif
     RWTexture2D<uint> physicalPages = ResourceDescriptorHeap[
         g_voxelRasterDynamicShadowLayer ? CLOD_RASTER_VIRTUAL_SHADOW_DYNAMIC_PAGES_DESCRIPTOR_INDEX : CLOD_RASTER_VIRTUAL_SHADOW_PHYSICAL_PAGES_DESCRIPTOR_INDEX];
@@ -334,17 +340,25 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
 #endif
 
     // The cluster's cells: in the assembly's space for skinned cubes, whose bones pose there, in the view's for others.
-    const ClodCullingCamera camera = ClodLoadCullingCamera(work.viewId);
-    const row_major float4x4 model = ClodHostLoadInstanceTransform(ClodHostLoadDrawRecord(work.drawRecordIndex).instanceTransformIndex).model;
+    const uint drawRecordIndex = CLodVisibleClusterInstanceID(packedCluster);
+    const uint assemblyTransformIndex = transformIndices[visibleClusterIndex].x;
+    const CLodPagePlace page = CLodPagePlaceOf(CLodVisibleClusterPage(packedCluster));
+    const CLodVoxelPageHeader pageHeader = CLodLoadVoxelPageHeader(page.slabDescriptorIndex, page.slabByteOffset);
+    const CLodVoxelClusterRecord cluster = CLodLoadVoxelClusterFromPage(
+        page.slabDescriptorIndex, page.slabByteOffset, pageHeader.descriptorOffset, CLodVisibleClusterLocalMeshletIndex(packedCluster));
+    const ClodCullingCamera camera = ClodLoadCullingCamera(viewId);
+    const row_major float4x4 model = ClodHostLoadInstanceTransform(ClodHostLoadDrawRecord(drawRecordIndex).instanceTransformIndex).model;
     const float3 modelFromCamera = model[3].xyz - camera.positionWorldSpace.xyz;
     const float3x3 worldToView = VoxelRasterWorldToView(camera.viewInverse);
     const float3x3 toView = mul((float3x3)model, worldToView);
     const float3 toViewOrigin = mul(modelFromCamera, worldToView);
-    VoxelRasterCells clusterCells = VoxelRasterClusterCells(LoadAssemblyTransformOrIdentity(work.assemblyTransformIndex), work.aabbMinAndVoxelWidth);
+    VoxelRasterCells clusterCells = VoxelRasterClusterCells(LoadAssemblyTransformOrIdentity(assemblyTransformIndex), cluster.aabbMinAndVoxelWidth);
 #if PSO_SKINNED
-    const bool posed = ClodHostIsValidSkinningSlot(work.skinningInstanceSlot);
-    const ClodSkinningInfo skinningInfo = ClodHostLoadSkinningInfo(posed ? work.skinningInstanceSlot : 0u);
-    const CLodAssemblyPlacement placement = CLodLoadAssemblyPlacement(work.assemblyTransformIndex);
+    const uint skinningSlot = CLodClusterSkinningRow(drawRecordIndex, ClodLoadMeshTemplateForDraw(drawRecordIndex).skinningInstanceSlot,
+        assemblyTransformIndex, CLodVoxelClusterSkeletonSlot(cluster));
+    const bool posed = ClodHostIsValidSkinningSlot(skinningSlot);
+    const ClodSkinningInfo skinningInfo = ClodHostLoadSkinningInfo(posed ? skinningSlot : 0u);
+    const CLodAssemblyPlacement placement = CLodLoadAssemblyPlacement(assemblyTransformIndex);
 #else
     clusterCells = VoxelRasterTransformCells(clusterCells, toView, toViewOrigin);
 #endif
@@ -368,10 +382,10 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
     }
 #endif
     const VoxelRasterScreen screen = VoxelRasterBuildScreen(camera.projectionInverse, camera.isOrtho != 0u, targetDims, pixelMin, pixelMax);
-    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(work.slabDescriptorIndex)];
-    const uint firstCubeAddress = work.slabByteOffset + work.cubeRecordsOffset + work.firstCube * CLOD_VOXEL_CUBE_RECORD_STRIDE;
+    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(page.slabDescriptorIndex)];
+    const uint firstCubeAddress = page.slabByteOffset + pageHeader.cubeRecordsOffset + cluster.firstCube * CLOD_VOXEL_CUBE_RECORD_STRIDE;
 
-    const uint cubeCount = min(work.cubeCount, CLOD_VOXEL_MAX_CUBES_PER_CLUSTER);
+    const uint cubeCount = min(cluster.cubeCount, CLOD_VOXEL_MAX_CUBES_PER_CLUSTER);
     [loop]
     for (uint cubeOffset = lane; cubeOffset < ((cubeCount + 31u) & ~31u); cubeOffset += 32u)
     {
@@ -436,7 +450,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
             [loop]
             for (uint i = 0u; i < pixelCount; ++i)
             {
-                VoxelRasterDrawPixel(uint2(pixel), testPage, nearDepthBits, screen, rays, cells, bounds, work.visibleClusterIndex, cubeOffset VOXEL_RASTER_OUTPUT_TARGET_ARGS);
+                VoxelRasterDrawPixel(uint2(pixel), testPage, nearDepthBits, screen, rays, cells, bounds, visibleClusterIndex, cubeOffset VOXEL_RASTER_OUTPUT_TARGET_ARGS);
                 ++pixel.x;
                 if (pixel.x > rectMax.x)
                 {
@@ -469,7 +483,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
             if (count >= kVsmPhysicalPageSize * kVsmPhysicalPageSize)
             {
                 VoxelRasterDrawPages(lane, ownerMin, WaveReadLaneAt(rectMax, owner), ownerDepthBits, screen, ownerRays, ownerCells, ownerBounds,
-                    work.visibleClusterIndex, ownerCube VOXEL_RASTER_OUTPUT_TARGET_ARGS);
+                    visibleClusterIndex, ownerCube VOXEL_RASTER_OUTPUT_TARGET_ARGS);
                 continue;
             }
 #endif
@@ -477,7 +491,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
             for (uint i = lane; i < count; i += 32u)
             {
                 VoxelRasterDrawPixel(uint2(ownerMin) + uint2(i % width, i / width), ownerTestPage, ownerDepthBits, screen, ownerRays, ownerCells, ownerBounds,
-                    work.visibleClusterIndex, ownerCube VOXEL_RASTER_OUTPUT_TARGET_ARGS);
+                    visibleClusterIndex, ownerCube VOXEL_RASTER_OUTPUT_TARGET_ARGS);
             }
         }
     }
