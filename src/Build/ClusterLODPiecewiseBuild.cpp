@@ -351,7 +351,7 @@ namespace
 		captured.depth = static_cast<int>(depth);
 		captured.simplified = result.bounds;
 		captured.flattenedIndices = std::move(g.indices);
-		result.output = clod_detail::BuildMergeGroupOutput(captured, groupIndex, g.vertices, surface.flags, surface.stride, settings.positionExponent);
+		result.output = clod_detail::BuildMergeGroupOutput(captured, groupIndex, g.vertices, {}, surface.flags, surface.stride, settings.positionExponent);
 		return result;
 	}
 

@@ -8,12 +8,14 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <memory>
 #include <memory_resource>
 #include <mutex>
 #include <numeric>
 #include <random>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -301,20 +303,9 @@ namespace
 		std::vector<uint8_t> m_rank;
 	};
 
-	std::vector<uint32_t> BuildTriangleUvChartIds(
-		const std::vector<std::byte>& vertices,
-		size_t vertexStrideBytes,
-		const std::vector<uint32_t>& triangleIndices)
+	// For each vertex the number of its place; vertices closer than a millionth of the mesh's size share one.
+	std::vector<uint32_t> WeldVertices(const std::vector<std::byte>& vertices, size_t vertexStrideBytes, size_t vertexCount)
 	{
-		const size_t vertexCount = vertexStrideBytes > 0u ? vertices.size() / vertexStrideBytes : 0u;
-		const uint32_t triangleCount = static_cast<uint32_t>(triangleIndices.size() / 3u);
-		std::vector<uint32_t> chartIds(triangleCount);
-		std::iota(chartIds.begin(), chartIds.end(), 0u);
-		if (vertexCount == 0u || triangleCount == 0u)
-		{
-			return chartIds;
-		}
-
 		Float3 boundsMin(
 			std::numeric_limits<float>::max(),
 			std::numeric_limits<float>::max(),
@@ -463,6 +454,24 @@ namespace
 			}
 			vertexWeldIds[vertexIndex] = weldId;
 		}
+		return vertexWeldIds;
+	}
+
+	std::vector<uint32_t> BuildTriangleUvChartIds(
+		const std::vector<std::byte>& vertices,
+		size_t vertexStrideBytes,
+		const std::vector<uint32_t>& triangleIndices)
+	{
+		const size_t vertexCount = vertexStrideBytes > 0u ? vertices.size() / vertexStrideBytes : 0u;
+		const uint32_t triangleCount = static_cast<uint32_t>(triangleIndices.size() / 3u);
+		std::vector<uint32_t> chartIds(triangleCount);
+		std::iota(chartIds.begin(), chartIds.end(), 0u);
+		if (vertexCount == 0u || triangleCount == 0u)
+		{
+			return chartIds;
+		}
+
+		const std::vector<uint32_t> vertexWeldIds = WeldVertices(vertices, vertexStrideBytes, vertexCount);
 
 		constexpr float kUvContinuityEpsilon = 1.0e-5f;
 		auto uvMatches = [](const DirectX::XMFLOAT2& lhs, const DirectX::XMFLOAT2& rhs)
@@ -928,7 +937,8 @@ namespace
 		ScratchCellTriMap cellTriMap{ resource };
 		PmrUInt64Vector cellTriKeys{ resource };
 		PmrUInt64Vector candidateKeys{ resource };
-		std::pmr::vector<PmrUInt64Vector> perTriangleCells{ resource };
+		std::pmr::vector<PmrUInt64Vector> chunkCells{ resource }; // by chunk of triangles: the cells of one triangle after another
+		PmrUInt32Vector triangleCellCounts{ resource };
 		std::vector<VoxelSourcePayloadInstance> candidateVoxelPayloads;
 		std::pmr::vector<VoxelCoverageWorkResult> coverageWorkResults{ resource };
 		std::pmr::vector<BrickRasterRecord> voxelRasterRecords{ resource };
@@ -1488,20 +1498,15 @@ namespace
 		};
 		const Float3 halfCell = cellSize * 0.5f;
 
-		std::pmr::vector<PmrUInt64Vector>& perTriangleCells = scratch.perTriangleCells;
-		if (perTriangleCells.size() < triangleCount)
-		{
-			perTriangleCells.resize(triangleCount);
-		}
-		for (uint32_t triIdx = 0; triIdx < triangleCount; ++triIdx)
-		{
-			perTriangleCells[triIdx].clear();
-		}
+		constexpr uint32_t kTrianglesPerChunk = 256u;
+		const uint32_t chunkCount = (triangleCount + kTrianglesPerChunk - 1u) / kTrianglesPerChunk;
+		std::pmr::vector<PmrUInt64Vector>& chunkCells = scratch.chunkCells;
+		PmrUInt32Vector& triangleCellCounts = scratch.triangleCellCounts;
+		chunkCells.resize(std::max<size_t>(chunkCells.size(), chunkCount));
+		triangleCellCounts.resize(triangleCount);
 
-		org::clod::ParallelFor("VoxelGroupBuilder::RasterizeTriangles", triangleCount,
-			[&](size_t triangleWorkIndex)
+		const auto rasterizeTriangle = [&](uint32_t triIdx, PmrUInt64Vector& cells)
 		{
-			const uint32_t triIdx = static_cast<uint32_t>(triangleWorkIndex);
 			const uint32_t i0 = triangleIndices[triIdx * 3 + 0];
 			const uint32_t i1 = triangleIndices[triIdx * 3 + 1];
 			const uint32_t i2 = triangleIndices[triIdx * 3 + 2];
@@ -1528,12 +1533,7 @@ namespace
 			const uint32_t cyMax = ToCellCoord(triMax.y + halfCell.y, aabbMin.y, invCellSize.y, resolution);
 			const uint32_t czMax = ToCellCoord(triMax.z + halfCell.z, aabbMin.z, invCellSize.z, resolution);
 
-			PmrUInt64Vector& triangleCells = perTriangleCells[triIdx];
-			const uint64_t candidateCellCount =
-				static_cast<uint64_t>(cxMax - cxMin + 1u) *
-				static_cast<uint64_t>(cyMax - cyMin + 1u) *
-				static_cast<uint64_t>(czMax - czMin + 1u);
-			triangleCells.reserve(static_cast<size_t>(std::min<uint64_t>(candidateCellCount, 64u)));
+			const size_t firstCell = cells.size();
 
 			for (uint32_t cz = czMin; cz <= czMax; ++cz)
 			{
@@ -1549,26 +1549,44 @@ namespace
 
 						if (TriangleAABBOverlap(v0, v1, v2, center, halfCell))
 						{
-							triangleCells.push_back(PackCell(cx, cy, cz));
+							cells.push_back(PackCell(cx, cy, cz));
 						}
 					}
 				}
 			}
+			triangleCellCounts[triIdx] = static_cast<uint32_t>(cells.size() - firstCell);
+		};
+		org::clod::ParallelFor("VoxelGroupBuilder::RasterizeTriangles", chunkCount,
+			[&](size_t chunk)
+		{
+			PmrUInt64Vector& cells = chunkCells[chunk];
+			cells.clear();
+			const uint32_t first = static_cast<uint32_t>(chunk) * kTrianglesPerChunk;
+			for (uint32_t triIdx = first; triIdx < std::min(first + kTrianglesPerChunk, triangleCount); ++triIdx)
+			{
+				rasterizeTriangle(triIdx, cells);
+			}
 		});
 
 		size_t totalCellReferences = 0;
-		for (uint32_t triIdx = 0; triIdx < triangleCount; ++triIdx)
+		for (uint32_t chunk = 0; chunk < chunkCount; ++chunk)
 		{
-			totalCellReferences += perTriangleCells[triIdx].size();
+			totalCellReferences += chunkCells[chunk].size();
 		}
 		TracyPlot("CLOD.Voxel.RasterizeTriangles.CellRefs", static_cast<int64_t>(totalCellReferences));
 
-		scratch.cellTriMap.reserve(std::max<size_t>(scratch.cellTriMap.size(), std::max<size_t>(triangleCount * 2u, totalCellReferences)));
-		for (uint32_t triIdx = 0; triIdx < triangleCount; ++triIdx)
+		const size_t gridCells = size_t{ resolution } * resolution * resolution;
+		scratch.cellTriMap.reserve(std::max(scratch.cellTriMap.size(), std::min(totalCellReferences, gridCells)));
+		for (uint32_t chunk = 0; chunk < chunkCount; ++chunk)
 		{
-			for (uint64_t cellKey : perTriangleCells[triIdx])
+			const uint64_t* cellKey = chunkCells[chunk].data();
+			const uint32_t first = chunk * kTrianglesPerChunk;
+			for (uint32_t triIdx = first; triIdx < std::min(first + kTrianglesPerChunk, triangleCount); ++triIdx)
 			{
-				TouchTriCell(scratch.cellTriMap, scratch.cellTriKeys, scratch.generation, cellKey).triangleIndices.push_back(triIdx);
+				for (uint32_t cell = 0; cell < triangleCellCounts[triIdx]; ++cell)
+				{
+					TouchTriCell(scratch.cellTriMap, scratch.cellTriKeys, scratch.generation, *cellKey++).triangleIndices.push_back(triIdx);
+				}
 			}
 		}
 	}
@@ -2117,7 +2135,6 @@ struct VoxelSourceTriangleBVH::EmbreeScene
 
 	static constexpr int32_t kUnfilteredRefinedGroupScene = std::numeric_limits<int32_t>::min();
 
-	std::vector<DirectX::XMFLOAT3> vertices;
 	std::vector<uint32_t> triangleUvChartIds;
 	std::vector<RefinedGroupScene> refinedGroupScenes;
 
@@ -2195,12 +2212,6 @@ void VoxelSourceTriangleBVH::Build(
 	const auto buildScenes = [&]()
 	{
 		const size_t sourceVertexCount = vertices->size() / vertexStrideBytes;
-		embreeScene->vertices.resize(sourceVertexCount);
-		for (size_t vertexIndex = 0; vertexIndex < sourceVertexCount; ++vertexIndex)
-		{
-			embreeScene->vertices[vertexIndex] = ToXM(ReadPosition(*vertices, vertexStrideBytes, static_cast<uint32_t>(vertexIndex)));
-		}
-
 		auto buildEmbreeSceneForTriangles = [&](int32_t refinedGroup, std::vector<uint32_t> sourceTriangleIndices) -> bool
 		{
 			if (sourceTriangleIndices.empty())
@@ -2208,21 +2219,10 @@ void VoxelSourceTriangleBVH::Build(
 				return false;
 			}
 
-			std::vector<EmbreeScene::Triangle> embreeTriangles;
-			embreeTriangles.reserve(sourceTriangleIndices.size());
-			for (uint32_t triangleIndex : sourceTriangleIndices)
-			{
-				const size_t triangleBase = static_cast<size_t>(triangleIndex) * 3u;
-				embreeTriangles.push_back(EmbreeScene::Triangle{
-					(*triangleIndices)[triangleBase + 0u],
-					(*triangleIndices)[triangleBase + 1u],
-					(*triangleIndices)[triangleBase + 2u],
-				});
-			}
-
 			EmbreeScene::RefinedGroupScene refinedGroupScene{};
 			refinedGroupScene.refinedGroup = refinedGroup;
 			refinedGroupScene.sourceTriangleIndices = std::move(sourceTriangleIndices);
+			const std::vector<uint32_t>& triangles = refinedGroupScene.sourceTriangleIndices;
 			refinedGroupScene.scene = rtcNewScene(device);
 			RTCGeometry geometry = rtcNewGeometry(device, RTC_GEOMETRY_TYPE_TRIANGLE);
 			DirectX::XMFLOAT3* embreeVertices = static_cast<DirectX::XMFLOAT3*>(rtcSetNewGeometryBuffer(
@@ -2231,10 +2231,10 @@ void VoxelSourceTriangleBVH::Build(
 				0,
 				RTC_FORMAT_FLOAT3,
 				sizeof(DirectX::XMFLOAT3),
-				embreeScene->vertices.size()));
-			if (embreeVertices != nullptr && !embreeScene->vertices.empty())
+				sourceVertexCount));
+			for (size_t vertexIndex = 0; embreeVertices != nullptr && vertexIndex < sourceVertexCount; ++vertexIndex)
 			{
-				std::memcpy(embreeVertices, embreeScene->vertices.data(), embreeScene->vertices.size() * sizeof(DirectX::XMFLOAT3));
+				embreeVertices[vertexIndex] = ToXM(ReadPosition(*vertices, vertexStrideBytes, static_cast<uint32_t>(vertexIndex)));
 			}
 
 			EmbreeScene::Triangle* embreeTriangleBuffer = static_cast<EmbreeScene::Triangle*>(rtcSetNewGeometryBuffer(
@@ -2243,10 +2243,10 @@ void VoxelSourceTriangleBVH::Build(
 				0,
 				RTC_FORMAT_UINT3,
 				sizeof(EmbreeScene::Triangle),
-				embreeTriangles.size()));
-			if (embreeTriangleBuffer != nullptr && !embreeTriangles.empty())
+				triangles.size()));
+			for (size_t i = 0; embreeTriangleBuffer != nullptr && i < triangles.size(); ++i)
 			{
-				std::memcpy(embreeTriangleBuffer, embreeTriangles.data(), embreeTriangles.size() * sizeof(EmbreeScene::Triangle));
+				std::memcpy(&embreeTriangleBuffer[i], triangleIndices->data() + size_t{ triangles[i] } * 3u, sizeof(EmbreeScene::Triangle));
 			}
 
 			rtcCommitGeometry(geometry);
@@ -2264,7 +2264,21 @@ void VoxelSourceTriangleBVH::Build(
 			buildEmbreeSceneForTriangles(EmbreeScene::kUnfilteredRefinedGroupScene, std::move(allTriangleIndices));
 		}
 
-		if (buildRefinedGroupScenes)
+		const auto groupOf = [&](uint32_t triangleIndex)
+		{
+			return triangleRefinedGroupIds != nullptr && triangleIndex < triangleRefinedGroupIds->size() ? (*triangleRefinedGroupIds)[triangleIndex] : -1;
+		};
+		bool oneGroup = true;
+		for (uint32_t triangleIndex = 1; oneGroup && triangleIndex < triangleCount; ++triangleIndex) oneGroup = groupOf(triangleIndex) == groupOf(0u);
+		if (buildRefinedGroupScenes && oneGroup && !embreeScene->refinedGroupScenes.empty())
+		{
+			// The group's scene is the unfiltered one.
+			EmbreeScene::RefinedGroupScene same = embreeScene->refinedGroupScenes.front();
+			same.refinedGroup = groupOf(0u);
+			rtcRetainScene(same.scene);
+			embreeScene->refinedGroupScenes.push_back(std::move(same));
+		}
+		else if (buildRefinedGroupScenes)
 		{
 			std::unordered_map<int32_t, std::vector<uint32_t>> trianglesByRefinedGroup;
 			trianglesByRefinedGroup.reserve(triangleCount);
@@ -2272,12 +2286,7 @@ void VoxelSourceTriangleBVH::Build(
 				ZoneScopedN("VoxelSourceTriangleBVH::Build::GroupTriangles");
 				for (uint32_t triangleIndex = 0; triangleIndex < triangleCount; ++triangleIndex)
 				{
-					int32_t refinedGroup = -1;
-					if (triangleRefinedGroupIds != nullptr && triangleIndex < triangleRefinedGroupIds->size())
-					{
-						refinedGroup = (*triangleRefinedGroupIds)[triangleIndex];
-					}
-					trianglesByRefinedGroup[refinedGroup].push_back(triangleIndex);
+					trianglesByRefinedGroup[groupOf(triangleIndex)].push_back(triangleIndex);
 				}
 			}
 			TracyPlot("CLOD.Voxel.BVH.RefinedGroupScenes", static_cast<int64_t>(trianglesByRefinedGroup.size()));
@@ -2302,7 +2311,7 @@ void VoxelSourceTriangleBVH::Build(
 	{
 		spdlog::debug(
 			"Voxel coverage Embree BVH built: vertices={} triangles={} refined_group_scenes_requested={} scenes={}",
-			embreeScene->vertices.size(),
+			vertices->size() / vertexStrideBytes,
 			triangleCount,
 			buildRefinedGroupScenes,
 			embreeScene->refinedGroupScenes.size());
@@ -3080,8 +3089,7 @@ PackedVoxelGroupBuildResult PackVoxelGroupToCubes(const PackVoxelGroupInput& inp
 		std::unordered_map<uint32_t, float> boneWeights;
 	};
 
-	std::unordered_map<uint64_t, CubeAccum> cubeMap;
-	cubeMap.reserve(payload.activeCells.size());
+	std::map<std::tuple<int32_t, uint32_t, uint32_t>, CubeAccum> cubeMap; // by refined group, place and bone (cubePerBone), as the cubes are ordered
 
 	for (const VoxelCell& cell : payload.activeCells)
 	{
@@ -3098,9 +3106,7 @@ PackedVoxelGroupBuildResult PackVoxelGroupToCubes(const PackVoxelGroupInput& inp
 		const uint32_t localZ = cell.z & 3u;
 		const uint32_t localBit = localX | (localY << 2u) | (localZ << 4u);
 		const uint32_t cubeCoord = PackCubeCoord(cubeX, cubeY, cubeZ);
-		const uint64_t cubeKey = (uint64_t{ cubeCoord } << 32u) | static_cast<uint32_t>(cell.refinedGroup + 1);
-
-		CubeAccum& accum = cubeMap[cubeKey];
+		CubeAccum& accum = cubeMap[{ cell.refinedGroup, cubeCoord, input.cubePerBone ? cell.dominantBoneIndex : 0u }];
 		accum.cubeCoord = cubeCoord;
 		accum.refinedGroup = cell.refinedGroup;
 		accum.mask |= (uint64_t{ 1 } << localBit);
@@ -3153,10 +3159,6 @@ PackedVoxelGroupBuildResult PackVoxelGroupToCubes(const PackVoxelGroupInput& inp
 		}
 		result.cubeRecords.push_back(record);
 	}
-
-	std::sort(result.cubeRecords.begin(), result.cubeRecords.end(), [](const CLodVoxelCubeRecord& lhs, const CLodVoxelCubeRecord& rhs) {
-		return lhs.refinedGroup == rhs.refinedGroup ? lhs.cubeCoord < rhs.cubeCoord : lhs.refinedGroup < rhs.refinedGroup;
-	});
 
 	result.metadata.cubeCount = static_cast<uint32_t>(result.cubeRecords.size());
 	TracyPlot("CLOD.Voxel.Pack.ActiveCells", static_cast<int64_t>(payload.activeCells.size()));

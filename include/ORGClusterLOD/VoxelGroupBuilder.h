@@ -196,6 +196,8 @@ struct PackVoxelGroupInput
 	float opacityThreshold = 0.0f;
 	// Fallback for static content or cells with no usable skinning data.
 	uint32_t dominantBoneIndex = CLOD_VOXEL_STATIC_BONE_INDEX;
+	// A cube for each bone among the cells of a place, so that every cell follows its own. Otherwise they all follow the one with the most.
+	bool cubePerBone = false;
 	uint32_t firstCube = 0;
 	uint32_t firstAttribute = 0;
 };

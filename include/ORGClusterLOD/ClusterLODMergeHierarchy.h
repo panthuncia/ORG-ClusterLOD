@@ -15,7 +15,8 @@
 // triangles of the others, so a stand of foliage becomes one voxel group at distance. Those children refine together.
 //
 // Assemblies (ClusterLODMergeSettings::assembly; BuildClusterLODAssembly in ClusterLODMergedMesh.h): one mesh of placed parts, whether they
-// merge or not. Its items can rename their part's bones, and those stay open at every distance.
+// merge or not. Its items can rename their part's bones. They merge when the settings have the skeleton (ClusterLODMergeSettings::joints): a
+// node's vertices and voxel cubes then name the bones of the items they come from.
 //
 // Nesting: an item may be a merged mesh (one this builder made). A portal cannot open it, because a portal replaces the
 // traversal's assembly transform instead of composing with it, so the root embeds it instead (flattens it): its groups,
@@ -50,9 +51,6 @@ struct ClusterLODMergeJoint
 {
 	uint32_t parent = UINT32_MAX;
 	DirectX::XMFLOAT3 pivot{ 0, 0, 0 }; // its place in the bind pose, in hierarchy space
-	// How far it ever turns (radians) and moves against its parent. Infinite when nothing bounds it: such a joint stays itself.
-	float maxAngle = std::numeric_limits<float>::infinity();
-	float maxMove = 0.0f;
 };
 
 // An item's geometry: a cut of its part (ExtractClusterLODMergeCut), in part space.
@@ -61,11 +59,14 @@ struct ClusterLODMergeGeometry
 	std::vector<DirectX::XMFLOAT3> positions;
 	std::vector<DirectX::XMFLOAT3> normals;
 	std::vector<DirectX::XMFLOAT2> uvs;    // UV set 0; empty means zeros
+	uint32_t moreUvSets = 0;
+	std::vector<DirectX::XMFLOAT2> moreUvs; // the further sets, by vertex, then set
 	std::vector<DirectX::XMFLOAT3> colors; // empty means white
 	std::vector<uint32_t> indices;
 	std::vector<uint16_t> triangleSlots;   // part-local material slot per triangle; empty means slot 0
 	std::vector<ClusterLODMergeInfluences> influences; // empty: no bone moves it
 	float error = 0.0f;                    // these triangles' error against the part's finest, in part space
+	std::vector<uint32_t> entryPages;      // what a portal that enters the part at this error waits for: pages by their place in the part's index. Empty: one, say
 };
 
 struct ClusterLODMergeItem
@@ -85,8 +86,7 @@ struct ClusterLODMergeItem
 	// geometry is a cut of the merged mesh; `part` is unused, and the builder
 	// assigns materialBase (where the merged mesh's palette lands in the root's).
 	uint32_t embeddedMesh = UINT32_MAX;
-	// The item never merges: its portal is open at every distance, and it needs no geometry. For what the nodes cannot stand for, such as
-	// a skinned part, whose bones the portal renames.
+	// The item never merges: its portal is open at every distance, and it needs no geometry. For what the nodes cannot stand for.
 	uint32_t keepOpen = 0;
 	uint32_t boneRemap = UINT32_MAX; // into ClusterLODMergeSettings::boneRemaps; UINT32_MAX: the part's bones are the mesh's
 };
@@ -175,11 +175,8 @@ struct ClusterLODMergeSettings
 	// Child nodes with few clusters refine together, as one member set, up to this many clusters: every set is a group to visit,
 	// request and load.
 	uint32_t memberSetClusters = 64;
-	// The mesh's skeleton, which boneRemaps name. When given, items with bones merge as others do (no import does this yet). A node
-	// can give up joints whose motion is small against its error: they become their parent, and the motion lost is in the node's error.
+	// The mesh's skeleton, which boneRemaps name. Items with bones merge only when it is given.
 	std::span<const ClusterLODMergeJoint> joints;
-	float jointErrorShare = 0.0f; // the part of a node's target error that lost motion may take; 0 gives up only joints that never move against their parent
-	bool firstUvSetOnly = false; // BuildClusterLODAssembly: parts with several UV sets merge too, and their nodes hold only the first
 	std::function<void(const ClusterLODMergeNodeView&)> onNode; // called for every node that is built
 };
 
@@ -196,8 +193,8 @@ struct ClusterLODMergeStats
 	uint32_t topNodes = 0;        // nodes with no parent: drawn from afar
 	uint32_t topPortals = 0;      // portals with no parent: open at every distance
 	uint32_t skinnedNodes = 0;    // nodes that bones move
-	uint32_t collapsedJoints = 0; // joints that nodes gave up, all nodes together
 	uint32_t boneOverflowNodes = 0; // traversal nodes with more bones than nodeBoneLimit: culled by coarse bounds
+	uint32_t linkSplitNodes = 0;    // groupings that would have waited for more pages than a link can name (CLOD_LINK_MAX_TARGETS)
 	uint32_t foldedNodes = 0;     // nodes that keep their children's exact triangles, with no portals under them
 	uint32_t foldedItems = 0;     // items inside folded nodes: no portal
 	uint32_t rejectedNodes = 0;   // groupings whose node would have been over maxNodeError

@@ -70,7 +70,9 @@ inline constexpr uint32_t kSchemaVersion = 89;
 // older entries that concerns: those are rebuilt, the others stay in use. Not part of an entry's key.
 // 10: at most eight groups in a page, the base in pages of its own, and pages that wait for each other in no circle.
 // 11: the voxel clusters of a part with two branches name the voxel version of what they refine into.
-inline constexpr uint32_t kBuilderRevision = 11;
+// 12: groups that replace the same clusters share a page where they fit, and nodes are made so that no cluster waits for more pages than a
+// link names.
+inline constexpr uint32_t kBuilderRevision = 12;
 
 struct CacheKey {
 	std::string sourceIdentifier;
@@ -147,7 +149,8 @@ std::string FindMissingReferencedPart(const ClusterLODPrebuiltData& mesh);
 class OpenedPart {
 public:
 	const ClusterLODPrebuiltData& Tables() const { return m_tables; }
-	uint64_t ContentHash() const { return m_contentHash; } // of its pages (PartIndex::contentHash)
+	const PartIndex& Index() const { return m_index; }
+	uint64_t ContentHash() const { return m_index.contentHash; } // of its pages
 	// A page by its number in the tables. Empty for one that is not there.
 	std::span<const std::byte> Page(uint32_t page) const;
 
@@ -155,7 +158,7 @@ private:
 	OpenedPart() = default;
 	friend std::shared_ptr<const OpenedPart> OpenPart(const ClusterLODCacheSource&, std::string*);
 	ClusterLODPrebuiltData m_tables;
-	uint64_t m_contentHash = 0;
+	PartIndex m_index;
 	std::shared_ptr<const MappedContainerLease> m_container;
 };
 // Null, with the reason, when the entry or its pages cannot be read.

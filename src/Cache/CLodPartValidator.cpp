@@ -600,7 +600,7 @@ namespace {
 					for (const uint32_t branch : { CLOD_BRANCH_TRIANGLE, CLOD_BRANCH_VOXEL }) {
 						if ((ClusterLODGroupBranches(tables.groups[g].flags) & ~BaseOf(entry) & branch) == 0u) continue;
 						const ClusterLODGroupRelation& relation = parents.forked && branch == CLOD_BRANCH_VOXEL ? parents.voxel : parents.triangle;
-						for (const uint32_t parent : relation.Of(g)) if (std::ranges::contains(pages[entry].groups, parent)) Report("entry {}: holds group {} and its parent {}", entry, g, parent);
+						for (const uint32_t parent : relation.Of(g)) if (std::ranges::contains(pages[entry].groups, parent) && !std::ranges::contains(GroupsUsedTogether(tables.groups, g), parent)) Report("entry {}: holds group {} and its parent {}", entry, g, parent);
 					}
 				}
 				if (entry != 0u && pages[entry].kind != PageKind::Hierarchy && branches != BaseOf(entry)) Report("entry {}: its base flags {:#x} are not its groups'", entry, place.flags);

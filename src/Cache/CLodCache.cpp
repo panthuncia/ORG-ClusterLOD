@@ -755,7 +755,9 @@ namespace CLodCache {
 		{
 			if (data.builderRevision < 10u) return true; // every entry of the schema
 			// 11: parts with a triangle and a voxel branch, whose voxel clusters named the triangle version of what they refine into.
-			return data.builderRevision < 11u && std::ranges::any_of(data.prebuiltData.groups, [](const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_FLAG_BRANCH_VOXEL) != 0u; });
+			// 12: groups that replace the same clusters together.
+			const uint32_t flags = (data.builderRevision < 11u ? CLOD_GROUP_FLAG_BRANCH_VOXEL : 0u) | (data.builderRevision < 12u ? CLOD_GROUP_FLAG_USED_WITH_NEXT : 0u);
+			return std::ranges::any_of(data.prebuiltData.groups, [&](const ClusterLODGroup& group) { return (group.flags & flags) != 0u; });
 		}
 
 		static constexpr uint32_t kContainerMagic = 0x444F4C43u; // CLOD
@@ -1756,7 +1758,7 @@ namespace CLodCache {
 			return part->m_container->GetBlob(place.offset, place.bytes, bytes) ? bytes : std::span<const std::byte>();
 		};
 		if (std::string error = ReadPart(loaded->prebuiltData, loaded->partIndex, page, part->m_tables); !error.empty()) return fail(std::move(error));
-		part->m_contentHash = loaded->partIndex.contentHash;
+		part->m_index = loaded->partIndex;
 		return part;
 	}
 

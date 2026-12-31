@@ -59,9 +59,16 @@ namespace {
 		return std::max(kSmallestPage, std::bit_ceil(bytes));
 	}
 
-	// Cuts a sequence of items (each some units, which stay together) into pages: the way that takes the least of the pool, where every
-	// page also costs kPageCost. Returns first item and count of each page.
-	std::vector<std::pair<size_t, size_t>> Split(std::span<const PageUnit> units, const std::vector<std::vector<uint32_t>>& items, size_t itemsPerPage, uint64_t pageLimit)
+	// Units that stay together: groups that share a page whatever else is in it, or a piece of a group.
+	struct Item
+	{
+		std::vector<uint32_t> units;
+		uint32_t groups = 1; // that count towards the most a page has
+	};
+
+	// Cuts a sequence of items into pages: the way that takes the least of the pool, where every page also costs kPageCost. Returns first
+	// item and count of each page.
+	std::vector<std::pair<size_t, size_t>> Split(std::span<const PageUnit> units, const std::vector<Item>& items, size_t groupsPerPage, uint64_t pageLimit)
 	{
 		// A page is a read, a request and an entry in the lists of the pages that wait for it.
 		constexpr uint64_t kPageCost = 16u * 1024u;
@@ -70,11 +77,14 @@ namespace {
 		cost[0] = 0u;
 		for (size_t first = 0; first < items.size(); ++first) {
 			PageSize size;
-			for (size_t end = first + 1u; end <= items.size() && end - first <= itemsPerPage; ++end) {
-				for (const uint32_t unit : items[end - 1u]) size.Add(units[unit]);
-				const uint64_t bytes = size.Bytes(units[items[first].front()].voxel);
+			size_t groups = 0;
+			for (size_t end = first + 1u; end <= items.size(); ++end) {
+				groups += items[end - 1u].groups;
+				if (groups > groupsPerPage) break;
+				for (const uint32_t unit : items[end - 1u].units) size.Add(units[unit]);
+				const uint64_t bytes = size.Bytes(units[items[first].units.front()].voxel);
 				if (bytes > pageLimit) {
-					if (end == first + 1u) throw std::runtime_error(std::format("ClusterLOD: the clusters of one leaf of group {} take {} bytes, more than a page", units[items[first].front()].group, bytes));
+					if (end == first + 1u) throw std::runtime_error(std::format("ClusterLOD: the clusters of one leaf of group {} take {} bytes, more than a page", units[items[first].units.front()].group, bytes));
 					break;
 				}
 				if (const uint64_t total = cost[first] + PooledBytes(bytes) + kPageCost; total < cost[end]) {
@@ -137,7 +147,8 @@ std::vector<std::vector<uint32_t>> CollectGroupParents(std::span<const ClusterLO
 	return parents;
 }
 
-std::vector<PlannedPage> PlanPages(std::span<const PageUnit> units, std::span<const std::vector<uint32_t>> parents, std::span<const uint8_t> base, uint32_t pageLimit)
+std::vector<PlannedPage> PlanPages(std::span<const PageUnit> units, std::span<const std::vector<uint32_t>> parents, std::span<const uint8_t> base,
+	std::span<const uint8_t> joined, uint32_t pageLimit)
 {
 	struct Group
 	{
@@ -145,38 +156,68 @@ std::vector<PlannedPage> PlanPages(std::span<const PageUnit> units, std::span<co
 		uint32_t firstUnit = 0;
 		uint32_t unitCount = 0;
 	};
-	const std::vector<uint32_t> levels = ComputeGroupLevels(parents);
-	// By kind, base, that in one branch and the rest, and level.
-	std::map<std::tuple<bool, uint32_t, uint32_t>, std::vector<Group>> batches;
+	std::vector<Group> all;
 	for (uint32_t u = 0; u < units.size();) {
 		Group group{ units[u].group, u, 0u };
 		while (u < units.size() && units[u].group == group.index) ++u;
 		group.unitCount = u - group.firstUnit;
-		batches[{ units[group.firstUnit].voxel, CLOD_BRANCH_ALL - base[group.index], levels[group.index] }].push_back(group);
+		all.push_back(group);
+	}
+	const auto fits = [&](size_t first, size_t end) {
+		PageSize size;
+		for (uint32_t u = all[first].firstUnit; u < all[end - 1u].firstUnit + all[end - 1u].unitCount; ++u) size.Add(units[u]);
+		return size.Bytes(units[all[first].firstUnit].voxel) <= pageLimit;
+	};
+	// Runs of groups that share a page, as first and count into all. Such a run is one group to the levels.
+	std::vector<std::pair<size_t, size_t>> runs;
+	std::vector<uint32_t> firstOf(parents.size());
+	std::iota(firstOf.begin(), firstOf.end(), 0u);
+	for (size_t first = 0; first < all.size();) {
+		size_t end = first + 1u;
+		while (end < all.size() && all[end].index == all[end - 1u].index + 1u && joined[all[end - 1u].index] != 0u && base[all[end].index] == base[all[first].index] &&
+			units[all[end].firstUnit].voxel == units[all[first].firstUnit].voxel) ++end;
+		while (first < end) {
+			const size_t count = fits(first, first + 1u) ? GroupsInOnePage(first, end, fits) : 1u;
+			for (size_t i = first; i < first + count; ++i) firstOf[all[i].index] = all[first].index;
+			runs.emplace_back(first, count);
+			first += count;
+		}
+	}
+	std::vector<std::vector<uint32_t>> runParents(parents.size());
+	for (uint32_t group = 0; group < parents.size(); ++group) {
+		for (const uint32_t parent : parents[group]) {
+			if (firstOf[parent] != firstOf[group]) runParents[firstOf[group]].push_back(firstOf[parent]);
+		}
+	}
+	const std::vector<uint32_t> levels = ComputeGroupLevels(runParents);
+	// By kind, base, that in one branch and the rest, and level.
+	std::map<std::tuple<bool, uint32_t, uint32_t>, std::vector<std::pair<size_t, size_t>>> batches;
+	for (const auto& run : runs) {
+		const Group& group = all[run.first];
+		batches[{ units[group.firstUnit].voxel, CLOD_BRANCH_ALL - base[group.index], levels[group.index] }].push_back(run);
 	}
 
 	std::vector<PlannedPage> pages;
-	for (const auto& [key, groups] : batches) {
+	for (const auto& [key, batch] : batches) {
 		const bool voxel = std::get<0>(key), whollyBase = std::get<1>(key) == 0u;
-		const auto addPages = [&](const std::vector<std::vector<uint32_t>>& items, size_t itemsPerPage) {
-			for (const auto& [first, count] : Split(units, items, itemsPerPage, pageLimit)) {
+		const auto addPages = [&](const std::vector<Item>& items, size_t groupsPerPage) {
+			for (const auto& [first, count] : Split(units, items, groupsPerPage, pageLimit)) {
 				PlannedPage page{ {}, voxel, whollyBase };
-				for (size_t i = first; i < first + count; ++i) page.units.insert(page.units.end(), items[i].begin(), items[i].end());
+				for (size_t i = first; i < first + count; ++i) page.units.insert(page.units.end(), items[i].units.begin(), items[i].units.end());
 				pages.push_back(std::move(page));
 			}
 		};
-		std::vector<std::vector<uint32_t>> whole;
-		for (const Group& group : groups) {
-			std::vector<uint32_t> all(group.unitCount);
-			std::iota(all.begin(), all.end(), group.firstUnit);
-			PageSize size;
-			for (const uint32_t unit : all) size.Add(units[unit]);
-			if (size.Bytes(voxel) <= pageLimit) {
-				whole.push_back(std::move(all));
+		std::vector<Item> whole;
+		for (const auto& [first, count] : batch) {
+			const Group& last = all[first + count - 1u];
+			std::vector<uint32_t> of(last.firstUnit + last.unitCount - all[first].firstUnit);
+			std::iota(of.begin(), of.end(), all[first].firstUnit);
+			if (fits(first, first + count)) {
+				whole.push_back({ std::move(of), static_cast<uint32_t>(count) });
 				continue;
 			}
-			std::vector<std::vector<uint32_t>> pieces;
-			for (const uint32_t unit : all) pieces.push_back({ unit });
+			std::vector<Item> pieces;
+			for (const uint32_t unit : of) pieces.push_back({ { unit } });
 			addPages(pieces, pieces.size());
 		}
 		addPages(whole, kMaxGroupsPerPage);
