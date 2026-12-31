@@ -112,7 +112,7 @@ ClodBoundingSphere CLodComputeSkinnedMeshletBoundsForPose(
     }
 
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pageSlabDescriptorIndex)];
-    const uint boneListBase = pageSlabByteOffset + pageHeader.boneIndexStreamOffset + desc.boneListOffset * 4u;
+    const uint boneListBase = pageSlabByteOffset + pageHeader.boneIndexStreamOffset + CLodDescBoneListOffset(desc) * 4u;
 
     // A skinned cluster has one current-pose sphere: the union of its valid
     // palette transforms. Fall back to bind pose only when no palette entry can

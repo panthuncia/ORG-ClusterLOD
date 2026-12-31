@@ -25,10 +25,17 @@ bool CLodMeshPoseTraceable(CLodMeshMetadata clodMeshMetadata)
         (clodMeshMetadata.vertexFlags & (VERTEX_TRACED_AT_REST | VERTEX_POSED_BY_CLIPS)) != 0u;
 }
 
-// Whether raster keeps the mesh's clusters with bones when rays draw the others.
+// Whether raster keeps clusters of the mesh that have bones when rays draw the others (CLodClusterPosedByClips).
 bool CLodMeshPosedByClips(uint vertexFlags)
 {
     return (vertexFlags & (VERTEX_TRACED_AT_REST | VERTEX_POSED_BY_CLIPS)) == VERTEX_POSED_BY_CLIPS;
+}
+
+// Whether raster keeps a cluster with bones. A mesh can have skeletons that play clips beside others that only sway: the row of the
+// cluster's own skeleton tells.
+bool CLodClusterPosedByClips(uint vertexFlags, uint skinningRow)
+{
+    return CLodMeshPosedByClips(vertexFlags) && ClodHostSkinningRowLeavesRest(skinningRow);
 }
 
 bool CLodDrawIsRayTracingCovered(ClodMeshTemplate meshTemplate, CLodMeshMetadata clodMeshMetadata)

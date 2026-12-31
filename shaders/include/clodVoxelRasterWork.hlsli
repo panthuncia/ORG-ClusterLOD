@@ -76,8 +76,8 @@ void CLodAppendVoxelRasterClusterWork(
         instanceInvalidatedThisFrame;
 #endif
     const uint voxelSkinningInstanceSlot = voxelUsesDynamicSkinnedRaster
-        ? ClodHostResolveSkinningSlot(
-            drawRecordIndex, voxelInstanceData.skinningInstanceSlot)
+        ? CLodClusterSkinningRow(
+            drawRecordIndex, voxelInstanceData.skinningInstanceSlot, assemblyTransformIndex, 0u)
         : 0xFFFFFFFFu;
 
     StructuredBuffer<CLodVoxelRasterQueueDescriptors> queueDescriptorBuffer =
@@ -148,13 +148,24 @@ void CLodAppendVoxelRasterClusterWork(
             (clusterCullFlags & CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW) != 0u;
         bool hasConservativeClusterBounds = !clusterUsesSkinnedCubes;
         ClodBoundingSphere evaluatedClusterBounds = { clusterCullHeader.bounds };
+        const uint clusterSkinningRow = clusterUsesSkinnedCubes
+            ? CLodClusterSkinningRowInBatch(
+                voxelSkinningInstanceSlot, drawRecordIndex, voxelInstanceData.skinningInstanceSlot, assemblyTransformIndex,
+                CLodVoxelClusterSkeletonSlot(voxelCluster))
+            : voxelSkinningInstanceSlot;
+#if CLOD_SKIP_RT_COVERED
+        if (raysDrawStill && !CLodClusterPosedByClips(clodMeshMetadata.vertexFlags, clusterSkinningRow))
+        {
+            continue;
+        }
+#endif
 #if CLOD_VOXEL_CLUSTER_LIVE_BOUNDS
         if (clusterUsesSkinnedCubes && !clusterBoneOverflow && clusterBoneCount != 0u &&
-            ClodHostIsValidSkinningSlot(voxelSkinningInstanceSlot))
+            ClodHostIsValidSkinningSlot(clusterSkinningRow))
         {
             CLodMeshletDescriptor boundsDescriptor = (CLodMeshletDescriptor)0;
             boundsDescriptor.bounds = clusterCullHeader.bounds;
-            boundsDescriptor.boneListOffset = clusterCullHeader.boneListOffset;
+            boundsDescriptor.bonesAndSkeletonSlot = clusterCullHeader.bonesAndSkeletonSlot;
             boundsDescriptor.kindFlagsAndBoneCount = clusterCullHeader.kindFlagsAndBoneCount;
             CLodPageHeader boundsPageHeader = (CLodPageHeader)0;
             boundsPageHeader.boneIndexStreamOffset = voxelPageHeader.boneIndexStreamOffset;
@@ -163,7 +174,7 @@ void CLodAppendVoxelRasterClusterWork(
                 boundsPageHeader,
                 voxelPage.slabDescriptorIndex,
                 voxelPage.slabByteOffset,
-                voxelSkinningInstanceSlot,
+                clusterSkinningRow,
                 assemblyTransformIndex);
             if (!all(liveBounds.sphere == clusterCullHeader.bounds))
             {
@@ -267,7 +278,7 @@ void CLodAppendVoxelRasterClusterWork(
         record.drawRecordIndex = drawRecordIndex;
         record.viewId = viewId;
         record.assemblyTransformIndex = assemblyTransformIndex;
-        record.skinningInstanceSlot = voxelSkinningInstanceSlot;
+        record.skinningInstanceSlot = clusterSkinningRow;
         record.slabDescriptorIndex = voxelPage.slabDescriptorIndex;
         record.slabByteOffset = voxelPage.slabByteOffset;
         record.cubeRecordsOffset = voxelPageHeader.cubeRecordsOffset;

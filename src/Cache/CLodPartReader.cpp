@@ -87,7 +87,7 @@ namespace {
 			out.cacheSource = entry.cacheSource;
 			out.nodeBoneLimit = entry.nodeBoneLimit;
 			out.lodNodeRanges = entry.lodNodeRanges, out.lodLevelRoots = entry.lodLevelRoots;
-			out.assemblySkeletonArtifact = entry.assemblySkeletonArtifact;
+			out.skeletonSlots = entry.skeletonSlots;
 			out.partRecords = entry.partRecords, out.rootPartIndex = entry.rootPartIndex;
 			out.maxDepth = entry.maxDepth, out.maxTraversalDepth = entry.maxTraversalDepth;
 			out.materialSlotCount = entry.materialSlotCount;
@@ -343,7 +343,8 @@ namespace {
 					out.assemblyTransformMaterialBases.push_back(instance.materialBase);
 					Require(uint64_t{ instance.firstBoneRemap } + instance.boneRemapCount <= part.Counts().boneRemaps, "page {}: instance {}'s bones", e, from.instance);
 					ClusterLODAssemblyBoneRemap& remap = out.assemblyBoneRemaps.emplace_back();
-					remap.flags = instance.boneRemapFlags;
+					remap.skinBase = instance.skinBase;
+					remapped |= instance.skinBase != 0u;
 					if (instance.boneRemapCount != 0u) {
 						remap.remapIndexBase = static_cast<uint32_t>(out.assemblyBoneRemapIndices.size()), remap.remapIndexCount = instance.boneRemapCount;
 						for (uint32_t b = 0; b < instance.boneRemapCount; ++b) out.assemblyBoneRemapIndices.push_back(part.BoneRemap(instance.firstBoneRemap + b));
@@ -465,7 +466,7 @@ std::vector<std::string> FindReadDifferences(const ClusterLODPrebuiltData& read,
 		if (read.assemblyTransformMaterialBases[a.transformIndex] != base) differ("material bases", p);
 		const ClusterLODAssemblyBoneRemap from = a.transformIndex < read.assemblyBoneRemaps.size() ? read.assemblyBoneRemaps[a.transformIndex] : ClusterLODAssemblyBoneRemap{};
 		const ClusterLODAssemblyBoneRemap to = b.transformIndex < entry.assemblyBoneRemaps.size() ? entry.assemblyBoneRemaps[b.transformIndex] : ClusterLODAssemblyBoneRemap{};
-		if (from.remapIndexCount != to.remapIndexCount || from.flags != to.flags || (to.remapIndexCount != 0u && !std::equal(read.assemblyBoneRemapIndices.begin() + from.remapIndexBase,
+		if (from.remapIndexCount != to.remapIndexCount || from.skinBase != to.skinBase || (to.remapIndexCount != 0u && !std::equal(read.assemblyBoneRemapIndices.begin() + from.remapIndexBase,
 			read.assemblyBoneRemapIndices.begin() + from.remapIndexBase + from.remapIndexCount, entry.assemblyBoneRemapIndices.begin() + to.remapIndexBase))) differ("bone remaps", p);
 	}
 	std::vector<std::string> findings;

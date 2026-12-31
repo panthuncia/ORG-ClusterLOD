@@ -76,14 +76,14 @@ CLodClusterPagePrefix CLodClusterPagePrefix_Load(ByteAddressBuffer slab, uint ad
 #define CLOD_CLUSTER_CULL_HEADER_BOUNDS_BYTE_OFFSET 0u
 #define CLOD_CLUSTER_CULL_HEADER_PAYLOAD_BASE_BYTE_OFFSET 16u
 #define CLOD_CLUSTER_CULL_HEADER_PRIMITIVE_COUNT_AND_REFINED_GROUP_BYTE_OFFSET 20u
-#define CLOD_CLUSTER_CULL_HEADER_BONE_LIST_OFFSET_BYTE_OFFSET 24u
+#define CLOD_CLUSTER_CULL_HEADER_BONES_AND_SKELETON_SLOT_BYTE_OFFSET 24u
 #define CLOD_CLUSTER_CULL_HEADER_KIND_FLAGS_AND_BONE_COUNT_BYTE_OFFSET 28u
 struct CLodClusterCullHeader
 {
     float4 bounds; // bind-pose culling sphere
     uint payloadBase;
     uint primitiveCountAndRefinedGroup;
-    uint boneListOffset;
+    uint bonesAndSkeletonSlot; // boneListOffset: in bone indices. skeletonSlot: the slot of all the names in the list and in the vertices or cubes
     uint kindFlagsAndBoneCount; // link: what the cluster refines into (CLodPackLinkName), 0 for original geometry
 };
 CLodClusterCullHeader CLodClusterCullHeader_Load(ByteAddressBuffer slab, uint address)
@@ -94,10 +94,12 @@ CLodClusterCullHeader CLodClusterCullHeader_Load(ByteAddressBuffer slab, uint ad
     record.bounds = asfloat(d0);
     record.payloadBase = d1.x;
     record.primitiveCountAndRefinedGroup = d1.y;
-    record.boneListOffset = d1.z;
+    record.bonesAndSkeletonSlot = d1.z;
     record.kindFlagsAndBoneCount = d1.w;
     return record;
 }
+uint CLodClusterCullBoneListOffset(CLodClusterCullHeader record) { return record.bonesAndSkeletonSlot & 0xFFFFFu; }
+uint CLodClusterCullSkeletonSlot(CLodClusterCullHeader record) { return (record.bonesAndSkeletonSlot >> 20u) & 0x3FFu; }
 uint CLodClusterCullKind(CLodClusterCullHeader record) { return record.kindFlagsAndBoneCount & 0x1u; }
 uint CLodClusterCullFlags(CLodClusterCullHeader record) { return (record.kindFlagsAndBoneCount >> 1u) & 0xFu; }
 uint CLodClusterCullBoneCount(CLodClusterCullHeader record) { return (record.kindFlagsAndBoneCount >> 5u) & 0x7FFu; }
@@ -331,7 +333,7 @@ CLodVoxelBoundary CLodVoxelBoundary_Load(ByteAddressBuffer slab, uint address)
 #define CLOD_PART_INSTANCE_RECORD_MATERIAL_BASE_BYTE_OFFSET 52u
 #define CLOD_PART_INSTANCE_RECORD_FIRST_BONE_REMAP_BYTE_OFFSET 56u
 #define CLOD_PART_INSTANCE_RECORD_BONE_REMAP_COUNT_BYTE_OFFSET 60u
-#define CLOD_PART_INSTANCE_RECORD_BONE_REMAP_FLAGS_BYTE_OFFSET 62u
+#define CLOD_PART_INSTANCE_RECORD_SKIN_BASE_BYTE_OFFSET 62u
 static const uint CLOD_PART_INSTANCE_STRIDE = 64u;
 struct CLodPartInstanceRecord
 {
@@ -341,8 +343,8 @@ struct CLodPartInstanceRecord
     uint partName; // part: 0 for a part within this one, else 1 + the part reference (CLodPartReference). flags: CLOD_INSTANCE_NAME_FLAG_*
     uint materialBase; // added to the part's material slots
     uint firstBoneRemap; // in the page's bone remaps
-    uint boneRemapCount; // 0: the part's bones are this part's
-    uint boneRemapFlags;
+    uint boneRemapCount; // 0: the part's bones are this part's, else the remap gives joints in the slot skinBase
+    uint skinBase; // added to the skeleton slots of the part's clusters
 };
 CLodPartInstanceRecord CLodPartInstanceRecord_Load(ByteAddressBuffer slab, uint address)
 {
@@ -358,7 +360,7 @@ CLodPartInstanceRecord CLodPartInstanceRecord_Load(ByteAddressBuffer slab, uint 
     record.materialBase = d3.y;
     record.firstBoneRemap = d3.z;
     record.boneRemapCount = d3.w & 0xFFFFu;
-    record.boneRemapFlags = d3.w >> 16u;
+    record.skinBase = d3.w >> 16u;
     return record;
 }
 uint CLodPartInstancePart(CLodPartInstanceRecord record) { return record.partName & 0x1FFFFu; }
@@ -548,6 +550,22 @@ CLodRunAddress CLodRunAddress_Load(ByteAddressBuffer slab, uint address)
 uint CLodRunAddressRun(CLodRunAddress record) { return record.word & 0xFFFFu; }
 uint CLodRunAddressEntry(CLodRunAddress record) { return (record.word >> 16u) & 0x7FFFu; }
 
+// A bone as vertices, bone lists and voxel cubes name it: a joint of one of the part's skeletons. No skeleton has the joint 0x3FFFFF, so CLOD_VOXEL_STATIC_BONE_INDEX is never a name.
+#define CLOD_JOINT_NAME_WORD_BYTE_OFFSET 0u
+struct CLodJointName
+{
+    uint word;
+};
+CLodJointName CLodJointName_Load(ByteAddressBuffer slab, uint address)
+{
+    const uint d0 = slab.Load(address + 0u);
+    CLodJointName record;
+    record.word = d0;
+    return record;
+}
+uint CLodJointNameJoint(CLodJointName record) { return record.word & 0x3FFFFFu; }
+uint CLodJointNameSlot(CLodJointName record) { return record.word >> 22u; }
+
 // A triangle page's header. A section the page does not have has offset 0.
 #define CLOD_PAGE_HEADER_FORMAT_AND_KIND_BYTE_OFFSET 0u
 #define CLOD_PAGE_HEADER_MESHLET_COUNT_BYTE_OFFSET 4u
@@ -614,7 +632,7 @@ CLodPageHeader CLodPageHeader_Load(ByteAddressBuffer slab, uint address)
 #define CLOD_MESHLET_DESCRIPTOR_BOUNDS_BYTE_OFFSET 0u
 #define CLOD_MESHLET_DESCRIPTOR_POSITION_BYTE_OFFSET_BYTE_OFFSET 16u
 #define CLOD_MESHLET_DESCRIPTOR_TRIANGLE_COUNT_AND_REFINED_GROUP_BYTE_OFFSET 20u
-#define CLOD_MESHLET_DESCRIPTOR_BONE_LIST_OFFSET_BYTE_OFFSET 24u
+#define CLOD_MESHLET_DESCRIPTOR_BONES_AND_SKELETON_SLOT_BYTE_OFFSET 24u
 #define CLOD_MESHLET_DESCRIPTOR_KIND_FLAGS_AND_BONE_COUNT_BYTE_OFFSET 28u
 #define CLOD_MESHLET_DESCRIPTOR_VERTEX_ATTRIBUTE_OFFSET_BYTE_OFFSET 32u
 #define CLOD_MESHLET_DESCRIPTOR_TRIANGLE_BYTE_OFFSET_BYTE_OFFSET 36u
@@ -630,7 +648,7 @@ struct CLodMeshletDescriptor
     float4 bounds; // bind-pose culling sphere
     uint positionByteOffset;
     uint triangleCountAndRefinedGroup; // refinedGroup: the mesh-local group this cluster refines into, -1 for original geometry
-    uint boneListOffset; // in bone indices
+    uint bonesAndSkeletonSlot; // boneListOffset: in bone indices. skeletonSlot: the slot of all the names in the list and in the vertices or cubes
     uint kindFlagsAndBoneCount; // as CLodClusterCullHeader's
     uint vertexAttributeOffset; // in vertices: into normals, tangent frames, colours, joints and weights
     uint triangleByteOffset;
@@ -651,7 +669,7 @@ CLodMeshletDescriptor CLodMeshletDescriptor_Load(ByteAddressBuffer slab, uint ad
     record.bounds = asfloat(d0);
     record.positionByteOffset = d1.x;
     record.triangleCountAndRefinedGroup = d1.y;
-    record.boneListOffset = d1.z;
+    record.bonesAndSkeletonSlot = d1.z;
     record.kindFlagsAndBoneCount = d1.w;
     record.vertexAttributeOffset = d2.x;
     record.triangleByteOffset = d2.y;
@@ -665,6 +683,8 @@ CLodMeshletDescriptor CLodMeshletDescriptor_Load(ByteAddressBuffer slab, uint ad
 }
 uint CLodDescTriangleCount(CLodMeshletDescriptor record) { return record.triangleCountAndRefinedGroup & 0xFFFFu; }
 int CLodDescRefinedGroupId(CLodMeshletDescriptor record) { return (int)(record.triangleCountAndRefinedGroup >> 16u) - 1; }
+uint CLodDescBoneListOffset(CLodMeshletDescriptor record) { return record.bonesAndSkeletonSlot & 0xFFFFFu; }
+uint CLodDescSkeletonSlot(CLodMeshletDescriptor record) { return (record.bonesAndSkeletonSlot >> 20u) & 0x3FFu; }
 uint CLodDescBoneCount(CLodMeshletDescriptor record) { return (record.kindFlagsAndBoneCount >> 5u) & 0x7FFu; }
 uint CLodDescVertexCount(CLodMeshletDescriptor record) { return record.packedVertexCount >> 24u; }
 
@@ -810,7 +830,7 @@ CLodVoxelPageHeader CLodVoxelPageHeader_Load(ByteAddressBuffer slab, uint addres
 #define CLOD_VOXEL_CLUSTER_RECORD_BOUNDS_BYTE_OFFSET 0u
 #define CLOD_VOXEL_CLUSTER_RECORD_FIRST_CUBE_BYTE_OFFSET 16u
 #define CLOD_VOXEL_CLUSTER_RECORD_CUBE_COUNT_BYTE_OFFSET 20u
-#define CLOD_VOXEL_CLUSTER_RECORD_BONE_LIST_OFFSET_BYTE_OFFSET 24u
+#define CLOD_VOXEL_CLUSTER_RECORD_BONES_AND_SKELETON_SLOT_BYTE_OFFSET 24u
 #define CLOD_VOXEL_CLUSTER_RECORD_KIND_FLAGS_AND_BONE_COUNT_BYTE_OFFSET 28u
 #define CLOD_VOXEL_CLUSTER_RECORD_AABB_MIN_AND_VOXEL_WIDTH_BYTE_OFFSET 32u
 #define CLOD_VOXEL_CLUSTER_RECORD_RESOLUTION_BYTE_OFFSET 48u
@@ -823,7 +843,7 @@ struct CLodVoxelClusterRecord
     float4 bounds; // bind-pose culling sphere
     uint firstCube;
     uint cubeCount;
-    uint boneListOffset; // in bone indices
+    uint bonesAndSkeletonSlot; // boneListOffset: in bone indices. skeletonSlot: the slot of all the names in the list and in the vertices or cubes
     uint kindFlagsAndBoneCount; // as CLodClusterCullHeader's
     float4 aabbMinAndVoxelWidth;
     uint resolution; // of the group's grid
@@ -841,7 +861,7 @@ CLodVoxelClusterRecord CLodVoxelClusterRecord_Load(ByteAddressBuffer slab, uint 
     record.bounds = asfloat(d0);
     record.firstCube = d1.x;
     record.cubeCount = d1.y;
-    record.boneListOffset = d1.z;
+    record.bonesAndSkeletonSlot = d1.z;
     record.kindFlagsAndBoneCount = d1.w;
     record.aabbMinAndVoxelWidth = asfloat(d2);
     record.resolution = d3.x & 0xFFFFu;
@@ -850,6 +870,8 @@ CLodVoxelClusterRecord CLodVoxelClusterRecord_Load(ByteAddressBuffer slab, uint 
     record.refinedGroup = asint(d3.w);
     return record;
 }
+uint CLodVoxelClusterBoneListOffset(CLodVoxelClusterRecord record) { return record.bonesAndSkeletonSlot & 0xFFFFFu; }
+uint CLodVoxelClusterSkeletonSlot(CLodVoxelClusterRecord record) { return (record.bonesAndSkeletonSlot >> 20u) & 0x3FFu; }
 uint CLodVoxelClusterFlags(CLodVoxelClusterRecord record) { return (record.kindFlagsAndBoneCount >> 1u) & 0xFu; }
 uint CLodVoxelClusterBoneCount(CLodVoxelClusterRecord record) { return (record.kindFlagsAndBoneCount >> 5u) & 0x7FFu; }
 

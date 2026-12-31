@@ -88,7 +88,7 @@ namespace
 	{
 		std::vector<Vertex> vertices;
 		std::vector<uint32_t> indices;
-		std::vector<ClusterLODMergeInfluences> influences; // by vertex, in the mesh's skeleton; empty when no bone moves it
+		std::vector<ClusterLODMergeInfluences> influences; // by vertex, joints of the entity's skeleton; empty when no bone moves it
 		std::vector<XMFLOAT2> moreUvs; // by vertex, then set: the UV sets after the first, as many as any item of the build has
 		float error = 0.0f;
 		XMFLOAT4 sphere{ 0, 0, 0, 0 };
@@ -144,6 +144,7 @@ namespace
 		// What a cluster that refines into it waits for (leaves).
 		uint32_t part = 0;
 		std::span<const uint32_t> entryPages;
+		uint32_t skinBase = 0; // the slot of its skeleton
 	};
 
 	XMFLOAT4 MergeSpheres(XMFLOAT4 a, XMFLOAT4 b)
@@ -200,7 +201,7 @@ namespace
 		const XMMATRIX m = XMLoadFloat4x4(&item.partToHierarchy);
 		XMMATRIX normalMatrix = XMMatrixTranspose(XMMatrixInverse(nullptr, m));
 		const size_t vertexCount = g.positions.size();
-		const bool skinned = !settings.joints.empty() && g.influences.size() == vertexCount && vertexCount != 0u;
+		const bool skinned = !settings.skeletons.empty() && g.influences.size() == vertexCount && vertexCount != 0u;
 		const std::span<const uint32_t> bones = item.boneRemap != UINT32_MAX ? settings.boneRemaps[item.boneRemap] : std::span<const uint32_t>{};
 		// One output vertex per (source vertex, material slot): a part's mesh is one material, but a vertex shared by
 		// triangles of two slots must split so every vertex has exactly one.
@@ -240,7 +241,7 @@ namespace
 								continue;
 							}
 							if (item.boneRemap != UINT32_MAX) of.joints[i] = of.joints[i] < bones.size() ? bones[of.joints[i]] : UINT32_MAX;
-							if (of.joints[i] >= settings.joints.size()) throw std::runtime_error("merge hierarchy: a vertex names a bone out of range");
+							if (of.joints[i] >= settings.skeletons[item.skinBase].size()) throw std::runtime_error("merge hierarchy: a vertex names a bone out of range");
 						}
 						rep.influences.push_back(of);
 					}
@@ -562,19 +563,18 @@ namespace
 	}
 
 	// Adds the bones of vertices (MergeSkinVertex) after the first `base`. Vertices without bones have none before them, or no weights.
-	void AppendSkinBytes(std::vector<std::byte>& bytes, const Representation& rep, size_t base)
+	void AppendSkinBytes(std::vector<std::byte>& bytes, const Representation& rep, uint32_t skinBase, size_t base)
 	{
 		if (rep.influences.empty()) return;
 		bytes.resize((base + rep.vertices.size()) * sizeof(clod_detail::MergeSkinVertex));
 		for (size_t i = 0; i < rep.vertices.size(); ++i) {
-			const clod_detail::MergeSkinVertex v{ rep.vertices[i].position, rep.vertices[i].normal, rep.influences[i] };
+			clod_detail::MergeSkinVertex v{ rep.vertices[i].position, rep.vertices[i].normal, rep.influences[i] };
+			for (size_t k = 0; k < v.influences.joints.size(); ++k) {
+				if (v.influences.weights[k] > 0.0f) v.influences.joints[k] = CLodPackJointName(v.influences.joints[k], skinBase);
+			}
 			std::memcpy(bytes.data() + (base + i) * sizeof(v), &v, sizeof(v));
 		}
 	}
-
-	// The most source triangles a node's voxels are made from; more are thinned out. That is about a hundred for each cell of a usual node
-	// (30 for one that fills nodeVoxelCubeBudget). All the triangles of a tree would take tens of gigabytes.
-	constexpr size_t kMaxVoxelSourceTriangles = 1'000'000;
 
 	// Between 0 and 1, the same for a triangle in every node, so a wider node keeps a part of what a finer one keeps.
 	float ThinningRank(uint32_t item, size_t triangle)
@@ -631,6 +631,7 @@ namespace
 		size_t sourceTriangles = 0;
 		bool made = false; // false when there is nothing to voxelize, or no width does
 		bool skinned = false;
+		uint32_t skinBase = 0; // of all the items
 		XMFLOAT4 sphere{};
 		float width = 0.0f;
 		std::vector<std::pair<uint32_t, clod_detail::MergeVoxelization>> bySlot;
@@ -646,7 +647,7 @@ namespace
 		// width: of the voxels, or less
 		VoxelSource(const NodeVoxels& node, const ItemGeometry& items, float width)
 		{
-			const float share = static_cast<float>(kMaxVoxelSourceTriangles) / static_cast<float>((std::max)(node.sourceTriangles, size_t{ 1 }));
+			const float share = static_cast<float>(items.settings.nodeVoxelSourceTriangles) / static_cast<float>((std::max)(node.sourceTriangles, size_t{ 1 }));
 			const bool thin = share < 1.0f;
 			if (!thin) vertices.reserve(node.sourceVertices * kVertexStride);
 			// A few items at a time: all of them together are what does not fit.
@@ -662,7 +663,7 @@ namespace
 					const auto base = static_cast<uint32_t>(vertices.size() / kVertexStride);
 					AppendVertexBytes(vertices, rep.vertices);
 					if (!thin && skin.empty() && !rep.influences.empty()) skin.reserve(node.sourceVertices * sizeof(clod_detail::MergeSkinVertex));
-					AppendSkinBytes(skin, rep, base);
+					AppendSkinBytes(skin, rep, node.skinBase, base);
 					for (size_t t = 0; t + 2u < rep.indices.size(); t += 3u) {
 						auto& list = indices[rep.vertices[rep.indices[t]].slot];
 						list.insert(list.end(), { base + rep.indices[t], base + rep.indices[t + 1u], base + rep.indices[t + 2u] });
@@ -712,6 +713,7 @@ namespace
 			node.sourceTriangles += c.voxelTriangles;
 		}
 		if (node.items.empty()) return node;
+		node.skinBase = entities[children.front()].skinBase; // BuildLevels merges what follows one skeleton
 		const VoxelSource source(node, items, childError * settings.errorGrowth);
 		node.skinned = !source.skin.empty();
 		const XMFLOAT4 sphere = SphereOfPositions(source.Positions());
@@ -776,7 +778,7 @@ namespace
 		if (!node.hasVoxels) return true;
 		if (!voxels.made) return false;
 		node.rep.sphere = MergeSpheres(node.rep.sphere, voxels.sphere);
-		if (node.voxelTriangles > kMaxVoxelSourceTriangles) {
+		if (node.voxelTriangles > settings.nodeVoxelSourceTriangles) {
 			for (const uint32_t child : node.children) node.rep.sphere = MergeSpheres(node.rep.sphere, entities[child].rep.sphere); // what was left out counts too
 		}
 		node.rep.error = (std::max)(node.rep.error, voxels.width);
@@ -812,8 +814,9 @@ namespace
 	// Size-aware, spatial: each level merges the entities whose error is within errorGrowth of the smallest, in
 	// spatial clusters of `fanout`. Large items wait until the level of their own error; single leftovers pass up.
 	// Nothing merges over maxNodeError: what cannot merge under it is left at the top, as `active`.
+	// All of `active` follows one skeleton, or none.
 	void BuildLevels(std::vector<Entity>& entities, std::vector<uint32_t>& active, const ItemGeometry& items, const ClusterLODMergeSettings& settings,
-		const clod_detail::MergeSkeleton* skeleton,
+		uint32_t skinBase, const clod_detail::MergeSkeleton* skeleton,
 		uint32_t& levelsOut, uint32_t& sloppyNodes, uint32_t& rejectedNodes, uint32_t& linkSplitNodes, uint32_t& dissolvedNodes, uint32_t& passThroughNodes, uint64_t& keptVertices)
 	{
 		const SharedPositions shared = settings.sharedItemBorders ? FindSharedPositions(entities, items) : SharedPositions{};
@@ -865,6 +868,7 @@ namespace
 		const auto makePassThroughNode = [&](uint32_t item, float maxError) -> uint32_t {
 			Entity node;
 			node.leaf = false;
+			node.skinBase = skinBase;
 			node.level = level;
 			node.children = { item };
 			node.memberSets = { { item } };
@@ -900,6 +904,7 @@ namespace
 			if (capped && childError * 1.0001f + 1e-7f > cap) return reject();
 			Entity node;
 			node.leaf = false;
+			node.skinBase = skinBase;
 			node.level = level;
 			node.children = std::move(children);
 			bool sloppy = false;
@@ -1332,10 +1337,9 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 {
 	if (inputItems.size() < (settings.assembly ? 1u : 2u)) throw std::runtime_error("merge hierarchy: needs at least two items, or one of an assembly");
 	if (settings.assembly && !settings.embeddedMeshes.empty()) throw std::runtime_error("merge hierarchy: an assembly embeds no merged meshes");
-	if (!settings.joints.empty() && settings.sharedItemBorders) throw std::runtime_error("merge hierarchy: items with shared borders have no bones");
-	std::optional<clod_detail::MergeSkeleton> skeletonStorage;
-	if (!settings.joints.empty()) skeletonStorage.emplace(settings.joints);
-	const clod_detail::MergeSkeleton* const skeleton = skeletonStorage ? &*skeletonStorage : nullptr;
+	if (!settings.skeletons.empty() && settings.sharedItemBorders) throw std::runtime_error("merge hierarchy: items with shared borders have no bones");
+	std::vector<clod_detail::MergeSkeleton> skeletons;
+	for (const std::span<const ClusterLODMergeJoint> joints : settings.skeletons) skeletons.emplace_back(joints);
 	ClusterLODMergeStats localStats{};
 	localStats.items = static_cast<uint32_t>(inputItems.size());
 	const std::span<const ClusterLODMergeEmbeddedMesh> embedded = settings.embeddedMeshes;
@@ -1346,7 +1350,9 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 			throw std::runtime_error("merge hierarchy: only an assembly's items can be kept open or remap bones");
 		}
 		if (item.boneRemap != UINT32_MAX && item.boneRemap >= settings.boneRemaps.size()) throw std::runtime_error("merge hierarchy: item bones out of range");
-		if (item.boneRemap != UINT32_MAX && item.keepOpen == 0u && settings.joints.empty()) throw std::runtime_error("merge hierarchy: a skinned item cannot merge: keep it open");
+		if (item.boneRemap != UINT32_MAX && item.keepOpen == 0u && settings.skeletons.empty()) throw std::runtime_error("merge hierarchy: a skinned item cannot merge: keep it open");
+		if (item.boneRemap != UINT32_MAX && !settings.skeletons.empty() && item.skinBase >= settings.skeletons.size()) throw std::runtime_error("merge hierarchy: item skeleton out of range");
+		if (item.boneRemap == UINT32_MAX && item.skinBase != 0u) throw std::runtime_error("merge hierarchy: an item without bones has a skeleton");
 		if (item.embeddedMesh == UINT32_MAX && !settings.externalParts.empty() && item.part >= settings.externalParts.size()) {
 			throw std::runtime_error("merge hierarchy: item part out of range of the external parts");
 		}
@@ -1451,12 +1457,13 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 			const Representation rep = fromVoxelSource(item) ? itemGeometry.VoxelSource(item) : itemGeometry.Triangles(item);
 			sizes[i] = { rep.error, rep.sphere, rep.vertices.size(), rep.indices.size() / 3u };
 		});
-		std::vector<uint32_t> active;
+		std::map<uint32_t, std::vector<uint32_t>> bySkeleton; // the leaves, by skinBase
 		for (uint32_t i = 0; i < items.size(); ++i) {
 			const ClusterLODMergeItem& item = items[i];
 			Entity leaf;
 			leaf.item = i;
 			leaf.part = item.part;
+			leaf.skinBase = item.skinBase;
 			if (item.keepOpen == 0u && item.embeddedMesh == UINT32_MAX) {
 				leaf.entryPages = geometries[pass.voxel && item.voxelGeometry != UINT32_MAX ? item.voxelGeometry : item.geometry].entryPages;
 			}
@@ -1474,12 +1481,18 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 			} else if (!pass.voxel) {
 				localStats.inputTriangles += sizes[i].triangles;
 			}
-			active.push_back(static_cast<uint32_t>(pass.entities.size()));
+			bySkeleton[item.skinBase].push_back(static_cast<uint32_t>(pass.entities.size()));
 			pass.entities.push_back(std::move(leaf));
 		}
 		uint32_t sloppy = 0u, rejected = 0u, linkSplit = 0u, dissolved = 0u, passThrough = 0u;
 		uint64_t kept = 0u;
-		BuildLevels(pass.entities, active, itemGeometry, settings, skeleton, pass.levels, sloppy, rejected, linkSplit, dissolved, passThrough, kept);
+		// What follows different skeletons moves apart, so it does not merge: a cluster names the joints of one.
+		for (auto& [skinBase, active] : bySkeleton) {
+			uint32_t levels = 0;
+			BuildLevels(pass.entities, active, itemGeometry, settings, skinBase, skinBase < skeletons.size() ? &skeletons[skinBase] : nullptr, levels, sloppy, rejected, linkSplit, dissolved, passThrough, kept);
+			pass.levels = (std::max)(pass.levels, levels);
+		}
+		localStats.skeletons = static_cast<uint32_t>(bySkeleton.size());
 		localStats.linkSplitNodes += linkSplit;
 		localStats.passThroughNodes += passThrough;
 		if (!pass.voxel) {
@@ -1591,7 +1604,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 			for (uint32_t set = 0; set < uvSets.size(); ++set) {
 				for (size_t i = 0; i < e.rep.vertices.size(); ++i) uvSets[set].values.push_back(set == 0u ? e.rep.vertices[i].uv : e.rep.moreUvs[i * moreUvSets + set - 1u]);
 			}
-			AppendSkinBytes(skinBytes, e.rep, vertexBase);
+			AppendSkinBytes(skinBytes, e.rep, e.skinBase, vertexBase);
 			for (const NodeCluster& source : e.clusters) {
 				clod_detail::MergeCapturedCluster cluster{};
 				cluster.refinedGroup = refinedGroup(e, source.set);
@@ -1651,7 +1664,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 				tables.entryErrors.push_back(settings.assembly && topPortal ? (std::numeric_limits<float>::max)()
 					: geometries[pass.voxel && item.voxelGeometry != UINT32_MAX ? item.voxelGeometry : item.geometry].error);
 				if (settings.assembly) {
-					ClusterLODAssemblyBoneRemap remap{};
+					ClusterLODAssemblyBoneRemap remap{ .skinBase = item.skinBase };
 					if (item.boneRemap != UINT32_MAX) {
 						const std::span<const uint32_t> bones = settings.boneRemaps[item.boneRemap];
 						remap.remapIndexBase = static_cast<uint32_t>(tables.boneRemapIndices.size());
@@ -1722,6 +1735,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 				localStats.voxelBranchNodes++;
 				localStats.voxelBranchNodeTriangles += e.rep.indices.size() / 3u;
 				localStats.voxelNodes += e.voxels.empty() ? 0u : 1u;
+				localStats.thinnedVoxelNodes += !e.voxels.empty() && e.voxelTriangles > settings.nodeVoxelSourceTriangles ? 1u : 0u;
 			} else {
 				localStats.nodes++;
 				localStats.foldedNodes += e.folded ? 1u : 0u;

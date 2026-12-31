@@ -214,9 +214,6 @@ MeshletResolveData LoadMeshletResolveData(uint clusterIndex)
     d.drawcallAndMeshlet.y = CLodVisibleClusterLocalMeshletIndex(packedCluster);
 
     ClodMeshTemplate inst = ClodLoadMeshTemplateForDraw(d.drawcallAndMeshlet.x);
-    inst.skinningInstanceSlot = ClodHostResolveSkinningSlot(
-        d.drawcallAndMeshlet.x, inst.skinningInstanceSlot);
-    d.skinningInstanceSlot = inst.skinningInstanceSlot;
 
     uint resolveTransformIndex = CLOD_ASSEMBLY_TRANSFORM_SENTINEL;
 #if !defined(CLOD_RESOLVE_RAY_HIT)
@@ -235,6 +232,8 @@ MeshletResolveData LoadMeshletResolveData(uint clusterIndex)
     CLodPageHeader hdr = LoadPageHeader(pageSlabDesc, pageSlabOff);
     CLodMeshletDescriptor desc = LoadMeshletDescriptor(
         pageSlabDesc, pageSlabOff, hdr.descriptorOffset, d.drawcallAndMeshlet.y);
+    d.skinningInstanceSlot = CLodClusterSkinningRow(
+        d.drawcallAndMeshlet.x, inst.skinningInstanceSlot, resolveTransformIndex, CLodDescSkeletonSlot(desc));
 
     uint paletteIndex = 0u;
     if (CLodTemplateHasPalette(inst))

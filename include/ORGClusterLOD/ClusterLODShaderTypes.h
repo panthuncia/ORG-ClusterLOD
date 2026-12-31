@@ -186,7 +186,7 @@ struct ClusterLODAssemblyBoneRemap
 {
 	uint32_t remapIndexBase = CLOD_ASSEMBLY_BONE_REMAP_SENTINEL;
 	uint32_t remapIndexCount = 0;
-	uint32_t flags = 0;
+	uint32_t skinBase = 0; // the skeleton slot of the mesh that the part's slot 0 is, and that the remap's joints are of
 	uint32_t reserved = 0;
 };
 static_assert(sizeof(ClusterLODAssemblyBoneRemap) == 16, "ClusterLODAssemblyBoneRemap must be 16 bytes");

@@ -53,8 +53,8 @@ bool LateClusterOccluded(uint4 cluster, uint assemblyTransformIndex, ClodDrawRec
         const uint flags = CLodClusterCullFlags(CLodMeshletCullHeader(desc));
         if ((flags & CLOD_CLUSTER_CULL_FLAG_ANIMATED) != 0u)
         {
-            const uint skinningInstanceSlot = ClodHostResolveSkinningSlot(
-                CLodVisibleClusterInstanceID(cluster), meshTemplate.skinningInstanceSlot);
+            const uint skinningInstanceSlot = CLodClusterSkinningRow(
+                CLodVisibleClusterInstanceID(cluster), meshTemplate.skinningInstanceSlot, assemblyTransformIndex, CLodDescSkeletonSlot(desc));
             if ((flags & CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW) != 0u || !ClodHostIsValidSkinningSlot(skinningInstanceSlot))
             {
                 return false;

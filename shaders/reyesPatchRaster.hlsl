@@ -579,7 +579,7 @@ void ReyesPatchRasterCS(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     const uint3 sourceTriangle = DecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset, meshletDesc.triangleByteOffset, sourceTriangleIndex);
     const uint skinningInstanceSlot =
-        CLodReyesSkinningSlot(diceEntry.instanceID, hdr, meshInstance.skinningInstanceSlot);
+        CLodReyesSkinningSlot(diceEntry.instanceID, hdr, meshletDesc, meshInstance.skinningInstanceSlot, assemblyTransformIndex);
     const CLodReyesSourceTriangle source = CLodReyesLoadSourceTriangle(
         sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex,
         skinningInstanceSlot, assemblyTransformIndex);

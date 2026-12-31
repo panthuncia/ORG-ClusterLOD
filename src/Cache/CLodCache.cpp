@@ -600,9 +600,7 @@ namespace CLodCache {
 			WriteVectorPod(out, prebuiltData.assemblyInstances);
 			WriteVectorPod(out, prebuiltData.assemblyBoneRemaps);
 			WriteVectorPod(out, prebuiltData.assemblyBoneRemapIndices);
-			WritePod(out, prebuiltData.assemblySkeletonArtifact.id.digest);
-			WritePod(out, prebuiltData.assemblySkeletonArtifact.schemaVersion);
-			WritePod(out, prebuiltData.assemblySkeletonArtifact.jointCount);
+			WriteVectorPod(out, prebuiltData.skeletonSlots);
 			WriteVectorPod(out, prebuiltData.partRecords);
 			WritePod(out, prebuiltData.rootPartIndex);
 			WritePod(out, prebuiltData.maxDepth);
@@ -696,9 +694,7 @@ namespace CLodCache {
 			if (!ReadVectorPod(blob, offset, out.prebuiltData.assemblyInstances)) return false;
 			if (!ReadVectorPod(blob, offset, out.prebuiltData.assemblyBoneRemaps)) return false;
 			if (!ReadVectorPod(blob, offset, out.prebuiltData.assemblyBoneRemapIndices)) return false;
-			if (!ReadPod(blob, offset, out.prebuiltData.assemblySkeletonArtifact.id.digest)) return false;
-			if (!ReadPod(blob, offset, out.prebuiltData.assemblySkeletonArtifact.schemaVersion)) return false;
-			if (!ReadPod(blob, offset, out.prebuiltData.assemblySkeletonArtifact.jointCount)) return false;
+			if (!ReadVectorPod(blob, offset, out.prebuiltData.skeletonSlots)) return false;
 			if (!ReadVectorPod(blob, offset, out.prebuiltData.partRecords)) return false;
 			if (!ReadPod(blob, offset, out.prebuiltData.rootPartIndex)) return false;
 			if (!ReadPod(blob, offset, out.prebuiltData.maxDepth)) return false;

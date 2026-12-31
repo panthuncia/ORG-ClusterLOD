@@ -815,7 +815,7 @@ struct PartEncoder::Impl
 			if (portal.transformIndex < tables.assemblyTransformMaterialBases.size()) record.materialBase = tables.assemblyTransformMaterialBases[portal.transformIndex];
 			if (portal.transformIndex < tables.assemblyBoneRemaps.size()) {
 				const ClusterLODAssemblyBoneRemap& remap = tables.assemblyBoneRemaps[portal.transformIndex];
-				record.boneRemapFlags = Narrow(remap.flags, "bone remap flags");
+				record.skinBase = Narrow(remap.skinBase, "a skin base");
 				if (remap.remapIndexCount != 0u) {
 					if (uint64_t{ remap.remapIndexBase } + remap.remapIndexCount > tables.assemblyBoneRemapIndices.size()) Fail("a bone remap is out of range");
 					record.firstBoneRemap = static_cast<uint32_t>(out.remaps.size());

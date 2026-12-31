@@ -15,8 +15,8 @@
 // triangles of the others, so a stand of foliage becomes one voxel group at distance. Those children refine together.
 //
 // Assemblies (ClusterLODMergeSettings::assembly; BuildClusterLODAssembly in ClusterLODMergedMesh.h): one mesh of placed parts, whether they
-// merge or not. Its items can rename their part's bones. They merge when the settings have the skeleton (ClusterLODMergeSettings::joints): a
-// node's vertices and voxel cubes then name the bones of the items they come from.
+// merge or not. Its items can rename their part's bones. They merge when the settings have their skeleton (ClusterLODMergeSettings::skeletons): a
+// node's vertices and voxel cubes then name the bones of the items they come from. Items of different skeletons do not merge with each other.
 //
 // Nesting: an item may be a merged mesh (one this builder made). A portal cannot open it, because a portal replaces the
 // traversal's assembly transform instead of composing with it, so the root embeds it instead (flattens it): its groups,
@@ -89,6 +89,7 @@ struct ClusterLODMergeItem
 	// The item never merges: its portal is open at every distance, and it needs no geometry. For what the nodes cannot stand for.
 	uint32_t keepOpen = 0;
 	uint32_t boneRemap = UINT32_MAX; // into ClusterLODMergeSettings::boneRemaps; UINT32_MAX: the part's bones are the mesh's
+	uint32_t skinBase = 0; // which of ClusterLODMergeSettings::skeletons moves it; 0 for a rigid part
 };
 
 // A merged mesh items embed: its cache data, with its external parts and palette, and every one of its pages.
@@ -144,7 +145,7 @@ struct ClusterLODMergeSettings
 	std::span<const ClusterLODMergeEmbeddedMesh> embeddedMeshes;
 	// One mesh of all items: built also when nothing merges, and of a single item.
 	bool assembly = false;
-	std::span<const std::span<const uint32_t>> boneRemaps; // by ClusterLODMergeItem::boneRemap: the part's bones in the mesh's skeleton
+	std::span<const std::span<const uint32_t>> boneRemaps; // by ClusterLODMergeItem::boneRemap: the part's bones as joints of the item's skeleton
 	uint32_t nodeBoneLimit = CLOD_NODE_BONE_LIMIT_DEFAULT;
 	uint32_t traversalNodeWidth = 8;
 	// The entry level: an item starts from the coarsest cut of its part whose error is within this share of the item's own radius
@@ -172,11 +173,14 @@ struct ClusterLODMergeSettings
 	bool sharedItemBorders = false;
 	uint32_t nodeVoxelCubeBudget = 512;
 	uint32_t voxelRaysPerCell = 8;
+	// The most source triangles a node's voxels are made from; more are thinned out. That is about a hundred for each cell of a usual node
+	// (30 for one that fills nodeVoxelCubeBudget). All the triangles of a tree would take tens of gigabytes.
+	uint32_t nodeVoxelSourceTriangles = 1'000'000;
 	// Child nodes with few clusters refine together, as one member set, up to this many clusters: every set is a group to visit,
 	// request and load.
 	uint32_t memberSetClusters = 64;
-	// The mesh's skeleton, which boneRemaps name. Items with bones merge only when it is given.
-	std::span<const ClusterLODMergeJoint> joints;
+	// The mesh's skeletons, which boneRemaps name. Items with bones merge only when they are given.
+	std::span<const std::span<const ClusterLODMergeJoint>> skeletons;
 	std::function<void(const ClusterLODMergeNodeView&)> onNode; // called for every node that is built
 };
 
@@ -193,6 +197,7 @@ struct ClusterLODMergeStats
 	uint32_t topNodes = 0;        // nodes with no parent: drawn from afar
 	uint32_t topPortals = 0;      // portals with no parent: open at every distance
 	uint32_t skinnedNodes = 0;    // nodes that bones move
+	uint32_t skeletons = 0;       // that move items: each has a hierarchy of its own nodes
 	uint32_t boneOverflowNodes = 0; // traversal nodes with more bones than nodeBoneLimit: culled by coarse bounds
 	uint32_t linkSplitNodes = 0;    // groupings that would have waited for more pages than a link can name (CLOD_LINK_MAX_TARGETS)
 	uint32_t foldedNodes = 0;     // nodes that keep their children's exact triangles, with no portals under them
@@ -207,6 +212,7 @@ struct ClusterLODMergeStats
 	uint32_t voxelItems = 0;            // items with a voxel branch
 	uint32_t voxelBranchNodes = 0;      // nodes of the voxel branch
 	uint32_t voxelNodes = 0;            // voxel-branch nodes with voxel groups
+	uint32_t thinnedVoxelNodes = 0;     // of those, the ones over nodeVoxelSourceTriangles
 	uint64_t voxelCubes = 0;
 	uint64_t voxelBranchNodeTriangles = 0;
 	uint32_t voxelBranchTopPortals = 0;

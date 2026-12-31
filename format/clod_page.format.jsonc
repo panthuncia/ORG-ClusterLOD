@@ -107,7 +107,10 @@
         { "name": "bounds", "type": "float4", "doc": "bind-pose culling sphere" },
         { "name": "payloadBase", "type": "u32" },
         { "name": "primitiveCountAndRefinedGroup", "type": "u32" },
-        { "name": "boneListOffset", "type": "u32" },
+        { "name": "bonesAndSkeletonSlot", "type": "u32", "pack": "CLodPackClusterBones", "bits": [
+          { "name": "boneListOffset", "shift": 0, "width": 20, "get": "CLodClusterCullBoneListOffset" },
+          { "name": "skeletonSlot", "shift": 20, "width": 10, "get": "CLodClusterCullSkeletonSlot" }
+        ], "doc": "boneListOffset: in bone indices. skeletonSlot: the slot of all the names in the list and in the vertices or cubes" },
         { "name": "kindFlagsAndBoneCount", "type": "u32", "pack": "CLodPackClusterCullMetadata", "bits": [
           { "name": "kind", "shift": 0, "width": 1, "get": "CLodClusterCullKind" },
           { "name": "flags", "shift": 1, "width": 4, "get": "CLodClusterCullFlags" },
@@ -220,8 +223,8 @@
         ], "doc": "part: 0 for a part within this one, else 1 + the part reference (CLodPartReference). flags: CLOD_INSTANCE_NAME_FLAG_*" },
         { "name": "materialBase", "type": "u32", "doc": "added to the part's material slots" },
         { "name": "firstBoneRemap", "type": "u32", "doc": "in the page's bone remaps" },
-        { "name": "boneRemapCount", "type": "u16", "doc": "0: the part's bones are this part's" },
-        { "name": "boneRemapFlags", "type": "u16" }
+        { "name": "boneRemapCount", "type": "u16", "doc": "0: the part's bones are this part's, else the remap gives joints in the slot skinBase" },
+        { "name": "skinBase", "type": "u16", "doc": "added to the skeleton slots of the part's clusters" }
       ]
     },
     {
@@ -317,6 +320,16 @@
       ]
     },
     {
+      "name": "CLodJointName", "size": 4,
+      "doc": "A bone as vertices, bone lists and voxel cubes name it: a joint of one of the part's skeletons. No skeleton has the joint 0x3FFFFF, so CLOD_VOXEL_STATIC_BONE_INDEX is never a name.",
+      "fields": [
+        { "name": "word", "type": "u32", "pack": "CLodPackJointName", "bits": [
+          { "name": "joint", "shift": 0, "width": 22, "get": "CLodJointNameJoint" },
+          { "name": "slot", "shift": 22, "width": 10, "get": "CLodJointNameSlot" }
+        ] }
+      ]
+    },
+    {
       "name": "CLodPageHeader", "size": 64,
       "doc": "A triangle page's header. A section the page does not have has offset 0.",
       "fields": [
@@ -348,7 +361,10 @@
           { "name": "triangleCount", "shift": 0, "width": 16, "get": "CLodDescTriangleCount" },
           { "name": "refinedGroup", "shift": 16, "width": 16, "bias": 1, "get": "CLodDescRefinedGroupId" }
         ], "doc": "refinedGroup: the mesh-local group this cluster refines into, -1 for original geometry" },
-        { "name": "boneListOffset", "type": "u32", "doc": "in bone indices" },
+        { "name": "bonesAndSkeletonSlot", "type": "u32", "bits": [
+          { "name": "boneListOffset", "shift": 0, "width": 20, "get": "CLodDescBoneListOffset" },
+          { "name": "skeletonSlot", "shift": 20, "width": 10, "get": "CLodDescSkeletonSlot" }
+        ], "doc": "boneListOffset: in bone indices. skeletonSlot: the slot of all the names in the list and in the vertices or cubes" },
         { "name": "kindFlagsAndBoneCount", "type": "u32", "bits": [
           { "name": "boneCount", "shift": 5, "width": 11, "get": "CLodDescBoneCount" }
         ], "doc": "as CLodClusterCullHeader's" },
@@ -420,7 +436,10 @@
         { "name": "bounds", "type": "float4", "doc": "bind-pose culling sphere" },
         { "name": "firstCube", "type": "u32" },
         { "name": "cubeCount", "type": "u32" },
-        { "name": "boneListOffset", "type": "u32", "doc": "in bone indices" },
+        { "name": "bonesAndSkeletonSlot", "type": "u32", "bits": [
+          { "name": "boneListOffset", "shift": 0, "width": 20, "get": "CLodVoxelClusterBoneListOffset" },
+          { "name": "skeletonSlot", "shift": 20, "width": 10, "get": "CLodVoxelClusterSkeletonSlot" }
+        ], "doc": "boneListOffset: in bone indices. skeletonSlot: the slot of all the names in the list and in the vertices or cubes" },
         { "name": "kindFlagsAndBoneCount", "type": "u32", "bits": [
           { "name": "flags", "shift": 1, "width": 4, "get": "CLodVoxelClusterFlags" },
           { "name": "boneCount", "shift": 5, "width": 11, "get": "CLodVoxelClusterBoneCount" }

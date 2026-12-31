@@ -70,7 +70,7 @@ namespace {
 		hash.Word(CLodClusterCullFlags(CLodClusterCullHeader{ .kindFlagsAndBoneCount = descriptor.kindFlagsAndBoneCount }));
 		const uint32_t bones = CLodDescBoneCount(descriptor);
 		hash.Word(bones);
-		for (uint32_t b = 0; b < bones; ++b) hash.Word(ReadWord(bytes, header.boneIndexStreamOffset + 4ull * (descriptor.boneListOffset + b)));
+		for (uint32_t b = 0; b < bones; ++b) hash.Word(ReadWord(bytes, header.boneIndexStreamOffset + 4ull * (CLodDescBoneListOffset(descriptor) + b)));
 		const auto perVertex = [&](uint32_t mask, uint32_t offset, uint32_t stride) {
 			const bool present = (header.attributeMask & mask) != 0u;
 			hash.Word(present ? stride : 0u);
@@ -115,7 +115,7 @@ namespace {
 		hash.Word(CLodVoxelClusterFlags(cluster));
 		const uint32_t bones = CLodVoxelClusterBoneCount(cluster);
 		hash.Word(bones);
-		for (uint32_t b = 0; b < bones; ++b) hash.Word(ReadWord(bytes, page.Header().boneIndexStreamOffset + 4ull * (cluster.boneListOffset + b)));
+		for (uint32_t b = 0; b < bones; ++b) hash.Word(ReadWord(bytes, page.Header().boneIndexStreamOffset + 4ull * (CLodVoxelClusterBoneListOffset(cluster) + b)));
 		hash.Word(cluster.cubeCount);
 		for (uint32_t c = 0; c < cluster.cubeCount; ++c) {
 			const CLodVoxelCubeRecord cube = page.Cube(cluster.firstCube + c);
@@ -274,7 +274,7 @@ std::optional<PartDigest> DigestPart(const CachedMesh& mesh, std::string& outErr
 					if (instance.transformIndex < part.BoneRemaps().size()) {
 						const ClusterLODAssemblyBoneRemap remap = part.BoneRemaps()[instance.transformIndex];
 						opened.Word(remap.remapIndexCount);
-						opened.Word(remap.flags);
+						opened.Word(remap.skinBase);
 						for (uint32_t b = 0; b < remap.remapIndexCount && remap.remapIndexBase + b < part.BoneRemapIndices().size(); ++b) {
 							opened.Word(part.BoneRemapIndices()[remap.remapIndexBase + b]);
 						}

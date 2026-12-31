@@ -50,7 +50,7 @@ struct SkeletonReferenceId
 	friend bool operator==(const SkeletonReferenceId&, const SkeletonReferenceId&) = default;
 };
 
-// A cached assembly's skeleton (ClusterLODPrebuiltData::assemblySkeletonArtifact): the host's digest, its schema version and
+// A cached assembly's skeleton (ClusterLODPrebuiltData::skeletonSlots): the host's digest, its schema version and
 // joint count. CLod never reads the skeleton; on a cache hit the host checks the reference (SetSkeletonReferenceValidator in
 // ORGClusterLOD/CLodBuildHost.h).
 struct SkeletonReference

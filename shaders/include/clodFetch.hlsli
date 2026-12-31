@@ -623,10 +623,6 @@ bool ClodFetchVoxel(
     const uint assemblyTransformIndex = visibleClusterTransformIndices[visibleClusterIndex].x;
 
     ClodMeshTemplate instanceData = ClodLoadMeshTemplateForDraw(drawRecordIndex);
-    // Match voxel rasterization: reconstruct the hit using the same transient
-    // procedural-wind palette that positioned the cube in the visibility pass.
-    instanceData.skinningInstanceSlot = ClodHostResolveSkinningSlot(
-        drawRecordIndex, instanceData.skinningInstanceSlot);
     const ClodInstanceTransform obj = ClodLoadAssemblyInstanceTransformForDraw(drawRecordIndex, assemblyTransformIndex);
     if (pageAddress == CLOD_PAGE_NONE)
     {
@@ -646,6 +642,10 @@ bool ClodFetchVoxel(
         page.slabByteOffset,
         pageHeader.descriptorOffset,
         pageLocalClusterIndex);
+    // Match voxel rasterization: reconstruct the hit using the same transient
+    // procedural-wind palette that positioned the cube in the visibility pass.
+    instanceData.skinningInstanceSlot = CLodClusterSkinningRow(
+        drawRecordIndex, instanceData.skinningInstanceSlot, assemblyTransformIndex, CLodVoxelClusterSkeletonSlot(voxelCluster));
     const uint cubeLocalIndex = primID;
     if (cubeLocalIndex >= voxelCluster.cubeCount)
     {

@@ -209,7 +209,8 @@ void ClusterCullBody(
     uint templateRoutes = 0u; // the union of the draw's materials
 #endif
     bool forceLodDecision = false;
-    uint skinningInstanceSlot = 0xFFFFFFFFu;
+    uint sourceSkinningInstanceSlot = 0xFFFFFFFFu;
+    uint skinningInstanceSlot = 0xFFFFFFFFu; // for clusters whose bones are of skeleton slot 0
     const bool dynamicWindBoundsCacheActive =
         CLOD_WG_DYNAMIC_WIND_BOUNDS_CACHE_ENTRY_COUNT != 0u &&
         CLOD_WG_DYNAMIC_WIND_BOUNDS_CACHE_DESCRIPTOR_INDEX != 0u &&
@@ -290,26 +291,14 @@ void ClusterCullBody(
         if ((meshVertexFlags & VERTEX_SKINNED) != 0u &&
 			shadowClipmapAllowsSkinnedDeformation)
         {
-            const uint sourceSkinningInstanceSlot = instanceData.skinningInstanceSlot;
-            skinningInstanceSlot = ClodHostResolveSkinningSlot(
-                b.drawRecordIndex, instanceData.skinningInstanceSlot);
+            sourceSkinningInstanceSlot = instanceData.skinningInstanceSlot;
+            skinningInstanceSlot = CLodClusterSkinningRow(
+                b.drawRecordIndex, sourceSkinningInstanceSlot, b.assemblyTransformIndex, 0u);
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
-            if (ClodHostIsValidSkinningSlot(sourceSkinningInstanceSlot) &&
-                ClodHostIsValidSkinningSlot(skinningInstanceSlot))
+            if (dynamicWindBoundsCacheActive)
             {
-                const ClodSkinningInfo sourceSkinningInfo =
-                    ClodHostLoadSkinningInfo(sourceSkinningInstanceSlot);
-                const ClodSkinningInfo resolvedSkinningInfo =
-                    ClodHostLoadSkinningInfo(skinningInstanceSlot);
-                if (dynamicWindBoundsCacheActive)
-                {
-                    StructuredBuffer<uint> dynamicWindVisibleMembership =
-                        ResourceDescriptorHeap[CLOD_WG_DYNAMIC_WIND_VISIBLE_MEMBERSHIP_DESCRIPTOR_INDEX];
-                    dynamicWindBoundsCacheEligible =
-                        (ClodHostSkinFlags(sourceSkinningInfo) & CLOD_HOST_SKIN_FLAG_DYNAMIC_WIND) != 0u &&
-                        ClodHostSkinBoneCount(resolvedSkinningInfo) != 0u &&
-                        dynamicWindVisibleMembership[drawRecord.instanceTransformIndex] != 0u;
-                }
+                dynamicWindBoundsCacheEligible = CLodDynamicWindRowIsVisible(
+                    skinningInstanceSlot, CLOD_WG_DYNAMIC_WIND_VISIBLE_MEMBERSHIP_DESCRIPTOR_INDEX);
             }
 #endif
         }
@@ -470,13 +459,22 @@ void ClusterCullBody(
                 const bool animatedCluster =
                     deformedSkinnedMesh &&
                     (clusterCullFlags & CLOD_CLUSTER_CULL_FLAG_ANIMATED) != 0u;
+#if !CLOD_WG_RIGID_ONLY
+                const uint clusterSkinningRow = animatedCluster
+                    ? CLodClusterSkinningRowInBatch(
+                        skinningInstanceSlot, b.drawRecordIndex, sourceSkinningInstanceSlot, b.assemblyTransformIndex,
+                        CLodClusterCullSkeletonSlot(clusterCullHeader))
+                    : skinningInstanceSlot;
+#else
+                const uint clusterSkinningRow = skinningInstanceSlot;
+#endif
 #if CLOD_UNIFIED_RT || CLOD_SKIP_RT_COVERED || (CLOD_RT_VIEW && !CLOD_RT_VIEW_PATH_TRACED)
-                const bool rasterKeeps = clusterDisplaces || (animatedCluster && CLodMeshPosedByClips(meshVertexFlags));
+                const bool rasterKeeps = clusterDisplaces || (animatedCluster && CLodClusterPosedByClips(meshVertexFlags, clusterSkinningRow));
 #endif
                 if (animatedCluster)
                 {
                     if ((clusterCullFlags & CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW) != 0u ||
-                        !ClodHostIsValidSkinningSlot(skinningInstanceSlot))
+                        !ClodHostIsValidSkinningSlot(clusterSkinningRow))
                     {
                         meshletBounds.sphere = clusterCullHeader.bounds;
                         meshletBoundsClassification = CLOD_MESHLET_BOUNDS_SKINNED_INVALID_SLOT_FALLBACK;
@@ -486,7 +484,11 @@ void ClusterCullBody(
                     {
                         bool usedBoundsCache = false;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
-                        if (dynamicWindBoundsCacheEligible)
+                        const bool clusterBoundsCacheEligible = clusterSkinningRow == skinningInstanceSlot
+                            ? dynamicWindBoundsCacheEligible
+                            : dynamicWindBoundsCacheActive && CLodDynamicWindRowIsVisible(
+                                clusterSkinningRow, CLOD_WG_DYNAMIC_WIND_VISIBLE_MEMBERSHIP_DESCRIPTOR_INDEX);
+                        if (clusterBoundsCacheEligible)
                         {
                             usedBoundsCache = CLodTryLoadDynamicWindMeshletBounds(
                                 b.drawRecordIndex,
@@ -494,7 +496,7 @@ void ClusterCullBody(
                                 pageSlabDesc,
                                 pageSlabOff,
                                 localMeshletIndex,
-                                skinningInstanceSlot,
+                                clusterSkinningRow,
                                 meshletBounds);
                             WGTelemetryAdd(
                                 usedBoundsCache
@@ -514,10 +516,10 @@ void ClusterCullBody(
                                 pageHeader,
                                 pageSlabDesc,
                                 pageSlabOff,
-                                skinningInstanceSlot,
+                                clusterSkinningRow,
                                 b.assemblyTransformIndex);
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
-                            if (dynamicWindBoundsCacheEligible)
+                            if (clusterBoundsCacheEligible)
                             {
                                 const bool inserted = CLodTryInsertDynamicWindMeshletBounds(
                                     b.drawRecordIndex,
@@ -525,7 +527,7 @@ void ClusterCullBody(
                                     pageSlabDesc,
                                     pageSlabOff,
                                     localMeshletIndex,
-                                    skinningInstanceSlot,
+                                    clusterSkinningRow,
                                     meshletBounds);
                                 WGTelemetryAdd(
                                     inserted
@@ -716,7 +718,7 @@ void ClusterCullBody(
                                 pageHeader,
                                 pageSlabDesc,
                                 pageSlabOff,
-                                skinningInstanceSlot,
+                                clusterSkinningRow,
                                 b.assemblyTransformIndex);
                         }
                         else

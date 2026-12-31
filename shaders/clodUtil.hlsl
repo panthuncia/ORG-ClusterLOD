@@ -801,7 +801,7 @@ void CompactClustersAndBuildIndirectArgsCS(uint3 dtid : SV_DispatchThreadID)
                             ResourceDescriptorHeap[CLOD_COMPACTION_SORTED_TO_UNSORTED_MAPPING_DESCRIPTOR_INDEX];
                         CLodSoftwareRasterMapping mapping;
                         mapping.unsortedClusterIndex = sourceClusterIndex;
-                        mapping.skinningInstanceSlot = ClodHostResolveSkinningSlot(
+                        mapping.firstSkinningRow = ClodHostFirstSkinningRow(
                             instanceID,
                             meshInstance.skinningInstanceSlot);
                         softwareRasterMapping[dst] = mapping;

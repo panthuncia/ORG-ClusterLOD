@@ -1,6 +1,6 @@
 #pragma once
 
-// Bones through a merge (ClusterLODMergeSettings::joints): how a node's simplifier sees them move.
+// Bones through a merge (ClusterLODMergeSettings::skeletons): how a node's simplifier sees them move.
 
 #include <cstdint>
 #include <span>

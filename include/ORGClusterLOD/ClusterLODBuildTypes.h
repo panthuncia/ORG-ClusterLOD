@@ -286,6 +286,17 @@ struct ClusterLODExternalPart
 	bool operator==(const ClusterLODExternalPart&) const = default;
 };
 
+// The skeletons that an asset can tell apart: what CLodJointName's slot counts.
+inline constexpr uint32_t CLOD_MAX_SKELETON_SLOTS = 1u << 10u;
+
+// One of the skeletons that move an assembly independently of each other. What follows a joint of another is in the same skeleton.
+struct ClusterLODSkeletonSlot
+{
+	org::clod::SkeletonReference skeleton; // BasicRenderer: SkeletonArtifactReference, the same type
+	ClusterLODAssemblyTransform toRoot{};  // from the skeleton's space to the assembly's: skinning takes the pose there
+	DirectX::XMFLOAT4 sphere = { 0.0f, 0.0f, 0.0f, 0.0f }; // of what it moves, in the assembly's space at rest
+};
+
 struct CLodPartPages; // Runtime/CLodPartPages.h
 
 struct ClusterLODPrebuiltData
@@ -318,7 +329,7 @@ struct ClusterLODPrebuiltData
 	std::vector<float> portalEntryErrors;
 	std::vector<ClusterLODAssemblyBoneRemap> assemblyBoneRemaps;
 	std::vector<uint32_t> assemblyBoneRemapIndices;
-	org::clod::SkeletonReference assemblySkeletonArtifact; // BasicRenderer: SkeletonArtifactReference, the same type
+	std::vector<ClusterLODSkeletonSlot> skeletonSlots; // the skeletons that move an assembly, by the slot in CLodJointName; none: it is rigid
 	std::vector<ClusterLODPartRecord> partRecords;
 	uint32_t rootPartIndex = 0;
 	uint32_t maxDepth = 0;

@@ -102,8 +102,8 @@ void ReyesClassifyCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         // The bounds of the cluster as it is drawn: posed and placed as its assembly part.
         const uint assemblyTransformIndex = visibleClusterTransformIndices[clusterIndex].x;
         const uint skinningInstanceSlot = CLOD_REYES_CLASSIFY_MODE == REYES_CLASSIFY_MODE_SHADOW_FINE_DISPLACED_ONLY
-            ? CLodReyesShadowSkinningSlot(packedCluster, pageHeader, meshInstance.skinningInstanceSlot)
-            : CLodReyesSkinningSlot(instanceID, pageHeader, meshInstance.skinningInstanceSlot);
+            ? CLodReyesShadowSkinningSlot(packedCluster, pageHeader, meshletDesc, meshInstance.skinningInstanceSlot, assemblyTransformIndex)
+            : CLodReyesSkinningSlot(instanceID, pageHeader, meshletDesc, meshInstance.skinningInstanceSlot, assemblyTransformIndex);
         const ClodBoundingSphere meshletBounds = CLodComputeMeshletBounds(
             meshletDesc,
             pageHeader,
