@@ -125,24 +125,23 @@ namespace clod_detail
 		packInput.payload = &result.renderPayload;
 		packInput.voxelError = ComputeVoxelRepresentationError(voxelWidth);
 		packInput.dominantBoneIndex = CLOD_VOXEL_STATIC_BONE_INDEX;
+		packInput.cubePerBone = true;
 		const PackedVoxelGroupBuildResult packed = PackVoxelGroupToCubes(packInput);
 		out.cubes = static_cast<uint32_t>(packed.cubeRecords.size());
 		out.payload = std::move(result.renderPayload);
 		return out.cubes != 0u;
 	}
 
-	MergeGroupOutput AppendMergeVoxelGroup(ClusterLODBuildState& state, const MergeVoxelization& voxels, uint32_t groupIndex, int32_t refinedGroup, uint32_t nodeBoneLimit)
+	// The voxelization as a group's cubes, clusters, segments and pages, with the packed records numbered from the given ones on.
+	static PackedVoxelGroupBuildResult PackMergeVoxels(const MergeVoxelization& voxels, int32_t refinedGroup, uint32_t nodeBoneLimit,
+		uint32_t firstCluster, uint32_t firstCube, uint32_t firstAttribute, MergeGroupOutput& out)
 	{
-		ZoneScopedN("ClusterLODUtilities::AppendMergeVoxelGroup");
-		VoxelGroupMapping& mapping = state.voxelGroupMapping;
-		const uint32_t firstCluster = static_cast<uint32_t>(mapping.packedClusterRecords.size());
-		const uint32_t firstCube = static_cast<uint32_t>(mapping.packedCubeRecords.size());
-		const uint32_t firstAttribute = static_cast<uint32_t>(mapping.packedAttributeSamples.size());
 		const float voxelError = ComputeVoxelRepresentationError(voxels.payload.voxelWidth);
 		PackVoxelGroupInput packInput{};
 		packInput.payload = &voxels.payload;
 		packInput.voxelError = voxelError;
 		packInput.dominantBoneIndex = CLOD_VOXEL_STATIC_BONE_INDEX;
+		packInput.cubePerBone = true;
 		packInput.firstCube = firstCube;
 		packInput.firstAttribute = firstAttribute;
 		PackedVoxelGroupBuildResult packed = PackVoxelGroupToCubes(packInput);
@@ -151,7 +150,6 @@ namespace clod_detail
 		BuildVoxelClustersFromCubes(packed, CLOD_VOXEL_MAX_CUBES_PER_CLUSTER);
 		for (CLodVoxelClusterRecord& cluster : packed.clusterRecords) cluster.refinedGroup = refinedGroup;
 
-		MergeGroupOutput out{};
 		SplitVoxelClustersIntoPageSegments(packed, out.segments, out.segmentBounds, nodeBoneLimit);
 		for (ClusterLODGroupSegment& segment : out.segments) segment.refinedGroup = refinedGroup;
 		out.pageBlobs = BuildVoxelGroupPageBlobs(
@@ -164,6 +162,24 @@ namespace clod_detail
 		{
 			out.group.terminalSegmentCount += segment.refinedGroup < 0 ? 1u : 0u;
 		}
+		return packed;
+	}
+
+	uint64_t MergeVoxelGroupBytes(const MergeVoxelization& voxels, uint32_t nodeBoneLimit)
+	{
+		MergeGroupOutput out{};
+		(void)PackMergeVoxels(voxels, 0, nodeBoneLimit, 0u, 0u, 0u, out);
+		if (out.pageBlobs.size() != 1u) return CLOD_PAGE_SIZE;
+		return out.pageBlobs[0].size() + out.segments.size() * size_t{ sizeof(CLodPageRun) + kMaxLinkRecords * sizeof(CLodLink) + CLOD_PAGE_SECTION_UNIT };
+	}
+
+	MergeGroupOutput AppendMergeVoxelGroup(ClusterLODBuildState& state, const MergeVoxelization& voxels, uint32_t groupIndex, int32_t refinedGroup, uint32_t nodeBoneLimit)
+	{
+		ZoneScopedN("ClusterLODUtilities::AppendMergeVoxelGroup");
+		VoxelGroupMapping& mapping = state.voxelGroupMapping;
+		MergeGroupOutput out{};
+		const PackedVoxelGroupBuildResult packed = PackMergeVoxels(voxels, refinedGroup, nodeBoneLimit, static_cast<uint32_t>(mapping.packedClusterRecords.size()),
+			static_cast<uint32_t>(mapping.packedCubeRecords.size()), static_cast<uint32_t>(mapping.packedAttributeSamples.size()), out);
 
 		const uint32_t metadataIndex = static_cast<uint32_t>(mapping.packedGroupMetadata.size());
 		mapping.packedGroupMetadata.push_back(packed.metadata);

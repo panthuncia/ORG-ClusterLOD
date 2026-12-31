@@ -986,7 +986,9 @@ namespace org::clod::clod_detail
 		const std::vector<uint32_t> baseBranches = ClusterLODBaseBranches(state.groups, CollectClusterLODGroupParents(state.groups, state.segments), state.nodes, state.topNode);
 		std::vector<uint8_t> base(state.groups.size(), 0u);
 		for (size_t g = 0; g < base.size(); ++g) base[g] = static_cast<uint8_t>(ClusterLODIsWhollyBase(state.groups[g], baseBranches[g]) ? CLOD_BRANCH_ALL : baseBranches[g]);
-		for (const PlannedPage& planned : PlanPages(units, parents, base))
+		std::vector<uint8_t> joined(state.groups.size(), 0u);
+		for (size_t g = 0; g < joined.size(); ++g) joined[g] = (state.groups[g].flags & CLOD_GROUP_FLAG_USED_WITH_NEXT) != 0u ? 1u : 0u;
+		for (const PlannedPage& planned : PlanPages(units, parents, base, joined))
 		{
 			std::vector<PagePackingSegmentRef> segments;
 			uint32_t attributeMask = 0u, attributeSets = 0u, partBytes = 0u;

@@ -156,6 +156,7 @@ namespace org::clod::clod_detail {
 		const MergeCapturedGroup& group,
 		uint32_t sourceGroupLocalIndex,
 		const std::vector<std::byte>& vertices,
+		const std::vector<AttributeSetData>& attributeSets, // by vertex; empty: the vertices' own UV set
 		unsigned int vertexFlags,
 		size_t vertexStrideBytes,
 		std::optional<uint32_t> positionExponent = std::nullopt, // the mesh's, when these vertices are not all of its
@@ -191,6 +192,9 @@ namespace org::clod::clod_detail {
 	// with its segments and pages is returned.
 	MergeGroupOutput AppendMergeVoxelGroup(ClusterLODBuildState& state, const MergeVoxelization& voxels, uint32_t groupIndex, int32_t refinedGroup,
 		uint32_t nodeBoneLimit = CLOD_NODE_BONE_LIMIT_DEFAULT);
+
+	// At most how many bytes of a page that group takes, as its pages are planned (ClusterLODPagePlanner.h); a page's size when it needs several.
+	uint64_t MergeVoxelGroupBytes(const MergeVoxelization& voxels, uint32_t nodeBoneLimit);
 
 	// The highest group index a triangle cluster's descriptor can name as its refined group.
 	inline constexpr uint32_t kMaxTriangleRefinedGroup = 0xFFFEu;

@@ -17,6 +17,7 @@
 #include <ORGClusterLOD/CLodPartView.h>
 #include <ORGClusterLOD/CLodCache.h>
 #include <ORGClusterLOD/CLodPageDecoder.h>
+#include "Cache/CLodPartTargets.h"
 
 namespace org::clod {
 
@@ -54,13 +55,25 @@ namespace
 	}
 
 	// Appends a part's coarse geometry (its own space) to g.
+	// Makes room for further UV sets. Vertices that have fewer read (0, 0) in them, as from a page.
+	void HoldMoreUvSets(ClusterLODMergeGeometry& g, uint32_t count)
+	{
+		if (count <= g.moreUvSets) return;
+		std::vector<DirectX::XMFLOAT2> wider(g.positions.size() * count, DirectX::XMFLOAT2(0, 0));
+		for (size_t i = 0; i < g.moreUvs.size(); ++i) wider[i / g.moreUvSets * count + i % g.moreUvSets] = g.moreUvs[i];
+		g.moreUvs = std::move(wider);
+		g.moreUvSets = count;
+	}
+
 	void AppendGeometry(ClusterLODMergeGeometry& g, const ClusterLODMergeGeometry& part, const ClusterLODAssemblyTransform& transform, uint32_t slotBase)
 	{
 		const size_t firstVertex = g.positions.size(), firstTriangle = g.triangleSlots.size();
 		const auto base = static_cast<uint32_t>(firstVertex);
 		const size_t count = part.positions.size();
+		HoldMoreUvSets(g, part.moreUvSets);
 		g.positions.insert(g.positions.end(), part.positions.begin(), part.positions.end());
 		for (size_t v = 0; v < count; ++v) {
+			for (uint32_t set = 0; set < g.moreUvSets; ++set) g.moreUvs.push_back(set < part.moreUvSets ? part.moreUvs[v * part.moreUvSets + set] : DirectX::XMFLOAT2(0, 0));
 			g.normals.push_back(v < part.normals.size() ? part.normals[v] : DirectX::XMFLOAT3(0, 0, 1));
 			g.uvs.push_back(v < part.uvs.size() ? part.uvs[v] : DirectX::XMFLOAT2(0, 0));
 			g.colors.push_back(v < part.colors.size() ? part.colors[v] : DirectX::XMFLOAT3(1, 1, 1));
@@ -210,6 +223,7 @@ static ClusterLODMergeCut ExtractCut(const ClusterLODPrebuiltData& data, const s
 		if (!CLodCache::ResolveSegmentMeshPage(data, groupIndex, segment, meshPage)) return false;
 		CLodCache::TrianglePage page;
 		if (!CLodCache::TrianglePage::Parse(pageBlob(meshPage), page) || segment.firstMeshletInPage + segment.meshletCount > page.MeshletCount()) return false;
+		HoldMoreUvSets(g, (std::max)(page.AttributeSetCount(), 1u) - 1u);
 		for (uint32_t m = 0; m < segment.meshletCount; ++m) {
 			const uint32_t meshletIndex = segment.firstMeshletInPage + m;
 			const CLodCache::TriangleMeshlet meshlet = page.Meshlet(meshletIndex);
@@ -218,6 +232,7 @@ static ClusterLODMergeCut ExtractCut(const ClusterLODPrebuiltData& data, const s
 				g.positions.push_back(page.Position(meshlet, v));
 				g.normals.push_back(page.HasNormals() ? page.Normal(meshlet, v) : DirectX::XMFLOAT3(0, 0, 1));
 				g.uvs.push_back(page.Attribute(meshletIndex, meshlet, 0u, v));
+				for (uint32_t set = 1; set <= g.moreUvSets; ++set) g.moreUvs.push_back(page.Attribute(meshletIndex, meshlet, set, v));
 				g.colors.push_back(page.Color(meshlet, v));
 				if (page.HasSkinning()) {
 					const auto [joints, weights] = page.Influences(meshlet, v);
@@ -337,7 +352,12 @@ ClusterLODMergeCut ExtractClusterLODMergeCut(
 	ClusterLODMergeCut unread;
 	const auto part = CLodCache::OpenPart(mesh.CacheSource(), &unread.reason);
 	if (!part) return unread;
-	return ExtractCut(part->Tables(), [&](uint32_t page) { return part->Page(page); }, branch, maxError, portalPart);
+	ClusterLODMergeCut cut = ExtractCut(part->Tables(), [&](uint32_t page) { return part->Page(page); }, branch, maxError, portalPart);
+	if (cut.valid && CLodPartView(part->Tables()).Portals().empty()) {
+		const CLodCache::PartTargets targets(part->Tables(), part->Index(), CLodCache::PartTargets::EntriesOf(part->Tables(), part->Index()));
+		cut.geometry.entryPages = targets.Enter(CLodCache::PartTargets::kWholePart, cut.geometry.error, branch).entries;
+	}
+	return cut;
 }
 
 ClusterLODMergeCut ExtractClusterLODMergeCut(const ClusterLODPrebuildArtifacts& mesh, uint32_t branch, float maxError)
@@ -352,6 +372,7 @@ namespace
 	struct AssemblyPart
 	{
 		const ClusterLODPrebuiltData* tables = nullptr;
+		const CLodCache::PartIndex* index = nullptr;
 		uint32_t pageCount = 0;
 		std::function<std::span<const std::byte>(uint32_t)> page;
 	};
@@ -367,6 +388,8 @@ static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> p
 	{
 		ClusterLODMergePartInfo info;
 		bool voxels = false;
+		bool skinned = false;
+		CLodCache::PartTargets targets;
 		std::map<std::pair<float, uint32_t>, uint32_t> cuts; // (error, branch): into geometries
 	};
 	std::vector<Part> described(parts.size());
@@ -374,15 +397,17 @@ static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> p
 		const ClusterLODPrebuiltData& mesh = *parts[p].tables;
 		if (mesh.groups.empty() || mesh.nodes.empty()) throw std::runtime_error("ClusterLOD assembly: a part has no CLod hierarchy");
 		const bool skinned = std::ranges::any_of(mesh.nodeSkinningInfos, [](const ClusterLODNodeSkinningInfo& info) { return info.boneCount != 0u || info.flags != 0u; });
+		described[p].skinned = skinned;
 		described[p].info = DescribeClusterLODMergePart(mesh, skinned && settings.joints.empty());
+		described[p].targets = CLodCache::PartTargets(mesh, *parts[p].index, CLodCache::PartTargets::EntriesOf(mesh, *parts[p].index));
 		described[p].voxels = std::ranges::any_of(mesh.groups, [](const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u; });
 		for (uint32_t number = 0; number < parts[p].pageCount && described[p].info.valid; ++number) {
 			const std::span<const std::byte> bytes = parts[p].page(number);
 			CLodCache::TrianglePage page;
 			if (CLodCache::GetPageKind(bytes) != CLodCache::PageKind::Triangle || !CLodCache::TrianglePage::Parse(bytes, page)) continue;
-			if ((page.AttributeSetCount() > 1u && !settings.firstUvSetOnly) || !page.HasNormals()) {
+			if (!page.HasNormals()) {
 				described[p].info.valid = false;
-				described[p].info.reason = page.HasNormals() ? "more than one UV set" : "no normals";
+				described[p].info.reason = "no normals";
 			}
 		}
 		if (!described[p].info.valid) spdlog::info("ClusterLOD assembly: placements of part {} do not merge: {}", settings.externalParts[p].primPath, described[p].info.reason);
@@ -394,10 +419,17 @@ static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> p
 	items.reserve(instances.size());
 	bool voxels = false;
 	const auto cut = [&](uint32_t p, uint32_t branch, float maxError) -> uint32_t {
-		const std::pair key{ described[p].info.CutErrorWithin(maxError), branch };
+		const ClusterLODMergePartInfo& info = described[p].info;
+		const std::pair key{ info.CutErrorWithin(maxError), branch };
 		const auto [it, added] = described[p].cuts.try_emplace(key, UINT32_MAX);
 		if (added) {
 			ClusterLODMergeCut extracted = ExtractCut(*parts[p].tables, parts[p].page, branch, key.first, {});
+			// A cluster can wait for no more pages than a link names, so a portal into a large part opens at a coarser cut.
+			for (auto coarser = std::ranges::upper_bound(info.cutErrors, key.first); extracted.valid; ++coarser) {
+				extracted.geometry.entryPages = described[p].targets.Enter(CLodCache::PartTargets::kWholePart, extracted.geometry.error, branch).entries;
+				if (extracted.geometry.entryPages.size() <= CLOD_LINK_MAX_TARGETS || coarser == info.cutErrors.end()) break;
+				extracted = ExtractCut(*parts[p].tables, parts[p].page, branch, *coarser, {});
+			}
 			if (!extracted.valid) throw std::runtime_error("ClusterLOD assembly: " + extracted.reason);
 			it->second = static_cast<uint32_t>(geometries.size());
 			geometries.push_back(std::move(extracted.geometry));
@@ -425,7 +457,7 @@ static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> p
 			boneRemaps.push_back(spec.boneRemapIndices);
 		}
 		// Geometry is a cut of the whole part.
-		item.keepOpen = !part.info.valid || (!spec.boneRemapIndices.empty() && settings.joints.empty()) || spec.rootNode != part.info.topNode ? 1u : 0u;
+		item.keepOpen = spec.keepOpen || !part.info.valid || (!spec.boneRemapIndices.empty() && settings.joints.empty()) || (part.skinned && spec.boneRemapIndices.empty()) || spec.rootNode != part.info.topNode ? 1u : 0u;
 		if (item.keepOpen == 0u) {
 			const float entry = ClusterLODMergeEntryError(settings, part.info.radius, item.partToHierarchy);
 			item.geometry = cut(spec.partIndex, CLOD_BRANCH_TRIANGLE, entry);
@@ -463,7 +495,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODEx
 		if (!CLodPartView(tables).Portals().empty()) throw std::runtime_error("ClusterLOD assembly: a named part has portals of its own");
 		part.nodeCount = static_cast<uint32_t>(tables.nodes.size());
 		part.content = file->ContentHash();
-		named.push_back({ &tables, static_cast<uint32_t>(tables.pageDiskLocators.size()), [file = file.get()](uint32_t page) { return file->Page(page); } });
+		named.push_back({ &tables, &file->Index(), static_cast<uint32_t>(tables.pageDiskLocators.size()), [file = file.get()](uint32_t page) { return file->Page(page); } });
 		opened.push_back(file);
 	}
 	settings.paletteParts.clear();

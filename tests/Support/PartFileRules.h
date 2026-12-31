@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -268,13 +269,20 @@ public:
 			f.Edit<CLodLink>(e, f.Sections(e).Plan().links, l, [](auto& link) { link.target = CLodPackEntryName(0u, 0x1FFFFu); });
 			return true;
 		}));
-		// On every page: a link can have targets that wait for its first one anyway.
+		// Of links with one target: others can bring in the first one anyway, as they may wait for it.
 		Refuse("a link's targets bring in all it needs", "do not bring in", [&](PartFile& f) {
 			bool any = false;
 			for (uint32_t e = 0; e < entries; ++e) {
-				if (f.Sections(e).Counts().links == 0u || CLodLinkTargetPart(f.Sections(e).Link(0u)) != 0u || CLodLinkTargetEntry(f.Sections(e).Link(0u)) == 0u) continue;
-				f.Edit<CLodLink>(e, f.Sections(e).Plan().links, 0u, [](auto& link) { link.target = 0u; });
-				any = true;
+				const CLodCache::PartSections sections = f.Sections(e);
+				std::set<uint32_t> names;
+				for (uint32_t n = 0; n < sections.Counts().nodes; ++n) names.insert({ CLodPageNodeMemberLink(sections.Node(n)), CLodPageNodeRefinedLink(sections.Node(n)) });
+				for (const uint32_t name : names) {
+					if (name == 0u || CLodLinkNameMoreTargets({ name }) != 0u) continue;
+					const uint32_t at = CLodLinkNameIndex({ name }) - 1u;
+					if (CLodLinkTargetPart(sections.Link(at)) != 0u || CLodLinkTargetEntry(sections.Link(at)) == 0u) continue;
+					f.Edit<CLodLink>(e, sections.Plan().links, at, [](auto& link) { link.target = 0u; });
+					any = true;
+				}
 			}
 			return any;
 		});
