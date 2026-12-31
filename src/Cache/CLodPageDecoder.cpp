@@ -32,6 +32,15 @@ namespace {
 	{
 		return offset <= total && size <= total - offset;
 	}
+
+	// Whether the bones listed for a cluster are of its skeleton slot: the shaders take one skinning row for all of them.
+	bool BonesHaveSlot(std::span<const std::byte> page, uint32_t bonesOffset, uint32_t first, uint32_t count, uint32_t slot)
+	{
+		for (uint32_t bone = first; bone < first + count; ++bone) {
+			if (CLodJointNameSlot(Load<CLodJointName>(page, bonesOffset + size_t{ bone } * sizeof(CLodJointName))) != slot) return false;
+		}
+		return true;
+	}
 }
 
 // The inverse of OctEncodeNormal and PackOctNormalSnorm16 in ClusterLODClustering.cpp.
@@ -206,8 +215,11 @@ bool TrianglePage::Parse(std::span<const std::byte> page, TrianglePage& out, std
 		if (std::ranges::any_of(corners, [&](std::byte corner) { return std::to_integer<uint32_t>(corner) >= meshlet.vertexCount; })) {
 			return Fail(outError, std::format("meshlet {} has a triangle with a vertex past its {}", meshletIndex, meshlet.vertexCount));
 		}
-		if (!RangeFits(desc.boneListOffset, CLodDescBoneCount(desc), counts.bones)) {
+		if (!RangeFits(CLodDescBoneListOffset(desc), CLodDescBoneCount(desc), counts.bones)) {
 			return Fail(outError, std::format("meshlet {} bones are outside the page's", meshletIndex));
+		}
+		if (!BonesHaveSlot(page, header.boneIndexStreamOffset, CLodDescBoneListOffset(desc), CLodDescBoneCount(desc), CLodDescSkeletonSlot(desc))) {
+			return Fail(outError, std::format("meshlet {} names a bone of another skeleton", meshletIndex));
 		}
 		for (uint32_t attributeSet = 0; attributeSet < header.attributeSetCount; ++attributeSet) {
 			const CLodMeshletAttributeDescriptor attributeDesc = out.AttributeDescriptor(meshletIndex, attributeSet);
@@ -466,8 +478,11 @@ bool VoxelPage::Parse(std::span<const std::byte> page, VoxelPage& out, std::stri
 	}
 	for (uint32_t clusterIndex = 0; clusterIndex < header.clusterCount; ++clusterIndex) {
 		const CLodVoxelClusterRecord cluster = out.Cluster(clusterIndex);
-		if (!RangeFits(cluster.boneListOffset, CLodVoxelClusterBoneCount(cluster), boneCount)) {
+		if (!RangeFits(CLodVoxelClusterBoneListOffset(cluster), CLodVoxelClusterBoneCount(cluster), boneCount)) {
 			return Fail(outError, std::format("voxel cluster {} bones are outside the page's", clusterIndex));
+		}
+		if (!BonesHaveSlot(page, header.boneIndexStreamOffset, CLodVoxelClusterBoneListOffset(cluster), CLodVoxelClusterBoneCount(cluster), CLodVoxelClusterSkeletonSlot(cluster))) {
+			return Fail(outError, std::format("voxel cluster {} names a bone of another skeleton", clusterIndex));
 		}
 	}
 	return true;

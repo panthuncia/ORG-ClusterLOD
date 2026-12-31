@@ -393,8 +393,8 @@ void ClusterLODBucketMSMain(
         source.packedCluster = packedCluster;
         source.assemblyTransformIndex = compactedClusterTransformIndices[sortedClusterIndex].x;
         source.paletteIndex = compactedClusterTransformIndices[sortedClusterIndex].y;
-        source.hasResolvedSkinningSlot = false;
-        source.resolvedSkinningSlot = 0xFFFFFFFFu;
+        source.hasFirstSkinningRow = false;
+        source.firstSkinningRow = 0xFFFFFFFFu;
         loadResult = CLodLoadRasterCluster(source, cluster);
     }
     const bool draw = inRange && loadResult == CLOD_RASTER_CLUSTER_OK;

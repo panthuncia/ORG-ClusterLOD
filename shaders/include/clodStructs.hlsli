@@ -42,7 +42,7 @@ CLodClusterCullHeader CLodMeshletCullHeader(CLodMeshletDescriptor desc)
     header.bounds = desc.bounds;
     header.payloadBase = desc.positionByteOffset;
     header.primitiveCountAndRefinedGroup = desc.triangleCountAndRefinedGroup;
-    header.boneListOffset = desc.boneListOffset;
+    header.bonesAndSkeletonSlot = desc.bonesAndSkeletonSlot;
     header.kindFlagsAndBoneCount = desc.kindFlagsAndBoneCount;
     return header;
 }
@@ -95,8 +95,8 @@ struct CLodAssemblyPlacement
 {
     uint materialBase; // first palette row of the part
     uint boneRemapBase; // for CLodLoadAssemblyBoneRemapIndex
-    uint boneRemapCount; // 0: the part's joints are the draw's
-    uint reserved;
+    uint boneRemapCount; // 0: the part's joints are those of the draw's skeleton
+    uint skinBase; // the skeleton slot of the draw that the part's slot 0 is
 };
 
 uint3 CLodVoxelDecodeCubeCoord(uint packedCoord)
@@ -171,7 +171,7 @@ CLodClusterCullHeader CLodVoxelCullHeader(CLodVoxelClusterRecord cluster)
     header.payloadBase = cluster.firstCube;
     header.primitiveCountAndRefinedGroup =
         (cluster.cubeCount & 0xFFFFu) | ((uint(cluster.refinedGroup + 1) & 0xFFFFu) << 16u);
-    header.boneListOffset = cluster.boneListOffset;
+    header.bonesAndSkeletonSlot = cluster.bonesAndSkeletonSlot;
     header.kindFlagsAndBoneCount = cluster.kindFlagsAndBoneCount;
     return header;
 }
@@ -316,7 +316,7 @@ struct SWRasterBatchRecord
 struct CLodSoftwareRasterMapping
 {
     uint unsortedClusterIndex;
-    uint skinningInstanceSlot;
+    uint firstSkinningRow; // the draw's, ClodHostFirstSkinningRow
 };
 
 #endif // CLOD_STRUCTS_HLSLI

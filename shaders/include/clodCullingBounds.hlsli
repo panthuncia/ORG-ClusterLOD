@@ -81,32 +81,44 @@ uint CLodResolveAnimatedNodeCullSphereForPose(
         return CLOD_NODE_CULL_OVERFLOW_FALLBACK;
     if (boneCount == 0u)
         return CLOD_NODE_CULL_STATIC_BIND_POSE;
-    const uint skinningInstanceSlot =
-        ClodHostResolveAssemblySkinningSlot(
-            drawRecordIndex, sourceSkinningInstanceSlot, assemblyTransformIndex);
-    if (!ClodHostIsValidSkinningSlot(skinningInstanceSlot) || boneCount > CLOD_NODE_BONE_LIMIT_HARD_MAX)
+    const uint firstRow = ClodHostFirstSkinningRow(drawRecordIndex, sourceSkinningInstanceSlot);
+    if (!ClodHostIsValidSkinningSlot(firstRow) || boneCount > CLOD_NODE_BONE_LIMIT_HARD_MAX)
         return CLOD_NODE_CULL_INVALID_FALLBACK;
-	if (skinningInstanceSlot >= ClodHostSkinningInstanceCount())
-		return CLOD_NODE_CULL_INVALID_FALLBACK;
-    const ClodSkinningInfo skinningInfo = ClodHostLoadSkinningInfo(skinningInstanceSlot);
 	const uint boneMatrixDimension = ClodHostBoneMatrixCount();
 	const CLodAssemblyPlacement placement = CLodLoadAssemblyPlacement(assemblyTransformIndex);
     CLodTelemetryExplicitNodeBoneCount(boneCount);
     float3 mergedCenter = 0.0f.xxx;
     float mergedRadius = 0.0f;
     bool hasValidBone = false;
+    // A node's bones can be of several skeletons. A skeleton without a pose is at rest, and its bones take in the bind pose.
+    bool hasBonesAtRest = false;
+    uint loadedSkeletonSlot = 0xFFFFFFFFu;
+    uint skinningRow = 0xFFFFFFFFu;
+    ClodSkinningInfo skinningInfo = (ClodSkinningInfo)0;
     [loop]
     for (uint bone = 0u; bone < boneCount; ++bone)
     {
-		const uint localJoint = CLodLoadPageNodeBone(nodeBones, bone);
-		uint jointIndex = localJoint;
+		const CLodJointName boneName = (CLodJointName)CLodLoadPageNodeBone(nodeBones, bone);
+		const uint skeletonSlot = placement.skinBase + CLodJointNameSlot(boneName);
+		if (skeletonSlot != loadedSkeletonSlot)
+		{
+			loadedSkeletonSlot = skeletonSlot;
+			skinningRow = ClodHostSkinningRow(firstRow, skeletonSlot);
+			if (ClodHostIsValidSkinningSlot(skinningRow))
+				skinningInfo = ClodHostLoadSkinningInfo(skinningRow);
+		}
+		if (!ClodHostIsValidSkinningSlot(skinningRow))
+		{
+			hasBonesAtRest = true;
+			continue;
+		}
+		uint jointIndex = CLodJointNameJoint(boneName);
 		if (placement.boneRemapCount != 0u)
 		{
-			const uint remapIndex = placement.boneRemapBase + localJoint;
-			if (localJoint >= placement.boneRemapCount
-			)
+			// A part with a remap has one skeleton, so its names are joints.
+			if (jointIndex >= placement.boneRemapCount)
 				return CLOD_NODE_CULL_INVALID_FALLBACK;
-			jointIndex = CLodLoadAssemblyBoneRemapIndex(remapIndex);
+			jointIndex = CLodLoadAssemblyBoneRemapIndex(placement.boneRemapBase + jointIndex);
 		}
 		const uint compactJointIndex = ClodHostSkinBoneIndex(skinningInfo, jointIndex);
         const uint matrixBase = previousPose
@@ -135,7 +147,7 @@ uint CLodResolveAnimatedNodeCullSphereForPose(
         }
     }
     if (!hasValidBone) return CLOD_NODE_CULL_INVALID_FALLBACK;
-    if (hasStaticParts)
+    if (hasStaticParts || hasBonesAtRest)
         CLodMergeBoundingSphere(mergedCenter, mergedRadius, bindSphere.xyz, bindSphere.w);
     resolvedBounds.sphere = float4(mergedCenter, mergedRadius * (1.0f + 1.0e-5f));
     return CLOD_NODE_CULL_EXPLICIT_LIVE_BOUNDS;
@@ -330,70 +342,6 @@ float MaxAxisScale_RowVector(float4x4 M)
     float3 ay = float3(M[1][0], M[1][1], M[1][2]);
     float3 az = float3(M[2][0], M[2][1], M[2][2]);
     return max(length(ax), max(length(ay), length(az)));
-}
-
-ClodBoundingSphere ComputeSkinnedMeshletBounds(
-    CLodMeshletDescriptor desc,
-    CLodPageHeader pageHeader,
-    uint pageSlabDescriptorIndex,
-    uint pageSlabByteOffset,
-    uint skinningInstanceSlot)
-{
-    ClodBoundingSphere staticBounds = { desc.bounds };
-    if (!ClodHostIsValidSkinningSlot(skinningInstanceSlot) || CLodDescBoneCount(desc) == 0u)
-    {
-        return staticBounds;
-    }
-
-    ByteAddressBuffer slab = ResourceDescriptorHeap[pageSlabDescriptorIndex];
-    const uint boneListBase = pageSlabByteOffset + pageHeader.boneIndexStreamOffset + desc.boneListOffset * 4u;
-
-    float3 mergedCenter = float3(0.0f, 0.0f, 0.0f);
-    float mergedRadius = 0.0f;
-    bool mergedInitialized = false;
-
-    [loop]
-    for (uint boneIndex = 0; boneIndex < CLodDescBoneCount(desc); ++boneIndex)
-    {
-        const uint jointIndex = slab.Load(boneListBase + boneIndex * 4u);
-        const float4x4 boneSkinMatrix = ClodHostLoadSkinMatrixForSlot(skinningInstanceSlot, jointIndex);
-        const float3 transformedCenter = mul(float4(staticBounds.sphere.xyz, 1.0f), boneSkinMatrix).xyz;
-        const float transformedRadius = staticBounds.sphere.w * SkinningMaxAxisScale_RowVector(boneSkinMatrix);
-
-        if (!mergedInitialized)
-        {
-            mergedCenter = transformedCenter;
-            mergedRadius = transformedRadius;
-            mergedInitialized = true;
-            continue;
-        }
-
-        const float3 delta = transformedCenter - mergedCenter;
-        const float dist = length(delta);
-        if (dist + transformedRadius <= mergedRadius)
-        {
-            continue;
-        }
-        if (dist + mergedRadius <= transformedRadius)
-        {
-            mergedCenter = transformedCenter;
-            mergedRadius = transformedRadius;
-            continue;
-        }
-
-        const float newRadius = 0.5f * (dist + mergedRadius + transformedRadius);
-        const float t = (newRadius - mergedRadius) / max(dist, 1e-12f);
-        mergedCenter += delta * t;
-        mergedRadius = newRadius;
-    }
-
-    if (!mergedInitialized)
-    {
-        return staticBounds;
-    }
-
-    ClodBoundingSphere result = { float4(mergedCenter, mergedRadius * (1.0f + 1e-5f)) };
-    return result;
 }
 
 float3 ToViewSpace(float3 objectCenter, row_major matrix objectModelMatrix, row_major matrix viewMatrix)

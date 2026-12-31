@@ -42,8 +42,8 @@ struct CLodRasterClusterSource
     uint4 packedCluster;
     uint assemblyTransformIndex;
     uint paletteIndex; // culling's palette index, or CLOD_PALETTE_INDEX_FROM_PAGE
-    bool hasResolvedSkinningSlot;
-    uint resolvedSkinningSlot;
+    bool hasFirstSkinningRow;
+    uint firstSkinningRow;
 };
 
 struct CLodRasterCluster
@@ -91,11 +91,13 @@ struct CLodRasterCluster
     uint singleRemappedJoint;
 };
 
-void CLodRasterLoadAssemblyBoneRemap(inout CLodRasterCluster cluster)
+// The placement's bones, and the skinning row for a cluster that deforms. firstSkinningRow: ClodHostFirstSkinningRow's.
+void CLodRasterLoadSkeleton(inout CLodRasterCluster cluster, uint firstSkinningRow, uint clusterSkeletonSlot)
 {
     cluster.activeBoneRemapIndexBase = 0u;
     cluster.activeBoneRemapIndexCount = 0u;
     cluster.singleRemappedJoint = 0u;
+    cluster.skinningInstanceSlot = 0xFFFFFFFFu;
 
 #if !CLOD_RASTER_CLUSTER_RIGID_ONLY
     if (cluster.skinned == 0u)
@@ -104,6 +106,7 @@ void CLodRasterLoadAssemblyBoneRemap(inout CLodRasterCluster cluster)
     }
 
     const CLodAssemblyPlacement placement = CLodLoadAssemblyPlacement(cluster.assemblyTransformIndex);
+    cluster.skinningInstanceSlot = ClodHostSkinningRow(firstSkinningRow, placement.skinBase + clusterSkeletonSlot);
     cluster.activeBoneRemapIndexBase = placement.boneRemapBase;
     cluster.activeBoneRemapIndexCount = placement.boneRemapCount;
     if (placement.boneRemapCount == 1u)
@@ -173,21 +176,21 @@ uint CLodLoadRasterCluster(CLodRasterClusterSource source, out CLodRasterCluster
     cluster.rasterMaterial = ClodHostRasterMaterial(CLodResolveMaterialSlot(meshInstance, paletteIndex));
     cluster.skinned = CLodPageIsSkinned(pageHeader) ? 1u : 0u;
 
-#if CLOD_RASTER_CLUSTER_RIGID_ONLY
-    cluster.skinningInstanceSlot = 0xFFFFFFFFu;
-#else
+    uint firstSkinningRow = 0xFFFFFFFFu;
+#if !CLOD_RASTER_CLUSTER_RIGID_ONLY
 #if CLOD_RASTER_CLUSTER_VIRTUAL_SHADOW
     const bool allowDeformation = cluster.dynamicShadowLayer != 0u;
 #else
     const bool allowDeformation = true;
 #endif
-    cluster.skinningInstanceSlot = allowDeformation && cluster.skinned != 0u
-        ? (source.hasResolvedSkinningSlot
-            ? source.resolvedSkinningSlot
-            : ClodHostResolveSkinningSlot(cluster.drawRecordIndex, meshInstance.skinningInstanceSlot))
-        : 0xFFFFFFFFu;
+    if (allowDeformation && cluster.skinned != 0u)
+    {
+        firstSkinningRow = source.hasFirstSkinningRow
+            ? source.firstSkinningRow
+            : ClodHostFirstSkinningRow(cluster.drawRecordIndex, meshInstance.skinningInstanceSlot);
+    }
 #endif
-    CLodRasterLoadAssemblyBoneRemap(cluster);
+    CLodRasterLoadSkeleton(cluster, firstSkinningRow, CLodDescSkeletonSlot(descriptor));
 
     // Transform.
     row_major float4x4 model;
@@ -211,18 +214,18 @@ uint CLodLoadRasterCluster(CLodRasterClusterSource source, out CLodRasterCluster
         : CLOD_RASTER_CLUSTER_INVALID_PAGE_OR_COUNTS;
 }
 
-uint CLodRasterResolveAssemblyBone(CLodRasterCluster cluster, uint localJointId)
+uint CLodRasterResolveAssemblyBone(CLodRasterCluster cluster, uint boneName)
 {
-    if (localJointId >= cluster.activeBoneRemapIndexCount)
+    if (boneName >= cluster.activeBoneRemapIndexCount)
     {
-        return localJointId;
+        return CLodJointOfName(boneName);
     }
     if (cluster.activeBoneRemapIndexCount == 1u)
     {
         return cluster.singleRemappedJoint;
     }
 
-    return CLodLoadAssemblyBoneRemapIndex(cluster.activeBoneRemapIndexBase + localJointId);
+    return CLodLoadAssemblyBoneRemapIndex(cluster.activeBoneRemapIndexBase + boneName);
 }
 
 // Vertex joints and weights, with joints remapped to the assembly's skeleton.

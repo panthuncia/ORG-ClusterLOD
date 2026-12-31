@@ -398,7 +398,7 @@ static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> p
 		if (mesh.groups.empty() || mesh.nodes.empty()) throw std::runtime_error("ClusterLOD assembly: a part has no CLod hierarchy");
 		const bool skinned = std::ranges::any_of(mesh.nodeSkinningInfos, [](const ClusterLODNodeSkinningInfo& info) { return info.boneCount != 0u || info.flags != 0u; });
 		described[p].skinned = skinned;
-		described[p].info = DescribeClusterLODMergePart(mesh, skinned && settings.joints.empty());
+		described[p].info = DescribeClusterLODMergePart(mesh, skinned && settings.skeletons.empty());
 		described[p].targets = CLodCache::PartTargets(mesh, *parts[p].index, CLodCache::PartTargets::EntriesOf(mesh, *parts[p].index));
 		described[p].voxels = std::ranges::any_of(mesh.groups, [](const ClusterLODGroup& group) { return (group.flags & CLOD_GROUP_FLAG_IS_VOXEL) != 0u; });
 		for (uint32_t number = 0; number < parts[p].pageCount && described[p].info.valid; ++number) {
@@ -455,9 +455,10 @@ static ClusterLODPrebuildArtifacts BuildAssembly(std::span<const AssemblyPart> p
 		if (!spec.boneRemapIndices.empty()) {
 			item.boneRemap = static_cast<uint32_t>(boneRemaps.size());
 			boneRemaps.push_back(spec.boneRemapIndices);
+			item.skinBase = spec.skinBase;
 		}
 		// Geometry is a cut of the whole part.
-		item.keepOpen = spec.keepOpen || !part.info.valid || (!spec.boneRemapIndices.empty() && settings.joints.empty()) || (part.skinned && spec.boneRemapIndices.empty()) || spec.rootNode != part.info.topNode ? 1u : 0u;
+		item.keepOpen = spec.keepOpen || !part.info.valid || (!spec.boneRemapIndices.empty() && settings.skeletons.empty()) || (part.skinned && spec.boneRemapIndices.empty()) || spec.rootNode != part.info.topNode ? 1u : 0u;
 		if (item.keepOpen == 0u) {
 			const float entry = ClusterLODMergeEntryError(settings, part.info.radius, item.partToHierarchy);
 			item.geometry = cut(spec.partIndex, CLOD_BRANCH_TRIANGLE, entry);

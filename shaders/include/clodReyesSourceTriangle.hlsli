@@ -21,23 +21,26 @@ struct CLodReyesSourceTriangle
 
 // The skinning slot a draw's clusters are drawn with (the ordinary rasters' in clodRasterCluster.hlsli, and the resolve's): the
 // draw's own skeleton this frame where the host makes one (a wind pose), else the mesh's. A rigid mesh has none.
-uint CLodReyesSkinningSlot(uint drawRecordIndex, CLodPageHeader hdr, uint sourceSkinningInstanceSlot)
+uint CLodReyesSkinningSlot(
+    uint drawRecordIndex, CLodPageHeader hdr, CLodMeshletDescriptor desc, uint sourceSkinningInstanceSlot, uint assemblyTransformIndex)
 {
     if (!CLodPageIsSkinned(hdr))
     {
         return 0xFFFFFFFFu;
     }
-    return ClodHostResolveSkinningSlot(drawRecordIndex, sourceSkinningInstanceSlot);
+    return CLodClusterSkinningRow(drawRecordIndex, sourceSkinningInstanceSlot, assemblyTransformIndex, CLodDescSkeletonSlot(desc));
 }
 
 // The skinning slot a shadow cluster is drawn with: pages of the static layer hold the bind pose.
-uint CLodReyesShadowSkinningSlot(uint4 packedCluster, CLodPageHeader hdr, uint sourceSkinningInstanceSlot)
+uint CLodReyesShadowSkinningSlot(
+    uint4 packedCluster, CLodPageHeader hdr, CLodMeshletDescriptor desc, uint sourceSkinningInstanceSlot, uint assemblyTransformIndex)
 {
     if (!CLodVisibleClusterUsesDynamicShadowLayer(packedCluster))
     {
         return 0xFFFFFFFFu;
     }
-    return CLodReyesSkinningSlot(CLodVisibleClusterInstanceID(packedCluster), hdr, sourceSkinningInstanceSlot);
+    return CLodReyesSkinningSlot(
+        CLodVisibleClusterInstanceID(packedCluster), hdr, desc, sourceSkinningInstanceSlot, assemblyTransformIndex);
 }
 
 bool CLodReyesVertexIsSkinned(CLodPageHeader hdr, uint skinningInstanceSlot)

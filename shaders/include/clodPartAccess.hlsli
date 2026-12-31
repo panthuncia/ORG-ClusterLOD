@@ -56,6 +56,7 @@ CLodAssemblyPlacement CLodLoadAssemblyPlacement(uint instanceName)
     const uint3 words = slab.Load3(CLodInstanceByteOffset(instanceName) + CLOD_PART_INSTANCE_RECORD_MATERIAL_BASE_BYTE_OFFSET);
     placement.materialBase = words.x;
     placement.boneRemapCount = words.z & 0xFFFFu;
+    placement.skinBase = words.z >> 16u;
     if (placement.boneRemapCount != 0u)
     {
         const uint page = CLodPageByteOffset(instanceName);
@@ -64,6 +65,17 @@ CLodAssemblyPlacement CLodLoadAssemblyPlacement(uint instanceName)
         placement.boneRemapBase = (CLodPageBufferIndex(instanceName) << 29u) | (((page + section * CLOD_PAGE_SECTION_UNIT) >> 2u) + words.y);
     }
     return placement;
+}
+
+// CLodLoadAssemblyPlacement's skinBase alone.
+uint CLodLoadPlacementSkinBase(uint instanceName)
+{
+    if (instanceName == CLOD_ASSEMBLY_TRANSFORM_SENTINEL)
+    {
+        return 0u;
+    }
+    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(CLodPageDescriptorIndex(instanceName))];
+    return slab.Load(CLodInstanceByteOffset(instanceName) + CLOD_PART_INSTANCE_RECORD_BONE_REMAP_COUNT_BYTE_OFFSET) >> 16u;
 }
 
 // The draw's joint for a part's joint, by index from the placement's boneRemapBase.

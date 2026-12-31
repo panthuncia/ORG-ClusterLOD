@@ -97,21 +97,15 @@ bool DWLoadCluster(uint sortedClusterIndex, out uint4 packedCluster,
     const ClodDrawRecord instanceDrawRecord = ClodHostLoadDrawRecord(drawRecordIndex);
     const ClodMeshTemplate instanceData = ClodLoadMeshTemplate(instanceDrawRecord);
     if (!ClodHostIsValidSkinningSlot(instanceData.skinningInstanceSlot)) return false;
-    const ClodSkinningInfo sourceInfo = ClodHostLoadSkinningInfo(instanceData.skinningInstanceSlot);
-    if ((ClodHostSkinFlags(sourceInfo) & CLOD_HOST_SKIN_FLAG_DYNAMIC_WIND) == 0u) return false;
-    StructuredBuffer<uint> dynamicWindVisibleMembership =
-        ResourceDescriptorHeap[CLOD_RASTER_DYNAMIC_WIND_VISIBLE_MEMBERSHIP_DESCRIPTOR_INDEX];
-    if (dynamicWindVisibleMembership[instanceDrawRecord.instanceTransformIndex] == 0u) return false;
-    skinningSlot = ClodHostResolveAssemblySkinningSlot(
-        drawRecordIndex, instanceData.skinningInstanceSlot, assemblyTransformIndex);
-    if (!ClodHostIsValidSkinningSlot(skinningSlot) ||
-        ClodHostSkinBoneCount(ClodHostLoadSkinningInfo(skinningSlot)) == 0u) return false;
 
     pageHeader = LoadPageHeader(slabDescriptor, slabOffset);
     if (!CLodPageIsSkinned(pageHeader)) return false;
     meshletDescriptor = LoadMeshletDescriptor(
         slabDescriptor, slabOffset, pageHeader.descriptorOffset, localMeshletIndex);
-    return true;
+    // All vertices of the cluster take their pose from this row, so an entry with it in the key is never another pose's.
+    skinningSlot = CLodClusterSkinningRow(
+        drawRecordIndex, instanceData.skinningInstanceSlot, assemblyTransformIndex, CLodDescSkeletonSlot(meshletDescriptor));
+    return CLodDynamicWindRowIsVisible(skinningSlot, CLOD_RASTER_DYNAMIC_WIND_VISIBLE_MEMBERSHIP_DESCRIPTOR_INDEX);
 }
 
 bool DWFindEntry(RWByteAddressBuffer hashTable, uint hash, uint drawRecordIndex,

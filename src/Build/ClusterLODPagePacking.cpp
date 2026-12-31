@@ -530,7 +530,7 @@ namespace org::clod::clod_detail
 				destDesc.positionByteOffset = positionByteCursor;
 				destDesc.vertexAttributeOffset = vertexAttributeCursor;
 				destDesc.triangleByteOffset = triangleByteCursor;
-				destDesc.boneListOffset = boneIndexCursor;
+				destDesc.bonesAndSkeletonSlot = CLodPackClusterBones(boneIndexCursor, CLodDescSkeletonSlot(sourceDesc));
 				destDesc.sourceGroupLocalIndex = segment.groupIndex;
 				if (pageHasHostWords)
 				{
@@ -598,7 +598,7 @@ namespace org::clod::clod_detail
 				{
 					copyBytes(
 						plan.bones + boneIndexCursor * static_cast<uint32_t>(sizeof(uint32_t)),
-						sourceHeader.boneIndexStreamOffset + sourceDesc.boneListOffset * static_cast<uint32_t>(sizeof(uint32_t)),
+						sourceHeader.boneIndexStreamOffset + CLodDescBoneListOffset(sourceDesc) * static_cast<uint32_t>(sizeof(uint32_t)),
 						sourceBoneCount * static_cast<uint32_t>(sizeof(uint32_t)));
 				}
 				copyBytes(
@@ -792,7 +792,7 @@ namespace org::clod::clod_detail
 				const uint32_t outputFirstCube = outputCubeIndex;
 				CLodVoxelClusterRecord outputCluster = sourceCluster;
 				outputCluster.firstCube = outputFirstCube;
-				outputCluster.boneListOffset = outputBoneIndex;
+				outputCluster.bonesAndSkeletonSlot = CLodPackClusterBones(outputBoneIndex, CLodVoxelClusterSkeletonSlot(sourceCluster));
 				StorePod(blob, plan.clusterRecords + outputClusterIndex * sizeof(CLodVoxelClusterRecord), outputCluster);
 				outputClusterIndex++;
 
@@ -800,7 +800,7 @@ namespace org::clod::clod_detail
 				if (clusterBoneCount != 0u && sourceHeader.boneIndexStreamOffset != 0u)
 				{
 					const size_t sourceBoneOffset = static_cast<size_t>(sourceHeader.boneIndexStreamOffset) +
-						static_cast<size_t>(sourceCluster.boneListOffset) * sizeof(uint32_t);
+						static_cast<size_t>(CLodVoxelClusterBoneListOffset(sourceCluster)) * sizeof(uint32_t);
 					const size_t boneBytes = static_cast<size_t>(clusterBoneCount) * sizeof(uint32_t);
 					if (sourceBoneOffset + boneBytes <= sourceBlob.size())
 					{

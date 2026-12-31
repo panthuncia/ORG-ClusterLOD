@@ -569,8 +569,8 @@ void ReyesSplitCS(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     const uint routeKind = CLodReyesDecodeRouteKind(splitEntry.flags);
     const uint skinningInstanceSlot = routeKind == CLOD_REYES_ROUTE_FINE_MICROPOLY_VSM
-        ? CLodReyesShadowSkinningSlot(packedCluster, hdr, meshInstance.skinningInstanceSlot)
-        : CLodReyesSkinningSlot(splitEntry.instanceID, hdr, meshInstance.skinningInstanceSlot);
+        ? CLodReyesShadowSkinningSlot(packedCluster, hdr, meshletDesc, meshInstance.skinningInstanceSlot, assemblyTransformIndex)
+        : CLodReyesSkinningSlot(splitEntry.instanceID, hdr, meshletDesc, meshInstance.skinningInstanceSlot, assemblyTransformIndex);
 
     ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pageSlabDescriptorIndex)];
     const uint3 sourceTriangle = CLodDecodeTriangle(

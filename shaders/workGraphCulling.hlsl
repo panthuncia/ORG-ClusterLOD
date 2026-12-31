@@ -1424,7 +1424,7 @@ CLodReyesSourceTriangle WGReyesLoadSourceTriangle(
 {
     return CLodReyesLoadSourceTriangle(
         sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex,
-        CLodReyesSkinningSlot(instanceID, hdr, ClodLoadMeshTemplateForDraw(instanceID).skinningInstanceSlot),
+        CLodReyesSkinningSlot(instanceID, hdr, meshletDesc, ClodLoadMeshTemplateForDraw(instanceID).skinningInstanceSlot, assemblyTransformIndex),
         assemblyTransformIndex);
 }
 
@@ -1893,7 +1893,7 @@ void WG_ReyesRaster(
 
     const uint3 sourceTriangle = DecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset, meshletDesc.triangleByteOffset, sourceTriangleIndex);
     const uint skinningInstanceSlot =
-        CLodReyesSkinningSlot(diceEntry.instanceID, hdr, meshInstance.skinningInstanceSlot);
+        CLodReyesSkinningSlot(diceEntry.instanceID, hdr, meshletDesc, meshInstance.skinningInstanceSlot, assemblyTransformIndex);
     const CLodReyesSourceTriangle source = CLodReyesLoadSourceTriangle(
         sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex,
         skinningInstanceSlot, assemblyTransformIndex);

@@ -244,8 +244,12 @@ std::vector<std::pair<const char*, std::string>> Fields(const ClusterLODPrebuilt
 	fields.emplace_back("portalEntryErrors", Raw(d.portalEntryErrors));
 	fields.emplace_back("assemblyBoneRemaps", Raw(d.assemblyBoneRemaps));
 	fields.emplace_back("assemblyBoneRemapIndices", Raw(d.assemblyBoneRemapIndices));
-	fields.emplace_back("assemblySkeletonArtifact", d.assemblySkeletonArtifact.id.ToString() + "/" + std::to_string(d.assemblySkeletonArtifact.schemaVersion) +
-		"/" + std::to_string(d.assemblySkeletonArtifact.jointCount));
+	std::string skeletons;
+	for (const auto& slot : d.skeletonSlots) {
+		skeletons += slot.skeleton.id.ToString() + "/" + std::to_string(slot.skeleton.schemaVersion) + "/" + std::to_string(slot.skeleton.jointCount) +
+			Raw(std::vector{ slot.toRoot }) + Raw(std::vector{ slot.sphere });
+	}
+	fields.emplace_back("skeletonSlots", skeletons);
 	fields.emplace_back("partRecords", Raw(d.partRecords));
 	number("rootPartIndex", d.rootPartIndex);
 	number("maxDepth", d.maxDepth);

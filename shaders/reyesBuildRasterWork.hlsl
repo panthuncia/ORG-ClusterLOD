@@ -261,7 +261,7 @@ void BuildReyesRasterWorkCS(uint3 dispatchThreadId : SV_DispatchThreadID)
             ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(pageSlabDescriptorIndex)];
             const uint3 sourceTriangle = CLodDecodeTriangle(slab, pageSlabByteOffset + hdr.triangleStreamOffset + meshletDesc.triangleByteOffset, sourceTriangleIndex);
             const uint skinningInstanceSlot =
-                CLodReyesSkinningSlot(diceEntry.instanceID, hdr, meshInstance.skinningInstanceSlot);
+                CLodReyesSkinningSlot(diceEntry.instanceID, hdr, meshletDesc, meshInstance.skinningInstanceSlot, assemblyTransformIndex);
             const CLodReyesSourceTriangle source = CLodReyesLoadSourceTriangle(
                 sourceTriangle, hdr, meshletDesc, pageSlabByteOffset, pageSlabDescriptorIndex,
                 skinningInstanceSlot, assemblyTransformIndex);

@@ -137,9 +137,12 @@ std::optional<ClusterLODPrebuiltData> TryLoadPrebuilt(const MeshCacheIdentity& i
 	std::string skeletonArtifactError;
 	// The host checks the skeleton a cached assembly references (BasicRenderer: its skeleton artifact on disk).
 	const org::clod::SkeletonReferenceValidator validateSkeleton = org::clod::GetSkeletonReferenceValidator();
-	if (cached && stale.empty() && cached->prebuiltData.assemblySkeletonArtifact.jointCount != 0u && validateSkeleton != nullptr &&
-		!validateSkeleton(cached->prebuiltData.assemblySkeletonArtifact, &skeletonArtifactError)) {
-		stale = std::format("skeleton artifact {} is unavailable or invalid ({})", cached->prebuiltData.assemblySkeletonArtifact.id.ToString(), skeletonArtifactError);
+	if (cached && stale.empty() && validateSkeleton != nullptr) {
+		for (const ClusterLODSkeletonSlot& slot : cached->prebuiltData.skeletonSlots) {
+			if (validateSkeleton(slot.skeleton, &skeletonArtifactError)) continue;
+			stale = std::format("skeleton artifact {} is unavailable or invalid ({})", slot.skeleton.id.ToString(), skeletonArtifactError);
+			break;
+		}
 	}
 	if (!stale.empty()) {
 		spdlog::info("CLod cache STALE src='{}' prim='{}' subset='{}': {}", identity.sourceIdentifier, identity.primPath, identity.subsetName, stale);

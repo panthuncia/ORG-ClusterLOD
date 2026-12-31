@@ -1565,7 +1565,7 @@ namespace
 					desc.positionByteOffset = pagePositionByteCursor;
 					desc.vertexAttributeOffset = vertexAttributeCursor;
 					desc.triangleByteOffset = triangleByteCursor;
-					desc.boneListOffset = boneIndexCursor;
+					desc.bonesAndSkeletonSlot = CLodPackClusterBones(boneIndexCursor, clod_detail::SkeletonSlotOfBones(comp.boneList));
 					desc.packedVertexCount = CLodPackVertexCount(meshlet.vertex_count);
 
 					// Throws for a refined group past the 16 bits the word has for it (a mesh of more than 65,534 groups).

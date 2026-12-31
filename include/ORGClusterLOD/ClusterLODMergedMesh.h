@@ -79,7 +79,8 @@ struct ClusterLODAssemblyInstanceSpec
 	ClusterLODAssemblyTransform transform{};
 	uint32_t flags = 0;
 	uint32_t materialBase = 0; // the palette index of the part's material slot 0
-	std::vector<uint32_t> boneRemapIndices; // a skinned part's bones in the assembly's skeleton; empty: it stays open
+	std::vector<uint32_t> boneRemapIndices; // a skinned part's bones as joints of the assembly's skeleton in slot skinBase; empty: it stays open
+	uint32_t skinBase = 0;
 	bool keepOpen = false;                  // at every distance: no merged node stands for it
 };
 
@@ -97,7 +98,7 @@ struct ClusterLODAssemblyInstanceSpec
 // parts' entries know no material. It is a merge hierarchy (ClusterLODMergeSettings::assembly) whose parts are entries of the CLod cache that it names. Several assemblies can name one part, which
 // cannot be an assembly itself. nodeCount and content of the names are filled in from the entries. Throws when an entry cannot be read.
 // Placements whose part cannot merge stay open at every distance: assemblies, meshes without normals, and, unless the settings give the
-// joints (ClusterLODMergeSettings::joints), skinned ones. So do all when the file would have too many groups
+// skeletons (ClusterLODMergeSettings::skeletons), skinned ones. So do all when the file would have too many groups
 // for its merged clusters to name.
 [[nodiscard]] ClusterLODPrebuildArtifacts BuildClusterLODAssembly(std::span<const ClusterLODExternalPart> parts,
 	std::span<const ClusterLODAssemblyInstanceSpec> instances, ClusterLODMergeSettings settings = ClusterLODAssemblySettings(), ClusterLODMergeStats* stats = nullptr);

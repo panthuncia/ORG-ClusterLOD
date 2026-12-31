@@ -87,8 +87,8 @@ struct SWClusterWork
     uint assemblyTransformIndex;
     uint paletteIndex;
     uint visibleClusterIndex; // Written to the visibility buffer, so unsorted.
-    bool hasResolvedSkinningSlot;
-    uint resolvedSkinningSlot;
+    bool hasFirstSkinningRow;
+    uint firstSkinningRow;
     uint cachedPositionBase; // 0xFFFFFFFF unless the dynamic wind skin cache has this cluster.
 };
 
@@ -142,8 +142,8 @@ void SWLoadClusterSetup(SWClusterWork work, uint slot)
     source.packedCluster = work.packedCluster;
     source.assemblyTransformIndex = work.assemblyTransformIndex;
     source.paletteIndex = work.paletteIndex;
-    source.hasResolvedSkinningSlot = work.hasResolvedSkinningSlot;
-    source.resolvedSkinningSlot = work.resolvedSkinningSlot;
+    source.hasFirstSkinningRow = work.hasFirstSkinningRow;
+    source.firstSkinningRow = work.firstSkinningRow;
     CLodRasterCluster cluster;
     // A cluster that fails to load has no vertices or triangles, so the later stages do nothing.
     const uint loadResult = CLodLoadRasterCluster(source, cluster);
@@ -881,8 +881,8 @@ void WG_SWRaster(
     work.assemblyTransformIndex = visibleClusterTransformIndices[unsortedClusterIndex].x;
     work.paletteIndex = visibleClusterTransformIndices[unsortedClusterIndex].y;
     work.visibleClusterIndex = unsortedClusterIndex;
-    work.hasResolvedSkinningSlot = false;
-    work.resolvedSkinningSlot = 0xFFFFFFFFu;
+    work.hasFirstSkinningRow = false;
+    work.firstSkinningRow = 0xFFFFFFFFu;
     work.cachedPositionBase = 0xFFFFFFFFu;
     if (GI == 0u)
     {
@@ -910,8 +910,8 @@ SWClusterWork SWLoadComputeClusterWork(uint sortedClusterIndex)
     work.paletteIndex = compactedVisibleClusterTransformIndices[sortedClusterIndex].y;
     work.visibleClusterIndex = mapping.unsortedClusterIndex;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
-    work.hasResolvedSkinningSlot = false;
-    work.resolvedSkinningSlot = 0xFFFFFFFFu;
+    work.hasFirstSkinningRow = false;
+    work.firstSkinningRow = 0xFFFFFFFFu;
     work.cachedPositionBase = 0xFFFFFFFFu;
     if (CLOD_RASTER_DYNAMIC_WIND_SKIN_CACHE_MAPPING_DESCRIPTOR_INDEX != 0xFFFFFFFFu)
     {
@@ -920,8 +920,8 @@ SWClusterWork SWLoadComputeClusterWork(uint sortedClusterIndex)
         work.cachedPositionBase = dynamicWindSkinCacheMapping[sortedClusterIndex];
     }
 #else
-    work.hasResolvedSkinningSlot = true;
-    work.resolvedSkinningSlot = mapping.skinningInstanceSlot;
+    work.hasFirstSkinningRow = true;
+    work.firstSkinningRow = mapping.firstSkinningRow;
     work.cachedPositionBase = 0xFFFFFFFFu;
 #endif
     return work;

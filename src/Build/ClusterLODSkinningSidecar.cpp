@@ -51,6 +51,8 @@
 
 namespace org::clod::clod_detail
 {
+	static_assert(CLodJointNameSlot({ 0xFFFFFFFFu }) == CLOD_MAX_SKELETON_SLOTS - 1u);
+
 	// A cluster over the bone limit stores no bones, only its overflow flag: outBoneOverflow then says that outBones is incomplete.
 	// outStaticParts: a cluster, or part of one, follows no bone.
 	bool CollectSegmentBoneSet(const ClusterLODBuildState& state, uint32_t segmentIndex, std::vector<uint32_t>& outBones, bool& outBoneOverflow, bool& outStaticParts)
@@ -95,7 +97,7 @@ namespace org::clod::clod_detail
 				outStaticParts = true;
 			}
 			const uint64_t boneBegin = static_cast<uint64_t>(header.boneIndexStreamOffset) +
-				static_cast<uint64_t>(desc.boneListOffset) * sizeof(uint32_t);
+				static_cast<uint64_t>(CLodDescBoneListOffset(desc)) * sizeof(uint32_t);
 			const uint32_t descriptorBoneCount = CLodDescBoneCount(desc);
 			const uint64_t boneEnd = boneBegin + static_cast<uint64_t>(descriptorBoneCount) * sizeof(uint32_t);
 			if (boneEnd > blob.size()) return false;

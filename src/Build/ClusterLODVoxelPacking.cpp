@@ -1,6 +1,7 @@
 #include <ORGClusterLOD/ClusterLODUtilities.h>
 #include "Build/ClusterLODBuildState.h"
 #include "Build/ClusterLODPagePackingTelemetry.h"
+#include "Build/ClusterLODSkinningSidecar.h"
 
 #include <limits>
 #include <vector>
@@ -184,6 +185,7 @@ namespace
 			const uint32_t pageCubeCount = (lastCluster.firstCube + lastCluster.cubeCount) - firstCubeInGroup;
 			const uint32_t pageAttributeCount = CountVoxelAttributeSamples(cubeRecords, firstCubeInGroup, pageCubeCount);
 			std::vector<std::vector<uint32_t>> pageClusterBones(pageClusterCount);
+			std::vector<uint32_t> pageClusterSlots(pageClusterCount);
 			uint32_t pageBoneIndexCount = 0u;
 			for (uint32_t clusterIndex = 0u; clusterIndex < pageClusterCount; ++clusterIndex)
 			{
@@ -197,6 +199,7 @@ namespace
 				}
 				std::sort(bones.begin(), bones.end());
 				bones.erase(std::unique(bones.begin(), bones.end()), bones.end());
+				pageClusterSlots[clusterIndex] = clod_detail::SkeletonSlotOfBones(bones);
 				if (bones.size() > nodeBoneLimit)
 					bones.clear();
 				pageBoneIndexCount += static_cast<uint32_t>(bones.size());
@@ -233,7 +236,7 @@ namespace
 					(animated ? CLOD_CLUSTER_CULL_FLAG_ANIMATED : 0u) |
 					(overflow ? CLOD_CLUSTER_CULL_FLAG_BONE_OVERFLOW : 0u) |
 					(CLodVoxelClusterFlags(pageCluster) & CLOD_CLUSTER_CULL_FLAG_RIGID_COMPONENT);
-				pageCluster.boneListOffset = pageBoneCursor;
+				pageCluster.bonesAndSkeletonSlot = CLodPackClusterBones(pageBoneCursor, pageClusterSlots[clusterIndex]);
 				pageCluster.kindFlagsAndBoneCount = CLodPackClusterCullMetadata(
 					CLOD_CLUSTER_KIND_VOXEL,
 					cullFlags,

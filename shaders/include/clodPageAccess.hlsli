@@ -78,7 +78,7 @@ CLodClusterCullHeader LoadMeshletCullHeader(
     header.bounds = asfloat(d0);
     header.payloadBase = 0u;
     header.primitiveCountAndRefinedGroup = words.x;
-    header.boneListOffset = words.y;
+    header.bonesAndSkeletonSlot = words.y;
     header.kindFlagsAndBoneCount = words.z;
     return header;
 }

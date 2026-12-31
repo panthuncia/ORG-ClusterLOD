@@ -108,13 +108,6 @@ void VsmLoadClusterScreenCoverage(
 
     const ClodInstanceTransform objData =
         ClodLoadAssemblyInstanceTransformForDraw(instanceID, assemblyTransformIndex);
-#if defined(PSO_SKINNED)
-    ClodMeshTemplate meshInst = ClodLoadMeshTemplateForDraw(instanceID);
-    // Keep virtual-shadow deformation on the same transient wind palette as visibility rasterization.
-    meshInst.skinningInstanceSlot = CLodVisibleClusterUsesDynamicShadowLayer(packedCluster)
-        ? ClodHostResolveSkinningSlot(instanceID, meshInst.skinningInstanceSlot)
-        : 0xFFFFFFFFu;
-#endif
 
     outHasClipmapInfo = false;
     outClipmapInfo = (VsmClipmapInfo)0;
@@ -141,6 +134,13 @@ void VsmLoadClusterScreenCoverage(
         hdr.descriptorOffset,
         localMeshletIndex);
     const uint vertCount = CLodDescVertexCount(desc);
+#if defined(PSO_SKINNED)
+    // Keep virtual-shadow deformation on the same transient wind palette as visibility rasterization.
+    const uint skinningRow = CLodVisibleClusterUsesDynamicShadowLayer(packedCluster)
+        ? CLodClusterSkinningRow(
+            instanceID, ClodLoadMeshTemplateForDraw(instanceID).skinningInstanceSlot, assemblyTransformIndex, CLodDescSkeletonSlot(desc))
+        : 0xFFFFFFFFu;
+#endif
 
     const ClodCullingCamera cam = ClodLoadCullingCamera(viewID);
     const row_major matrix modelViewProjection = mul(objData.model, cam.viewProjection);
@@ -171,7 +171,7 @@ void VsmLoadClusterScreenCoverage(
         skinning = CLodPageDecodePackedWeights(v, hdr, desc, pageSlabByteOffset, pageSlabDescriptorIndex, skinning);
         skinning = ResolveAssemblySkinningInfluences(skinning, assemblyTransformIndex);
         localPos = mul(float4(localPos, 1.0f), BuildAssemblyLocalSkinMatrix(
-            meshInst.skinningInstanceSlot, skinning, assemblyTransformIndex)).xyz;
+            skinningRow, skinning, assemblyTransformIndex)).xyz;
 #endif
 
         const float4 clipPos = mul(float4(localPos, 1.0f), modelViewProjection);

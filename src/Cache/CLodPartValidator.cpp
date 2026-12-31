@@ -575,9 +575,9 @@ namespace {
 			if (CLodPartInstancePart(instance) != (other ? table.stackDepth + 1u : 0u)) return false;
 			if (!other && nodeNumber(CLodPortalNodeEntry(portal), CLodPortalNodeBlock(portal) - CLOD_PAGE_FIRST_NODE_BLOCK) != table.targetNode) return false;
 			if (instance.materialBase != (table.transformIndex < tables.assemblyTransformMaterialBases.size() ? tables.assemblyTransformMaterialBases[table.transformIndex] : 0u)) return false;
-			if (table.transformIndex >= tables.assemblyBoneRemaps.size()) return instance.boneRemapCount == 0u && instance.boneRemapFlags == 0u;
+			if (table.transformIndex >= tables.assemblyBoneRemaps.size()) return instance.boneRemapCount == 0u && instance.skinBase == 0u;
 			const ClusterLODAssemblyBoneRemap& remap = tables.assemblyBoneRemaps[table.transformIndex];
-			if (instance.boneRemapFlags != remap.flags || instance.boneRemapCount != remap.remapIndexCount) return false;
+			if (instance.skinBase != remap.skinBase || instance.boneRemapCount != remap.remapIndexCount) return false;
 			for (uint32_t b = 0; b < remap.remapIndexCount; ++b) {
 				if (uint64_t{ remap.remapIndexBase } + b >= tables.assemblyBoneRemapIndices.size() || part.BoneRemap(instance.firstBoneRemap + b) != tables.assemblyBoneRemapIndices[remap.remapIndexBase + b]) return false;
 			}

@@ -7,12 +7,56 @@
 #include "CLodHost/clod_deformation.hlsli"
 #include "CLodShaders/include/clodPartAccess.hlsli"
 
-uint ResolveAssemblyBoneIndex(uint localJointId, uint assemblyTransformIndex)
+// The joint of a bone's name (CLodJointName), without the skeleton's slot.
+uint CLodJointOfName(uint boneName)
 {
+    return CLodJointNameJoint((CLodJointName)boneName);
+}
+
+// The skinning row of the bones that a cluster names: that of one of the object's skeletons, by the placement's skin base and
+// the cluster's skeleton slot. All names of a cluster have the same slot.
+uint CLodClusterSkinningRow(uint drawRecordIndex, uint sourceSkinningSlot, uint assemblyTransformIndex, uint clusterSkeletonSlot)
+{
+    const uint firstRow = ClodHostFirstSkinningRow(drawRecordIndex, sourceSkinningSlot);
+    if (!ClodHostIsValidSkinningSlot(firstRow))
+    {
+        return firstRow;
+    }
+    return ClodHostSkinningRow(firstRow, CLodLoadPlacementSkinBase(assemblyTransformIndex) + clusterSkeletonSlot);
+}
+
+// CLodClusterSkinningRow for one of many clusters with the same draw and placement: slotZeroRow is the row of those with slot 0.
+uint CLodClusterSkinningRowInBatch(
+    uint slotZeroRow, uint drawRecordIndex, uint sourceSkinningSlot, uint assemblyTransformIndex, uint clusterSkeletonSlot)
+{
+    [branch]
+    if (clusterSkeletonSlot == 0u)
+    {
+        return slotZeroRow;
+    }
+    return CLodClusterSkinningRow(drawRecordIndex, sourceSkinningSlot, assemblyTransformIndex, clusterSkeletonSlot);
+}
+
+// Whether the caches of posed clusters may hold those of a skinning row: the wind evaluated it this frame for a view that draws it.
+// An entry holds one row's pose and has the row in its key.
+bool CLodDynamicWindRowIsVisible(uint skinningRow, uint visibleMembershipDescriptorIndex)
+{
+    if (!ClodHostSkinningRowIsDynamicWind(skinningRow))
+    {
+        return false;
+    }
+    StructuredBuffer<uint> visibleMembership = ResourceDescriptorHeap[visibleMembershipDescriptorIndex];
+    return visibleMembership[ClodHostDynamicWindRowIndex(skinningRow)] != 0u;
+}
+
+// The joint in the skeleton of CLodClusterSkinningRow.
+uint ResolveAssemblyBoneIndex(uint boneName, uint assemblyTransformIndex)
+{
+    // A part with a remap has one skeleton, so its names are joints.
     const CLodAssemblyPlacement placement = CLodLoadAssemblyPlacement(assemblyTransformIndex);
-    return localJointId < placement.boneRemapCount
-        ? CLodLoadAssemblyBoneRemapIndex(placement.boneRemapBase + localJointId)
-        : localJointId;
+    return boneName < placement.boneRemapCount
+        ? CLodLoadAssemblyBoneRemapIndex(placement.boneRemapBase + boneName)
+        : CLodJointOfName(boneName);
 }
 
 SkinningInfluences ResolveAssemblySkinningInfluences(SkinningInfluences skinning, uint assemblyTransformIndex)
@@ -20,6 +64,8 @@ SkinningInfluences ResolveAssemblySkinningInfluences(SkinningInfluences skinning
     const CLodAssemblyPlacement placement = CLodLoadAssemblyPlacement(assemblyTransformIndex);
     if (placement.boneRemapCount == 0u)
     {
+        skinning.joints0 = uint4(CLodJointOfName(skinning.joints0.x), CLodJointOfName(skinning.joints0.y), CLodJointOfName(skinning.joints0.z), CLodJointOfName(skinning.joints0.w));
+        skinning.joints1 = uint4(CLodJointOfName(skinning.joints1.x), CLodJointOfName(skinning.joints1.y), CLodJointOfName(skinning.joints1.z), CLodJointOfName(skinning.joints1.w));
         return skinning;
     }
 

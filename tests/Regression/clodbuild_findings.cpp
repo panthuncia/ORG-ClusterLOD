@@ -286,8 +286,9 @@ int StaleSkeleton()
 {
 	SetSkeletonReferenceValidator(&ValidateSkeleton);
 	ClusterLODPrebuildArtifacts built = Build(SmallSheet(), GetDefaultBuilderSettings());
-	built.prebuiltData.assemblySkeletonArtifact.id.digest[0] = 1u;
-	built.prebuiltData.assemblySkeletonArtifact.jointCount = 1u;
+	built.prebuiltData.skeletonSlots.resize(1u);
+	built.prebuiltData.skeletonSlots[0].skeleton.id.digest[0] = 1u;
+	built.prebuiltData.skeletonSlots[0].skeleton.jointCount = 1u;
 	CLodCacheLoader::MeshCacheIdentity identity;
 	identity.sourceIdentifier = "clodbuild.source";
 	identity.primPath = "/skeleton";

@@ -89,15 +89,23 @@ struct CLodClusterCullHeader
 	DirectX::XMFLOAT4 bounds = {}; // [0] bind-pose culling sphere
 	uint32_t payloadBase = 0; // [4]
 	uint32_t primitiveCountAndRefinedGroup = 0; // [5]
-	uint32_t boneListOffset = 0; // [6]
+	uint32_t bonesAndSkeletonSlot = 0; // [6] boneListOffset: in bone indices. skeletonSlot: the slot of all the names in the list and in the vertices or cubes
 	uint32_t kindFlagsAndBoneCount = 0; // [7] link: what the cluster refines into (CLodPackLinkName), 0 for original geometry
 };
 static_assert(sizeof(CLodClusterCullHeader) == 32u);
 static_assert(offsetof(CLodClusterCullHeader, bounds) == 0u);
 static_assert(offsetof(CLodClusterCullHeader, payloadBase) == 16u);
 static_assert(offsetof(CLodClusterCullHeader, primitiveCountAndRefinedGroup) == 20u);
-static_assert(offsetof(CLodClusterCullHeader, boneListOffset) == 24u);
+static_assert(offsetof(CLodClusterCullHeader, bonesAndSkeletonSlot) == 24u);
 static_assert(offsetof(CLodClusterCullHeader, kindFlagsAndBoneCount) == 28u);
+constexpr uint32_t CLodClusterCullBoneListOffset(const CLodClusterCullHeader& record) { return record.bonesAndSkeletonSlot & 0xFFFFFu; }
+constexpr uint32_t CLodClusterCullSkeletonSlot(const CLodClusterCullHeader& record) { return (record.bonesAndSkeletonSlot >> 20u) & 0x3FFu; }
+// bonesAndSkeletonSlot's word; throws std::out_of_range when a part does not fit.
+constexpr uint32_t CLodPackClusterBones(uint32_t boneListOffset, uint32_t skeletonSlot)
+{
+	return clod_format_detail::Pack(boneListOffset, 0u, 20u, "CLod page format: CLodClusterCullHeader.boneListOffset does not fit in 20 bits") |
+		clod_format_detail::Pack(skeletonSlot, 20u, 10u, "CLod page format: CLodClusterCullHeader.skeletonSlot does not fit in 10 bits");
+}
 constexpr uint32_t CLodClusterCullKind(const CLodClusterCullHeader& record) { return record.kindFlagsAndBoneCount & 0x1u; }
 constexpr uint32_t CLodClusterCullFlags(const CLodClusterCullHeader& record) { return (record.kindFlagsAndBoneCount >> 1u) & 0xFu; }
 constexpr uint32_t CLodClusterCullBoneCount(const CLodClusterCullHeader& record) { return (record.kindFlagsAndBoneCount >> 5u) & 0x7FFu; }
@@ -278,8 +286,8 @@ struct CLodPartInstanceRecord
 	uint32_t partName = 0; // [12] part: 0 for a part within this one, else 1 + the part reference (CLodPartReference). flags: CLOD_INSTANCE_NAME_FLAG_*
 	uint32_t materialBase = 0; // [13] added to the part's material slots
 	uint32_t firstBoneRemap = 0; // [14] in the page's bone remaps
-	uint16_t boneRemapCount = 0; // [15] 0: the part's bones are this part's
-	uint16_t boneRemapFlags = 0; // [15 high]
+	uint16_t boneRemapCount = 0; // [15] 0: the part's bones are this part's, else the remap gives joints in the slot skinBase
+	uint16_t skinBase = 0; // [15 high] added to the skeleton slots of the part's clusters
 };
 static_assert(sizeof(CLodPartInstanceRecord) == 64u);
 static_assert(offsetof(CLodPartInstanceRecord, row0) == 0u);
@@ -289,7 +297,7 @@ static_assert(offsetof(CLodPartInstanceRecord, partName) == 48u);
 static_assert(offsetof(CLodPartInstanceRecord, materialBase) == 52u);
 static_assert(offsetof(CLodPartInstanceRecord, firstBoneRemap) == 56u);
 static_assert(offsetof(CLodPartInstanceRecord, boneRemapCount) == 60u);
-static_assert(offsetof(CLodPartInstanceRecord, boneRemapFlags) == 62u);
+static_assert(offsetof(CLodPartInstanceRecord, skinBase) == 62u);
 constexpr uint32_t CLodPartInstancePart(const CLodPartInstanceRecord& record) { return record.partName & 0x1FFFFu; }
 constexpr uint32_t CLodPartInstanceFlags(const CLodPartInstanceRecord& record) { return record.partName >> 17u; }
 // partName's word; throws std::out_of_range when a part does not fit.
@@ -449,6 +457,22 @@ constexpr uint32_t CLodPackRunAddress(uint32_t run, uint32_t entry)
 		clod_format_detail::Pack(entry, 16u, 15u, "CLod page format: CLodRunAddress.entry does not fit in 15 bits");
 }
 
+// A bone as vertices, bone lists and voxel cubes name it: a joint of one of the part's skeletons. No skeleton has the joint 0x3FFFFF, so CLOD_VOXEL_STATIC_BONE_INDEX is never a name.
+struct CLodJointName
+{
+	uint32_t word = 0; // [0]
+};
+static_assert(sizeof(CLodJointName) == 4u);
+static_assert(offsetof(CLodJointName, word) == 0u);
+constexpr uint32_t CLodJointNameJoint(const CLodJointName& record) { return record.word & 0x3FFFFFu; }
+constexpr uint32_t CLodJointNameSlot(const CLodJointName& record) { return record.word >> 22u; }
+// word's word; throws std::out_of_range when a part does not fit.
+constexpr uint32_t CLodPackJointName(uint32_t joint, uint32_t slot)
+{
+	return clod_format_detail::Pack(joint, 0u, 22u, "CLod page format: CLodJointName.joint does not fit in 22 bits") |
+		clod_format_detail::Pack(slot, 22u, 10u, "CLod page format: CLodJointName.slot does not fit in 10 bits");
+}
+
 // A triangle page's header. A section the page does not have has offset 0.
 struct CLodPageHeader
 {
@@ -493,7 +517,7 @@ struct CLodMeshletDescriptor
 	DirectX::XMFLOAT4 bounds = {}; // [0] bind-pose culling sphere
 	uint32_t positionByteOffset = 0; // [4]
 	uint32_t triangleCountAndRefinedGroup = 0; // [5] refinedGroup: the mesh-local group this cluster refines into, -1 for original geometry
-	uint32_t boneListOffset = 0; // [6] in bone indices
+	uint32_t bonesAndSkeletonSlot = 0; // [6] boneListOffset: in bone indices. skeletonSlot: the slot of all the names in the list and in the vertices or cubes
 	uint32_t kindFlagsAndBoneCount = 0; // [7] as CLodClusterCullHeader's
 	uint32_t vertexAttributeOffset = 0; // [8] in vertices: into normals, tangent frames, colours, joints and weights
 	uint32_t triangleByteOffset = 0; // [9]
@@ -508,7 +532,7 @@ static_assert(sizeof(CLodMeshletDescriptor) == 64u);
 static_assert(offsetof(CLodMeshletDescriptor, bounds) == 0u);
 static_assert(offsetof(CLodMeshletDescriptor, positionByteOffset) == 16u);
 static_assert(offsetof(CLodMeshletDescriptor, triangleCountAndRefinedGroup) == 20u);
-static_assert(offsetof(CLodMeshletDescriptor, boneListOffset) == 24u);
+static_assert(offsetof(CLodMeshletDescriptor, bonesAndSkeletonSlot) == 24u);
 static_assert(offsetof(CLodMeshletDescriptor, kindFlagsAndBoneCount) == 28u);
 static_assert(offsetof(CLodMeshletDescriptor, vertexAttributeOffset) == 32u);
 static_assert(offsetof(CLodMeshletDescriptor, triangleByteOffset) == 36u);
@@ -526,6 +550,8 @@ constexpr uint32_t CLodPackTriangleCountAndRefinedGroup(uint32_t triangleCount, 
 	return clod_format_detail::Pack(triangleCount, 0u, 16u, "CLod page format: CLodMeshletDescriptor.triangleCount does not fit in 16 bits") |
 		clod_format_detail::Pack(int64_t{ refinedGroup } + 1, 16u, 16u, "CLod page format: CLodMeshletDescriptor.refinedGroup does not fit in 16 bits");
 }
+constexpr uint32_t CLodDescBoneListOffset(const CLodMeshletDescriptor& record) { return record.bonesAndSkeletonSlot & 0xFFFFFu; }
+constexpr uint32_t CLodDescSkeletonSlot(const CLodMeshletDescriptor& record) { return (record.bonesAndSkeletonSlot >> 20u) & 0x3FFu; }
 constexpr uint32_t CLodDescBoneCount(const CLodMeshletDescriptor& record) { return (record.kindFlagsAndBoneCount >> 5u) & 0x7FFu; }
 constexpr uint32_t CLodDescVertexCount(const CLodMeshletDescriptor& record) { return record.packedVertexCount >> 24u; }
 // packedVertexCount's word; throws std::out_of_range when a part does not fit.
@@ -622,7 +648,7 @@ struct CLodVoxelClusterRecord
 	DirectX::XMFLOAT4 bounds = {}; // [0] bind-pose culling sphere
 	uint32_t firstCube = 0; // [4]
 	uint32_t cubeCount = 0; // [5]
-	uint32_t boneListOffset = 0; // [6] in bone indices
+	uint32_t bonesAndSkeletonSlot = 0; // [6] boneListOffset: in bone indices. skeletonSlot: the slot of all the names in the list and in the vertices or cubes
 	uint32_t kindFlagsAndBoneCount = 0; // [7] as CLodClusterCullHeader's
 	DirectX::XMFLOAT4 aabbMinAndVoxelWidth = {}; // [8]
 	uint16_t resolution = 0; // [12] of the group's grid
@@ -634,13 +660,15 @@ static_assert(sizeof(CLodVoxelClusterRecord) == 64u);
 static_assert(offsetof(CLodVoxelClusterRecord, bounds) == 0u);
 static_assert(offsetof(CLodVoxelClusterRecord, firstCube) == 16u);
 static_assert(offsetof(CLodVoxelClusterRecord, cubeCount) == 20u);
-static_assert(offsetof(CLodVoxelClusterRecord, boneListOffset) == 24u);
+static_assert(offsetof(CLodVoxelClusterRecord, bonesAndSkeletonSlot) == 24u);
 static_assert(offsetof(CLodVoxelClusterRecord, kindFlagsAndBoneCount) == 28u);
 static_assert(offsetof(CLodVoxelClusterRecord, aabbMinAndVoxelWidth) == 32u);
 static_assert(offsetof(CLodVoxelClusterRecord, resolution) == 48u);
 static_assert(offsetof(CLodVoxelClusterRecord, run) == 50u);
 static_assert(offsetof(CLodVoxelClusterRecord, uvDensity) == 52u);
 static_assert(offsetof(CLodVoxelClusterRecord, refinedGroup) == 60u);
+constexpr uint32_t CLodVoxelClusterBoneListOffset(const CLodVoxelClusterRecord& record) { return record.bonesAndSkeletonSlot & 0xFFFFFu; }
+constexpr uint32_t CLodVoxelClusterSkeletonSlot(const CLodVoxelClusterRecord& record) { return (record.bonesAndSkeletonSlot >> 20u) & 0x3FFu; }
 constexpr uint32_t CLodVoxelClusterFlags(const CLodVoxelClusterRecord& record) { return (record.kindFlagsAndBoneCount >> 1u) & 0xFu; }
 constexpr uint32_t CLodVoxelClusterBoneCount(const CLodVoxelClusterRecord& record) { return (record.kindFlagsAndBoneCount >> 5u) & 0x7FFu; }
 
