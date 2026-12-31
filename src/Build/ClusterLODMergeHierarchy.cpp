@@ -197,7 +197,7 @@ namespace
 	}
 
 	Representation LeafRepresentation(const ClusterLODMergeGeometry& g, const ClusterLODMergeItem& item, uint32_t entity, const ClusterLODMergeSettings& settings,
-		uint32_t moreUvSets)
+		std::span<const uint32_t> slotOf, uint32_t moreUvSets)
 	{
 		Representation rep;
 		const XMMATRIX m = XMLoadFloat4x4(&item.partToHierarchy);
@@ -229,6 +229,7 @@ namespace
 					v.uv = source < g.uvs.size() ? g.uvs[source] : XMFLOAT2(0, 0);
 					v.color = source < g.colors.size() ? g.colors[source] : XMFLOAT3(1, 1, 1);
 					v.slot = item.materialBase + slot;
+					if (v.slot < slotOf.size()) v.slot = slotOf[v.slot];
 					v.item = entity;
 					rep.vertices.push_back(v);
 					for (uint32_t set = 0; set < moreUvSets; ++set) {
@@ -562,12 +563,13 @@ namespace
 		const ClusterLODMergeSettings& settings;
 		uint32_t moreUvSets = 0;
 		uint32_t coverageUvSets = 0; // the further UV sets that ClusterLODMergeSettings::slotCoverage reads
+		std::span<const uint32_t> slotOf; // by palette slot, the first with its material; empty when all differ
 		SimplerSources& simpler;
 
 		Representation Of(uint32_t item, uint32_t geometry, uint32_t uvSets) const
 		{
 			static const ClusterLODMergeGeometry none;
-			return LeafRepresentation(items[item].keepOpen != 0u ? none : geometries[geometry], items[item], settings.sharedItemBorders ? 0u : item, settings, uvSets);
+			return LeafRepresentation(items[item].keepOpen != 0u ? none : geometries[geometry], items[item], settings.sharedItemBorders ? 0u : item, settings, slotOf, uvSets);
 		}
 		Representation Triangles(uint32_t item) const { return Of(item, items[item].geometry, moreUvSets); }
 		Representation VoxelSource(uint32_t item) const { return Of(item, items[item].voxelGeometry, coverageUvSets); }
@@ -586,7 +588,7 @@ namespace
 			if (source == nullptr) return VoxelSource(item);
 			const uint32_t geometry = items[item].voxelGeometry;
 			return LeafRepresentation(Thinned(geometries[geometry], simpler.PiecesOf(geometry), *source, item, share, 0.5f * width / MaxScale(items[item].partToHierarchy)),
-				items[item], settings.sharedItemBorders ? 0u : item, settings, coverageUvSets);
+				items[item], settings.sharedItemBorders ? 0u : item, settings, slotOf, coverageUvSets);
 		}
 	};
 
@@ -1734,7 +1736,13 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 	for (const VoxelCoverageMaterial& material : settings.slotCoverage) coverageUvSets = (std::max)(coverageUvSets, material.sampler ? material.uvSet : 0u);
 
 	SimplerSources simpler(geometries);
-	const ItemGeometry itemGeometry{ geometries, items, settings, moreUvSets, coverageUvSets, simpler };
+	std::vector<uint32_t> slotOf;
+	if (!settings.slotMaterials.empty()) {
+		if (settings.slotMaterials.size() != (std::max)(settings.materialSlotCount, 1u)) throw std::runtime_error("merge hierarchy: slotMaterials' size differs from materialSlotCount");
+		std::unordered_map<uint32_t, uint32_t> firstSlot;
+		for (const uint32_t material : settings.slotMaterials) slotOf.push_back(firstSlot.try_emplace(material, static_cast<uint32_t>(slotOf.size())).first->second);
+	}
+	const ItemGeometry itemGeometry{ geometries, items, settings, moreUvSets, coverageUvSets, slotOf, simpler };
 
 	// One pass per branch: the triangle pass alone without voxel items (its groups untagged).
 	struct Pass

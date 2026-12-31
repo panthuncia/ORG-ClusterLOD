@@ -141,6 +141,10 @@ struct ClusterLODMergeSettings
 	// empty.
 	std::vector<ClusterLODExternalPart> externalParts;
 	std::vector<uint32_t> paletteParts;
+	// By palette slot, a number for its material; empty when all differ. A palette can name a material many times (an assembly's has a
+	// range of slots for each list of materials its parts have). Merged nodes draw all of a material with the first slot that has it: every
+	// slot of a node is voxel groups, clusters and leaves of its own. Not copied.
+	std::span<const uint32_t> slotMaterials;
 	// What each palette slot's material lets through: a node's voxels are made from the rest. Slots past the end, and those of embedded
 	// meshes, let nothing through. Not copied.
 	std::span<const VoxelCoverageMaterial> slotCoverage;
