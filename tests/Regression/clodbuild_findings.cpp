@@ -582,7 +582,7 @@ int MergeThinned(bool cutout, ThinnedShape shape)
 
 	// Both draw the right half of the texture alone. Set 1 is u + 0.5, so the second material draws the left half of the leaves.
 	const auto rightHalf = [](const VoxelCoverageHit& hit) { return VoxelCoverageMaterialSample{ .accepted = hit.uv.x - std::floor(hit.uv.x) >= 0.5f }; };
-	const std::array coverage{ VoxelCoverageMaterial{ rightHalf, 0u, "right" }, VoxelCoverageMaterial{ rightHalf, 1u, "left" } };
+	const std::array coverage{ VoxelCoverageMaterial{ rightHalf, 0u, "right" }, VoxelCoverageMaterial{ rightHalf, 1u, "left", true } };
 
 	ClusterLODMergeStats stats{};
 	const auto build = [&](uint32_t most) {
@@ -606,7 +606,8 @@ int MergeThinned(bool cutout, ThinnedShape shape)
 					const auto normals = org::clod::sggx::DecodeAxialSGGX(cell.sggxAxisAndSigmas);
 					const float sum = normals.xx + normals.yy + normals.zz;
 					node.facing[{ slot, cell.x, cell.y, cell.z }] = { normals.xx / sum, normals.yy / sum, normals.zz / sum };
-					node.hidden += (slot == 0u ? cell.uv.x < 0.499f : cell.uv.x > 0.501f) ? 1u : 0u;
+					// With the materials a cell keeps the coordinate of the set its material reads, where the right half is drawn; else that of the first set.
+					node.hidden += (cutout ? cell.uv.x < 0.499f || cell.uv.x > 1.001f : slot == 0u ? cell.uv.x < 0.499f : cell.uv.x > 0.501f) ? 1u : 0u;
 					const auto beside = [&](float at, float low, uint32_t index) { return std::fabs(at - low - (static_cast<float>(index) + 0.5f) * voxels.voxelWidth) <= voxels.voxelWidth; };
 					node.strays += std::ranges::any_of(view.items.positions, [&](const XMFLOAT3& p) {
 						return beside(p.x, voxels.aabbMin.x, cell.x) && beside(p.y, voxels.aabbMin.y, cell.y) && beside(p.z, voxels.aabbMin.z, cell.z);

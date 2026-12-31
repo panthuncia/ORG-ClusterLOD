@@ -1785,6 +1785,10 @@ namespace
 		}
 
 		weight = sample.weight;
+		if (sample.overrideUv && std::isfinite(sample.uv.x) && std::isfinite(sample.uv.y))
+		{
+			hit.uv = sample.uv;
+		}
 		if (sample.overrideNormal &&
 			std::isfinite(sample.normal.x) &&
 			std::isfinite(sample.normal.y) &&
@@ -1919,7 +1923,7 @@ namespace
 				nearestTriangleIndex = triLocalIdx;
 				nearestChartId = triangleSample.uvChartId;
 				nearestNormal = candidateNormal;
-				nearestUv = candidateUv;
+				nearestUv = materialHit.uv;
 				nearestWeight = candidateWeight;
 				break;
 			}

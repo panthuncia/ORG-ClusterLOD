@@ -34,7 +34,7 @@ ClusterLODPrebuildArtifacts MeshIngest::BuildClusterLODArtifacts(
 				std::memcpy(withFurtherSet.data() + v * vertexSize + m_vertexSize, &m_attributeSets[set].values[v], sizeof(DirectX::XMFLOAT2));
 			}
 			vertices = &withFurtherSet;
-			ofFurtherSet = clod_detail::VoxelCoverageSamplerAt(m_coverageMaterial->sampler, m_vertexSize);
+			ofFurtherSet = clod_detail::VoxelCoverageSamplerAt(*m_coverageMaterial, m_vertexSize);
 			coverageMaterialSampler = &ofFurtherSet;
 		}
 	}

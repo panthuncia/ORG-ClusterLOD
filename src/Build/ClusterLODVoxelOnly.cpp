@@ -60,9 +60,9 @@ using namespace clod_detail;
 
 namespace clod_detail
 {
-	VoxelCoverageMaterialSampler VoxelCoverageSamplerAt(VoxelCoverageMaterialSampler sampler, size_t uvOffset)
+	VoxelCoverageMaterialSampler VoxelCoverageSamplerAt(const VoxelCoverageMaterial& material, size_t uvOffset)
 	{
-		return [sampler = std::move(sampler), uvOffset](const VoxelCoverageHit& hit) {
+		return [sampler = material.sampler, keep = material.voxelsKeepUvSet, uvOffset](const VoxelCoverageHit& hit) {
 			VoxelCoverageHit moved = hit;
 			moved.uv = {};
 			for (uint32_t corner = 0; corner < 3u; ++corner)
@@ -72,7 +72,13 @@ namespace clod_detail
 				moved.uv.x += uv.x * hit.barycentrics[corner];
 				moved.uv.y += uv.y * hit.barycentrics[corner];
 			}
-			return sampler(moved);
+			VoxelCoverageMaterialSample sample = sampler(moved);
+			if (keep)
+			{
+				sample.overrideUv = true;
+				sample.uv = moved.uv;
+			}
+			return sample;
 		};
 	}
 

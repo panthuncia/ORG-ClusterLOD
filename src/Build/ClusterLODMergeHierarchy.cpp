@@ -1032,7 +1032,7 @@ namespace
 			if (slot >= settings.slotCoverage.size() || !settings.slotCoverage[slot].sampler) continue;
 			const VoxelCoverageMaterial& material = settings.slotCoverage[slot];
 			samplers.emplace(slot, material.uvSet == 0u ? material.sampler
-				: clod_detail::VoxelCoverageSamplerAt(material.sampler, kVertexStride + (material.uvSet - 1u) * sizeof(XMFLOAT2)));
+				: clod_detail::VoxelCoverageSamplerAt(material, kVertexStride + (material.uvSet - 1u) * sizeof(XMFLOAT2)));
 		}
 		std::map<uint32_t, clod_detail::MergeVoxelCoverage> coverage; // by palette slot, for every width that is tried
 		for (uint32_t attempt = 0; attempt < 12u; ++attempt) {

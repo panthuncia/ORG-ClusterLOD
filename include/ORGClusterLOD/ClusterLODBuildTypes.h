@@ -50,6 +50,8 @@ struct VoxelCoverageMaterialSample
 	bool accepted = true;
 	bool overrideNormal = false;
 	DirectX::XMFLOAT3 normal{ 0.0f, 0.0f, 1.0f };
+	bool overrideUv = false; // the voxel keeps this texture coordinate in place of the hit's
+	DirectX::XMFLOAT2 uv{};
 	float weight = 1.0f;
 };
 
@@ -60,8 +62,10 @@ using VoxelCoverageMaterialSampler = std::function<VoxelCoverageMaterialSample(c
 struct VoxelCoverageMaterial
 {
 	VoxelCoverageMaterialSampler sampler; // empty: nothing. Called from several threads at once.
-	uint32_t uvSet = 0; // the UV set that VoxelCoverageHit::uv and triangleUvs hold for it. The voxels themselves keep set 0.
+	uint32_t uvSet = 0; // the UV set that VoxelCoverageHit::uv and triangleUvs hold for it
 	std::string identity; // names what the sampler does, for the caller's cache identities. The builder does not read it.
+	// A voxel has one UV, which the material reads for every set: that of uvSet, or of set 0.
+	bool voxelsKeepUvSet = false;
 };
 
 namespace clod_texture { struct Texture; }

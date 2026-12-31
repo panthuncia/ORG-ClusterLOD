@@ -179,7 +179,7 @@ namespace org::clod::clod_detail {
 		uint32_t cubes = 0;
 	};
 	// The material's sampler for vertices that hold its UV set at this byte offset.
-	VoxelCoverageMaterialSampler VoxelCoverageSamplerAt(VoxelCoverageMaterialSampler sampler, size_t uvOffset);
+	VoxelCoverageMaterialSampler VoxelCoverageSamplerAt(const VoxelCoverageMaterial& material, size_t uvOffset);
 
 	// The triangles to trace, made by the first voxelization of them and used again for other widths.
 	struct MergeVoxelCoverage
