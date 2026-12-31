@@ -43,10 +43,16 @@ namespace {
 PagePool::PagePool(const Config& config)
 	: m_config(config)
 {
+	m_config.smallSlabSize = std::min(m_config.smallSlabSize, m_config.slabSize);
+	if (m_config.slabSize % m_config.smallSlabSize != 0u || m_config.smallSlabSize < 2u * std::min(m_config.largestSmallPage, m_config.pageSizes.back()))
+		throw std::invalid_argument("PagePool: a large slab is whole small ones, and a small one has at least two pages");
+	uint32_t smaller = 0u;
 	for (const uint32_t pageSize : m_config.pageSizes) {
-		if (pageSize < (1u << kPageAddressStepShift) || (pageSize & (pageSize - 1u)) != 0u || m_config.slabSize < 2u * pageSize || m_config.pinnedSlabSize < 2u * pageSize)
-			throw std::invalid_argument("PagePool: pages are powers of two of at least 4 KiB, and a slab has at least two");
+		if (pageSize <= smaller || pageSize % (1u << kPageAddressStepShift) != 0u || m_config.slabSize < 2u * pageSize || m_config.pinnedSlabSize < 2u * pageSize)
+			throw std::invalid_argument("PagePool: page sizes are ascending multiples of 4 KiB, and a slab has at least two pages");
+		smaller = pageSize;
 	}
+	for (uint32_t c = 0u; c < kPageSizeClassCount; ++c) m_classOfSteps.resize(m_config.pageSizes[c] >> kPageAddressStepShift, static_cast<uint8_t>(c));
 	if (m_config.bufferBytes > kMaxBufferBytes) throw std::invalid_argument("PagePool buffers are limited to 1 GiB: page addresses have 18 bits of 4 KiB steps");
 	m_slabResourceGroup = std::make_shared<org::ResourceGroup>(m_config.debugName + "::Slabs");
 	MakePool(Role::Streaming, m_config.streamingBytes);
@@ -78,7 +84,7 @@ PagePool::~PagePool() {
 }
 
 void PagePool::MakePool(Role role, uint64_t bytes) {
-	const uint32_t slabBytes = role == Role::Pinned ? m_config.pinnedSlabSize : m_config.slabSize;
+	const uint32_t slabBytes = UnitBytes(role);
 	const uint64_t mostSlabs = m_config.bufferBytes / slabBytes;
 	for (uint64_t slabs = bytes / slabBytes; slabs != 0u;) {
 		const uint64_t count = std::min(slabs, mostSlabs);
@@ -86,7 +92,11 @@ void PagePool::MakePool(Role role, uint64_t bytes) {
 		SlabPool::Desc desc{};
 		desc.buffer = { .name = m_config.debugName + "::Buffer" + std::to_string(m_pools.size()), .limitBytes = count * slabBytes, .slabBytes = slabBytes,
 			.use = org::SlabUse::Buffer, .unorderedAccess = false };
-		desc.groups.assign(kPageSizeClassCount, { .slabsPerRun = 1u, .capacity = slabBytes });
+		for (uint32_t c = 0u; c < kPageSizeClassCount; ++c) {
+			const uint32_t units = SlabBytes(role, c) / slabBytes;
+			desc.groups.push_back({ .slabsPerRun = units, .capacity = SlabCapacity(role, c),
+				.place = { .every = units, .atTheEnd = units == 1u && role == Role::Streaming } });
+		}
 		desc.settleTicks = m_config.settleTicks;
 		desc.quietTicks = m_config.quietTicks;
 		// Only slabs without a page go: idle pages stay until their class needs room.
@@ -119,7 +129,7 @@ void PagePool::Refill(Slab& slab) {
 
 void PagePool::OpenSlab(uint32_t slabIndex, uint32_t classIndex) {
 	Slab& slab = m_slabs[slabIndex];
-	const uint32_t pageCount = (slab.role == Role::Pinned ? m_config.pinnedSlabSize : m_config.slabSize) / m_config.pageSizes[classIndex];
+	const uint32_t pageCount = SlabBytes(slab.role, classIndex) / m_config.pageSizes[classIndex];
 	const auto [first, capacity] = AcquirePageIds(pageCount);
 	{
 		std::unique_lock lock(m_slabMutex);
@@ -140,7 +150,7 @@ void PagePool::CloseSlab(uint32_t slabIndex) {
 	Slab& slab = m_slabs[slabIndex];
 	if (slab.used != 0u) throw std::logic_error("PagePool: a slab goes that has pages in use");
 	const uint32_t first = (slab.pool << kPageAddressOffsetBits) | static_cast<uint32_t>(slab.byteOffset >> kPageAddressStepShift);
-	const uint32_t bytes = slab.role == Role::Pinned ? m_config.pinnedSlabSize : m_config.slabSize;
+	const uint32_t bytes = SlabBytes(slab.role, slab.classIndex);
 	m_changes.gone.push_back({ first, first + (bytes >> kPageAddressStepShift) - 1u });
 	m_freePageIdRanges.push_back({ slab.firstPageID, slab.pageIdCapacity });
 	if (slabIndex == m_leavingSlab) {
@@ -155,8 +165,9 @@ void PagePool::CloseSlab(uint32_t slabIndex) {
 uint64_t PagePool::RoomFor(Role role, uint32_t classIndex, const Tick& tick) const {
 	const Demand& demand = m_demand[RoleIndex(role)][classIndex];
 	if (role == Role::Streaming && m_moveTarget != UINT32_MAX) {
-		// The next slab without memory is the one that was given up for this class.
-		return classIndex == m_moveTarget ? std::max<uint64_t>(demand.wanted, m_config.slabSize) : 0u;
+		// The next slab without memory is the one that was given up for this class. One, whatever the class wants: until it has asked for that, no
+		// class gets another.
+		return classIndex == m_moveTarget ? SlabCapacity(role, classIndex) : 0u;
 	}
 	if (role == Role::Streaming && !tick.ahead[classIndex]) return demand.wanted;
 	const uint64_t lately = std::min(demand.taken + demand.takenBefore, kMostAheadBytes[RoleIndex(role)]);
@@ -178,7 +189,7 @@ const PagePool::Changes& PagePool::Update(const Tick& tick) {
 	std::array<std::array<uint64_t, kPageSizeClassCount>, 2> room{};
 	for (const Role role : { Role::Streaming, Role::Pinned })
 		for (uint32_t c = 0u; c < kPageSizeClassCount; ++c) room[RoleIndex(role)][c] = RoomFor(role, c, tick);
-	m_canGrow = false;
+	m_canGrow.fill(false);
 	for (Pool& pool : m_pools) {
 		const uint32_t slabCount = pool.slabs->SlabCount();
 		for (uint32_t index = 0u; index < slabCount; ++index) {
@@ -211,12 +222,24 @@ const PagePool::Changes& PagePool::Update(const Tick& tick) {
 			need[c] -= std::min(need[c], has);
 		}
 		if (pool.role == Role::Streaming) {
-			const auto memory = pool.slabs->Buffer().Figures();
-			if (!pool.slabs->Full() && memory.mappedBytes + memory.mappingBytes + memory.retiringBytes < memory.limitBytes) m_canGrow = true;
+			// It depends on the length of the run alone, and the classes are in the order of that.
+			for (uint32_t c = 0u; c < kPageSizeClassCount; ++c) {
+				const bool same = c != 0u && SlabBytes(pool.role, c) == SlabBytes(pool.role, c - 1u);
+				m_canGrow[c] = same ? m_canGrow[c - 1u] : m_canGrow[c] || pool.slabs->CanGet(c);
+			}
 		}
 	}
 	// The class that waits for a slab has asked for the one that went, or has room without it.
-	if (m_moveTarget != UINT32_MAX && m_leavingSlab == UINT32_MAX && room[RoleIndex(Role::Streaming)][m_moveTarget] == 0u) m_moveTarget = UINT32_MAX;
+	if (m_moveTarget != UINT32_MAX && m_leavingSlab == UINT32_MAX && room[RoleIndex(Role::Streaming)][m_moveTarget] == 0u) {
+		m_moveTarget = UINT32_MAX;
+		m_leavingNext.clear();
+	}
+	while (m_leavingSlab == UINT32_MAX && !m_leavingNext.empty()) {
+		const uint32_t next = m_leavingNext.back();
+		m_leavingNext.pop_back();
+		// It may have gone by itself.
+		if (m_slabs[next].state == SlabPool::State::Open) StartLeaving(next, m_moveTarget);
+	}
 	for (auto& classes : m_demand)
 		for (Demand& demand : classes) demand.wanted = 0u;
 	UpdateFigures();
@@ -230,16 +253,16 @@ void PagePool::UpdateFigures() {
 	m_memoryUse = {};
 	for (const Slab& slab : m_slabs) {
 		if (slab.state == SlabPool::State::None) continue;
-		slabs[RoleIndex(slab.role)] += slab.role == Role::Pinned ? m_config.pinnedSlabSize : m_config.slabSize;
+		slabs[RoleIndex(slab.role)] += SlabBytes(slab.role, slab.classIndex);
 		pages[RoleIndex(slab.role)] += uint64_t{ slab.used } * m_config.pageSizes[slab.classIndex];
 		if (slab.used != 0u) m_classUsed[RoleIndex(slab.role)][slab.classIndex] = true;
 		m_memoryUse.cold += uint64_t{ slab.cold } * m_config.pageSizes[slab.classIndex];
 		if (slab.role != Role::Streaming || slab.used != 0u) continue;
-		if (slab.state == SlabPool::State::Closing) m_memoryUse.leaving += m_config.slabSize;
+		if (slab.state == SlabPool::State::Closing) m_memoryUse.leaving += SlabBytes(slab.role, slab.classIndex);
 		else ++empty[slab.classIndex];
 	}
 	// A class keeps room for its next pages, which can be a slab. The other empty ones close once they stayed empty.
-	for (const uint32_t count : empty) m_memoryUse.leaving += uint64_t{ count > 1u ? count - 1u : 0u } * m_config.slabSize;
+	for (uint32_t c = 0u; c < kPageSizeClassCount; ++c) m_memoryUse.leaving += uint64_t{ empty[c] > 1u ? empty[c] - 1u : 0u } * SlabBytes(Role::Streaming, c);
 	for (const Pool& pool : m_pools) {
 		const auto memory = pool.slabs->Buffer().Figures();
 		m_memoryUse.held += memory.mappedBytes + memory.mappingBytes + memory.retiringBytes;
@@ -263,11 +286,14 @@ bool PagePool::IsMemoryMoving() const {
 }
 
 bool PagePool::MoveSlabTo(uint32_t classIndex) {
-	if (m_moveTarget != UINT32_MAX || m_leavingSlab != UINT32_MAX) return false;
+	if (m_moveTarget != UINT32_MAX || m_leavingSlab != UINT32_MAX || m_noDonorTick[classIndex] == m_tick + 1u) return false;
 	for (const Pool& pool : m_pools) {
 		if (pool.role != Role::Streaming) continue;
 		const auto memory = pool.slabs->Buffer().Figures();
 		if (pool.slabs->Draining() || memory.mappingBytes + memory.retiringBytes != 0u) return false;
+		// Nor one that has its memory and is not open yet: its units look free here.
+		for (uint32_t c = 0u; c < kPageSizeClassCount; ++c)
+			if (pool.slabs->Coming(c) != 0u) return false;
 	}
 	std::array<uint32_t, kPageSizeClassCount> slabs{};
 	std::array<uint64_t, kPageSizeClassCount> spare{}; // pages that are free or cold
@@ -277,22 +303,55 @@ bool PagePool::MoveSlabTo(uint32_t classIndex) {
 		spare[slab.classIndex] += slab.pageCount - slab.used + slab.cold;
 	}
 	// The donor keeps a slab, and what its slab still uses fits in the rest. A class without any gets one all the same: its groups could
-	// never load.
+	// never load. The same for each class of several small slabs that go together.
 	const bool first = slabs[classIndex] == 0u;
-	uint32_t best = UINT32_MAX;
-	uint64_t bestHot = 0u;
-	for (uint32_t index = 0u; index < m_slabs.size(); ++index) {
-		const Slab& slab = m_slabs[index];
-		if (slab.role != Role::Streaming || slab.state != SlabPool::State::Open || slab.classIndex == classIndex || slabs[slab.classIndex] < 2u ||
-			(!first && spare[slab.classIndex] < slab.pageCount)) continue;
-		const uint64_t hot = uint64_t{ slab.used - slab.cold } * m_config.pageSizes[slab.classIndex];
-		if (best == UINT32_MAX || hot < bestHot) best = index, bestHot = hot;
+	const auto canLose = [&](std::span<const uint32_t> leaving) {
+		for (const uint32_t index : leaving) {
+			const uint32_t from = m_slabs[index].classIndex;
+			uint32_t count = 0u;
+			uint64_t pages = 0u;
+			for (const uint32_t other : leaving)
+				if (m_slabs[other].classIndex == from) ++count, pages += m_slabs[other].pageCount;
+			if (from == classIndex || slabs[from] <= count || (!first && spare[from] < pages)) return false;
+		}
+		return true;
+	};
+	std::vector<uint32_t> best;
+	uint64_t bestHot = UINT64_MAX;
+	const auto consider = [&](std::span<const uint32_t> leaving) {
+		if (leaving.empty() || !canLose(leaving)) return;
+		uint64_t hot = 0u;
+		for (const uint32_t index : leaving) hot += uint64_t{ m_slabs[index].used - m_slabs[index].cold } * m_config.pageSizes[m_slabs[index].classIndex];
+		if (hot >= bestHot) return;
+		bestHot = hot;
+		best.assign(leaving.begin(), leaving.end());
+	};
+	const bool forSmall = SlabBytes(Role::Streaming, classIndex) < m_config.slabSize;
+	const uint32_t units = m_config.slabSize / m_config.smallSlabSize; // of a large slab, which starts at a multiple of that
+	std::vector<uint32_t> together;
+	for (const Pool& pool : m_pools) {
+		if (pool.role != Role::Streaming) continue;
+		for (uint32_t place = 0u; place < pool.slabs->SlabCount(); place += units) {
+			together.clear();
+			const uint32_t end = std::min(place + units, pool.slabs->SlabCount());
+			for (uint32_t index = pool.firstSlab + place; index < pool.firstSlab + end; ++index)
+				if (m_slabs[index].state != SlabPool::State::None) together.push_back(index);
+			// One large slab, or small ones.
+			if (forSmall) for (const uint32_t& index : together) consider({ &index, 1u });
+			else if (end - place == units) consider(together);
+		}
 	}
-	if (best == UINT32_MAX) return false;
-	const Slab& slab = m_slabs[best];
-	spdlog::info("PagePool: slab {} goes from {} KiB to {} KiB pages ({} of {} taken, {} of those cold)", best, m_config.pageSizes[slab.classIndex] / 1024u,
-		m_config.pageSizes[classIndex] / 1024u, slab.used, slab.pageCount, slab.cold);
-	StartLeaving(best, classIndex);
+	if (best.empty()) {
+		m_noDonorTick[classIndex] = m_tick + 1u;
+		return false;
+	}
+	for (const uint32_t index : best) {
+		const Slab& slab = m_slabs[index];
+		spdlog::info("PagePool: slab {} goes from {} KiB to {} KiB pages ({} of {} taken, {} of those cold)", index, m_config.pageSizes[slab.classIndex] / 1024u,
+			m_config.pageSizes[classIndex] / 1024u, slab.used, slab.pageCount, slab.cold);
+	}
+	StartLeaving(best.front(), classIndex);
+	m_leavingNext.assign(best.begin() + 1, best.end());
 	return true;
 }
 
@@ -489,17 +548,9 @@ uint32_t PagePool::GetTotalPageCount() const {
 	return m_totalPageCapacity;
 }
 
-uint32_t PagePool::SelectPageSize(uint64_t payloadBytes) const {
-	return m_config.pageSizes[SelectPageSizeClassIndex(payloadBytes)];
-}
-
 uint32_t PagePool::SelectPageSizeClassIndex(uint64_t payloadBytes) const {
-	for (uint32_t index = 0u; index < static_cast<uint32_t>(m_config.pageSizes.size()); ++index) {
-		if (payloadBytes <= m_config.pageSizes[index]) {
-			return index;
-		}
-	}
-	return static_cast<uint32_t>(m_config.pageSizes.size() - 1u);
+	const uint64_t steps = payloadBytes != 0u ? (payloadBytes - 1u) >> kPageAddressStepShift : 0u;
+	return m_classOfSteps[std::min<uint64_t>(steps, m_classOfSteps.size() - 1u)];
 }
 
 uint32_t PagePool::GetPageSize(uint32_t globalPageID) const {

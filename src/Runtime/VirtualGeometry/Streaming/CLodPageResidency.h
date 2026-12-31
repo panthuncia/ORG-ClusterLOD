@@ -21,6 +21,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <ORGClusterLOD/Runtime/CLodPageClasses.h>
 #include <ORGClusterLOD/Runtime/CLodPartPages.h>
 
 namespace org::clod {
@@ -30,7 +31,7 @@ public:
 	// A page's index here: dense over the parts that are there, and reused after a part went. Streaming keeps its own state by it.
 	using Slot = uint32_t;
 	static constexpr Slot kNone = 0xFFFFFFFFu;
-	static constexpr uint32_t kSizeClasses = 7u; // PagePool::kPageSizeClassCount
+	static constexpr uint32_t kSizeClasses = kPageClassCount;
 	static constexpr uint8_t kNoClass = 0xFFu;   // of a page that is never idle (pinned storage), or has no place
 
 	enum class State : uint8_t { Absent, Loading, In, Usable };

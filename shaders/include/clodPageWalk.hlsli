@@ -354,7 +354,8 @@ CLodWalkFor CLodWalkLinkHides(CLodWalkPage page, uint name, CLodWalkView view, f
         }
         CLodWalkMissing missing = (CLodWalkMissing)0;
         const float priority = CLodWalkPriority(errors);
-        if (CLodLinkUsable(page, link, view, priority, CLodWalkAsks(now), false, missing))
+        // What hides something is in use, also where culling draws nothing of it: if it went, this would ask for it again.
+        if (CLodLinkUsable(page, link, view, priority, CLodWalkAsks(now), CLodWalkKeeps(now), missing))
         {
             hides.raster = hides.raster || now.raster;
             hides.rays = hides.rays || now.rays;
@@ -512,7 +513,7 @@ CLodWalkPortal CLodWalkOpenPortal(CLodPageNode node, uint nodeName, CLodPartPage
         {
             CLodWalkMissing missingSource = (CLodWalkMissing)0;
             const CLodWalkFor needs = CLodWalkForOf(now.raster, now.rays && !voxelsStandIn);
-            sourceIn = CLodEntryUsable(page.directory, page.owner, source, view, priority, CLodWalkAsks(needs), false, missingSource);
+            sourceIn = CLodEntryUsable(page.directory, page.owner, source, view, priority, CLodWalkAsks(needs), CLodWalkKeeps(needs), missingSource);
             raysSourceIn = sourceIn && (CLodPageNodeFlags(node) & CLOD_PAGE_NODE_FLAG_TRACED) != 0u;
         }
         if (now.raster && sourceIn && !targetsIn)

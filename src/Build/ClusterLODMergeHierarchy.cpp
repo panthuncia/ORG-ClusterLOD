@@ -50,6 +50,7 @@
 #include <meshoptimizer.h>
 #include <spdlog/spdlog.h>
 
+#include <ORGClusterLOD/CLodBuildHost.h>
 #include <ORGClusterLOD/CLodCache.h>
 #include <ORGClusterLOD/CLodPageDecoder.h>
 #include <ORGClusterLOD/CLodPartView.h>
@@ -137,6 +138,7 @@ namespace
 		bool hasVoxels = false;      // of a node too: some of the items below are drawn as voxels
 		std::vector<uint32_t> voxelItems; // those items (a leaf's: its own), whose source triangles a node's voxels are made from
 		size_t voxelVertices = 0;    // of those triangles
+		size_t voxelTriangles = 0;
 		std::vector<std::pair<uint32_t, clod_detail::MergeVoxelization>> voxels; // a node's voxels, by palette slot
 		std::vector<uint64_t> voxelBytes; // of the pages that each of these takes
 		// What a cluster that refines into it waits for (leaves).
@@ -574,25 +576,98 @@ namespace
 		}
 	}
 
-	// What a node's voxels are made from: the source triangles of all its voxel items.
+	// Between 0 and 1, the same for a triangle in every node, so a wider node keeps a part of what a finer one keeps.
+	float ThinningRank(uint32_t item, size_t triangle)
+	{
+		uint64_t h = (static_cast<uint64_t>(item) << 32u | static_cast<uint32_t>(triangle)) + 0x9E3779B97F4A7C15ull;
+		h = (h ^ (h >> 30u)) * 0xBF58476D1CE4E5B9ull;
+		h = (h ^ (h >> 27u)) * 0x94D049BB133111EBull;
+		return static_cast<float>((h ^ (h >> 31u)) >> 40u) * 0x1p-24f;
+	}
+
+	// Keeps a share of the triangles, drawn at random, each grown about its centre until the area is what it was. More of the long ones stay,
+	// so that none grows past maxLength.
+	Representation Thinned(const Representation& from, uint32_t item, float share, float maxLength)
+	{
+		Representation to;
+		to.error = from.error;
+		to.sphere = from.sphere;
+		std::vector<uint32_t> kept(from.vertices.size(), UINT32_MAX); // vertices of triangles that stay as they are
+		const auto add = [&](uint32_t vertex) {
+			to.vertices.push_back(from.vertices[vertex]);
+			if (!from.influences.empty()) to.influences.push_back(from.influences[vertex]);
+			return static_cast<uint32_t>(to.vertices.size() - 1u);
+		};
+		for (size_t t = 0; t + 2u < from.indices.size(); t += 3u) {
+			const std::span<const uint32_t, 3> corner(from.indices.data() + t, 3u);
+			const XMVECTOR p[3] = { XMLoadFloat3(&from.vertices[corner[0]].position), XMLoadFloat3(&from.vertices[corner[1]].position), XMLoadFloat3(&from.vertices[corner[2]].position) };
+			const float longest = (std::max)({ XMVectorGetX(XMVector3Length(XMVectorSubtract(p[1], p[0]))), XMVectorGetX(XMVector3Length(XMVectorSubtract(p[2], p[1]))),
+				XMVectorGetX(XMVector3Length(XMVectorSubtract(p[0], p[2]))) });
+			const float chance = (std::max)(share, (longest * longest) / (maxLength * maxLength));
+			if (chance >= 1.0f) {
+				for (const uint32_t vertex : corner) {
+					if (kept[vertex] == UINT32_MAX) kept[vertex] = add(vertex);
+					to.indices.push_back(kept[vertex]);
+				}
+				continue;
+			}
+			if (ThinningRank(item, t / 3u) >= chance) continue;
+			const float growth = 1.0f / std::sqrt(chance);
+			const XMVECTOR centre = XMVectorScale(XMVectorAdd(XMVectorAdd(p[0], p[1]), p[2]), 1.0f / 3.0f);
+			for (uint32_t k = 0; k < 3u; ++k) {
+				const uint32_t vertex = add(corner[k]);
+				XMStoreFloat3(&to.vertices[vertex].position, XMVectorAdd(centre, XMVectorScale(XMVectorSubtract(p[k], centre), growth)));
+				to.indices.push_back(vertex);
+			}
+		}
+		return to;
+	}
+
+	// A node's voxels, and what they were made from.
+	struct NodeVoxels
+	{
+		std::vector<uint32_t> items; // Entity::voxelItems, voxelVertices and voxelTriangles
+		size_t sourceVertices = 0;
+		size_t sourceTriangles = 0;
+		bool made = false; // false when there is nothing to voxelize, or no width does
+		bool skinned = false;
+		uint32_t skinBase = 0; // of all the items
+		XMFLOAT4 sphere{};
+		float width = 0.0f;
+		std::vector<std::pair<uint32_t, clod_detail::MergeVoxelization>> bySlot;
+	};
+
+	// What a node's voxels are made from: the source triangles of all its voxel items, or a share of them (Thinned).
 	struct VoxelSource
 	{
 		std::vector<std::byte> vertices; // kVertexFlags
 		std::vector<std::byte> skin;     // MergeSkinVertex by vertex, or empty
 		std::map<uint32_t, std::vector<uint32_t>> indices; // by palette slot
 
-		VoxelSource(const Entity& node, const ItemGeometry& items)
+		// width: of the voxels, or less
+		VoxelSource(const NodeVoxels& node, const ItemGeometry& items, float width)
 		{
-			vertices.reserve(node.voxelVertices * kVertexStride);
-			for (const uint32_t item : node.voxelItems) {
-				const Representation rep = items.VoxelSource(item);
-				const auto base = static_cast<uint32_t>(vertices.size() / kVertexStride);
-				AppendVertexBytes(vertices, rep.vertices);
-				if (skin.empty() && !rep.influences.empty()) skin.reserve(node.voxelVertices * sizeof(clod_detail::MergeSkinVertex));
-				AppendSkinBytes(skin, rep, node.skinBase, base);
-				for (size_t t = 0; t + 2u < rep.indices.size(); t += 3u) {
-					auto& list = indices[rep.vertices[rep.indices[t]].slot];
-					list.insert(list.end(), { base + rep.indices[t], base + rep.indices[t + 1u], base + rep.indices[t + 2u] });
+			const float share = static_cast<float>(items.settings.nodeVoxelSourceTriangles) / static_cast<float>((std::max)(node.sourceTriangles, size_t{ 1 }));
+			const bool thin = share < 1.0f;
+			if (!thin) vertices.reserve(node.sourceVertices * kVertexStride);
+			// A few items at a time: all of them together are what does not fit.
+			constexpr size_t kItemsAtOnce = 32;
+			for (size_t first = 0; first < node.items.size(); first += kItemsAtOnce) {
+				std::vector<Representation> reps((std::min)(kItemsAtOnce, node.items.size() - first));
+				org::clod::ParallelFor("ClusterLODMergeHierarchy::VoxelSource", reps.size(), [&](size_t i) {
+					const uint32_t item = node.items[first + i];
+					reps[i] = items.VoxelSource(item);
+					if (thin) reps[i] = Thinned(reps[i], item, share, 0.5f * width);
+				});
+				for (const Representation& rep : reps) {
+					const auto base = static_cast<uint32_t>(vertices.size() / kVertexStride);
+					AppendVertexBytes(vertices, rep.vertices);
+					if (!thin && skin.empty() && !rep.influences.empty()) skin.reserve(node.sourceVertices * sizeof(clod_detail::MergeSkinVertex));
+					AppendSkinBytes(skin, rep, node.skinBase, base);
+					for (size_t t = 0; t + 2u < rep.indices.size(); t += 3u) {
+						auto& list = indices[rep.vertices[rep.indices[t]].slot];
+						list.insert(list.end(), { base + rep.indices[t], base + rep.indices[t + 1u], base + rep.indices[t + 2u] });
+					}
 				}
 			}
 			if (!skin.empty()) skin.resize(vertices.size() / kVertexStride * sizeof(clod_detail::MergeSkinVertex));
@@ -624,24 +699,25 @@ namespace
 		return (std::max)(cubes.size(), static_cast<size_t>(crossed));
 	}
 
-	// A voxel-pass node over voxel children: their sources merged and voxelized per material slot, at the coarsest width
-	// above the children's errors that keeps the node within its cube budget. False if that would be over the cap.
-	bool VoxelizeNode(const std::vector<Entity>& entities, Entity& node, const ItemGeometry& items, const ClusterLODMergeSettings& settings)
+	// The voxel children's sources merged and voxelized per material slot, at the coarsest width above the children's errors that keeps the
+	// node within its cube budget.
+	NodeVoxels MakeNodeVoxels(const std::vector<Entity>& entities, const std::vector<uint32_t>& children, const ItemGeometry& items, const ClusterLODMergeSettings& settings)
 	{
+		NodeVoxels node;
 		float childError = 0.0f;
-		for (const uint32_t child : node.children) {
+		for (const uint32_t child : children) {
 			const Entity& c = entities[child];
 			childError = (std::max)(childError, c.rep.error);
-			node.voxelItems.insert(node.voxelItems.end(), c.voxelItems.begin(), c.voxelItems.end());
-			node.voxelVertices += c.voxelVertices;
+			node.items.insert(node.items.end(), c.voxelItems.begin(), c.voxelItems.end());
+			node.sourceVertices += c.voxelVertices;
+			node.sourceTriangles += c.voxelTriangles;
 		}
-		node.skinned = !node.rep.influences.empty();
-		if (node.voxelItems.empty()) return true;
-		node.hasVoxels = true;
-		const VoxelSource source(node, items);
-		node.skinned |= !source.skin.empty();
+		if (node.items.empty()) return node;
+		node.skinBase = entities[children.front()].skinBase; // BuildLevels merges what follows one skeleton
+		const VoxelSource source(node, items, childError * settings.errorGrowth);
+		node.skinned = !source.skin.empty();
 		const XMFLOAT4 sphere = SphereOfPositions(source.Positions());
-		node.rep.sphere = MergeSpheres(node.rep.sphere, sphere);
+		node.sphere = sphere;
 		const float floorError = childError * 1.0001f + 1e-7f;
 		float width = (std::max)({ floorError, childError * settings.errorGrowth, sphere.w * 1e-4f });
 		const float cap = settings.maxNodeError;
@@ -660,6 +736,7 @@ namespace
 		while (width < sphere.w && FewestVoxelCubes(source, largestTriangleArea, width, budget * size_t{ 2 }) >= budget * size_t{ 2 }) {
 			width *= 1.5f;
 		}
+		std::map<uint32_t, clod_detail::MergeVoxelCoverage> coverage; // by palette slot, for every width that is tried
 		for (uint32_t attempt = 0; attempt < 12u; ++attempt) {
 			if (std::isfinite(cap) && width > cap) break;
 			std::vector<std::pair<uint32_t, clod_detail::MergeVoxelization>> voxels;
@@ -667,7 +744,7 @@ namespace
 			bool ok = true;
 			for (const auto& [slot, indices] : source.indices) {
 				clod_detail::MergeVoxelization voxelization;
-				if (!clod_detail::VoxelizeMergeTriangles(source.vertices, kVertexStride, indices, width, settings.voxelRaysPerCell, source.skin.empty() ? nullptr : &source.skin, voxelization)) {
+				if (!clod_detail::VoxelizeMergeTriangles(source.vertices, kVertexStride, indices, width, settings.voxelRaysPerCell, source.skin.empty() ? nullptr : &source.skin, coverage[slot], voxelization)) {
 					// Nothing covered at this width (sub-cell geometry) is fine; a grid too large is not.
 					if (voxelization.cubes == 0u && indices.size() > 0u) {
 						const float extent = sphere.w * 2.0f + width;
@@ -680,14 +757,34 @@ namespace
 				voxels.emplace_back(slot, std::move(voxelization));
 			}
 			if (ok && !voxels.empty() && cubes <= budget) {
-				node.voxels = std::move(voxels);
-				for (const auto& [slot, voxelization] : node.voxels) node.voxelBytes.push_back(clod_detail::MergeVoxelGroupBytes(voxelization, settings.nodeBoneLimit));
-				node.rep.error = (std::max)(node.rep.error, width);
-				return true;
+				node.bySlot = std::move(voxels);
+				node.width = width;
+				node.made = true;
+				return node;
 			}
 			width *= 1.5f;
 		}
-		return false;
+		return node;
+	}
+
+	// Gives a voxel-pass node the voxels made of its children. False if there should be some and there are none under the cap.
+	bool TakeVoxels(const std::vector<Entity>& entities, Entity& node, NodeVoxels&& voxels, const ClusterLODMergeSettings& settings)
+	{
+		node.voxelItems = std::move(voxels.items);
+		node.voxelVertices = voxels.sourceVertices;
+		node.voxelTriangles = voxels.sourceTriangles;
+		node.skinned = !node.rep.influences.empty() || voxels.skinned;
+		node.hasVoxels = !node.voxelItems.empty();
+		if (!node.hasVoxels) return true;
+		if (!voxels.made) return false;
+		node.rep.sphere = MergeSpheres(node.rep.sphere, voxels.sphere);
+		if (node.voxelTriangles > settings.nodeVoxelSourceTriangles) {
+			for (const uint32_t child : node.children) node.rep.sphere = MergeSpheres(node.rep.sphere, entities[child].rep.sphere); // what was left out counts too
+		}
+		node.rep.error = (std::max)(node.rep.error, voxels.width);
+		node.voxels = std::move(voxels.bySlot);
+		for (const auto& [slot, voxelization] : node.voxels) node.voxelBytes.push_back(clod_detail::MergeVoxelGroupBytes(voxelization, settings.nodeBoneLimit));
+		return true;
 	}
 
 	// At most how many pages the clusters that refine into a member set wait for: those the items' portals enter, one of the nodes'
@@ -743,6 +840,30 @@ namespace
 			return leaves && nodes;
 		};
 		std::vector<uint32_t> passThrough; // made for the node being built
+		// Voxels of nodes not built yet, by their children: they take most of the time, so those of several nodes are made side by side.
+		std::map<std::vector<uint32_t>, NodeVoxels> readyVoxels;
+		const auto voxelsOf = [&](const std::vector<uint32_t>& children) {
+			auto ready = readyVoxels.extract(children);
+			return ready.empty() ? MakeNodeVoxels(entities, children, items, settings) : std::move(ready.mapped());
+		};
+		const auto makeVoxelsAhead = [&](const std::vector<std::vector<uint32_t>>& groupings) {
+			std::vector<std::vector<uint32_t>> nodes;
+			for (const std::vector<uint32_t>& children : groupings) {
+				if (std::ranges::none_of(children, [&](uint32_t child) { return entities[child].hasVoxels; })) continue;
+				if (settings.sharedItemBorders || !mixed(children)) {
+					nodes.push_back(children);
+					continue;
+				}
+				// Its items get nodes of their own first (wrapLeaves), and its own voxels depend on those.
+				for (const uint32_t child : children) {
+					if (entities[child].leaf && entities[child].hasVoxels) nodes.push_back({ child });
+				}
+			}
+			std::vector<NodeVoxels> made(nodes.size());
+			org::clod::ParallelFor("ClusterLODMergeHierarchy::NodeVoxels", nodes.size(), [&](size_t i) { made[i] = MakeNodeVoxels(entities, nodes[i], items, settings); });
+			readyVoxels.clear();
+			for (size_t i = 0; i < nodes.size(); ++i) readyVoxels.emplace(std::move(nodes[i]), std::move(made[i]));
+		};
 		// A node over one item, which stands for exactly what its portal enters. UINT32_MAX when it cannot be built.
 		const auto makePassThroughNode = [&](uint32_t item, float maxError) -> uint32_t {
 			Entity node;
@@ -753,7 +874,7 @@ namespace
 			node.memberSets = { { item } };
 			node.rep = entities[item].voxel ? entities[item].rep : items.Triangles(item);
 			node.rep.error = (std::min)(node.rep.error * 1.0001f + 1e-7f, node.rep.error + (maxError - node.rep.error) * 0.5f); // below maxError
-			if (!VoxelizeNode(entities, node, items, settings)) return UINT32_MAX;
+			if (!TakeVoxels(entities, node, voxelsOf(node.children), settings)) return UINT32_MAX;
 			node.clusters = BuildNodeClusters(node.rep, {});
 			if (node.clusters.size() > kMergeGroupMaxClusters) return UINT32_MAX;
 			passThrough.push_back(static_cast<uint32_t>(entities.size()));
@@ -789,7 +910,7 @@ namespace
 			bool sloppy = false;
 			uint32_t kept = 0;
 			node.rep = BuildNodeRepresentation(entities, node.children, items, budget, settings, shared, skeleton, sloppy, kept);
-			if (!VoxelizeNode(entities, node, items, settings) || (capped && node.rep.error > cap)) return reject();
+			if (!TakeVoxels(entities, node, voxelsOf(node.children), settings) || (capped && node.rep.error > cap)) return reject();
 			// Children that would draw over too narrow a range of cut dissolve into this node, recursively. Those of a set of nodes stay
 			// when that would mix it with items or give it too many clusters.
 			std::vector<uint32_t> dissolved;
@@ -927,14 +1048,26 @@ namespace
 
 			std::vector<uint32_t> next = waiting;
 			uint32_t created = 0;
+			const auto childrenFrom = [&](size_t first) {
+				std::vector<uint32_t> children;
+				for (size_t i = first; i < (std::min)(first + fanout, order.size()); ++i) children.push_back(candidates[order[i]]);
+				return children;
+			};
+			constexpr size_t kNodesAhead = 8;
 			for (size_t first = 0; first < order.size(); first += fanout) {
 				const size_t end = (std::min)(first + fanout, order.size());
+				if (first % (kNodesAhead * fanout) == 0u) {
+					std::vector<std::vector<uint32_t>> nodes;
+					for (size_t node = first; node < order.size() && nodes.size() < kNodesAhead; node += fanout) {
+						if (order.size() - node >= 2u) nodes.push_back(childrenFrom(node));
+					}
+					makeVoxelsAhead(nodes);
+				}
 				if (end - first < 2u) {
 					next.push_back(candidates[order[first]]);
 					continue;
 				}
-				std::vector<uint32_t> children;
-				for (size_t i = first; i < end; ++i) children.push_back(candidates[order[i]]);
+				std::vector<uint32_t> children = childrenFrom(first);
 				const bool root = lastLevel && waiting.empty() && top.empty() && order.size() <= fanout;
 				const uint32_t budget = settings.nodeTriangleBudget * (root ? (std::max)(settings.rootMaxGroups, 1u) : 1u);
 				// A grouping over the cap is tried again as two halves: one heavy child need not leave its neighbours at the top.
@@ -1311,6 +1444,19 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 	}
 	for (Pass& pass : passes) {
 		pass.entities.reserve(items.size() * 2u);
+		const auto fromVoxelSource = [&](uint32_t i) { return items[i].keepOpen == 0u && pass.voxel && items[i].voxelGeometry != UINT32_MAX; };
+		struct LeafSize
+		{
+			float error;
+			XMFLOAT4 sphere;
+			size_t vertices, triangles;
+		};
+		std::vector<LeafSize> sizes(items.size());
+		org::clod::ParallelFor("ClusterLODMergeHierarchy::Leaves", items.size(), [&](size_t i) {
+			const auto item = static_cast<uint32_t>(i);
+			const Representation rep = fromVoxelSource(item) ? itemGeometry.VoxelSource(item) : itemGeometry.Triangles(item);
+			sizes[i] = { rep.error, rep.sphere, rep.vertices.size(), rep.indices.size() / 3u };
+		});
 		std::map<uint32_t, std::vector<uint32_t>> bySkeleton; // the leaves, by skinBase
 		for (uint32_t i = 0; i < items.size(); ++i) {
 			const ClusterLODMergeItem& item = items[i];
@@ -1322,21 +1468,18 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 				leaf.entryPages = geometries[pass.voxel && item.voxelGeometry != UINT32_MAX ? item.voxelGeometry : item.geometry].entryPages;
 			}
 			if (item.keepOpen != 0u) leaf.rejected = UINT32_MAX;
-			if (item.keepOpen == 0u && pass.voxel && item.voxelGeometry != UINT32_MAX) {
+			leaf.rep.error = sizes[i].error;
+			leaf.rep.sphere = sizes[i].sphere;
+			if (fromVoxelSource(i)) {
 				// No triangles: the node above voxelizes the part's voxel source with its voxel siblings'.
 				leaf.voxel = true;
-				const Representation source = itemGeometry.VoxelSource(i);
-				leaf.hasVoxels = !source.indices.empty();
+				leaf.hasVoxels = sizes[i].triangles != 0u;
 				if (leaf.hasVoxels) leaf.voxelItems.push_back(i);
-				leaf.voxelVertices = source.vertices.size();
-				leaf.rep.error = source.error;
-				leaf.rep.sphere = source.sphere;
+				leaf.voxelVertices = sizes[i].vertices;
+				leaf.voxelTriangles = sizes[i].triangles;
 				if (!settings.voxelNodes) leaf.rejected = UINT32_MAX; // stays a portal
-			} else {
-				const Representation triangles = itemGeometry.Triangles(i);
-				leaf.rep.error = triangles.error;
-				leaf.rep.sphere = triangles.sphere;
-				if (!pass.voxel) localStats.inputTriangles += triangles.indices.size() / 3u;
+			} else if (!pass.voxel) {
+				localStats.inputTriangles += sizes[i].triangles;
 			}
 			bySkeleton[item.skinBase].push_back(static_cast<uint32_t>(pass.entities.size()));
 			pass.entities.push_back(std::move(leaf));
@@ -1592,6 +1735,7 @@ ClusterLODPrebuildArtifacts BuildClusterLODMergeHierarchy(
 				localStats.voxelBranchNodes++;
 				localStats.voxelBranchNodeTriangles += e.rep.indices.size() / 3u;
 				localStats.voxelNodes += e.voxels.empty() ? 0u : 1u;
+				localStats.thinnedVoxelNodes += !e.voxels.empty() && e.voxelTriangles > settings.nodeVoxelSourceTriangles ? 1u : 0u;
 			} else {
 				localStats.nodes++;
 				localStats.foldedNodes += e.folded ? 1u : 0u;

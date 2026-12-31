@@ -19,6 +19,7 @@
 #include "Resources/ResourceGroup.h"
 #include "Render/Runtime/UploadTypes.h"
 #include <ORGClusterLOD/Runtime/CLodGpuTypes.h>
+#include <ORGClusterLOD/Runtime/CLodPageClasses.h>
 #include <ORGModuleServices/Memory/SlabPool.h>
 
 namespace org::clod {
@@ -29,7 +30,8 @@ namespace org::clod {
 //   pages in the others. A page's **address** is 20 bits: its buffer and its offset there in 4 KiB steps (shaders:
 //   clodPageAddress.hlsli). The buffers' views are next to each other in the descriptor heap, so an address gives the view without a
 //   table. Address 0 is no page.
-// - Each **slab** is a region of a buffer with memory of its own, and has pages of exactly one size class. It gets memory a few frames
+// - Each **slab** is a region of a buffer with memory of its own, and has pages of exactly one size class. Streaming slabs of small pages are
+//   small. They share the buffers with the large ones, each of which is a run of units of the small size. A slab gets memory a few frames
 //   before it is likely to be needed and gives it back once it holds no page. No page is handed out where there is no memory.
 // - Pages are single eviction units; no runs of pages.
 //
@@ -37,7 +39,7 @@ namespace org::clod {
 // owner, use) is its own; the pool keeps a count per slab, changed as pages come, go and cool, so nothing here visits the pages of a slab.
 class PagePool {
 public:
-	static constexpr uint32_t kPageSizeClassCount = 7u;
+	static constexpr uint32_t kPageSizeClassCount = kPageClassCount;
 	static constexpr uint32_t kMaxBuffers = 4u;
 	static constexpr uint32_t kPageAddressBits = 20u;       // CLOD_PAGE_ADDRESS_BITS
 	static constexpr uint32_t kPageAddressOffsetBits = 18u; // CLOD_PAGE_ADDRESS_OFFSET_BITS
@@ -49,11 +51,13 @@ public:
 	enum class Role : uint8_t { Streaming, Pinned };
 
 	struct Config {
-		std::array<uint32_t, kPageSizeClassCount> pageSizes{
-			4 * 1024, 8 * 1024, 16 * 1024, 32 * 1024, 64 * 1024, 128 * 1024, 256 * 1024
-		};
+		std::array<uint32_t, kPageSizeClassCount> pageSizes = kPageClassBytes; // ascending
 		// The unit in which memory comes, goes and changes class. Small, because every class has slabs of its own.
 		uint32_t slabSize = 16 * 1024 * 1024;
+		// Streaming slabs of the classes up to largestSmallPage, which have few pages in use: a large one would stay mostly empty. slabSize is a
+		// multiple of it. As large as slabSize, or more: all are large.
+		uint32_t smallSlabSize = 4 * 1024 * 1024;
+		uint32_t largestSmallPage = 48 * 1024;
 		uint32_t pinnedSlabSize = 4 * 1024 * 1024;
 		// Limits, not sizes. Together they take kMaxBuffers buffers of at most bufferBytes.
 		uint64_t streamingBytes = 256ull << 20u;
@@ -144,7 +148,7 @@ public:
 	uint64_t GetPageSize() const { return m_config.pageSizes.back(); }
 	uint32_t GetPageSize(uint32_t globalPageID) const;
 	uint32_t GetPageSizeClassIndex(uint32_t globalPageID) const;
-	uint32_t SelectPageSize(uint64_t payloadBytes) const;
+	// The class of a page with that many bytes. A table's answer, however many classes there are.
 	uint32_t SelectPageSizeClassIndex(uint64_t payloadBytes) const;
 	static constexpr uint32_t GetPageSizeClassCount() { return kPageSizeClassCount; }
 	uint32_t GetClassPageSize(uint32_t classIndex) const { return m_config.pageSizes[classIndex]; }
@@ -184,15 +188,16 @@ public:
 	// The batch that pages uploaded from now on go with.
 	void SetUploadBatch(uint64_t batch) { m_uploadBatch = batch; }
 
-	// Streaming may ask for more slabs and expect to get them.
-	bool CanGrow() const { return m_canGrow; }
+	// Streaming may ask for more slabs of the class and expect to get them. At the limit there can be room for a small slab and none for a large one.
+	bool CanGrow(uint32_t classIndex) const { return m_canGrow[classIndex]; }
 	// Memory for the class is on its way.
 	bool IsComing(Role role, uint32_t classIndex) const;
 	// Some slab is on its way in or out.
 	bool IsMemoryMoving() const;
 	// The pool is at its limit: a slab of another class with a slab's worth of free or cold pages gives its memory to this one. The caller
-	// evicts what is in it (LeavingSlab). For a class without a slab, any class that has two gives one. One at a time. False: no class can,
-	// or one is under way.
+	// evicts what is in it (LeavingSlab). For a class without a slab, any class that has two gives one. Small slabs in the place of a large one
+	// can go together, one after the other. One move at a time. False: no class can, or one is under way.
+	// With room for as many large slabs as there are classes, every class gets one: the others' only slabs are in fewer places than that.
 	bool MoveSlabTo(uint32_t classIndex);
 	struct LeavingSlab {
 		uint32_t firstPage = 0;
@@ -253,6 +258,14 @@ private:
 		uint64_t wanted = 0;               // since the last Update
 		uint64_t taken = 0, takenBefore = 0; // in this stretch of time and in the one before
 	};
+	uint32_t SlabBytes(Role role, uint32_t classIndex) const {
+		return role == Role::Pinned ? m_config.pinnedSlabSize : m_config.pageSizes[classIndex] <= m_config.largestSmallPage ? m_config.smallSlabSize : m_config.slabSize;
+	}
+	uint32_t UnitBytes(Role role) const { return role == Role::Pinned ? m_config.pinnedSlabSize : m_config.smallSlabSize; } // of the role's buffers
+	// Whole pages: the rest of a slab is no room.
+	uint64_t SlabCapacity(Role role, uint32_t classIndex) const {
+		return SlabBytes(role, classIndex) / m_config.pageSizes[classIndex] * uint64_t{ m_config.pageSizes[classIndex] };
+	}
 	static constexpr size_t RoleIndex(Role role) { return static_cast<size_t>(role); }
 
 	void MakePool(Role role, uint64_t bytes);
@@ -269,6 +282,7 @@ private:
 	std::pair<uint32_t, uint32_t> AcquirePageIds(uint32_t count);
 
 	Config m_config;
+	std::vector<uint8_t> m_classOfSteps; // of a page of so many 4 KiB steps, less one
 	Traffic m_traffic;
 	std::array<std::atomic<uint64_t>, 2> m_slabBytes{};
 	std::array<std::atomic<uint64_t>, 2> m_pageBytes{};
@@ -278,7 +292,7 @@ private:
 	// where slabs are and which page IDs they have; the counts and free lists are the worker's.
 	mutable std::shared_mutex m_slabMutex;
 	uint32_t m_totalPageCapacity = 0;
-	std::vector<Slab> m_slabs; // all there can be, fixed
+	std::vector<Slab> m_slabs; // one for each unit of the buffers, fixed. A slab of several is at the first; the others have no state
 	std::vector<uint32_t> m_pageSlabIndex;
 	std::vector<Pool> m_pools; // one per buffer, fixed
 	std::vector<rhi::DescriptorSlot> m_descriptorSlots; // kMaxBuffers in a row; empty without a descriptor service
@@ -287,13 +301,15 @@ private:
 	std::array<std::array<Demand, kPageSizeClassCount>, 2> m_demand;
 	std::array<std::array<bool, kPageSizeClassCount>, 2> m_classUsed{}; // had a page taken at the last Update
 	double m_stretchStart = 0.0;
-	bool m_canGrow = true;
+	std::array<bool, kPageSizeClassCount> m_canGrow = [] { std::array<bool, kPageSizeClassCount> all; all.fill(true); return all; }();
 	uint64_t m_tick = 0;
 	uint32_t m_leftSlabs = 0;
 	LeavingSlab m_leaving;
 	uint32_t m_leavingSlab = UINT32_MAX;
 	// The class that gets the memory of the slab that leaves, until it has asked for it.
 	uint32_t m_moveTarget = UINT32_MAX;
+	std::vector<uint32_t> m_leavingNext; // slabs that leave after this one, to make room for one large slab
+	std::array<uint64_t, kPageSizeClassCount> m_noDonorTick{}; // the last tick that found no slab for the class: looked for once a tick
 	uint32_t m_nextVacated = 0;
 	uint64_t m_uploadBatch = 0;
 	Changes m_changes;

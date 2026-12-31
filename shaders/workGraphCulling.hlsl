@@ -683,7 +683,7 @@ void WG_TraverseNodes(
                                 CLodWalkMissing missingHierarchy = (CLodWalkMissing)0;
                                 const uint directory = CLodEnterPageOwner(nodeName, nodePageHeader);
                                 if (CLodEntryUsable(directory, nodePageHeader.owner, CLodNodeAddressEntry(firstChild), walkView,
-                                        nodeErrorOverDistance, true, false, missingHierarchy)) {
+                                        nodeErrorOverDistance, true, true, missingHierarchy)) {
                                     childPage = CLodPageInPart(directory, CLodNodeAddressEntry(firstChild));
                                 }
                                 else {

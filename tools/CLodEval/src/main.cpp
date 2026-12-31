@@ -38,6 +38,7 @@
 #include "Core/PartDigest.h"
 #include "Core/MergeHierarchy.h"
 #include "Core/PartsCensus.h"
+#include "Core/SharingCensus.h"
 #include "Core/ViewCost.h"
 #include "Core/Process.h"
 #include "Core/Results.h"
@@ -86,6 +87,9 @@ constexpr const char* kUsage = R"(CLodEval: measure CLod hierarchies.
       What every entry holds, whatever its page layout, read from the cache pack too: prefix.parts.tsv, a line per part, and the
       pages, bytes and page dependencies in prefix.pages.csv. --groups also writes prefix.groups.tsv, a line per group of the
       parts whose name has the text.
+  CLodEval sharing-census <cache root> --out prefix [--threads N]
+      What parts have in common, packed or loose: prefix.parts.csv, prefix.references.tsv (part, part it opens, portals),
+      prefix.clusters.bin, a record per cluster (SharedClusterRow), and prefix.pages.bin, a page's part and size.
   CLodEval view-root <root.clodmeta|directory> [--size 1920x1080] [--script steps.json]
       Open the viewer on a merge-hierarchy root and the parts its portals open, from the cache tree alone.
   CLodEval voxel-fidelity <cache.clodmeta|directory> --out rows.csv
@@ -602,6 +606,59 @@ int CommandDigest(const Arguments& arguments)
 		std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(), pages, static_cast<double>(bytes) / 1048576.0, nodes, instances, segments, clusters);
 	std::cout << std::format("  pages a page depends on: mean {:.2f}, median {}, 90% {}, 99% {}, most {}\n",
 		static_cast<double>(total) / static_cast<double>(std::max<size_t>(1u, dependencies.size())), at(0.5), at(0.9), at(0.99), dependencies.empty() ? 0u : dependencies.back());
+	return kExitOk;
+}
+
+int CommandSharingCensus(const Arguments& arguments)
+{
+	if (arguments.positional.empty() || !arguments.Has("--out")) {
+		throw std::runtime_error("sharing-census needs a cache root and --out");
+	}
+	const auto started = std::chrono::steady_clock::now();
+	const std::vector<fs::path> paths = FindRootMetadata(arguments.positional.front());
+	const std::string prefix = arguments.Value("--out");
+	std::ofstream clusters(prefix + ".clusters.bin", std::ios::binary), pages(prefix + ".pages.bin", std::ios::binary);
+	std::mutex clustersMutex;
+	uint64_t clusterCount = 0;
+	std::vector<std::optional<SharingRow>> rows(paths.size());
+	std::vector<std::string> errors(paths.size());
+	ForEachParallel(paths.size(), arguments, [&](size_t index) {
+		const std::unique_ptr<CachedMesh> mesh = CachedMesh::Open(paths[index], errors[index]);
+		if (!mesh) return;
+		rows[index] = CountSharing(*mesh, static_cast<uint32_t>(index), errors[index]);
+		if (!rows[index]) return;
+		std::vector<SharedClusterRow> held = std::move(rows[index]->clusters);
+		std::lock_guard lock(clustersMutex);
+		clusters.write(reinterpret_cast<const char*>(held.data()), static_cast<std::streamsize>(held.size() * sizeof(SharedClusterRow)));
+		clusterCount += held.size();
+		for (const uint32_t size : rows[index]->pageSizes) {
+			const uint32_t record[2] = { static_cast<uint32_t>(index), size };
+			pages.write(reinterpret_cast<const char*>(record), sizeof(record));
+		}
+	});
+	std::ofstream parts(prefix + ".parts.csv"), references(prefix + ".references.tsv");
+	parts << "row,file,part,content,pages,page_bytes,pool_bytes,base_pool_bytes,groups,portals,portals_alone,file_portals,copies,transforms,file_parts,traversal_depth,skinned\n";
+	size_t read = 0, failed = 0;
+	for (size_t index = 0; index < rows.size(); ++index) {
+		if (!rows[index]) {
+			if (++failed <= 5u) std::cerr << std::format("{}: {}\n", paths[index].generic_string(), errors[index]);
+			continue;
+		}
+		++read;
+		const SharingRow& row = *rows[index];
+		std::string name = row.name;
+		std::ranges::replace(name, ',', ';');
+		parts << std::format("{},{},{},{:016x},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", index, paths[index].filename().string(), name, row.contentHash, row.pages, row.pageBytes,
+			row.poolBytes, row.basePoolBytes, row.groups, row.portals, row.portalsAlone, row.filePortals, row.copies, row.transforms, row.fileParts, row.traversalDepth, row.skinned ? 1 : 0);
+		for (size_t r = 0; r < row.references.size(); ++r) {
+			std::string opened = row.references[r];
+			std::ranges::replace(opened, ',', ';');
+			references << index << '\t' << opened << '\t' << row.referencePortals[r] << '\n';
+		}
+	}
+	if (!clusters.good() || !pages.good() || !parts.good() || !references.good()) throw std::runtime_error("cannot write " + prefix);
+	std::cout << std::format("sharing census: {} parts, {} unreadable, {} clusters ({:.1f} s)\n", read, failed, clusterCount,
+		std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
 	return kExitOk;
 }
 
@@ -1552,6 +1609,9 @@ int Run(int argc, char** argv)
 	}
 	if (command == "validate") {
 		return CommandValidate(arguments);
+	}
+	if (command == "sharing-census") {
+		return CommandSharingCensus(arguments);
 	}
 	if (command == "digest") {
 		return CommandDigest(arguments);

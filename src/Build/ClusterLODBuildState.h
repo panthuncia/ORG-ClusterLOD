@@ -5,6 +5,7 @@
 #include <meshoptimizer.h>
 #include <optional>
 #include <vector>
+#include <ORGClusterLOD/VoxelGroupBuilder.h>
 #include <ORGClusterLOD/clodPageFormat.h>
 
 namespace org::clod::clod_detail {
@@ -177,8 +178,14 @@ namespace org::clod::clod_detail {
 		VoxelGroupPayload payload;
 		uint32_t cubes = 0;
 	};
+	// The triangles to trace, made by the first voxelization of them and used again for other widths.
+	struct MergeVoxelCoverage
+	{
+		VoxelSourceTriangleBVH triangles;
+		std::vector<int32_t> refinedGroups;
+	};
 	// Voxelizes triangles (org::clod::VertexLayout: position, normal, then UV set 0) at voxelWidth. False when nothing is
-	// covered or the grid would be too large.
+	// covered or the grid would be too large. The same coverage goes with the same triangles, which it points into.
 	bool VoxelizeMergeTriangles(
 		const std::vector<std::byte>& vertices,
 		size_t vertexStrideBytes,
@@ -186,6 +193,7 @@ namespace org::clod::clod_detail {
 		float voxelWidth,
 		uint32_t raysPerCell,
 		const std::vector<std::byte>* skinningVertices, // MergeSkinVertex by vertex, or null
+		MergeVoxelCoverage& coverage,
 		MergeVoxelization& out);
 	// An accepted voxelization as group `groupIndex`, every cell refining into refinedGroup: its packed records go into
 	// state's voxel mapping, and the group (CLOD_GROUP_FLAG_IS_VOXEL; bounds, depth and firstSegment are the caller's)

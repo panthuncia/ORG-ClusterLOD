@@ -173,6 +173,9 @@ struct ClusterLODMergeSettings
 	bool sharedItemBorders = false;
 	uint32_t nodeVoxelCubeBudget = 512;
 	uint32_t voxelRaysPerCell = 8;
+	// The most source triangles a node's voxels are made from; more are thinned out. That is about a hundred for each cell of a usual node
+	// (30 for one that fills nodeVoxelCubeBudget). All the triangles of a tree would take tens of gigabytes.
+	uint32_t nodeVoxelSourceTriangles = 1'000'000;
 	// Child nodes with few clusters refine together, as one member set, up to this many clusters: every set is a group to visit,
 	// request and load.
 	uint32_t memberSetClusters = 64;
@@ -209,6 +212,7 @@ struct ClusterLODMergeStats
 	uint32_t voxelItems = 0;            // items with a voxel branch
 	uint32_t voxelBranchNodes = 0;      // nodes of the voxel branch
 	uint32_t voxelNodes = 0;            // voxel-branch nodes with voxel groups
+	uint32_t thinnedVoxelNodes = 0;     // of those, the ones over nodeVoxelSourceTriangles
 	uint64_t voxelCubes = 0;
 	uint64_t voxelBranchNodeTriangles = 0;
 	uint32_t voxelBranchTopPortals = 0;

@@ -493,6 +493,7 @@ int TestPoolGrowth() {
 	using Role = clod::PagePool::Role;
 	clod::PagePool::Config config;
 	config.slabSize = config.pinnedSlabSize = kMiB;
+	config.smallSlabSize = kMiB / 4u;
 	config.streamingBytes = 6u * kMiB;
 	config.pinnedBytes = 4u * kMiB;
 	config.bufferBytes = 4u * kMiB; // two for streaming, one for pinned pages
@@ -531,10 +532,17 @@ int TestPoolGrowth() {
 		}
 		return taken;
 	};
-	// The first page of the first slab is left out: address 0.
-	if (const uint32_t taken = fill(Role::Streaming, 4u, 20u); taken != 6u * 16u - 1u) return fail("the streaming limit is not reached, or passed", taken);
+	// A small slab, and large ones of four units in the rest: three units of the small one's buffer hold no large slab, but small ones.
+	if (const uint32_t taken = fill(Role::Streaming, 0u, 1u); taken != 0u) return fail("a page before its slab", taken);
+	pool.Update({});
+	const uint32_t first = take(Role::Streaming, 0u);
+	if (first == clod::PagePool::kNoPage || pool.GetGeneralSlabBytes() != kMiB / 4u) return fail("a small slab for small pages", first);
+	// The first page of the first large slab is left out: address 0.
+	if (const uint32_t taken = fill(Role::Streaming, 7u, 20u); taken != 5u * 16u - 1u) return fail("large slabs in all the room there is for them, or more", taken);
+	if (pool.CanGrow(7u) || !pool.CanGrow(0u)) return fail("room for a small slab and none for a large one", 0u);
+	if (const uint32_t taken = fill(Role::Streaming, 0u, 20u); taken != 4u * 64u - 1u) return fail("the streaming limit is not reached, or passed", taken);
 	if (const uint32_t taken = fill(Role::Pinned, 0u, 20u); taken != 4u * 256u) return fail("the pinned limit is not reached, or passed", taken);
-	if (pool.CanGrow() || pool.GetGeneralSlabBytes() != 6u * kMiB || pool.GetPinnedSlabBytes() != 4u * kMiB) return fail("a full pool still grows", 0u);
+	if (pool.CanGrow(0u) || pool.CanGrow(7u) || pool.GetGeneralSlabBytes() != 6u * kMiB || pool.GetPinnedSlabBytes() != 4u * kMiB) return fail("a full pool still grows", 0u);
 	for (const uint32_t page : pages) pool.GivePage(page);
 	for (uint32_t tick = 0u; tick < 40u; ++tick) {
 		pool.Update({ .seconds = 1.0 + tick });
@@ -553,6 +561,7 @@ int TestPoolCost() {
 	const auto measure = [](uint32_t scale, uint32_t& pages) {
 		clod::PagePool::Config config;
 		for (uint32_t& size : config.pageSizes) size *= scale;
+		config.largestSmallPage = 0u; // the same slabs on both sides
 		config.streamingBytes = 2304ull << 20u;
 		config.pinnedSlabSize = 8u << 20u;
 		config.pinnedBytes = 1024ull << 20u;
@@ -561,8 +570,8 @@ int TestPoolCost() {
 		clod::PagePool pool(config);
 		std::vector<uint32_t> taken;
 		for (uint32_t classIndex = 0u; classIndex < clod::PagePool::kPageSizeClassCount; ++classIndex) {
-			pool.Want(Role::Streaming, classIndex, 20ull * config.slabSize); // seven times 20 of 144 slabs
-			pool.Want(Role::Pinned, classIndex, 18ull * config.pinnedSlabSize);
+			pool.Want(Role::Streaming, classIndex, 11ull * config.slabSize); // of 144 slabs
+			pool.Want(Role::Pinned, classIndex, 10ull * config.pinnedSlabSize);
 		}
 		pool.Update({});
 		fakeslabs::Settle(pool);
