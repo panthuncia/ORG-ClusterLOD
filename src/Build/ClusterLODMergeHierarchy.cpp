@@ -367,14 +367,28 @@ namespace
 			std::array<float, 8> weights;
 			weights.fill(1.0f / (std::max)(meshopt_simplifyScale(&g.positions[0].x, g.positions.size(), sizeof(XMFLOAT3)), 1e-12f));
 			// A part's triangles need not share vertices: those that differ in nothing the simplifier keeps are one to it. A cluster cut has many.
-			std::vector<uint32_t> welded(g.positions.size()), first(g.positions.size(), UINT32_MAX);
+			// Each of the triangles that stay takes its own normal of the ones a place has (hard edges, sheets back to back).
+			std::vector<uint32_t> welded(g.positions.size()), first(g.positions.size(), UINT32_MAX), nextEqual(g.positions.size(), UINT32_MAX);
 			std::vector<meshopt_Stream> streams{ { g.positions.data(), sizeof(XMFLOAT3), sizeof(XMFLOAT3) }, { attributes.data(), sets * 2u * sizeof(float), sets * 2u * sizeof(float) } };
 			if (g.influences.size() == g.positions.size()) streams.push_back({ g.influences.data(), sizeof(g.influences[0]), sizeof(g.influences[0]) });
 			meshopt_generateVertexRemapMulti(welded.data(), nullptr, welded.size(), welded.size(), streams.data(), streams.size());
 			for (uint32_t v = 0; v < welded.size(); ++v) {
 				if (first[welded[v]] == UINT32_MAX) first[welded[v]] = v;
 				welded[v] = first[welded[v]];
+				if (welded[v] == v || g.normals.empty()) continue;
+				nextEqual[v] = nextEqual[welded[v]];
+				nextEqual[welded[v]] = v;
 			}
+			const auto facing = [&](uint32_t v, FXMVECTOR face) {
+				uint32_t best = v;
+				float most = -1.0f;
+				for (uint32_t of = v; of != UINT32_MAX && !g.normals.empty(); of = nextEqual[of]) {
+					const float along = XMVectorGetX(XMVector3Dot(XMLoadFloat3(&g.normals[of]), face));
+					const float score = std::fabs(along) + 1e-3f * along; // voxels keep an axis: the sign only decides between equals
+					if (score > most) { most = score; best = of; }
+				}
+				return best;
+			};
 			// Where one bone's triangles meet another's, a longer triangle would move the line between them.
 			std::vector<unsigned char> locks;
 			if (g.influences.size() == g.positions.size()) {
@@ -426,7 +440,9 @@ namespace
 					}
 					for (size_t i = 0; i < simpler.size(); i += 3u) {
 						if (taken[pieceOfVertex[simpler[i]]] == 0u) continue;
-						surface.insert(surface.end(), { simpler[i], simpler[i + 1u], simpler[i + 2u] });
+						const XMVECTOR a = XMLoadFloat3(&g.positions[simpler[i]]);
+						const XMVECTOR face = XMVector3Normalize(XMVector3Cross(XMVectorSubtract(XMLoadFloat3(&g.positions[simpler[i + 1u]]), a), XMVectorSubtract(XMLoadFloat3(&g.positions[simpler[i + 2u]]), a)));
+						for (uint32_t k = 0; k < 3u; ++k) surface.push_back(facing(simpler[i + k], face));
 						surfaceSlots.push_back(slot);
 					}
 				}
