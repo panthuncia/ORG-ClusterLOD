@@ -94,6 +94,10 @@ uint CLodClusterSkinningRow(uint draw, uint slot, uint assembly, uint skeleton) 
 #define CLodVoxelClusterSkeletonSlot(cluster) 0u
 bool ClodHostIsValidSkinningSlot(uint slot) { return true; }
 ClodSkinningInfo ClodHostLoadSkinningInfo(uint slot) { return (ClodSkinningInfo)0; }
+uint ClodHostSkinBoneIndex(ClodSkinningInfo info, uint joint) { return joint; }
+#define ClodHostSkinBoneCount(info) 1u
+#define ClodHostSkinMatrixOffset(info) 0u
+#define ClodHostSkinPrevMatrixOffset(info) 0u
 CLodAssemblyPlacement CLodLoadAssemblyPlacement(uint index) { return (CLodAssemblyPlacement)0; }
 uint CLodLoadAssemblyBoneRemapIndex(uint index) { return 0u; }
 uint CLodJointOfName(uint name) { return 0u; }
@@ -160,7 +164,8 @@ Matrix All(float value) {
 struct Result {
 	std::vector<uint32_t> image;
 	uint64_t traced = 0, tracedInTiles = 0;
-	uint32_t tileGroups = 0, rejected = 0, cut = 0, split = 0;
+	uint32_t tileGroups = 0, rejected = 0, cut = 0, split = 0, recorded = 0;
+	float recordedBone = 0; // the first recorded cube's matrix, its first element
 	double milliseconds = 0;
 	uint32_t wordsPerPixel = 1;
 	uint32_t Drawn() const { return static_cast<uint32_t>(std::ranges::count_if(image, [](uint32_t word) { return word != ~0u; })) / wordsPerPixel; }
@@ -271,7 +276,7 @@ public:
 		fill(Slab, slab, 0);
 		fill(Tiles, std::vector<uint32_t>(4u * (1u + kTileCapacity), 0xCDCDCDCDu), 4);
 		fill(Counters, std::vector<uint32_t>(kCounters), 1);
-		fill(Guard, std::vector<uint32_t>(16), 1);
+		fill(Guard, std::vector<uint32_t>(97), 1); // CLOD_STREAMING_COUNTER_WORDS
 		fill(Scene, scene, 1);
 		if (m_shadow) {
 			// The pages of the first 16 x 16, but for some that take nothing.
@@ -315,6 +320,8 @@ public:
 			result.rejected = guard[13]; // CLOD_VOXEL_GUARD_FIRST
 			result.cut = guard[14];
 			result.split = guard[15];
+			result.recorded = guard[16]; // CLOD_VOXEL_GUARD_RECORDED
+			result.recordedBone = std::bit_cast<float>(guard[17 + 17]);
 		}
 		result.milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 		result.wordsPerPixel = m_shadow ? 1u : 2u;
@@ -392,6 +399,9 @@ int Run(const std::string& path) {
 				++bugs;
 			} else if (view.Tiled() && got.rejected != (std::isinf(bone[12] + bone[14]) && bone[0] == 1.0f ? 0u : cubes)) { // infinitely far with a size is out of sight
 				std::printf("BUG %s: expected %u rejected cubes, got %u\n", name, cubes, got.rejected);
+				++bugs;
+			} else if (view.Tiled() && (got.recorded != got.rejected || (got.rejected != 0u && std::bit_cast<uint32_t>(got.recordedBone) != std::bit_cast<uint32_t>(bone[0])))) {
+				std::printf("BUG %s: of %u rejected cubes %u were recorded, the first with a matrix that begins with %g\n", name, got.rejected, got.recorded, got.recordedBone);
 				++bugs;
 			}
 		}

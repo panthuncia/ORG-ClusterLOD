@@ -440,6 +440,72 @@ void VoxelRasterDrawPages(uint lane, int2 rectMin, int2 rectMax, uint nearDepthB
 }
 #endif
 
+#if !CLOD_VOXEL_RASTER_TILES
+// What a rejected cube was read from, for the warning (CLodVoxelRasterGuard.cpp). Loads all of it again: the raster itself keeps nothing for this.
+void VoxelRasterRecordRejected(uint visibleClusterIndex, uint cubeOffset)
+{
+    RWStructuredBuffer<uint> guard = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::StreamingLoadCounter)];
+    uint slot;
+    InterlockedAdd(guard[CLOD_VOXEL_GUARD_FIRST + CLOD_VOXEL_GUARD_RECORDED], 1u, slot);
+    if (slot >= CLOD_VOXEL_GUARD_RECORDS)
+    {
+        return;
+    }
+    ByteAddressBuffer visibleClusters = ResourceDescriptorHeap[CLOD_RASTER_VOXEL_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX];
+    StructuredBuffer<uint2> transformIndices = ResourceDescriptorHeap[CLOD_RASTER_VOXEL_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX];
+    const uint4 packedCluster = CLodLoadVisibleClusterPacked(visibleClusters, visibleClusterIndex);
+    const uint drawRecordIndex = CLodVisibleClusterInstanceID(packedCluster);
+    const uint assemblyTransformIndex = transformIndices[visibleClusterIndex].x;
+    const CLodPagePlace page = CLodPagePlaceOf(CLodVisibleClusterPage(packedCluster));
+    const CLodVoxelPageHeader pageHeader = CLodLoadVoxelPageHeader(page.slabDescriptorIndex, page.slabByteOffset);
+    const CLodVoxelClusterRecord cluster = CLodLoadVoxelClusterFromPage(
+        page.slabDescriptorIndex, page.slabByteOffset, pageHeader.descriptorOffset, CLodVisibleClusterLocalMeshletIndex(packedCluster));
+    ByteAddressBuffer slab = ResourceDescriptorHeap[NonUniformResourceIndex(page.slabDescriptorIndex)];
+    const uint4 record = slab.Load4(
+        page.slabByteOffset + pageHeader.cubeRecordsOffset + (cluster.firstCube + cubeOffset) * CLOD_VOXEL_CUBE_RECORD_STRIDE);
+    const row_major float4x4 model = ClodHostLoadInstanceTransform(ClodHostLoadDrawRecord(drawRecordIndex).instanceTransformIndex).model;
+
+    uint words[CLOD_VOXEL_GUARD_RECORD_WORDS] = (uint[CLOD_VOXEL_GUARD_RECORD_WORDS])0;
+    words[0] = visibleClusterIndex;
+    words[1] = cubeOffset | (CLodVisibleClusterViewID(packedCluster) << 8u);
+    words[2] = drawRecordIndex;
+    words[3] = assemblyTransformIndex;
+    words[4] = page.slabDescriptorIndex;
+    words[5] = page.slabByteOffset;
+    words[6] = CLodVisibleClusterLocalMeshletIndex(packedCluster) | (min(cluster.cubeCount, 0xFFFFu) << 16u);
+    words[7] = asuint(cluster.aabbMinAndVoxelWidth.w);
+    words[8] = asuint(model[0].x);
+    words[9] = asuint(model[3].x);
+    words[10] = record.y;
+    words[11] = 0xFFFFFFFFu;
+#if PSO_SKINNED
+    const uint skinningSlot = CLodClusterSkinningRow(drawRecordIndex, ClodLoadMeshTemplateForDraw(drawRecordIndex).skinningInstanceSlot,
+        assemblyTransformIndex, CLodVoxelClusterSkeletonSlot(cluster));
+    words[11] = skinningSlot;
+    if (ClodHostIsValidSkinningSlot(skinningSlot) && record.y != CLOD_VOXEL_STATIC_BONE_INDEX)
+    {
+        const ClodSkinningInfo info = ClodHostLoadSkinningInfo(skinningSlot);
+        const CLodAssemblyPlacement placement = CLodLoadAssemblyPlacement(assemblyTransformIndex);
+        const uint joint = record.y < placement.boneRemapCount ? CLodLoadAssemblyBoneRemapIndex(placement.boneRemapBase + record.y) : CLodJointOfName(record.y);
+        const row_major float4x4 skin = ClodHostLoadSkinMatrix(info, joint);
+        words[12] = joint;
+        words[13] = ClodHostSkinBoneIndex(info, joint);
+        words[14] = ClodHostSkinBoneCount(info);
+        words[15] = ClodHostSkinMatrixOffset(info);
+        words[16] = ClodHostSkinPrevMatrixOffset(info);
+        words[17] = asuint(skin[0].x);
+        words[18] = asuint(skin[1].y);
+        words[19] = asuint(skin[3].x);
+    }
+#endif
+    const uint first = CLOD_VOXEL_GUARD_FIRST + CLOD_VOXEL_GUARD_RECORDED + 1u + slot * CLOD_VOXEL_GUARD_RECORD_WORDS;
+    for (uint word = 0u; word < CLOD_VOXEL_GUARD_RECORD_WORDS; ++word)
+    {
+        guard[first + word] = words[word];
+    }
+}
+#endif
+
 // One group rasterizes one cluster. Every lane loads what the cluster's cubes share, then takes every 32nd cube. A group of a tile does the
 // same for the tile's one cube, in every lane, and the lanes share the tile's pixels.
 [WaveSize(32)]
@@ -704,6 +770,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
                 {
                     RWStructuredBuffer<uint4> tiles = VoxelRasterTiles();
                     InterlockedAdd(tiles[0].y, 1u);
+                    VoxelRasterRecordRejected(visibleClusterIndex, ownerCube);
                 }
                 continue;
             }
