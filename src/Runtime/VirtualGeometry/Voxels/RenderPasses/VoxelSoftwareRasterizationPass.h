@@ -22,12 +22,12 @@ namespace org { class ResourceGroup; }
 namespace org::clod {
 
 struct VoxelRasterBindings {
-    org::modules::ModulePipeline buildArgs;
-    // Rigid then skinned, without and with telemetry.
-    std::array<org::modules::ModulePipeline, 2> raster, telemetryRaster;
+    org::modules::ModulePipeline buildArgs, buildTileArgs;
+    // Rigid then skinned, without and with telemetry: the clusters, and the tiles of their large cubes.
+    std::array<org::modules::ModulePipeline, 2> raster, telemetryRaster, tiles, telemetryTiles;
     org::modules::ModuleCommandSignature commandSignature;
     org::DeclaredViewToken visible, transforms, telemetry;
-    std::array<org::DeclaredViewToken, 2> workRecords, workCounters, indirectArgs;
+    std::array<org::DeclaredViewToken, 2> workRecords, workCounters, indirectArgs, tileLists;
     org::DeclaredViewToken pageTable, physicalPages, dynamicPages;
     CLodViewRasterDeclaration viewRasterInfoLayout;
     uint32_t voxelWorkCapacity = 0;
@@ -53,6 +53,8 @@ public:
         std::shared_ptr<org::Buffer> skinnedVoxelWorkCounterBuffer,
         std::shared_ptr<org::Buffer> rigidVoxelIndirectArgsBuffer,
         std::shared_ptr<org::Buffer> skinnedVoxelIndirectArgsBuffer,
+        std::shared_ptr<org::Buffer> rigidVoxelTilesBuffer,
+        std::shared_ptr<org::Buffer> skinnedVoxelTilesBuffer,
         std::shared_ptr<org::Buffer> telemetryBuffer,
         CLodRasterOutputKind outputKind,
         std::shared_ptr<org::PixelBuffer> virtualShadowPageTableTexture,
@@ -80,6 +82,7 @@ private:
     std::array<std::shared_ptr<org::Buffer>, 2> m_voxelWorkRecordsBuffers;
     std::array<std::shared_ptr<org::Buffer>, 2> m_voxelWorkCounterBuffers;
     std::array<std::shared_ptr<org::Buffer>, 2> m_voxelIndirectArgsBuffers;
+    std::array<std::shared_ptr<org::Buffer>, 2> m_voxelTilesBuffers;
     std::shared_ptr<org::Buffer> m_telemetryBuffer;
     // The per-view table the shader reads; it embeds the visibility UAVs, so
     // it is published during preparation from the frame's bindings.

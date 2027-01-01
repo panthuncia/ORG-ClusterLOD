@@ -136,7 +136,7 @@ void CLodStreamingBeginFramePass::Record(const CLodStreamingBeginFrameBindings& 
         org::modules::record::PushMiscConstants(context, constants);
         context.Commands().Dispatch((count + 63u) / 64u, 1, 1);
     };
-    clear(bindings.loadCounter, 0u, CLOD_LIST_DEMAND_FIRST + CLOD_LIST_DEMAND_WORDS);
+    clear(bindings.loadCounter, 0u, CLOD_STREAMING_COUNTER_WORDS);
     clear(bindings.usedPageBits, 0u, CLodUsedPageBitsWordCount);
     clear(bindings.loadRequestKeys, 0xffffffffu, CLodStreamingRequestCapacity);
 }

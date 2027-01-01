@@ -55,3 +55,12 @@
 #define CLOD_LIST_VIEWS 3u
 #define CLOD_LIST_DEMAND_FIRST 1u
 #define CLOD_LIST_DEMAND_WORDS (CLOD_LIST_VIEWS * CLOD_LIST_DEMAND_STRIDE)
+
+// Behind them: what the voxel raster (voxelSoftwareRaster.hlsl) did with cubes that cover much of the screen, over all views of a frame
+// (CLodVoxelRasterGuard.h).
+#define CLOD_VOXEL_GUARD_FIRST (CLOD_LIST_DEMAND_FIRST + CLOD_LIST_DEMAND_WORDS)
+#define CLOD_VOXEL_GUARD_REJECTED 0u // cubes with a place that is not a number, or without a volume: not drawn
+#define CLOD_VOXEL_GUARD_CUT 1u // cubes that lost pixels, for want of room in the list of tiles
+#define CLOD_VOXEL_GUARD_SPLIT 2u // cubes drawn in tiles
+#define CLOD_VOXEL_GUARD_WORDS 3u
+#define CLOD_STREAMING_COUNTER_WORDS (CLOD_VOXEL_GUARD_FIRST + CLOD_VOXEL_GUARD_WORDS) // of CLod::StreamingLoadCounter

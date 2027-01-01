@@ -150,6 +150,8 @@ struct CLodPipelineResources {
     std::shared_ptr<org::Buffer> m_skinnedVoxelRasterWorkCounterBuffer;
     std::shared_ptr<org::Buffer> m_voxelRasterIndirectArgsBuffer;
     std::shared_ptr<org::Buffer> m_skinnedVoxelRasterIndirectArgsBuffer;
+    std::shared_ptr<org::Buffer> m_voxelRasterTilesBuffer;
+    std::shared_ptr<org::Buffer> m_skinnedVoxelRasterTilesBuffer;
     std::shared_ptr<org::Buffer> m_sortedToUnsortedMappingBuffer;
     std::shared_ptr<org::Buffer> m_sortedToUnsortedMappingBufferSw;
     std::shared_ptr<org::Buffer> m_sortedToUnsortedMappingBufferPhase2;

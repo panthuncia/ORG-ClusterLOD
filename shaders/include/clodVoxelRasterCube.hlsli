@@ -121,6 +121,7 @@ VoxelRasterScreen VoxelRasterBuildScreen(row_major float4x4 projectionInverse, b
 }
 
 // The pixels whose centers can be within the cells [cellMin, cellMax) of the cube. False for none. nearDepth is at or before the box.
+// A cube whose place is not a number gets the whole view: the rasterizer finds it among the large cubes (VoxelRasterRaysUsable).
 bool VoxelRasterCubePixels(
     in const VoxelRasterScreen screen, in const VoxelRasterCube cube, float3 cellMin, float3 cellMax, out int2 pixelMin, out int2 pixelMax, out float nearDepth)
 {
@@ -148,7 +149,7 @@ bool VoxelRasterCubePixels(
     pixelMin = int2(max(ceil(min(a, b) - (0.5f + margin)), float2(screen.pixelMin)));
     pixelMax = int2(min(floor(max(a, b) - (0.5f - margin)), float2(screen.pixelMax)));
     nearDepth = max(nearDepth, 0.0f);
-    return farDepth > 0.0f && all(pixelMin <= pixelMax);
+    return !(farDepth <= 0.0f) && all(pixelMin <= pixelMax);
 }
 
 VoxelRasterCubeRays VoxelRasterBuildCubeRays(in const VoxelRasterCube cube)
@@ -163,6 +164,14 @@ VoxelRasterCubeRays VoxelRasterBuildCubeRays(in const VoxelRasterCube cube)
     rays.perY = float3(acrossX.y, acrossY.y, acrossZ.y) * invVolume;
     rays.perDepth = float3(acrossX.z, acrossY.z, acrossZ.z) * invVolume;
     return rays;
+}
+
+// False for a cube no ray can be made for: a place that is not a number or is infinite, or no volume. The sum is then infinite, not a
+// number, or 0. The bits are tested: a comparison of floats may be compiled as if they were always numbers.
+bool VoxelRasterRaysUsable(in const VoxelRasterCubeRays rays)
+{
+    const float sum = dot(abs(rays.origin) + abs(rays.perX) + abs(rays.perY) + abs(rays.perDepth), 1.0f);
+    return asuint(sum) - 1u < 0x7F7FFFFFu;
 }
 
 void VoxelRasterPixelRay(in const VoxelRasterScreen screen, in const VoxelRasterCubeRays rays, uint2 pixel, out float3 origin, out float3 direction)

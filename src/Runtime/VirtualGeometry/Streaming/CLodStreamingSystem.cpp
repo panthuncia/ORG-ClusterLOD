@@ -30,6 +30,7 @@
 #include "VirtualGeometry/Streaming/RenderPasses/CLodStreamingUsedPagesPass.h"
 #include "VirtualGeometry/Streaming/CLodStreamingReadbackSources.h"
 #include <ORGClusterLOD/Runtime/CLodListDemand.h>
+#include <ORGClusterLOD/Runtime/CLodVoxelRasterGuard.h>
 #include "VirtualGeometry/Streaming/RenderPasses/CLodDirectStorageLaunchPass.h"
 #include "Render/Runtime/ExternalSignalReservation.h"
 #include "Render/Runtime/UploadTypes.h"
@@ -710,7 +711,7 @@ std::shared_ptr<CLodStreamingGraphBinding> CLodStreamingGraphBinding::Create() {
     binding->loadRequestKeys->SetName("CLod Streaming Load Request Keys");
     tagBufferUsage(binding->loadRequestKeys, "Cluster LOD streaming");
 
-    binding->loadCounter = CreateAliasedUnmaterializedStructuredBuffer(CLOD_LIST_DEMAND_FIRST + CLOD_LIST_DEMAND_WORDS, sizeof(uint32_t), true, false, false, false);
+    binding->loadCounter = CreateAliasedUnmaterializedStructuredBuffer(CLOD_STREAMING_COUNTER_WORDS, sizeof(uint32_t), true, false, false, false);
     binding->loadCounter->SetName("CLod Streaming Load Counter");
     tagBufferUsage(binding->loadCounter, "Cluster LOD streaming");
 
@@ -878,7 +879,7 @@ CLodStreamingSystem::CLodStreamingSystem() {
 
     std::array<uint64_t, static_cast<size_t>(CLodReadback::Count)> stagingBytes{};
     const auto size = [&](CLodReadback which, uint64_t count, size_t stride) { stagingBytes[static_cast<size_t>(which)] = count * stride; };
-    size(CLodReadback::RequestCount, CLOD_LIST_DEMAND_FIRST + CLOD_LIST_DEMAND_WORDS, sizeof(uint32_t));
+    size(CLodReadback::RequestCount, CLOD_STREAMING_COUNTER_WORDS, sizeof(uint32_t));
     size(CLodReadback::Requests, CLodStreamingRequestCapacity, sizeof(CLodStreamingRequest));
     size(CLodReadback::UseReport, CLOD_USE_REPORT_HEADER_WORDS + CLOD_USE_REPORT_CAPACITY, sizeof(uint32_t));
 #if CLOD_WITH_VIRTUAL_SHADOWS
@@ -1961,7 +1962,9 @@ uint64_t CLodStreamingSystem::DecodeReadbackSlots(uint64_t completedFence) {
 #endif
 
         ReadStaging(staging(CLodReadback::RequestCount), [](const void* mapped) {
-            CLodObserveListDemand(std::span(static_cast<const uint32_t*>(mapped) + CLOD_LIST_DEMAND_FIRST, CLOD_LIST_DEMAND_WORDS));
+            const auto words = std::span(static_cast<const uint32_t*>(mapped), CLOD_STREAMING_COUNTER_WORDS);
+            CLodObserveListDemand(words.subspan(CLOD_LIST_DEMAND_FIRST, CLOD_LIST_DEMAND_WORDS));
+            CLodObserveVoxelRasterGuard(words.subspan(CLOD_VOXEL_GUARD_FIRST, CLOD_VOXEL_GUARD_WORDS));
         });
         if (const uint32_t count = ReadStagedCount(staging(CLodReadback::RequestCount), CLodStreamingRequestCapacity); count != 0u) {
             ReadStaging(staging(CLodReadback::Requests), [&](const void* mapped) {

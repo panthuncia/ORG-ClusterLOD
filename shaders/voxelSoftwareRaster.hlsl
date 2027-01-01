@@ -13,6 +13,7 @@
 #include "CLodShaders/include/visibilityPacking.hlsli"
 #include "CLodShaders/include/visibleClusterPacking.hlsli"
 #include "CLodShaders/CLod/RootConstants/clodRasterizationRootConstants.h"
+#include "CLodShaders/CLod/RootConstants/clodPureComputeCullingRootConstants.h" // CLOD_VOXEL_GUARD_*
 #include "CLodShaders/include/clodStructs.hlsli"
 #include "CLodShaders/include/clodVoxelRasterCube.hlsli"
 
@@ -41,9 +42,24 @@ _Static_assert(sizeof(CLodVoxelRasterWork) == CLOD_VOXEL_RASTER_WORK_STRIDE, "th
 #define CLOD_VOXEL_RASTER_DIRECT_CELL_PIXELS 4.0f
 #endif
 
-// One group traces all of a cube's rectangle, and the rectangle ends at the view's edges. This is a whole 7680 x 4320 view: a cube around the
-// camera covers its view. A shadow view is larger, but most of it has no page to draw into: see VoxelRasterDrawPages.
-#define CLOD_VOXEL_RASTER_MAX_CUBE_PIXELS 33554432u
+// A cube of more pixels than this is not traced by its cluster's group. A cube around the camera covers the whole view, and a cluster has up
+// to 128 cubes: such a group would hold the GPU for a long time. The cube is cut into tiles, and the dispatch after this one has a group for
+// each (CLOD_VOXEL_RASTER_TILES).
+#ifndef CLOD_VOXEL_RASTER_MAX_CUBE_PIXELS
+#define CLOD_VOXEL_RASTER_MAX_CUBE_PIXELS 16384u
+#endif
+
+// 1: a group draws one tile of a large cube instead of a cluster.
+#ifndef CLOD_VOXEL_RASTER_TILES
+#define CLOD_VOXEL_RASTER_TILES 0
+#endif
+
+// A tile's side, in pixels. A shadow view's tile is 8 x 8 pages, and most of its pages take nothing: see VoxelRasterDrawPages.
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+#define CLOD_VOXEL_RASTER_TILE_SIZE 1024u
+#else
+#define CLOD_VOXEL_RASTER_TILE_SIZE 256u
+#endif
 
 static const uint WG_COUNTER_VOXEL_RASTER_WORK_GROUPS = 105u;
 static const uint WG_COUNTER_VOXEL_RASTER_SCISSOR_REJECTED = 111u;
@@ -214,15 +230,80 @@ bool VoxelRasterGroupWork(uint2 groupId, out uint workIndex)
     return workIndex < VoxelRasterWorkCount();
 }
 
+// The tiles of this dispatch's large cubes. Element 0 is the counts: x tiles asked for, y cubes rejected, z cubes cut into tiles, w those of
+// them that did not get all their tiles. Then the tiles: x the record in the queue, y the cube in its cluster and from bit 8 the mip of a
+// local light's face, z and w the first and the last pixel, 16 bits for each axis.
+RWStructuredBuffer<uint4> VoxelRasterTiles()
+{
+    return ResourceDescriptorHeap[CLOD_RASTER_VOXEL_TILES_DESCRIPTOR_INDEX];
+}
+
 // One group per record, split over X and Y: the queue holds more records than a dimension takes groups.
 [numthreads(1, 1, 1)]
 void VoxelRasterBuildDispatchArgsCS()
 {
+    RWStructuredBuffer<uint4> tiles = VoxelRasterTiles();
+    tiles[0] = 0u;
     RWStructuredBuffer<CLodVoxelRasterDispatchCommand> args = ResourceDescriptorHeap[CLOD_RASTER_VOXEL_INDIRECT_ARGS_DESCRIPTOR_INDEX];
     const uint3 groups = OrgDispatchGroups(VoxelRasterWorkCount());
     args[0].dispatchX = groups.x;
     args[0].dispatchY = groups.y;
     args[0].dispatchZ = groups.z;
+}
+
+// One group per tile. Also hands the counts to the host.
+[numthreads(1, 1, 1)]
+void VoxelRasterBuildTileArgsCS()
+{
+    RWStructuredBuffer<uint4> tiles = VoxelRasterTiles();
+    const uint4 counts = tiles[0];
+    RWStructuredBuffer<CLodVoxelRasterDispatchCommand> args = ResourceDescriptorHeap[CLOD_RASTER_VOXEL_INDIRECT_ARGS_DESCRIPTOR_INDEX];
+    args[0].dispatchX = min(counts.x, CLOD_VOXEL_RASTER_TILE_CAPACITY);
+    args[0].dispatchY = 1u;
+    args[0].dispatchZ = 1u;
+    if (any(counts.yz != 0u))
+    {
+        RWStructuredBuffer<uint> guard = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::StreamingLoadCounter)];
+        InterlockedAdd(guard[CLOD_VOXEL_GUARD_FIRST + CLOD_VOXEL_GUARD_REJECTED], counts.y);
+        InterlockedAdd(guard[CLOD_VOXEL_GUARD_FIRST + CLOD_VOXEL_GUARD_SPLIT], counts.z);
+        InterlockedAdd(guard[CLOD_VOXEL_GUARD_FIRST + CLOD_VOXEL_GUARD_CUT], counts.w);
+    }
+}
+
+// Cuts a cube's rectangle into tiles, by the whole wave.
+void VoxelRasterQueueTiles(uint lane, uint workIndex, uint cube, int2 rectMin, int2 rectMax)
+{
+    RWStructuredBuffer<uint4> tiles = VoxelRasterTiles();
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+    const uint2 start = uint2(rectMin) & ~(kVsmPhysicalPageSize - 1u);
+#else
+    const uint2 start = uint2(rectMin);
+#endif
+    const uint2 grid = (uint2(rectMax) - start) / CLOD_VOXEL_RASTER_TILE_SIZE + 1u;
+    const uint count = grid.x * grid.y;
+    uint first = CLOD_VOXEL_RASTER_TILE_CAPACITY;
+    if (lane == 0u)
+    {
+        // A full list takes no more: the count of a frame full of such cubes would not fit 32 bits.
+        if (tiles[0].x < CLOD_VOXEL_RASTER_TILE_CAPACITY)
+        {
+            InterlockedAdd(tiles[0].x, count, first);
+        }
+        InterlockedAdd(tiles[0].z, 1u);
+        if (first + count > CLOD_VOXEL_RASTER_TILE_CAPACITY)
+        {
+            InterlockedAdd(tiles[0].w, 1u);
+        }
+    }
+    first = WaveReadLaneAt(first, 0u);
+    [loop]
+    for (uint i = lane; i < count && first + i < CLOD_VOXEL_RASTER_TILE_CAPACITY; i += 32u)
+    {
+        const uint2 corner = start + uint2(i % grid.x, i / grid.x) * CLOD_VOXEL_RASTER_TILE_SIZE;
+        const uint2 low = max(corner, uint2(rectMin));
+        const uint2 high = min(corner + CLOD_VOXEL_RASTER_TILE_SIZE - 1u, uint2(rectMax));
+        tiles[1u + first + i] = uint4(workIndex, cube, low.x | (low.y << 16u), high.x | (high.y << 16u));
+    }
 }
 
 // A pixel of a cube: the test before the trace, the trace, the write. testPage: the cube crosses pages, and not all of them may take it.
@@ -359,16 +440,23 @@ void VoxelRasterDrawPages(uint lane, int2 rectMin, int2 rectMax, uint nearDepthB
 }
 #endif
 
-// One group rasterizes one cluster. Every lane loads what the cluster's cubes share, then takes every 32nd cube.
+// One group rasterizes one cluster. Every lane loads what the cluster's cubes share, then takes every 32nd cube. A group of a tile does the
+// same for the tile's one cube, in every lane, and the lanes share the tile's pixels.
 [WaveSize(32)]
 [numthreads(32, 1, 1)]
 void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThreadID)
 {
+#if CLOD_VOXEL_RASTER_TILES
+    RWStructuredBuffer<uint4> tiles = VoxelRasterTiles();
+    const uint4 tile = tiles[1u + groupId.x];
+    const uint workIndex = tile.x;
+#else
     uint workIndex;
     if (!VoxelRasterGroupWork(groupId.xy, workIndex))
     {
         return;
     }
+#endif
     // The queue names clusters of the visible list. The rest is read from there, as the resolve reads it.
     StructuredBuffer<CLodVoxelRasterWork> workRecords = ResourceDescriptorHeap[CLOD_RASTER_VOXEL_WORK_RECORDS_DESCRIPTOR_INDEX];
     const uint visibleClusterIndex = workRecords[workIndex].visibleClusterIndex;
@@ -377,7 +465,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
     const uint4 packedCluster = CLodLoadVisibleClusterPacked(visibleClusters, visibleClusterIndex);
     const uint viewId = CLodVisibleClusterViewID(packedCluster);
     const uint lane = WaveGetLaneIndex();
-    if (lane == 0u)
+    if (lane == 0u && !CLOD_VOXEL_RASTER_TILES)
     {
         VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_WORK_GROUPS, 1u);
         VoxelRasterTelemetryAdd(PSO_SKINNED ? WG_COUNTER_VOXEL_RASTER_SKINNED_WORK_GROUPS : WG_COUNTER_VOXEL_RASTER_RIGID_WORK_GROUPS, 1u);
@@ -441,9 +529,15 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
     // are one pass.
     const bool localFace = VsmClipmapIsLocal(clipmapInfo);
     const uint firstSlice = clipmapInfo.pageTableLayer;
+#if CLOD_VOXEL_RASTER_TILES
+    const uint firstMip = tile.y >> 8u;
+    const uint mipCount = firstMip + 1u;
+#else
+    const uint firstMip = 0u;
     const uint mipCount = localFace ? kVsmLocalMipCount : 1u;
+#endif
     [loop]
-    for (uint mip = 0u; mip < mipCount; ++mip)
+    for (uint mip = firstMip; mip < mipCount; ++mip)
     {
     if (localFace)
     {
@@ -459,8 +553,12 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
     const uint firstCubeAddress = page.slabByteOffset + pageHeader.cubeRecordsOffset + cluster.firstCube * CLOD_VOXEL_CUBE_RECORD_STRIDE;
 
     const uint cubeCount = min(cluster.cubeCount, CLOD_VOXEL_MAX_CUBES_PER_CLUSTER);
+#if CLOD_VOXEL_RASTER_TILES
+    const uint cubeOffset = tile.y & 0xFFu;
+#else
     [loop]
     for (uint cubeOffset = lane; cubeOffset < ((cubeCount + 31u) & ~31u); cubeOffset += 32u)
+#endif
     {
         int2 rectMin = 0;
         int2 rectMax = 0;
@@ -491,7 +589,9 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
             cubeCells = VoxelRasterTransformCells(cubeCells, toView, toViewOrigin);
 #endif
             const VoxelRasterCube cube = VoxelRasterViewCube(cubeCells);
+#if !CLOD_VOXEL_RASTER_TILES
             VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_PREPARED_CUBE_CANDIDATES, 1u);
+#endif
             const uint3 cellMin = VoxelRasterBoundsMin(bounds);
             const uint3 cellEnd = VoxelRasterBoundsEnd(bounds);
             if (any(cells != 0u) && VoxelRasterCubePixels(screen, cube, float3(cellMin), float3(cellEnd), rectMin, rectMax, nearDepth))
@@ -507,6 +607,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
                     pixelCount = 0u;
                 }
 #endif
+#if !CLOD_VOXEL_RASTER_TILES
                 const uint3 span = cellEnd - cellMin;
                 VoxelRasterTelemetryRecordDistribution(
                     nearDepth, float(max(size.x, size.y)) / float(max(span.x, max(span.y, span.z))), countbits(cells.x) + countbits(cells.y));
@@ -518,6 +619,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
                 }
 #endif
                 VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_PROJECTED_PIXELS, direct ? 0u : pixelCount);
+#endif
             }
             else
             {
@@ -526,6 +628,24 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
         }
 
         const uint nearDepthBits = asuint(nearDepth) >> 1u;
+#if CLOD_VOXEL_RASTER_TILES
+        if (pixelCount != 0u)
+        {
+            rectMin = int2(tile.z & 0xFFFFu, tile.z >> 16u);
+            rectMax = int2(tile.w & 0xFFFFu, tile.w >> 16u);
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+            VoxelRasterDrawPages(lane, rectMin, rectMax, nearDepthBits, screen, rays, cells, bounds, visibleClusterIndex, cubeOffset VOXEL_RASTER_OUTPUT_TARGET_ARGS);
+#else
+            const uint2 size = uint2(rectMax - rectMin) + 1u;
+            [loop]
+            for (uint i = lane; i < size.x * size.y; i += 32u)
+            {
+                VoxelRasterDrawPixel(uint2(rectMin) + uint2(i % size.x, i / size.x), false, nearDepthBits, screen, rays, cells, bounds, visibleClusterIndex,
+                    cubeOffset VOXEL_RASTER_OUTPUT_TARGET_ARGS);
+            }
+#endif
+        }
+#else
         const bool large = !direct && pixelCount > CLOD_VOXEL_RASTER_LARGE_CUBE_PIXELS;
 #if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
         if (direct)
@@ -566,7 +686,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
             largeLanes &= largeLanes - 1u;
             const int2 ownerMin = WaveReadLaneAt(rectMin, owner);
             const uint width = uint(WaveReadLaneAt(rectMax.x, owner) - ownerMin.x + 1);
-            const uint count = min(WaveReadLaneAt(pixelCount, owner), CLOD_VOXEL_RASTER_MAX_CUBE_PIXELS);
+            const uint count = WaveReadLaneAt(pixelCount, owner);
             const uint ownerDepthBits = WaveReadLaneAt(nearDepthBits, owner);
             const bool ownerTestPage = WaveReadLaneAt(testPage, owner);
             const uint2 ownerCells = WaveReadLaneAt(cells, owner);
@@ -577,14 +697,26 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
             ownerRays.perY = WaveReadLaneAt(rays.perY, owner);
             ownerRays.perDepth = WaveReadLaneAt(rays.perDepth, owner);
             const uint ownerCube = cubeOffset - lane + owner;
-#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
-            if (count >= kVsmPhysicalPageSize * kVsmPhysicalPageSize)
+            // Of bad data (a bone matrix that is not a number, or was overwritten) every cube covers the whole view.
+            if (!VoxelRasterRaysUsable(ownerRays))
             {
-                VoxelRasterDrawPages(lane, ownerMin, WaveReadLaneAt(rectMax, owner), ownerDepthBits, screen, ownerRays, ownerCells, ownerBounds,
-                    visibleClusterIndex, ownerCube VOXEL_RASTER_OUTPUT_TARGET_ARGS);
+                if (lane == 0u)
+                {
+                    RWStructuredBuffer<uint4> tiles = VoxelRasterTiles();
+                    InterlockedAdd(tiles[0].y, 1u);
+                }
                 continue;
             }
+            if (count > CLOD_VOXEL_RASTER_MAX_CUBE_PIXELS)
+            {
+#if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+                const uint tileMip = mip;
+#else
+                const uint tileMip = 0u;
 #endif
+                VoxelRasterQueueTiles(lane, workIndex, ownerCube | (tileMip << 8u), ownerMin, WaveReadLaneAt(rectMax, owner));
+                continue;
+            }
             [loop]
             for (uint i = lane; i < count; i += 32u)
             {
@@ -592,6 +724,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
                     visibleClusterIndex, ownerCube VOXEL_RASTER_OUTPUT_TARGET_ARGS);
             }
         }
+#endif
     }
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
     }

@@ -32,20 +32,31 @@ void VoxelSoftwareRasterizationPass::Record(const VoxelRasterBindings& bindings,
         misc[CLOD_RASTER_VIRTUAL_SHADOW_CLIPMAP_COUNT] = CLodVirtualShadowClipmapCount;
         misc[CLOD_RASTER_VIRTUAL_SHADOW_VIRTUAL_RESOLUTION] = frame.virtualResolution;
     }
+    std::array constants{misc, misc};
     for (uint32_t i = 0; i < 2; ++i) {
-        auto constants = misc;
-        constants[CLOD_RASTER_VOXEL_WORK_RECORDS_DESCRIPTOR_INDEX] = context.Index(bindings.workRecords[i]);
-        constants[CLOD_RASTER_VOXEL_WORK_COUNTER_DESCRIPTOR_INDEX] = context.Index(bindings.workCounters[i]);
-        constants[CLOD_RASTER_VOXEL_INDIRECT_ARGS_DESCRIPTOR_INDEX] = context.Index(bindings.indirectArgs[i]);
-        org::modules::record::DispatchCompute(context, bindings.buildArgs, constants, 1u);
-        const auto arguments = bindings.indirectArgs[i].Resource();
-        context.BufferBarriers({arguments},
-            rhi::ResourceAccessType::UnorderedAccess, rhi::ResourceAccessType::IndirectArgument,
-            rhi::ResourceSyncState::ComputeShading, rhi::ResourceSyncState::ExecuteIndirect);
-        // The raster pipeline shares the layout, so the constants pushed for the build stay bound.
-        context.BindComputePipeline(frame.telemetry ? bindings.telemetryRaster[i] : bindings.raster[i]);
-        context.ExecuteIndirect(bindings.commandSignature, arguments);
+        constants[i][CLOD_RASTER_VOXEL_WORK_RECORDS_DESCRIPTOR_INDEX] = context.Index(bindings.workRecords[i]);
+        constants[i][CLOD_RASTER_VOXEL_WORK_COUNTER_DESCRIPTOR_INDEX] = context.Index(bindings.workCounters[i]);
+        constants[i][CLOD_RASTER_VOXEL_INDIRECT_ARGS_DESCRIPTOR_INDEX] = context.Index(bindings.indirectArgs[i]);
+        constants[i][CLOD_RASTER_VOXEL_TILES_DESCRIPTOR_INDEX] = context.Index(bindings.tileLists[i]);
     }
+    // The clusters first, rigid and skinned, then the tiles of the large cubes those left. Each step writes the arguments of the next.
+    const auto step = [&](const org::modules::ModulePipeline& buildArgs, const std::array<org::modules::ModulePipeline, 2>& pipelines) {
+        const auto rigid = bindings.indirectArgs[0].Resource(), skinned = bindings.indirectArgs[1].Resource();
+        const auto rigidTiles = bindings.tileLists[0].Resource(), skinnedTiles = bindings.tileLists[1].Resource();
+        for (const auto& kind : constants) org::modules::record::DispatchCompute(context, buildArgs, kind, 1u);
+        context.BufferBarriers({rigid, skinned}, rhi::ResourceAccessType::UnorderedAccess, rhi::ResourceAccessType::IndirectArgument,
+            rhi::ResourceSyncState::ComputeShading, rhi::ResourceSyncState::ExecuteIndirect);
+        context.BufferBarriers({rigidTiles, skinnedTiles}, rhi::ResourceAccessType::UnorderedAccess, rhi::ResourceAccessType::UnorderedAccess);
+        for (uint32_t i = 0; i < 2; ++i)
+            org::modules::record::DispatchComputeIndirect(context, pipelines[i], constants[i], bindings.commandSignature, bindings.indirectArgs[i].Resource());
+    };
+    step(bindings.buildArgs, frame.telemetry ? bindings.telemetryRaster : bindings.raster);
+    context.BufferBarriers({bindings.indirectArgs[0].Resource(), bindings.indirectArgs[1].Resource()},
+        rhi::ResourceAccessType::IndirectArgument, rhi::ResourceAccessType::UnorderedAccess,
+        rhi::ResourceSyncState::ExecuteIndirect, rhi::ResourceSyncState::ComputeShading);
+    context.BufferBarriers({bindings.tileLists[0].Resource(), bindings.tileLists[1].Resource()},
+        rhi::ResourceAccessType::UnorderedAccess, rhi::ResourceAccessType::UnorderedAccess);
+    step(bindings.buildTileArgs, frame.telemetry ? bindings.telemetryTiles : bindings.tiles);
 }
 
 VoxelSoftwareRasterizationPass::VoxelSoftwareRasterizationPass(
@@ -57,6 +68,8 @@ VoxelSoftwareRasterizationPass::VoxelSoftwareRasterizationPass(
     std::shared_ptr<org::Buffer> skinnedVoxelWorkCounterBuffer,
     std::shared_ptr<org::Buffer> rigidVoxelIndirectArgsBuffer,
     std::shared_ptr<org::Buffer> skinnedVoxelIndirectArgsBuffer,
+    std::shared_ptr<org::Buffer> rigidVoxelTilesBuffer,
+    std::shared_ptr<org::Buffer> skinnedVoxelTilesBuffer,
     std::shared_ptr<org::Buffer> telemetryBuffer,
     CLodRasterOutputKind outputKind,
     std::shared_ptr<org::PixelBuffer> virtualShadowPageTableTexture,
@@ -69,6 +82,7 @@ VoxelSoftwareRasterizationPass::VoxelSoftwareRasterizationPass(
     , m_voxelWorkRecordsBuffers{ std::move(rigidVoxelWorkRecordsBuffer), std::move(skinnedVoxelWorkRecordsBuffer) }
     , m_voxelWorkCounterBuffers{ std::move(rigidVoxelWorkCounterBuffer), std::move(skinnedVoxelWorkCounterBuffer) }
     , m_voxelIndirectArgsBuffers{ std::move(rigidVoxelIndirectArgsBuffer), std::move(skinnedVoxelIndirectArgsBuffer) }
+    , m_voxelTilesBuffers{ std::move(rigidVoxelTilesBuffer), std::move(skinnedVoxelTilesBuffer) }
     , m_telemetryBuffer(std::move(telemetryBuffer))
     , m_virtualShadowPageTableTexture(std::move(virtualShadowPageTableTexture))
     , m_virtualShadowPhysicalPagesTexture(std::move(virtualShadowPhysicalPagesTexture))
@@ -99,7 +113,7 @@ VoxelRasterBindings VoxelSoftwareRasterizationPass::Declare(org::PassBuilder& de
         org::clod::in::view::Cameras);
     org::clod::DeclareCLodSceneImports(*builder);
     org::clod::DeclareCLodDeformationImports(*builder);
-    builder->UnorderedAccess(org::clod::in::outputs::DebugVisualization);
+    builder->UnorderedAccess(org::clod::in::outputs::DebugVisualization, org::clod::res::StreamingLoadCounter);
     builder->InternalTransition(m_voxelIndirectArgsBuffers[0], indirectState)
         .InternalTransition(m_voxelIndirectArgsBuffers[1], indirectState);
     builder->ConstantBuffer(org::clod::res::Frame);
@@ -134,14 +148,24 @@ VoxelRasterBindings VoxelSoftwareRasterizationPass::Declare(org::PassBuilder& de
         return org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/voxelSoftwareRaster.hlsl",
             L"VoxelRasterCS", pipelineId(base), std::move(rasterDefines)));
     };
+    const auto tilePipeline = [&](std::string_view base, std::vector<org::modules::PipelineShaderDefine> tileDefines) {
+        tileDefines.push_back({ L"CLOD_VOXEL_RASTER_TILES", L"1" });
+        return rasterPipeline(base, std::move(tileDefines));
+    };
 
     VoxelRasterBindings bindings{
         org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/voxelSoftwareRaster.hlsl",
             L"VoxelRasterBuildDispatchArgsCS", pipelineId("CLod.VoxelRaster.BuildDispatchArgs"), defines)),
+        org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/voxelSoftwareRaster.hlsl",
+            L"VoxelRasterBuildTileArgsCS", pipelineId("CLod.VoxelRaster.BuildTileArgs"), defines)),
         {rasterPipeline("CLod.VoxelRaster.Rasterize.Rigid", defines),
             rasterPipeline("CLod.VoxelRaster.Rasterize.Skinned", skinnedDefines)},
         {rasterPipeline("CLod.VoxelRaster.Rasterize.Rigid.Telemetry", telemetryDefines),
             rasterPipeline("CLod.VoxelRaster.Rasterize.Skinned.Telemetry", skinnedTelemetryDefines)},
+        {tilePipeline("CLod.VoxelRaster.Tiles.Rigid", defines),
+            tilePipeline("CLod.VoxelRaster.Tiles.Skinned", skinnedDefines)},
+        {tilePipeline("CLod.VoxelRaster.Tiles.Rigid.Telemetry", telemetryDefines),
+            tilePipeline("CLod.VoxelRaster.Tiles.Skinned.Telemetry", skinnedTelemetryDefines)},
         org::clod::CLodPipelineService().DeclareCommandSignature(org::modules::RawDispatchCommandSignature()),
         builder->ShaderResource(m_visibleClustersBuffer).View(),
         builder->ShaderResource(m_visibleClusterTransformIndicesBuffer).View(),
@@ -154,6 +178,7 @@ VoxelRasterBindings VoxelSoftwareRasterizationPass::Declare(org::PassBuilder& de
         bindings.workRecords[i] = builder->ShaderResource(m_voxelWorkRecordsBuffers[i]).View();
         bindings.workCounters[i] = builder->ShaderResource(m_voxelWorkCounterBuffers[i]).View();
         bindings.indirectArgs[i] = builder->UnorderedAccess(m_voxelIndirectArgsBuffers[i]).View();
+        bindings.tileLists[i] = builder->UnorderedAccess(m_voxelTilesBuffers[i]).View();
     }
     if (m_outputKind == CLodRasterOutputKind::VirtualShadow) {
         bindings.pageTable = builder->UnorderedAccess(m_virtualShadowPageTableTexture,
@@ -164,8 +189,9 @@ VoxelRasterBindings VoxelSoftwareRasterizationPass::Declare(org::PassBuilder& de
     }
     m_pipelines.Clear();
     m_pipelines.Add(bindings.buildArgs);
-    for (const auto& pipeline : bindings.raster) m_pipelines.Add(pipeline);
-    for (const auto& pipeline : bindings.telemetryRaster) m_pipelines.Add(pipeline);
+    m_pipelines.Add(bindings.buildTileArgs);
+    for (const auto* pipelines : {&bindings.raster, &bindings.telemetryRaster, &bindings.tiles, &bindings.telemetryTiles})
+        for (const auto& pipeline : *pipelines) m_pipelines.Add(pipeline);
     return bindings;
 }
 

@@ -42,6 +42,11 @@
 #define CLOD_RASTER_VOXEL_WORK_CAPACITY UintRootConstant17
 #define CLOD_RASTER_VOXEL_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX UintRootConstant18
 #define CLOD_RASTER_VOXEL_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX UintRootConstant21
+#define CLOD_RASTER_VOXEL_TILES_DESCRIPTOR_INDEX UintRootConstant19
+
+// The tiles of large voxel cubes (voxelSoftwareRaster.hlsl): the counts, then this many entries. Also the groups of one dispatch dimension.
+#define CLOD_VOXEL_RASTER_TILE_CAPACITY 32768u
+#define CLOD_VOXEL_RASTER_TILE_STRIDE 16u
 
 // The lighting switches of a pass that shades through clod.material.shade (ClodHostMakeShadingOptions), as bits.
 #ifndef CLOD_SHADING_FLAG_SHADOW_MAP

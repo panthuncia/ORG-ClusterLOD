@@ -17,6 +17,7 @@
 
 #include <ORGClusterLOD/Runtime/CLodHost.h>
 #include "VirtualGeometry/GraphIntegration/CLodExtensionComponents.h"
+#include <ORGClusterLOD/RootConstants/clodRasterizationRootConstants.h>
 #include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include "VirtualGeometry/Streaming/CLodStreamingSystem.h"
 #include "VirtualGeometry/Rasterization/RenderPasses/ClusterRasterizationPass.h"
@@ -823,6 +824,13 @@ void CLodRasterPipeline::InitializeCoreResources()
         m_skinnedVoxelRasterIndirectArgsBuffer = CreateAliasedUnmaterializedStructuredBuffer(1, sizeof(CLodVoxelRasterDispatchCommand), true, false, false, true);
         m_skinnedVoxelRasterIndirectArgsBuffer->SetName(MakeVariantResourceName(traits, "Voxel Raster Indirect Args Buffer Skinned"));
 
+        // The counts, then the tiles.
+        m_voxelRasterTilesBuffer = CreateAliasedUnmaterializedStructuredBuffer(1u + CLOD_VOXEL_RASTER_TILE_CAPACITY, CLOD_VOXEL_RASTER_TILE_STRIDE, true, false, false, true);
+        m_voxelRasterTilesBuffer->SetName(MakeVariantResourceName(traits, "Voxel Raster Tiles Buffer Rigid"));
+
+        m_skinnedVoxelRasterTilesBuffer = CreateAliasedUnmaterializedStructuredBuffer(1u + CLOD_VOXEL_RASTER_TILE_CAPACITY, CLOD_VOXEL_RASTER_TILE_STRIDE, true, false, false, true);
+        m_skinnedVoxelRasterTilesBuffer->SetName(MakeVariantResourceName(traits, "Voxel Raster Tiles Buffer Skinned"));
+
         const uint64_t queueBytes = static_cast<uint64_t>(m_visibleClusterCapacity) * CLodVoxelRasterWorkStrideBytes;
         spdlog::info(
             "CLod voxel raster allocation '{}': capacity={} perQueueMiB={:.2f} pairMiB={:.2f}",
@@ -895,6 +903,8 @@ void CLodRasterPipeline::TagResourceUsages()
     tagBufferUsage(m_skinnedVoxelRasterWorkBuffer, "Cluster LOD voxel rasterization");
     tagBufferUsage(m_skinnedVoxelRasterWorkCounterBuffer, "Cluster LOD voxel rasterization");
     tagBufferUsage(m_voxelRasterIndirectArgsBuffer, "Cluster LOD voxel rasterization");
+    tagBufferUsage(m_voxelRasterTilesBuffer, "Cluster LOD voxel rasterization");
+    tagBufferUsage(m_skinnedVoxelRasterTilesBuffer, "Cluster LOD voxel rasterization");
     tagBufferUsage(m_sortedToUnsortedMappingBuffer, "Cluster LOD visibility");
     tagBufferUsage(m_sortedToUnsortedMappingBufferSw, "Cluster LOD visibility");
     tagBufferUsage(m_compactedVisibleClustersBufferPhase2, "Cluster LOD visibility");
@@ -1820,6 +1830,8 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                     m_skinnedVoxelRasterWorkCounterBuffer,
                     m_voxelRasterIndirectArgsBuffer,
                     m_skinnedVoxelRasterIndirectArgsBuffer,
+                    m_voxelRasterTilesBuffer,
+                    m_skinnedVoxelRasterTilesBuffer,
                     m_workGraphTelemetryBuffer,
                     traits.rasterOutputKind,
                     m_vsm.pageTable,
