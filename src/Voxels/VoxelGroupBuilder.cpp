@@ -1676,6 +1676,7 @@ namespace
 			std::vector<UvSample> samples;
 		};
 
+		DirectX::XMFLOAT3 hides = { -1.0f, -1.0f, -1.0f };
 		float coverage = 0.0f;
 		float coverageWeight = 0.0f;
 		uint32_t hitCount = 0;
@@ -1850,8 +1851,11 @@ namespace
 
 		const Float3 cellExtent = cellWorldMax - cellWorldMin;
 		constexpr float kCellHitEpsilon = 1.0e-5f;
+		std::array<float, 3> raysAlong{}, hiddenAlong{};
 		for (const Ray& ray : rays)
 		{
+			const size_t axis = ray.direction.x != 0.0f ? 0u : ray.direction.y != 0.0f ? 1u : 2u;
+			raysAlong[axis] += 1.0f;
 			Float3 origin, dir;
 			float tMax;
 			MapRayToWorldCell(ray, cellWorldMin, cellExtent, origin, dir, tMax);
@@ -1958,6 +1962,7 @@ namespace
 			{
 				++sample.hitCount;
 				sample.coverageWeight += nearestWeight;
+				hiddenAlong[axis] += nearestWeight;
 				sample.accumulatedNormal = sample.accumulatedNormal + nearestNormal * nearestWeight;
 				sample.normalSamples.push_back(nearestNormal);
 				sample.normalWeights.push_back(nearestWeight);
@@ -1966,6 +1971,8 @@ namespace
 		}
 
 		sample.coverage = sample.coverageWeight / static_cast<float>(rays.size());
+		const auto hides = [&](size_t axis) { return raysAlong[axis] > 0.0f ? hiddenAlong[axis] / raysAlong[axis] : -1.0f; };
+		sample.hides = { hides(0), hides(1), hides(2) };
 		if (!sample.normalSamples.empty())
 		{
 			sample.accumulatedSGGX = BuildSGGXFromWeightedNormals(sample.normalSamples, sample.normalWeights);
@@ -2826,6 +2833,7 @@ VoxelizeTrianglesResult VoxelizeTrianglesDetailed(const VoxelizeTrianglesInput& 
 			vc.y = cy;
 			vc.z = cz;
 			vc.opacity = coverage.coverage;
+			vc.hides = coverage.hides;
 			SymmetricMatrix3 sggx = coverage.sggxWeight > 0.0f
 				? coverage.accumulatedSGGX * (1.0f / coverage.sggxWeight)
 				: SGGXFromNormal(normalSum);

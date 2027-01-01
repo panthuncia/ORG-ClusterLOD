@@ -50,26 +50,32 @@ namespace
 	};
 
 	// Which cells close a surface. A cell that hides at least half of what is behind it does. So does one of two neighbouring rows of cells, seen along
-	// an axis, that together hide as much as a whole cell: what is a cell wide or more hides that much wherever the grid cuts it. cubes: cells by cube, the
+	// an axis, that together hide as much as a whole cell: what is a cell wide or more hides that much wherever the grid cuts it. What a cell hides along an
+	// axis is asked of the rays along it alone: a wall hides all that is behind it, but is missed by the rays beside it. cubes: cells by cube, the
 	// order of choice, so that a surface is closed in few cubes.
 	std::vector<uint8_t> CloseSurfaces(const std::vector<VoxelCell>& cells, std::span<const std::vector<uint32_t>* const> cubes)
 	{
 		constexpr uint32_t kDepth = 2u; // a row reaches this far before and behind a cell
 		using Place = std::array<uint32_t, 3>;
 		const auto placeOf = [&](uint32_t c) { return Place{ cells[c].x, cells[c].y, cells[c].z }; };
-		SparseCells open, closed; // what passes a cell, less one; and whether a cell stays
+		std::array<SparseCells, 3> open; // what passes a cell along each axis, less one
+		SparseCells closed;              // whether a cell stays
 		std::vector<uint8_t> stays(cells.size(), 0u);
 		for (uint32_t c = 0; c < cells.size(); ++c)
 		{
 			const float coverage = std::clamp(cells[c].opacity, 0.0f, 1.0f);
-			float& passes = open[placeOf(c)];
-			passes = (1.0f + passes) * (1.0f - coverage) - 1.0f;
+			const std::array<float, 3> along{ cells[c].hides.x, cells[c].hides.y, cells[c].hides.z };
+			for (uint32_t axis = 0; axis < 3u; ++axis)
+			{
+				float& passes = open[axis][placeOf(c)];
+				passes = (1.0f + passes) * (1.0f - (along[axis] < 0.0f ? coverage : std::min(along[axis], 1.0f))) - 1.0f;
+			}
 			if (coverage >= 0.5f) stays[c] = 1u, closed[placeOf(c)] = 1.0f;
 		}
 		const auto hides = [&](Place at, uint32_t axis) {
 			float passes = 1.0f;
 			at[axis] -= kDepth;
-			for (uint32_t d = 0; d <= 2u * kDepth; ++d, ++at[axis]) passes *= 1.0f + open.Get(at);
+			for (uint32_t d = 0; d <= 2u * kDepth; ++d, ++at[axis]) passes *= 1.0f + open[axis].Get(at);
 			return 1.0f - passes;
 		};
 		const auto isClosed = [&](Place at, uint32_t axis) {

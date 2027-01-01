@@ -75,7 +75,8 @@ inline constexpr uint32_t kSchemaVersion = 91;
 // link names.
 // 13: voxels of placed parts merge by regions, one bone a cube, thinned by cubes.
 // 14: every voxel level is thinned by cubes and closes surfaces.
-inline constexpr uint32_t kBuilderRevision = 14;
+// 15: whether a surface is closed along an axis is asked of the rays along that axis.
+inline constexpr uint32_t kBuilderRevision = 15;
 
 struct CacheKey {
 	std::string sourceIdentifier;

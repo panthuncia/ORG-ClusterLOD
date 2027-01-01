@@ -1,6 +1,6 @@
 // Review 2026-12-26, round 6, area clodvox: one check per CPU finding (build/handoff_2026-12-26_review/round6/clodvox.md).
 //
-//   clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|CellLimit|PlacesOnce|OldVoxels>
+//   clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|ClosedWalls|CellLimit|PlacesOnce|OldVoxels>
 //
 // Every check runs a control that works today first. Exit code: 0 pass, 1 the bug is there, 2 a control or the setup failed.
 // CPU only, nothing is saved. Without a task runner installed, CLod's loops run on the calling thread.
@@ -462,6 +462,130 @@ int Thinning()
 	return static_cast<double>(drawnCubes[0]) < 0.75 * static_cast<double>(drawnCubes[1]) ? kPass : kBug;
 }
 
+// What a surface hides along an axis is asked of the rays along that axis (CloseSurfaces), so it is closed whichever way it faces, with the 8 rays that
+// levels are built with: 4 of them go along x, and 2 along y and z.
+int ClosedWalls()
+{
+	constexpr uint32_t kSize = 32u;
+	using Point = std::array<float, 3>;
+	struct Mesh {
+		std::vector<std::byte> vertices;
+		std::vector<uint32_t> indices;
+		void Quad(const Point& corner, const Point& u, const Point& v, const Point& normal)
+		{
+			for (const uint32_t at : { 0u, 1u, 2u, 1u, 3u, 2u }) {
+				Point p = corner;
+				for (uint32_t axis = 0u; axis < 3u; ++axis) p[axis] += ((at & 1u) != 0u ? u[axis] : 0.0f) + ((at & 2u) != 0u ? v[axis] : 0.0f);
+				indices.push_back(static_cast<uint32_t>(indices.size()));
+				AppendVertex(vertices, { p[0], p[1], p[2] }, { normal[0], normal[1], normal[2] }, { 0.0f, 0.0f });
+			}
+		}
+	};
+	const auto cellsOf = [](const Mesh& mesh, uint32_t rays) { // a cell is 1 wide
+		VoxelSourceTriangleBVH source;
+		source.Build(&mesh.vertices, VertexLayout::VertexSize(kFlags), &mesh.indices, nullptr, 0u, nullptr, true);
+		VoxelizeTrianglesInput input{};
+		input.vertices = &mesh.vertices;
+		input.vertexStrideBytes = VertexLayout::VertexSize(kFlags);
+		input.triangleIndices = &mesh.indices;
+		input.doubleSidedTriangles = true;
+		input.coverageSourceTriangles = &source;
+		input.aabbMax = { kSize, kSize, kSize };
+		input.voxelWidth = 1.0f;
+		input.resolution = kSize;
+		input.raysPerCell = rays;
+		return VoxelizeTrianglesDetailed(input).renderPayload.activeCells;
+	};
+	struct Open { uint32_t rows = 0u, pairs = 0u; };
+	const auto openRows = [](const std::vector<VoxelCell>& cells, uint32_t along) { // of 400 in the middle of a wall; and pairs of them side by side
+		std::set<std::pair<uint32_t, uint32_t>> drawn;
+		for (const VoxelCell& cell : cells) {
+			const std::array<uint32_t, 3> p{ cell.x, cell.y, cell.z };
+			drawn.emplace(p[(along + 1u) % 3u], p[(along + 2u) % 3u]);
+		}
+		Open open;
+		for (uint32_t row = 6u; row < 26u; ++row) for (uint32_t column = 6u; column < 26u; ++column) {
+			if (drawn.contains({ row, column })) continue;
+			++open.rows;
+			open.pairs += (drawn.contains({ row + 1u, column }) ? 0u : 1u) + (drawn.contains({ row, column + 1u }) ? 0u : 1u);
+		}
+		return open;
+	};
+	// Walls that face an axis, either way, wherever the grid cuts them: no row is open.
+	for (uint32_t way = 0u; way < 6u; ++way) {
+		const uint32_t axis = way / 2u;
+		for (const float at : { 16.02f, 16.4f, 16.7f, 16.98f }) {
+			Point corner{ 3.3f, 3.3f, 3.3f }, u{}, v{}, normal{};
+			corner[axis] = at, normal[axis] = way % 2u == 0u ? 1.0f : -1.0f;
+			u[(axis + 1u + way % 2u) % 3u] = 25.4f, v[(axis + 2u - way % 2u) % 3u] = 25.4f;
+			Mesh wall;
+			wall.Quad(corner, u, v, normal);
+			if (const uint32_t open = openRows(cellsOf(wall, 8u), axis).rows; open != 0u) {
+				std::printf("BUG: a wall at %.2f that faces %c%c has %u of 400 rows open\n", at, way % 2u == 0u ? '+' : '-', "xyz"[axis], open);
+				return kBug;
+			}
+		}
+	}
+	// A trunk of 7 cells along each axis: looked at from 16 directions, nothing is seen through its middle.
+	for (uint32_t up = 0u; up < 3u; ++up) {
+		const uint32_t a = (up + 1u) % 3u, b = (up + 2u) % 3u;
+		constexpr uint32_t kSides = 24u;
+		constexpr float kRadius = 3.5f, kMiddle = 16.3f, kTurn = 6.28318531f;
+		Mesh trunk;
+		for (uint32_t side = 0u; side < kSides; ++side) {
+			const float from = kTurn * static_cast<float>(side) / kSides, to = kTurn * static_cast<float>(side + 1u) / kSides, between = 0.5f * (from + to);
+			Point corner{}, u{}, v{}, normal{};
+			corner[a] = kMiddle + kRadius * std::cos(from), corner[b] = kMiddle + kRadius * std::sin(from);
+			u[a] = kRadius * (std::cos(to) - std::cos(from)), u[b] = kRadius * (std::sin(to) - std::sin(from));
+			v[up] = kSize, normal[a] = std::cos(between), normal[b] = std::sin(between);
+			trunk.Quad(corner, u, v, normal);
+		}
+		std::vector<std::vector<std::array<float, 2>>> levels(kSize);
+		for (const VoxelCell& cell : cellsOf(trunk, 8u)) {
+			const std::array<uint32_t, 3> p{ cell.x, cell.y, cell.z };
+			levels[p[up]].push_back({ static_cast<float>(p[a]) + 0.5f - kMiddle, static_cast<float>(p[b]) + 0.5f - kMiddle });
+		}
+		float worst = 0.0f, sum = 0.0f;
+		for (uint32_t direction = 0u; direction < 16u; ++direction) {
+			const float turn = kTurn * static_cast<float>(direction) / 16.0f, c = std::cos(turn), s = std::sin(turn);
+			const float reach = 0.5f * (std::abs(c) + std::abs(s)); // of a cell, across the sight
+			uint32_t open = 0u, sights = 0u;
+			for (uint32_t level = 1u; level + 1u < kSize; ++level) for (float across = -2.5f; across <= 2.5f; across += 0.25f) {
+				++sights;
+				open += std::ranges::any_of(levels[level], [&](const std::array<float, 2>& cell) { return std::abs(cell[1] * c - cell[0] * s - across) <= reach; }) ? 0u : 1u;
+			}
+			const float share = 100.0f * static_cast<float>(open) / static_cast<float>(sights);
+			worst = std::max(worst, share), sum += share;
+		}
+		std::printf("a trunk along %c: %.1f%% see-through from 16 directions, %.1f%% from the worst\n", "xyz"[up], sum / 16.0f, worst);
+		if (worst > 5.0f) return kBug;
+	}
+	// A wall between two axes crosses two cells of a row, and what each hides is taken to lie anywhere in the row: together they seem to let some through. So
+	// one of two rows beside each other is closed, and the other may stay open. A few rays miss some of that.
+	uint32_t pairs = 0u, rows = 0u, most = 0u;
+	for (uint32_t way = 0u; way < 3u; ++way) {
+		const uint32_t a = way, b = (way + 1u) % 3u, c = (way + 2u) % 3u;
+		for (const float at : { 0.02f, 0.4f, 0.7f }) {
+			Point corner{}, u{}, v{}, normal{};
+			corner[a] = 3.3f + at, corner[b] = 3.3f, corner[c] = 3.3f;
+			u[a] = u[b] = 25.0f, v[c] = 25.4f, normal[a] = 0.7071f, normal[b] = -0.7071f;
+			Mesh wall;
+			wall.Quad(corner, u, v, normal);
+			for (const uint32_t rays : { 8u, 384u }) {
+				const std::vector<VoxelCell> cells = cellsOf(wall, rays);
+				for (const uint32_t along : { a, b }) {
+					const Open open = openRows(cells, along);
+					if (rays == 384u) pairs += open.pairs;
+					else rows += open.rows, most = std::max(most, open.pairs);
+				}
+			}
+		}
+	}
+	std::printf("walls between two axes: %u of 7200 rows open with 8 rays, at most %u pairs side by side in 400 rows, and %u with 384 rays\n", rows, most, pairs);
+	if (pairs != 0u || most > 10u) return kBug;
+	return kPass;
+}
+
 // A level may have so many cells, and those that only close a surface do not count: unless they take cubes, or more than half the limit on top.
 int CellLimit()
 {
@@ -572,7 +696,7 @@ int OldVoxels()
 	};
 	if (outdated(13u, 0u)) return Broken("an entry without voxels stays");
 	if (outdated(CLodCache::kBuilderRevision, CLOD_GROUP_FLAG_IS_VOXEL)) return Broken("today's entry stays");
-	return outdated(13u, CLOD_GROUP_FLAG_IS_VOXEL) ? kPass : kBug;
+	return outdated(13u, CLOD_GROUP_FLAG_IS_VOXEL) && outdated(14u, CLOD_GROUP_FLAG_IS_VOXEL) ? kPass : kBug;
 }
 }
 
@@ -589,6 +713,7 @@ int main(int argc, char** argv)
 		{ "CutOut", &CutOutLeaves },
 		{ "PageRoom", &PageRoom },
 		{ "Thinning", &Thinning },
+		{ "ClosedWalls", &ClosedWalls },
 		{ "CellLimit", &CellLimit },
 		{ "PlacesOnce", &PlacesOnce },
 		{ "OldVoxels", &OldVoxels },
@@ -596,7 +721,7 @@ int main(int argc, char** argv)
 	const std::string name = argc == 2 ? argv[1] : "";
 	const auto finding = std::find_if(std::begin(kFindings), std::end(kFindings), [&](const Finding& f) { return name == f.name; });
 	if (finding == std::end(kFindings)) {
-		std::printf("usage: clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|CellLimit|PlacesOnce|OldVoxels>\n");
+		std::printf("usage: clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|ClosedWalls|CellLimit|PlacesOnce|OldVoxels>\n");
 		return kBroken;
 	}
 
