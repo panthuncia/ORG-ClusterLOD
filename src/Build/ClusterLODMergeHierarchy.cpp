@@ -124,6 +124,16 @@ namespace
 		uint32_t set = 0; // into the node's memberSets
 	};
 
+	// What a node of voxels takes to draw, or its children where it would take over from them, and its cost in cubes: ClusterLODMergeSettings::voxelClusterCost.
+	struct VoxelDrawing
+	{
+		double primitives = 0.0, clusters = 0.0, leaves = 0.0;
+
+		double Cost(const ClusterLODMergeSettings& settings) const { return primitives + clusters * settings.voxelClusterCost + leaves * settings.voxelLeafCost; }
+		VoxelDrawing Times(double by) const { return { primitives * by, clusters * by, leaves * by }; }
+		void Add(const VoxelDrawing& of) { primitives += of.primitives, clusters += of.clusters, leaves += of.leaves; }
+	};
+
 	struct Entity
 	{
 		bool leaf = true;
@@ -141,7 +151,7 @@ namespace
 		// Voxel pass.
 		bool voxel = false;          // a leaf drawn as voxels
 		bool skinned = false;        // of a node: something in it has bones
-		double drawCost = 0.0;       // of a node of voxels (VoxelDrawCost)
+		VoxelDrawing drawing;        // of a node of voxels
 		uint64_t bytes = 0;          // of its voxels
 		std::vector<uint32_t> voxelItems; // those items (a leaf's: its own), whose source triangles a node's voxels are made from
 		size_t voxelVertices = 0;    // of those triangles
@@ -1107,23 +1117,22 @@ namespace
 		return sample;
 	}
 
-	// What a node of voxels costs to draw, and what its children do where it would take over from them: ClusterLODMergeSettings::voxelClusterCost.
-	double VoxelDrawCost(double primitives, double clusters, double leaves, const ClusterLODMergeSettings& settings)
+	// The one place that decides whether voxels merge, for every mesh. What node and children both have to draw in clusters and leaves is left out: no
+	// node goes below a cluster for each material, and next to those the coarsest levels would never pay, however few cubes they have. A level
+	// that saves less than the gain on one cluster is not worth its visit, so a few last cubes do not become a chain of levels.
+	bool VoxelMergePays(const VoxelDrawing& children, double childrenBytes, const VoxelDrawing& node, double nodeBytes, const ClusterLODMergeSettings& settings)
 	{
-		return primitives + clusters * settings.voxelClusterCost + leaves * settings.voxelLeafCost;
-	}
-
-	// The one place that decides whether voxels merge, for every mesh.
-	bool VoxelMergePays(double childrenCost, double childrenBytes, double nodeCost, double nodeBytes, const ClusterLODMergeSettings& settings)
-	{
-		return nodeCost * settings.voxelMergeGain <= childrenCost && nodeBytes <= (childrenCost - nodeCost) * settings.voxelMergeBytes + 0.5 * childrenBytes;
+		const double shared = VoxelDrawing{ 0.0, (std::min)(children.clusters, node.clusters), (std::min)(children.leaves, node.leaves) }.Cost(settings);
+		const double childrenCost = children.Cost(settings) - shared, nodeCost = node.Cost(settings) - shared, saved = childrenCost - nodeCost;
+		return nodeCost * settings.voxelMergeGain <= childrenCost && saved >= (settings.voxelMergeGain - 1.0) * settings.voxelClusterCost &&
+			nodeBytes <= saved * settings.voxelMergeBytes + 0.5 * childrenBytes;
 	}
 
 	// Whether it could pay, before anything is traced: from the cubes that points on the triangles are in, a material's apart. Thinning keeps about
 	// as many voxels of a cube as triangles of its area cover, a third of a voxel for each square of its width: a triangle shows half of its area
 	// on average, and a voxel one and a half squares. A cube due fewer than voxelCellsPerCube is drawn as often as its share. How many cubes
 	// the points miss follows from how many they hit once and twice (Chao 1984), never too many, however uneven the cubes are.
-	bool VoxelMergeCouldPay(const std::vector<Entity>& entities, std::span<const uint32_t> children, double childrenCost, double childrenBytes, float width, const ItemGeometry& items,
+	bool VoxelMergeCouldPay(const std::vector<Entity>& entities, std::span<const uint32_t> children, const VoxelDrawing& childrenDrawing, double childrenBytes, float width, const ItemGeometry& items,
 		std::span<const GeometrySample> samples)
 	{
 		const ClusterLODMergeSettings& settings = items.settings;
@@ -1140,7 +1149,7 @@ namespace
 			for (const auto& [slot, of] : slots) cubes += of.kept + of.once * (std::max)(of.once - 1.0, 0.0) / (2.0 * (of.twice + 1.0)) * keeps(covered / (std::max)(points, 1.0));
 			constexpr double kSure = 0.9; // it is an estimate, off by a twentieth or so for cubes
 			const double bytes = cubes * sizeof(CLodVoxelCubeRecord) + (std::max)(covered, cubes) * sizeof(CLodVoxelAttributeSample);
-			return VoxelMergePays(childrenCost, childrenBytes, kSure * VoxelDrawCost(cubes, std::ceil(cubes / CLOD_VOXEL_MAX_CUBES_PER_CLUSTER), 1.0, settings), kSure * bytes, settings);
+			return VoxelMergePays(childrenDrawing, childrenBytes, VoxelDrawing{ cubes, std::ceil(cubes / CLOD_VOXEL_MAX_CUBES_PER_CLUSTER), 1.0 }.Times(kSure), kSure * bytes, settings);
 		};
 		if (!pays()) return false;
 		const float perCube = 1.0f / (4.0f * width);
@@ -1245,7 +1254,7 @@ namespace
 	struct VoxelRegion
 	{
 		std::vector<uint32_t> children;
-		double childrenCost = 0.0;
+		VoxelDrawing childrenDrawing;
 		double childrenBytes = 0.0;
 		bool traced = false;
 		bool pays = false;
@@ -1312,8 +1321,8 @@ namespace
 					node.voxels.emplace_back(slot, std::move(piece));
 				}
 			}
-			node.drawCost = VoxelDrawCost(static_cast<double>(region.cubes), region.clusters, leaves, settings);
-			return !node.voxels.empty() && VoxelMergePays(region.childrenCost, region.childrenBytes, node.drawCost * allowance, static_cast<double>(region.bytes) * allowance, settings);
+			node.drawing = { static_cast<double>(region.cubes), static_cast<double>(region.clusters), leaves };
+			return !node.voxels.empty() && VoxelMergePays(region.childrenDrawing, region.childrenBytes, node.drawing.Times(allowance), static_cast<double>(region.bytes) * allowance, settings);
 		};
 		// A few rays tell how many cubes there will be, all but a fifth or so. Most of the time goes into the rest, so only what can pay gets them.
 		constexpr uint32_t kFewRays = 8;
@@ -1358,7 +1367,7 @@ namespace
 		const float widest = (std::min)(settings.maxNodeError, SphereAround(entities, active).w);
 
 		// What a portal enters and draws where a node of this width would take over from it: its part's coarsest cut under that.
-		const auto enterAt = [&](Entity& e) -> double {
+		const auto enterAt = [&](Entity& e) -> VoxelDrawing {
 			const ClusterLODMergeItem& item = items.items[e.item];
 			const ClusterLODMergeGeometry& g = items.geometries[item.voxelGeometry];
 			const float most = width / (MaxScale(item.partToHierarchy) * 1.0001f);
@@ -1367,19 +1376,19 @@ namespace
 				e.entryPages = g.entryPages;
 				e.entryError = g.error;
 				const double triangles = static_cast<double>(g.indices.size() / 3u);
-				return VoxelDrawCost(triangles, std::ceil(triangles / 128.0), 1.0, settings);
+				return { triangles, std::ceil(triangles / 128.0), 1.0 };
 			}
 			const ClusterLODMergePartCut& cut = *(after - 1);
 			e.entryPages = cut.entryPages;
 			e.entryError = cut.error;
-			return VoxelDrawCost(cut.primitives, cut.clusters, 1.0, settings);
+			return { static_cast<double>(cut.primitives), static_cast<double>(cut.clusters), 1.0 };
 		};
 
 		std::map<std::vector<uint32_t>, std::unique_ptr<RegionSource>> kept; // of the last width, by items
 		// What a node over some items cost where it was last traced. The cubes of a surface halve from one width to the next, so a node that cost far
 		// too much is not traced again right away.
 		constexpr double kMostSavedAStep = 2.5;
-		std::map<std::vector<uint32_t>, double> costs;
+		std::map<std::vector<uint32_t>, VoxelDrawing> costs;
 		for (; width <= widest && !active.empty(); width *= kStep) {
 			const auto start = std::chrono::steady_clock::now();
 			ClusterLODMergeVoxelLevel& stats = [&]() -> ClusterLODMergeVoxelLevel& {
@@ -1404,12 +1413,12 @@ namespace
 			std::vector<uint8_t> could(regions.size(), 0u);
 			org::clod::ParallelFor("ClusterLODMergeHierarchy::RegionCosts", regions.size(), [&](size_t i) {
 				for (const uint32_t child : regions[i].children) {
-					regions[i].childrenCost += entities[child].leaf ? enterAt(entities[child]) : entities[child].drawCost;
+					regions[i].childrenDrawing.Add(entities[child].leaf ? enterAt(entities[child]) : entities[child].drawing);
 					regions[i].childrenBytes += static_cast<double>(entities[child].bytes);
 				}
 				// One placement has its part's own levels, which all placements share.
 				if (regions[i].children.size() == 1u && entities[regions[i].children.front()].leaf) return;
-				could[i] = VoxelMergeCouldPay(entities, regions[i].children, regions[i].childrenCost, regions[i].childrenBytes, width, items, samples) ? 1u : 0u;
+				could[i] = VoxelMergeCouldPay(entities, regions[i].children, regions[i].childrenDrawing, regions[i].childrenBytes, width, items, samples) ? 1u : 0u;
 			});
 			for (size_t i = 0; i < regions.size(); ++i) {
 				if (could[i] == 0u) continue;
@@ -1418,8 +1427,8 @@ namespace
 				std::ranges::sort(region.items);
 				const auto known = costs.find(region.items);
 				if (known == costs.end()) continue;
-				known->second *= 1.0 / kMostSavedAStep;
-				if (!VoxelMergePays(region.childrenCost, region.childrenBytes, known->second, 0.0, settings)) could[i] = 0u;
+				known->second = known->second.Times(1.0 / kMostSavedAStep);
+				if (!VoxelMergePays(region.childrenDrawing, region.childrenBytes, known->second, 0.0, settings)) could[i] = 0u;
 			}
 			// A few at a time, or one: a triangle takes about a kilobyte with what rays need of it, and so does a voxel of surface.
 			const auto weigh = [&](const VoxelRegion& region) {
@@ -1450,7 +1459,7 @@ namespace
 				}
 				org::clod::ParallelFor("ClusterLODMergeHierarchy::TraceRegion", together.size(), [&](size_t i) { TraceRegion(entities, *together[i], width, skinBase, skeleton, items); });
 				for (VoxelRegion* const region : together) {
-					if (region->traced) costs[region->items] = region->node.drawCost;
+					if (region->traced) costs[region->items] = region->node.drawing;
 					if (!region->source || keptTriangles + region->source->triangles > settings.nodeVoxelSourceTriangles) {
 						region->source.reset();
 						continue;

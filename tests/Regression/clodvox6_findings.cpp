@@ -1,6 +1,6 @@
 // Review 2026-12-26, round 6, area clodvox: one check per CPU finding (build/handoff_2026-12-26_review/round6/clodvox.md).
 //
-//   clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|ClosedWalls|CellLimit|PlacesOnce|OldVoxels>
+//   clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|ClosedWalls|CellLimit|PlacesOnce|CoarseLevels|OldVoxels>
 //
 // Every check runs a control that works today first. Exit code: 0 pass, 1 the bug is there, 2 a control or the setup failed.
 // CPU only, nothing is saved. Without a task runner installed, CLod's loops run on the calling thread.
@@ -9,6 +9,7 @@
 #include <ORGClusterLOD/CachePaths.h>
 #include <ORGClusterLOD/CLodCache.h>
 #include <ORGClusterLOD/ClusterLODBuildTypes.h>
+#include <ORGClusterLOD/ClusterLODMergeHierarchy.h>
 #include <ORGClusterLOD/ClusterLODUtilities.h>
 #include <ORGClusterLOD/DefaultCLodSettings.h>
 #include <ORGClusterLOD/SGGX.h>
@@ -684,6 +685,64 @@ int PlacesOnce()
 	return after == before && cells == after.size() && most <= 4.0 && counted ? kPass : kBug;
 }
 
+// The coarsest levels draw a cluster for each material whatever their cubes, and next to those a fall of the cubes to a fifth hardly shows. They are made
+// all the same, since what is far away, or casts a coarse shadow, draws them instead of many more cubes; but none for a few cubes.
+int CoarseLevels()
+{
+	constexpr uint32_t kItems = 96u, kMaterials = 4u;
+	std::mt19937 random(3u);
+	std::uniform_real_distribution<float> chance(-1.0f, 1.0f);
+	std::vector<ClusterLODMergeGeometry> geometries(kMaterials);
+	for (ClusterLODMergeGeometry& clump : geometries) {
+		clump.error = 0.01f;
+		for (uint32_t leaf = 0u; leaf < 200u; ++leaf) {
+			const DirectX::XMVECTOR at = DirectX::XMVectorSet(chance(random), chance(random), chance(random), 0.0f);
+			const DirectX::XMVECTOR u = DirectX::XMVector3Normalize(DirectX::XMVectorSet(chance(random), chance(random), chance(random), 0.0f));
+			const DirectX::XMVECTOR n = DirectX::XMVector3Normalize(DirectX::XMVector3Cross(u, DirectX::XMVectorSet(chance(random), chance(random), chance(random), 0.0f)));
+			const DirectX::XMVECTOR v = DirectX::XMVector3Cross(n, u);
+			const auto base = static_cast<uint32_t>(clump.positions.size());
+			for (const auto& [a, b] : { std::pair{ -0.1f, -0.1f }, std::pair{ 0.1f, -0.1f }, std::pair{ 0.1f, 0.1f }, std::pair{ -0.1f, 0.1f } }) {
+				DirectX::XMStoreFloat3(&clump.positions.emplace_back(), DirectX::XMVectorAdd(at, DirectX::XMVectorAdd(DirectX::XMVectorScale(u, a), DirectX::XMVectorScale(v, b))));
+				DirectX::XMStoreFloat3(&clump.normals.emplace_back(), n);
+				clump.uvs.push_back({ a, b });
+			}
+			clump.indices.insert(clump.indices.end(), { base, base + 1u, base + 2u, base, base + 2u, base + 3u });
+		}
+	}
+	std::vector<ClusterLODMergeItem> items(kItems);
+	for (uint32_t i = 0u; i < kItems; ++i) {
+		ClusterLODMergeItem& item = items[i];
+		item.geometry = item.voxelGeometry = item.materialBase = i % kMaterials;
+		item.partLodSphere = { 0.0f, 0.0f, 0.0f, 2.0f };
+		DirectX::XMStoreFloat4x4(&item.partToHierarchy, DirectX::XMMatrixTranslation(4.0f * chance(random), 12.0f * chance(random), 4.0f * chance(random)));
+	}
+	ClusterLODMergeSettings settings;
+	settings.assembly = true;
+	settings.materialSlotCount = kMaterials;
+	settings.voxelMergeBytes = 60.0f;
+	std::vector<ClusterLODMergeVoxelLevel> levels;
+	settings.voxelLevels = &levels;
+	ClusterLODMergeStats stats{};
+	(void)BuildClusterLODMergeHierarchy(geometries, items, settings, &stats);
+	std::ranges::sort(levels, {}, &ClusterLODMergeVoxelLevel::width);
+	const ClusterLODMergeVoxelLevel* last = nullptr;
+	uint32_t after = 0u;
+	bool ok = true;
+	for (const ClusterLODMergeVoxelLevel& level : levels) {
+		if (level.nodes == 0u) continue;
+		std::printf("width %.3f: %u nodes, %llu cubes in %u clusters\n", level.width, level.nodes, static_cast<unsigned long long>(level.cubes), level.clusters);
+		if (last != nullptr && last->nodes == 1u) {
+			++after;
+			// Two steps at most between levels, which quarters the cubes of a surface; and each saves cubes or a cluster.
+			ok &= last->cubes < 64u || level.width < 2.1f * last->width;
+			ok &= level.clusters < last->clusters || level.cubes + 16u <= last->cubes;
+		}
+		last = &level;
+	}
+	if (after < 2u) return Broken("levels above the first node over all");
+	return ok && last->cubes < 64u ? kPass : kBug;
+}
+
 // An entry of a builder that thinned voxels in another way is a miss, one without voxels is not.
 int OldVoxels()
 {
@@ -716,12 +775,13 @@ int main(int argc, char** argv)
 		{ "ClosedWalls", &ClosedWalls },
 		{ "CellLimit", &CellLimit },
 		{ "PlacesOnce", &PlacesOnce },
+		{ "CoarseLevels", &CoarseLevels },
 		{ "OldVoxels", &OldVoxels },
 	};
 	const std::string name = argc == 2 ? argv[1] : "";
 	const auto finding = std::find_if(std::begin(kFindings), std::end(kFindings), [&](const Finding& f) { return name == f.name; });
 	if (finding == std::end(kFindings)) {
-		std::printf("usage: clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|ClosedWalls|CellLimit|PlacesOnce|OldVoxels>\n");
+		std::printf("usage: clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|ClosedWalls|CellLimit|PlacesOnce|CoarseLevels|OldVoxels>\n");
 		return kBroken;
 	}
 
