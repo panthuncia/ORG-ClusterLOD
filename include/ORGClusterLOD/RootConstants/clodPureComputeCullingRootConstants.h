@@ -62,5 +62,8 @@
 #define CLOD_VOXEL_GUARD_REJECTED 0u // cubes with a place that is not a number, or without a volume: not drawn
 #define CLOD_VOXEL_GUARD_CUT 1u // cubes that lost pixels, for want of room in the list of tiles
 #define CLOD_VOXEL_GUARD_SPLIT 2u // cubes drawn in tiles
-#define CLOD_VOXEL_GUARD_WORDS 3u
+#define CLOD_VOXEL_GUARD_RECORDED 3u // the first rejected cubes of a frame, each CLOD_VOXEL_GUARD_RECORD_WORDS words behind this count
+#define CLOD_VOXEL_GUARD_RECORDS 4u
+#define CLOD_VOXEL_GUARD_RECORD_WORDS 20u // written by VoxelRasterRecordRejected, named in CLodVoxelRasterGuard.cpp
+#define CLOD_VOXEL_GUARD_WORDS (CLOD_VOXEL_GUARD_RECORDED + 1u + CLOD_VOXEL_GUARD_RECORDS * CLOD_VOXEL_GUARD_RECORD_WORDS)
 #define CLOD_STREAMING_COUNTER_WORDS (CLOD_VOXEL_GUARD_FIRST + CLOD_VOXEL_GUARD_WORDS) // of CLod::StreamingLoadCounter
