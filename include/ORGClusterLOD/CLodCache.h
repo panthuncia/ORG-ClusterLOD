@@ -74,7 +74,8 @@ inline constexpr uint32_t kSchemaVersion = 91;
 // 12: groups that replace the same clusters share a page where they fit, and nodes are made so that no cluster waits for more pages than a
 // link names.
 // 13: voxels of placed parts merge by regions, one bone a cube, thinned by cubes.
-inline constexpr uint32_t kBuilderRevision = 13;
+// 14: every voxel level is thinned by cubes and closes surfaces.
+inline constexpr uint32_t kBuilderRevision = 14;
 
 struct CacheKey {
 	std::string sourceIdentifier;
@@ -89,6 +90,9 @@ struct CacheData {
 	ClusterLODPrebuiltData prebuiltData;
 	PartIndex partIndex;
 };
+
+// Whether an older builder wrote the entry and today's would write another: such an entry is a miss.
+bool OutdatedByBuilder(const CacheData& data);
 
 struct CacheLookup {
 	CacheKey key;

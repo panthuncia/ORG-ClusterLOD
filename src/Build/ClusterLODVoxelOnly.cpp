@@ -140,144 +140,6 @@ namespace clod_detail
 		}
 	}
 
-	// Bits of three coordinates of up to 10 bits, one after another.
-	static uint32_t AlongCurve(uint32_t x, uint32_t y, uint32_t z)
-	{
-		uint32_t key = 0;
-		for (uint32_t bit = 0; bit < 10u; ++bit) key |= (x >> bit & 1u) << (3u * bit + 2u) | (y >> bit & 1u) << (3u * bit + 1u) | (z >> bit & 1u) << (3u * bit);
-		return key;
-	}
-
-	// A number for each cell of a grid, 0 where none was set.
-	class SparseCells
-	{
-	public:
-		float& operator[](const std::array<uint32_t, 3>& at)
-		{
-			const auto [found, added] = m_blocks.try_emplace(Block(at), static_cast<uint32_t>(m_values.size()));
-			if (added) m_values.emplace_back();
-			return m_values[found->second][Place(at)];
-		}
-		// Coordinates before 0 wrap to ones that no grid has.
-		float Get(const std::array<uint32_t, 3>& at) const
-		{
-			const auto found = m_blocks.find(Block(at));
-			return found == m_blocks.end() ? 0.0f : m_values[found->second][Place(at)];
-		}
-
-	private:
-		static uint64_t Block(const std::array<uint32_t, 3>& at) { return uint64_t{ at[0] / 4u & 0xFFFFFu } << 40u | uint64_t{ at[1] / 4u & 0xFFFFFu } << 20u | (at[2] / 4u & 0xFFFFFu); }
-		static size_t Place(const std::array<uint32_t, 3>& at) { return at[0] % 4u * 16u + at[1] % 4u * 4u + at[2] % 4u; }
-		std::unordered_map<uint64_t, uint32_t> m_blocks;
-		std::vector<std::array<float, 64>> m_values;
-	};
-
-	// Which cells close a surface. A cell that hides at least half of what is behind it does. So does one of two neighbouring rows of cells, seen along
-	// an axis, that together hide as much as a whole cell: what is a cell wide or more hides that much wherever the grid cuts it. cubes: cells by cube, the
-	// order of choice, so that a surface is closed in few cubes.
-	static std::vector<uint8_t> CloseSurfaces(const std::vector<VoxelCell>& cells, std::span<const std::vector<uint32_t>* const> cubes)
-	{
-		constexpr uint32_t kDepth = 2u; // a row reaches this far before and behind a cell
-		using Place = std::array<uint32_t, 3>;
-		const auto placeOf = [&](uint32_t c) { return Place{ cells[c].x, cells[c].y, cells[c].z }; };
-		SparseCells open, closed; // what passes a cell, less one; and whether a cell stays
-		std::vector<uint8_t> stays(cells.size(), 0u);
-		for (uint32_t c = 0; c < cells.size(); ++c)
-		{
-			const float coverage = std::clamp(cells[c].opacity, 0.0f, 1.0f);
-			float& passes = open[placeOf(c)];
-			passes = (1.0f + passes) * (1.0f - coverage) - 1.0f;
-			if (coverage >= 0.5f) stays[c] = 1u, closed[placeOf(c)] = 1.0f;
-		}
-		const auto hides = [&](Place at, uint32_t axis) {
-			float passes = 1.0f;
-			at[axis] -= kDepth;
-			for (uint32_t d = 0; d <= 2u * kDepth; ++d, ++at[axis]) passes *= 1.0f + open.Get(at);
-			return 1.0f - passes;
-		};
-		const auto isClosed = [&](Place at, uint32_t axis) {
-			at[axis] -= kDepth;
-			for (uint32_t d = 0; d <= 2u * kDepth; ++d, ++at[axis]) if (closed.Get(at) != 0.0f) return true;
-			return false;
-		};
-		const auto closes = [&](const Place& at) {
-			for (uint32_t axis = 0; axis < 3u; ++axis)
-			{
-				if (isClosed(at, axis)) continue;
-				const float own = hides(at, axis);
-				for (const uint32_t across : { (axis + 1u) % 3u, (axis + 2u) % 3u })
-				{
-					for (const uint32_t side : { UINT32_MAX, 1u })
-					{
-						Place beside = at;
-						beside[across] += side;
-						if (own + hides(beside, axis) >= 1.0f && !isClosed(beside, axis)) return true;
-					}
-				}
-			}
-			return false;
-		};
-		std::vector<uint32_t> fullest;
-		for (const std::vector<uint32_t>* cube : cubes)
-		{
-			fullest = *cube;
-			std::ranges::stable_sort(fullest, std::greater{}, [&](uint32_t c) { return cells[c].opacity; });
-			for (const uint32_t c : fullest) if (stays[c] == 0u && closes(placeOf(c))) stays[c] = 1u, closed[placeOf(c)] = 1.0f;
-		}
-		return stays;
-	}
-
-	// Keeps about as many cells as their coverage adds up to. Those that close a surface stay: what is behind it cannot fill a gap in it. The others stand for
-	// what is seen through, and what they do not show others along the same view do: no cube is drawn for fewer of them than cellsPerCube, and what a cube
-	// is due and does not get goes to the next.
-	// Within a cube they are taken evenly by coverage, since the fullest ones would be the inner ones.
-	static void ThinByCubes(std::vector<VoxelCell>& cells, uint32_t cellsPerCube)
-	{
-		using Cube = std::tuple<int32_t, uint32_t, uint32_t>;
-		std::map<Cube, std::vector<uint32_t>> cubes; // cells, by refined group, place and bone
-		for (uint32_t c = 0; c < cells.size(); ++c)
-		{
-			const VoxelCell& cell = cells[c];
-			cubes[{ cell.refinedGroup, AlongCurve(cell.x / 4u, cell.y / 4u, cell.z / 4u), cell.dominantBoneIndex }].push_back(c);
-		}
-		const auto coverage = [&](uint32_t c) { return static_cast<double>(std::clamp(cells[c].opacity, 0.0f, 1.0f)); };
-		std::vector<std::pair<double, const std::vector<uint32_t>*>> byCoverage;
-		for (const auto& [cube, of] : cubes) byCoverage.emplace_back(0.0, &of);
-		for (auto& [covered, of] : byCoverage) for (const uint32_t c : *of) covered += coverage(c);
-		std::ranges::stable_sort(byCoverage, std::greater{}, [](const auto& cube) { return cube.first; });
-		std::vector<const std::vector<uint32_t>*> order;
-		for (const auto& [covered, of] : byCoverage) order.push_back(of);
-		const std::vector<uint8_t> stays = CloseSurfaces(cells, order);
-		std::vector<VoxelCell> kept;
-		double due = 0.0;
-		for (auto& [cube, of] : cubes)
-		{
-			double covered = 0.0;
-			for (const uint32_t c : of) covered += coverage(c);
-			due += covered;
-			const auto open = std::ranges::stable_partition(of, [&](uint32_t c) { return stays[c] != 0u; });
-			for (auto c = of.begin(); c != open.begin(); ++c) kept.push_back(cells[*c]), covered -= coverage(*c), due -= 1.0;
-			due = std::max(due, 0.0); // what closing a surface took too much is not taken from the cubes after it
-			const bool drawn = open.begin() != of.begin();
-			of.erase(of.begin(), open.begin());
-			if (due < (drawn ? 1.0 : static_cast<double>(std::max(cellsPerCube, 1u))) || of.empty()) continue;
-			std::ranges::sort(of, {}, [&](uint32_t c) { return AlongCurve(cells[c].x % 4u, cells[c].y % 4u, cells[c].z % 4u); });
-			const size_t take = std::min(of.size(), static_cast<size_t>(due));
-			due -= static_cast<double>(take);
-			const double step = covered / static_cast<double>(take);
-			double passed = 0.0;
-			for (size_t i = 0, taken = 0; i < of.size() && taken < take; ++i)
-			{
-				passed += coverage(of[i]);
-				// The last ones when no more than what is still to take are left.
-				if (passed < (static_cast<double>(taken) + 0.5) * step && of.size() - i > take - taken) continue;
-				kept.push_back(cells[of[i]]);
-				++taken;
-			}
-		}
-		cells = std::move(kept);
-	}
-
 	bool VoxelizeMergeTriangles(
 		const std::vector<std::byte>& vertices,
 		size_t vertexStrideBytes,
@@ -347,14 +209,14 @@ namespace clod_detail
 		input.resolution = resolution;
 		input.raysPerCell = std::max(1u, raysPerCell);
 		input.emitSourcePayload = false;
-		input.thinCells = false;
+		input.cellsPerCube = 0u; // thinned below, when the cubes have their bones
 		VoxelizeTrianglesResult result = VoxelizeTrianglesDetailed(input);
 		if (result.renderPayload.activeCells.empty())
 		{
 			return false;
 		}
 		if (skeleton != nullptr && boneStray > 0.0f) ShareBones(result.renderPayload, *skeleton, boneStray);
-		ThinByCubes(result.renderPayload.activeCells, cellsPerCube);
+		ThinByCubes(result.renderPayload.activeCells, cellsPerCube, true);
 		PackVoxelGroupInput packInput{};
 		packInput.payload = &result.renderPayload;
 		packInput.voxelError = ComputeVoxelRepresentationError(voxelWidth);

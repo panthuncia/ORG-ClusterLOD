@@ -1975,157 +1975,6 @@ namespace
 		return sample;
 	}
 
-	uint32_t PruneCellsByPureCoverage(std::vector<VoxelCell>& cells)
-	{
-		if (cells.empty())
-		{
-			return 0u;
-		}
-
-		const size_t originalCount = cells.size();
-		std::sort(cells.begin(), cells.end(), [](const VoxelCell& lhs, const VoxelCell& rhs) {
-			if (lhs.refinedGroup != rhs.refinedGroup)
-			{
-				return lhs.refinedGroup < rhs.refinedGroup;
-			}
-			const uint64_t lhsCell = PackCell(lhs.x, lhs.y, lhs.z);
-			const uint64_t rhsCell = PackCell(rhs.x, rhs.y, rhs.z);
-			return lhsCell < rhsCell;
-		});
-
-		std::vector<VoxelCell> keptCells;
-		keptCells.reserve(cells.size());
-
-		auto mortonKey = [](const VoxelCell& cell)
-		{
-			auto expandBits = [](uint32_t value)
-			{
-				value &= 1023u;
-				value = (value | (value << 16u)) & 0x030000FFu;
-				value = (value | (value << 8u)) & 0x0300F00Fu;
-				value = (value | (value << 4u)) & 0x030C30C3u;
-				value = (value | (value << 2u)) & 0x09249249u;
-				return value;
-			};
-			return (expandBits(cell.x) << 2u) | (expandBits(cell.y) << 1u) | expandBits(cell.z);
-		};
-
-		auto appendPrunedSection = [&keptCells, &mortonKey](std::vector<VoxelCell>::iterator begin, std::vector<VoxelCell>::iterator end)
-		{
-			float totalCoverage = 0.0f;
-			for (auto it = begin; it != end; ++it)
-			{
-				totalCoverage += std::clamp(it->opacity, 0.0f, 1.0f);
-			}
-
-			const size_t sectionCellCount = static_cast<size_t>(std::distance(begin, end));
-			const uint32_t targetCellCount = std::min<uint32_t>(
-				static_cast<uint32_t>(std::ceil(std::max(0.0f, totalCoverage))),
-				static_cast<uint32_t>(std::min<size_t>(sectionCellCount, std::numeric_limits<uint32_t>::max())));
-			if (targetCellCount == 0u)
-			{
-				return;
-			}
-
-			std::vector<VoxelCell> sectionCells(begin, end);
-			std::sort(sectionCells.begin(), sectionCells.end(), [&](const VoxelCell& lhs, const VoxelCell& rhs) {
-				const uint32_t lhsMorton = mortonKey(lhs);
-				const uint32_t rhsMorton = mortonKey(rhs);
-				if (lhsMorton != rhsMorton)
-				{
-					return lhsMorton < rhsMorton;
-				}
-				const uint64_t lhsCell = PackCell(lhs.x, lhs.y, lhs.z);
-				const uint64_t rhsCell = PackCell(rhs.x, rhs.y, rhs.z);
-				return lhsCell < rhsCell;
-			});
-
-			if (targetCellCount >= sectionCells.size())
-			{
-				keptCells.insert(keptCells.end(), sectionCells.begin(), sectionCells.end());
-				return;
-			}
-
-			std::vector<uint8_t> selected(sectionCells.size(), 0u);
-			const float coverageStep = totalCoverage / static_cast<float>(targetCellCount);
-			float nextCoverageThreshold = coverageStep * 0.5f;
-			float runningCoverage = 0.0f;
-			uint32_t keptCount = 0u;
-			for (size_t cellIndex = 0u; cellIndex < sectionCells.size() && keptCount < targetCellCount; ++cellIndex)
-			{
-				runningCoverage += std::clamp(sectionCells[cellIndex].opacity, 0.0f, 1.0f);
-				if (runningCoverage >= nextCoverageThreshold)
-				{
-					selected[cellIndex] = 1u;
-					++keptCount;
-					nextCoverageThreshold += coverageStep;
-				}
-			}
-
-			if (keptCount < targetCellCount)
-			{
-				std::vector<uint32_t> fallbackOrder(sectionCells.size());
-				std::iota(fallbackOrder.begin(), fallbackOrder.end(), 0u);
-				std::sort(fallbackOrder.begin(), fallbackOrder.end(), [&](uint32_t lhsIndex, uint32_t rhsIndex) {
-					const VoxelCell& lhs = sectionCells[lhsIndex];
-					const VoxelCell& rhs = sectionCells[rhsIndex];
-					const float lhsOpacity = std::clamp(lhs.opacity, 0.0f, 1.0f);
-					const float rhsOpacity = std::clamp(rhs.opacity, 0.0f, 1.0f);
-					if (lhsOpacity != rhsOpacity)
-					{
-						return lhsOpacity > rhsOpacity;
-					}
-					const uint64_t lhsCell = PackCell(lhs.x, lhs.y, lhs.z);
-					const uint64_t rhsCell = PackCell(rhs.x, rhs.y, rhs.z);
-					return lhsCell < rhsCell;
-				});
-				for (uint32_t cellIndex : fallbackOrder)
-				{
-					if (selected[cellIndex] != 0u)
-					{
-						continue;
-					}
-					selected[cellIndex] = 1u;
-					if (++keptCount >= targetCellCount)
-					{
-						break;
-					}
-				}
-			}
-
-			for (size_t cellIndex = 0u; cellIndex < sectionCells.size(); ++cellIndex)
-			{
-				if (selected[cellIndex] != 0u)
-				{
-					keptCells.push_back(sectionCells[cellIndex]);
-				}
-			}
-		};
-
-		auto sectionBegin = cells.begin();
-		while (sectionBegin != cells.end())
-		{
-			auto sectionEnd = sectionBegin + 1;
-			while (sectionEnd != cells.end() && sectionEnd->refinedGroup == sectionBegin->refinedGroup)
-			{
-				++sectionEnd;
-			}
-
-			appendPrunedSection(sectionBegin, sectionEnd);
-			sectionBegin = sectionEnd;
-		}
-
-		std::sort(keptCells.begin(), keptCells.end(), [](const VoxelCell& lhs, const VoxelCell& rhs) {
-			const uint64_t lhsCell = PackCell(lhs.x, lhs.y, lhs.z);
-			const uint64_t rhsCell = PackCell(rhs.x, rhs.y, rhs.z);
-			return lhsCell == rhsCell ? lhs.refinedGroup < rhs.refinedGroup : lhsCell < rhsCell;
-		});
-
-		const uint32_t removedCount = static_cast<uint32_t>(std::min<size_t>(originalCount - keptCells.size(), std::numeric_limits<uint32_t>::max()));
-		cells = std::move(keptCells);
-		return removedCount;
-	}
-
 	// Morton code: 10-bit per axis -> 30-bit interleaved
 	uint32_t ExpandBits10(uint32_t v)
 	{
@@ -3081,8 +2930,12 @@ VoxelizeTrianglesResult VoxelizeTrianglesDetailed(const VoxelizeTrianglesInput& 
 	}
 	if (input.emitRenderPayload)
 	{
-		ZoneScopedN("VoxelGroupBuilder::VoxelizeTrianglesDetailed::PruneCoverage");
-		if (input.thinCells) detailedResult.prunedCellCount = PruneCellsByPureCoverage(detailedResult.renderPayload.activeCells);
+		ZoneScopedN("VoxelGroupBuilder::VoxelizeTrianglesDetailed::Thin");
+		if (input.cellsPerCube != 0u)
+		{
+			detailedResult.due = CountVoxelsDue(detailedResult.renderPayload.activeCells);
+			detailedResult.prunedCellCount = ThinByCubes(detailedResult.renderPayload.activeCells, input.cellsPerCube, false);
+		}
 	}
 	TracyPlot("CLOD.Voxelize.SourceCells", static_cast<int64_t>(detailedResult.sourcePayload.activeCells.size()));
 	TracyPlot("CLOD.Voxelize.RenderCells", static_cast<int64_t>(detailedResult.renderPayload.activeCells.size()));

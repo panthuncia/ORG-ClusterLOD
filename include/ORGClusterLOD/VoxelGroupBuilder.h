@@ -120,7 +120,7 @@ struct VoxelizeTrianglesInput
 	// source/candidate voxel payloads.
 	const VoxelSourceTriangleBVH* coverageSourceTriangles = nullptr;
 	const VoxelCoverageMaterialSampler* coverageMaterialSampler = nullptr;
-	bool thinCells = true; // renderPayload: down to as many cells as their coverage adds up to
+	uint32_t cellsPerCube = 4u; // renderPayload: ThinByCubes, for cubes of one bone each, whatever their cells have; 0: every cell
 	int32_t terminalCoverageRefinedGroupOverride = std::numeric_limits<int32_t>::min();
 
 	// Optional already-voxelized sources. These only define candidate output
@@ -150,6 +150,14 @@ struct VoxelizeTrianglesInput
 
 };
 
+// What the coverage of cells asks for, were surfaces not closed: as many as it adds up to in each refined group, and the cubes they lie in when
+// taken evenly along the curve. Cells before thinning.
+struct VoxelsDue
+{
+	uint32_t cells = 0;
+	uint32_t cubes = 0;
+};
+
 struct VoxelizeTrianglesResult
 {
 	// Cells used for rendering this group after coverage pruning.
@@ -164,6 +172,7 @@ struct VoxelizeTrianglesResult
 	float totalCoverage = 0.0f;
 	float maxCoverage = 0.0f;
 	uint32_t prunedCellCount = 0;
+	VoxelsDue due; // of renderPayload, before thinning
 	uint64_t sourceCoverageQueryCount = 0;
 	uint64_t sourceCoverageTriangleCandidateCount = 0;
 	uint64_t sourceCoverageTriangleTestCount = 0;
@@ -190,6 +199,17 @@ struct VoxelizeTrianglesResult
 // then casts rays for per-cell opacity sampling.
 VoxelGroupPayload VoxelizeTriangles(const VoxelizeTrianglesInput& input);
 VoxelizeTrianglesResult VoxelizeTrianglesDetailed(const VoxelizeTrianglesInput& input);
+
+// The thinning of every voxel level. Keeps about as many cells as their coverage adds up to, in each refined group, and one at least. Those that close
+// a surface stay: what is behind it cannot fill a gap in it. The others stand for what is seen through, and what they do not show others along the
+// same view do: no cube is drawn for fewer of them than cellsPerCube, and what a cube is due and does not get goes to the next of its group.
+// cubePerBone: as PackVoxelGroupInput's. Returns how many cells it removed.
+uint32_t ThinByCubes(std::vector<VoxelCell>& cells, uint32_t cellsPerCube, bool cubePerBone);
+
+VoxelsDue CountVoxelsDue(const std::vector<VoxelCell>& cells);
+// Whether thinned cells are within a limit. Those that only close a surface do not count, as long as the level takes no more cubes than are due
+// and no more than half the limit on top, whatever is surface.
+bool VoxelsFit(const std::vector<VoxelCell>& thinned, const VoxelsDue& due, float mostCells);
 
 struct PackVoxelGroupInput
 {

@@ -2023,8 +2023,13 @@ namespace org::clod::clod_detail
 		uint32_t generatedCubes = 0u;
 		for (uint32_t rootGroupIndex : voxelRoots)
 		{
+			// From the cells before thinning: those drawn leave places out.
 			VoxelGroupPayload sourcePayload;
-			if (!BuildVoxelGroupPayloadFromPackedMapping(state.voxelGroupMapping, rootGroupIndex, sourcePayload))
+			if (rootGroupIndex < state.voxelCarryPayloads.size())
+			{
+				sourcePayload = std::exchange(state.voxelCarryPayloads[rootGroupIndex], {});
+			}
+			if (sourcePayload.activeCells.empty() && !BuildVoxelGroupPayloadFromPackedMapping(state.voxelGroupMapping, rootGroupIndex, sourcePayload))
 			{
 				continue;
 			}
@@ -3062,7 +3067,7 @@ namespace org::clod::clod_detail
 				}
 
 				const bool cellCountFits = !payload.activeCells.empty() &&
-					static_cast<float>(payload.activeCells.size()) <= buildInput.analysis.voxelBudget;
+					VoxelsFit(payload.activeCells, voxelResult.due, buildInput.analysis.voxelBudget);
 				const bool cubeCountFits = !packed.cubeRecords.empty() &&
 					(buildInput.analysis.cubeBudget == 0u ||
 						static_cast<uint64_t>(packed.cubeRecords.size()) <= static_cast<uint64_t>(buildInput.analysis.cubeBudget));
@@ -3657,8 +3662,7 @@ namespace org::clod::clod_detail
 						stats.acceptedSeedGroups++;
 					}
 
-					releaseConsumedSourcePayloads(groupIndex);
-					releaseCarryPayloadIfUnconsumed(groupIndex);
+					releaseConsumedSourcePayloads(groupIndex); // a root keeps its own cells for the tail
 				}
 			}
 		}

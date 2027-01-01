@@ -253,6 +253,7 @@ add_library(CLodBuildCore STATIC
     src/Build/ClusterLODVoxelOnly.cpp
     src/Build/ClusterLODVoxelPacking.cpp
     src/Voxels/VoxelGroupBuilder.cpp
+    src/Voxels/VoxelThinning.cpp
 )
 add_library(ORGClusterLOD::BuildCore ALIAS CLodBuildCore)
 clod_core_configure(CLodBuildCore)

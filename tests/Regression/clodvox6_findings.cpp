@@ -1,12 +1,13 @@
 // Review 2026-12-26, round 6, area clodvox: one check per CPU finding (build/handoff_2026-12-26_review/round6/clodvox.md).
 //
-//   clodvox6_findings <F1|F4|F5|CutOut|PageRoom>
+//   clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|CellLimit|OldVoxels>
 //
 // Every check runs a control that works today first. Exit code: 0 pass, 1 the bug is there, 2 a control or the setup failed.
 // CPU only, nothing is saved. Without a task runner installed, CLod's loops run on the calling thread.
 
 #include <ORGClusterLOD/CLodVertexFormat.h>
 #include <ORGClusterLOD/CachePaths.h>
+#include <ORGClusterLOD/CLodCache.h>
 #include <ORGClusterLOD/ClusterLODBuildTypes.h>
 #include <ORGClusterLOD/ClusterLODUtilities.h>
 #include <ORGClusterLOD/DefaultCLodSettings.h>
@@ -19,6 +20,7 @@
 #include <DirectXMath.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -30,7 +32,9 @@
 #include <exception>
 #include <filesystem>
 #include <iterator>
+#include <map>
 #include <random>
+#include <set>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -65,8 +69,8 @@ void AppendVertex(std::vector<std::byte>& vertices, XMFLOAT3 position, XMFLOAT3 
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// F1: a coarser voxel level covers about the area of the level it replaces. The builder keeps ceil(sum of the cells' traced
-// coverage) cells, so occupied cells * width^2 estimates the geometry's projected area, which no level changes.
+// F1: a coarser voxel level covers about the area of the level it replaces. The builder keeps about the sum of the cells' traced
+// coverage in cells, so occupied cells * width^2 estimates the geometry's projected area, which no level changes.
 
 struct Scatter {
 	std::vector<std::byte> vertices;
@@ -284,6 +288,7 @@ int CutOutLeaves()
 		settings.coveragePreservationMode = ClusterLODCoveragePreservationMode::None;
 		settings.voxelFork = ClusterLODVoxelForkMode::Forced;
 		settings.voxelSurfaceLossLimit = test.lossLimit;
+		settings.voxelTailMaxLevels = 0u; // a tail ends at a number of cubes, and cut-out leaves take fewer
 		settings.doubleSidedVoxelSourceNormals = true;
 		const auto voxelArea = [&](const VoxelCoverageMaterialSampler* sampler, uint32_t& voxelGroups) {
 			const ClusterLODPrebuildArtifacts built = BuildClusterLODArtifactsFromGeometry(
@@ -358,6 +363,154 @@ int PageRoom()
 	std::printf("%u pages, %u of them nearly full\n", pages, nearlyFull);
 	return nearlyFull > 20u ? kPass : Broken("pages that are nearly full");
 }
+
+// The thinning of voxel levels (ThinByCubes, docs/clod-unified-parts-plan.md "One thinning for all voxel levels").
+int Thinning()
+{
+	const auto cubesOf = [](const std::vector<VoxelCell>& cells) {
+		std::map<std::array<uint32_t, 4>, uint32_t> cubes; // cells, by refined group and place
+		for (const VoxelCell& cell : cells) ++cubes[{ static_cast<uint32_t>(cell.refinedGroup), cell.x / 4u, cell.y / 4u, cell.z / 4u }];
+		return cubes;
+	};
+	const auto block = [](std::vector<VoxelCell>& cells, int32_t group, std::array<uint32_t, 3> at, uint32_t count, float opacity) {
+		for (uint32_t c = 0u; c < count; ++c) {
+			VoxelCell cell{};
+			cell.x = at[0] + (c * 7u) % 16u, cell.y = at[1] + c / 16u % 16u, cell.z = at[2] + c / 256u;
+			cell.opacity = opacity;
+			cell.refinedGroup = group;
+			cell.dominantBoneIndex = c % 3u;
+			cells.push_back(cell);
+		}
+	};
+	// Groups that cover 3.3 cells each: each draws 3 itself, in one cube. So does one that covers 2, and one that covers hardly anything draws a cell.
+	std::vector<VoxelCell> cells;
+	for (uint32_t g = 0u; g < 40u; ++g) block(cells, static_cast<int32_t>(g), { g % 8u * 32u, g / 8u * 32u, 0u }, 33u, 0.1f);
+	block(cells, 40, { 0u, 0u, 64u }, 20u, 0.1f);
+	block(cells, 41, { 64u, 0u, 64u }, 3u, 0.05f);
+	const size_t before = cells.size();
+	const uint32_t removed = ThinByCubes(cells, 4u, false);
+	std::map<int32_t, uint32_t> drawn;
+	for (const VoxelCell& cell : cells) ++drawn[cell.refinedGroup];
+	for (int32_t g = 0; g < 42; ++g) {
+		const uint32_t expected = g < 40 ? 3u : g == 40 ? 2u : 1u;
+		if (drawn[g] == expected) continue;
+		std::printf("BUG: refined group %d draws %u cells for %u\n", g, drawn[g], expected);
+		return kBug;
+	}
+	if (removed + cells.size() != before) return Broken("the number of cells removed");
+	if (cubesOf(cells).size() != 42u) {
+		std::printf("BUG: %zu cubes for 42 groups of a few cells\n", cubesOf(cells).size());
+		return kBug;
+	}
+	// A wide field: as many cells as are covered, in cubes of four, though a cube's cells have three bones and the cube is one.
+	cells.clear();
+	block(cells, 0, { 0u, 0u, 0u }, 4096u, 0.05f);
+	ThinByCubes(cells, 4u, false);
+	const size_t cubes = cubesOf(cells).size();
+	std::printf("field: %zu cells in %zu cubes\n", cells.size(), cubes);
+	if (cells.size() < 203u || cells.size() > 207u || cubes * 4u > cells.size() + 8u) return kBug;
+
+	// The levels of a mesh: a post that stands between the lines of the grid is drawn in its every row, and leaves in few cubes.
+	const auto voxelize = [](const std::vector<std::byte>& vertices, const std::vector<uint32_t>& indices, float width, uint32_t resolution, uint32_t cellsPerCube) {
+		VoxelSourceTriangleBVH source;
+		source.Build(&vertices, VertexLayout::VertexSize(kFlags), &indices, nullptr, 0u, nullptr, true);
+		VoxelizeTrianglesInput input{};
+		input.vertices = &vertices;
+		input.vertexStrideBytes = VertexLayout::VertexSize(kFlags);
+		input.triangleIndices = &indices;
+		input.doubleSidedTriangles = true;
+		input.coverageSourceTriangles = &source;
+		input.aabbMin = { 0.0f, 0.0f, 0.0f };
+		input.aabbMax = { width * static_cast<float>(resolution), width * static_cast<float>(resolution), width * static_cast<float>(resolution) };
+		input.voxelWidth = width;
+		input.resolution = resolution;
+		input.raysPerCell = 64u;
+		if (cellsPerCube != 0u) input.cellsPerCube = cellsPerCube;
+		return VoxelizeTrianglesDetailed(input);
+	};
+	uint32_t rows = 0u, open = 0u;
+	for (const float middle : { 0.95f, 1.0f, 1.05f, 1.12f }) {
+		std::vector<std::byte> vertices;
+		std::vector<uint32_t> indices;
+		constexpr float kHalf = 0.08f, kHeight = 3.2f; // thinner ones may lose a row: no two cells beside each other fill it
+		for (uint32_t side = 0u; side < 4u; ++side) {
+			const float x = side == 0u ? 1.0f : side == 2u ? -1.0f : 0.0f, z = side == 1u ? 1.0f : side == 3u ? -1.0f : 0.0f;
+			for (const uint32_t corner : { 0u, 1u, 2u, 1u, 3u, 2u }) {
+				const float along = (corner & 1u) != 0u ? 1.0f : -1.0f;
+				indices.push_back(static_cast<uint32_t>(indices.size()));
+				AppendVertex(vertices, { middle + kHalf * (x + along * z), (corner & 2u) != 0u ? kHeight : 0.0f, middle + kHalf * (z - along * x) }, { x, 0.0f, z }, { 0.0f, 0.0f });
+			}
+		}
+		const VoxelizeTrianglesResult post = voxelize(vertices, indices, 0.1f, 32u, 0u);
+		std::set<uint32_t> levels;
+		for (const VoxelCell& cell : post.renderPayload.activeCells) levels.insert(cell.y);
+		rows += 30u;
+		for (uint32_t y = 1u; y < 31u; ++y) open += levels.contains(y) ? 0u : 1u;
+	}
+	std::printf("posts: %u of %u rows not drawn\n", open, rows);
+	if (open != 0u) return kBug;
+	const Scatter leaves = MakeLeaves(6000u, 0.01f);
+	std::array<size_t, 2> drawnCells{}, drawnCubes{};
+	for (const uint32_t most : { 0u, 1u }) { // the default, and a cube for any cell
+		const VoxelizeTrianglesResult level = voxelize(leaves.vertices, leaves.indices, 1.0f / 32.0f, 32u, most);
+		drawnCells[most] = level.renderPayload.activeCells.size(), drawnCubes[most] = cubesOf(level.renderPayload.activeCells).size();
+		if (level.prunedCellCount != level.sourcePayload.activeCells.size() - drawnCells[most]) return Broken("prunedCellCount");
+	}
+	std::printf("leaves: %zu cells in %zu cubes, %zu in %zu with a cube for any cell\n", drawnCells[0], drawnCubes[0], drawnCells[1], drawnCubes[1]);
+	if (drawnCells[1] < 100u) return Broken("enough leaves");
+	return static_cast<double>(drawnCubes[0]) < 0.75 * static_cast<double>(drawnCubes[1]) ? kPass : kBug;
+}
+
+// A level may have so many cells, and those that only close a surface do not count: unless they take cubes, or more than half the limit on top.
+int CellLimit()
+{
+	const auto thinned = [](std::vector<VoxelCell> cells, VoxelsDue& due) {
+		due = CountVoxelsDue(cells);
+		ThinByCubes(cells, 4u, false);
+		return cells;
+	};
+	const auto sheet = [](uint32_t size, uint32_t apart, const auto& coverage) {
+		std::vector<VoxelCell> cells;
+		for (uint32_t x = 0u; x < size; ++x) for (uint32_t z = 0u; z < size; ++z) {
+			VoxelCell cell{};
+			cell.x = x * apart, cell.z = z * apart, cell.refinedGroup = 0, cell.opacity = coverage(x, z);
+			cells.push_back(cell);
+		}
+		return cells;
+	};
+	VoxelsDue due;
+	// Every cell of it hides more than half: all stay, and its coverage asks for two in three.
+	const std::vector<VoxelCell> wall = thinned(sheet(40u, 1u, [](uint32_t x, uint32_t) { return x % 4u == 0u ? 0.9f : 0.6f; }), due);
+	std::printf("wall: %zu cells in place of %u, limit %u\n", wall.size(), due.cells, due.cells);
+	if (wall.size() <= due.cells) return Broken("a wall keeps more than its coverage");
+	if (!VoxelsFit(wall, due, static_cast<float>(due.cells))) return kBug; // what closes it counts
+	if (VoxelsFit(wall, due, static_cast<float>(due.cells) - 1.0f)) return kBug; // what is due does
+	// All surface, each cell just over a half: twice what is due.
+	const std::vector<VoxelCell> all = thinned(sheet(40u, 1u, [](uint32_t, uint32_t) { return 0.5f; }), due);
+	std::printf("all surface: %zu cells in place of %u\n", all.size(), due.cells);
+	if (all.size() != 1600u || due.cells != 800u) return Broken("every cell of it stays");
+	if (VoxelsFit(all, due, 801.0f) || !VoxelsFit(all, due, 1100.0f)) return kBug;
+	// Cells far from each other: every one is a cube, and only the half of them is due.
+	const std::vector<VoxelCell> apart = thinned(sheet(40u, 8u, [](uint32_t, uint32_t) { return 0.7f; }), due);
+	std::printf("apart: %zu cells and cubes in place of %u and %u\n", apart.size(), due.cells, due.cubes);
+	if (apart.size() != 1600u || due.cubes >= 1200u) return Broken("cubes of one cell each");
+	return VoxelsFit(apart, due, 1300.0f) ? kBug : kPass;
+}
+
+// An entry of a builder that thinned voxels in another way is a miss, one without voxels is not.
+int OldVoxels()
+{
+	CLodCache::CacheData entry;
+	entry.prebuiltData.groups.resize(2u);
+	const auto outdated = [&](uint32_t revision, uint32_t flags) {
+		entry.builderRevision = revision;
+		entry.prebuiltData.groups[1].flags = flags;
+		return CLodCache::OutdatedByBuilder(entry);
+	};
+	if (outdated(13u, 0u)) return Broken("an entry without voxels stays");
+	if (outdated(CLodCache::kBuilderRevision, CLOD_GROUP_FLAG_IS_VOXEL)) return Broken("today's entry stays");
+	return outdated(13u, CLOD_GROUP_FLAG_IS_VOXEL) ? kPass : kBug;
+}
 }
 
 int main(int argc, char** argv)
@@ -372,11 +525,14 @@ int main(int argc, char** argv)
 		{ "F5", &SamplerNormal },
 		{ "CutOut", &CutOutLeaves },
 		{ "PageRoom", &PageRoom },
+		{ "Thinning", &Thinning },
+		{ "CellLimit", &CellLimit },
+		{ "OldVoxels", &OldVoxels },
 	};
 	const std::string name = argc == 2 ? argv[1] : "";
 	const auto finding = std::find_if(std::begin(kFindings), std::end(kFindings), [&](const Finding& f) { return name == f.name; });
 	if (finding == std::end(kFindings)) {
-		std::printf("usage: clodvox6_findings <F1|F4|F5|CutOut|PageRoom>\n");
+		std::printf("usage: clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|CellLimit|OldVoxels>\n");
 		return kBroken;
 	}
 
