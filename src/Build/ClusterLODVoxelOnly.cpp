@@ -140,6 +140,73 @@ namespace clod_detail
 		}
 	}
 
+	static uint32_t CountMergeCubes(const VoxelGroupPayload& payload)
+	{
+		std::set<std::tuple<int32_t, uint32_t, uint32_t, uint32_t, uint32_t>> cubes;
+		for (const VoxelCell& cell : payload.activeCells) cubes.emplace(cell.refinedGroup, cell.x / 4u, cell.y / 4u, cell.z / 4u, cell.dominantBoneIndex);
+		return static_cast<uint32_t>(cubes.size());
+	}
+
+	void DrawPlacesOnce(std::span<MergeVoxelization* const> materials)
+	{
+		ZoneScopedN("ClusterLODUtilities::DrawPlacesOnce");
+		if (materials.size() < 2u) return;
+		// Each has a grid of its own on the lattice they share. Its first cell, counted from the lowest one of them all.
+		std::vector<std::array<uint32_t, 3>> first(materials.size());
+		for (uint32_t axis = 0; axis < 3u; ++axis)
+		{
+			const auto origin = [&](const MergeVoxelization* of) {
+				const DirectX::XMFLOAT3& at = of->payload.aabbMin;
+				return std::llround((axis == 0u ? at.x : axis == 1u ? at.y : at.z) / of->payload.voxelWidth);
+			};
+			long long lowest = std::numeric_limits<long long>::max();
+			for (const MergeVoxelization* of : materials) lowest = std::min(lowest, origin(of));
+			for (size_t m = 0; m < materials.size(); ++m) first[m][axis] = static_cast<uint32_t>(origin(materials[m]) - lowest);
+		}
+		// By refined group, which is replaced alone, and cube: who keeps each of its places.
+		using Place = std::array<uint32_t, 3>;
+		std::map<std::pair<int32_t, Place>, std::map<Place, std::vector<uint32_t>>> cubes;
+		for (uint32_t m = 0; m < materials.size(); ++m)
+		{
+			for (const VoxelCell& cell : materials[m]->payload.activeCells)
+			{
+				const Place at{ cell.x + first[m][0], cell.y + first[m][1], cell.z + first[m][2] };
+				cubes[{ cell.refinedGroup, { at[0] / 4u, at[1] / 4u, at[2] / 4u } }][at].push_back(m);
+			}
+		}
+		// Each is owed as many places of a cube as its cells are of all the cells there.
+		constexpr double kMostCarried = 4.0;
+		std::vector<std::set<std::pair<int32_t, Place>>> loses(materials.size());
+		std::vector<double> owed(materials.size());
+		const std::pair<int32_t, Place>* before = nullptr;
+		for (const auto& [cube, places] : cubes)
+		{
+			if (before != nullptr && before->first != cube.first) std::ranges::fill(owed, 0.0);
+			before = &cube;
+			size_t cells = 0;
+			for (const auto& [at, keepers] : places) cells += keepers.size();
+			const double share = static_cast<double>(places.size()) / static_cast<double>(cells);
+			for (const auto& [at, keepers] : places) for (const uint32_t m : keepers) owed[m] += share;
+			for (const auto& [at, keepers] : places) if (keepers.size() == 1u) owed[keepers.front()] -= 1.0;
+			for (const auto& [at, keepers] : places)
+			{
+				if (keepers.size() == 1u) continue;
+				const uint32_t gets = *std::ranges::max_element(keepers, {}, [&](uint32_t m) { return owed[m]; });
+				owed[gets] -= 1.0;
+				for (const uint32_t m : keepers) if (m != gets) loses[m].insert({ cube.first, at });
+			}
+			for (double& of : owed) of = std::clamp(of, -kMostCarried, kMostCarried);
+		}
+		for (uint32_t m = 0; m < materials.size(); ++m)
+		{
+			if (loses[m].empty()) continue;
+			std::erase_if(materials[m]->payload.activeCells, [&](const VoxelCell& cell) {
+				return loses[m].contains({ cell.refinedGroup, { cell.x + first[m][0], cell.y + first[m][1], cell.z + first[m][2] } });
+			});
+			materials[m]->cubes = CountMergeCubes(materials[m]->payload);
+		}
+	}
+
 	bool VoxelizeMergeTriangles(
 		const std::vector<std::byte>& vertices,
 		size_t vertexStrideBytes,
@@ -217,13 +284,7 @@ namespace clod_detail
 		}
 		if (skeleton != nullptr && boneStray > 0.0f) ShareBones(result.renderPayload, *skeleton, boneStray);
 		ThinByCubes(result.renderPayload.activeCells, cellsPerCube, true);
-		PackVoxelGroupInput packInput{};
-		packInput.payload = &result.renderPayload;
-		packInput.voxelError = ComputeVoxelRepresentationError(voxelWidth);
-		packInput.dominantBoneIndex = CLOD_VOXEL_STATIC_BONE_INDEX;
-		packInput.cubePerBone = true;
-		const PackedVoxelGroupBuildResult packed = PackVoxelGroupToCubes(packInput);
-		out.cubes = static_cast<uint32_t>(packed.cubeRecords.size());
+		out.cubes = CountMergeCubes(result.renderPayload);
 		out.payload = std::move(result.renderPayload);
 		return out.cubes != 0u;
 	}

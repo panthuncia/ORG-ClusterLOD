@@ -1287,12 +1287,20 @@ namespace
 			region.cubes = region.bytes = 0u;
 			region.clusters = region.clustersAtBoneLimit = 0u;
 			double leaves = 0.0;
+			std::vector<std::pair<uint32_t, clod_detail::MergeVoxelization>> materials;
 			for (const auto& [slot, indices] : from.source.indices) {
 				clod_detail::MergeVoxelization voxels;
 				const auto sampler = from.samplers.find(slot);
 				// A slot of which nothing is covered at this width is fine. No grid is too large: a region is a few hundred voxels.
 				if (!clod_detail::VoxelizeMergeTriangles(from.source.vertices, from.source.stride, indices, width, rays,
 						from.source.skin.empty() ? nullptr : &from.source.skin, sampler != from.samplers.end() ? &sampler->second : nullptr, from.coverage[slot], voxels, from.sets.at(slot), skeleton, settings.voxelBoneStray, settings.voxelCellsPerCube)) continue;
+				materials.emplace_back(slot, std::move(voxels));
+			}
+			std::vector<clod_detail::MergeVoxelization*> together;
+			for (auto& [slot, voxels] : materials) together.push_back(&voxels);
+			clod_detail::DrawPlacesOnce(together);
+			for (auto& [slot, voxels] : materials) {
+				if (voxels.cubes == 0u) continue;
 				for (clod_detail::MergeVoxelization& piece : clod_detail::SplitMergeVoxels(std::move(voxels), kMergeGroupMaxClusters, settings.nodeBoneLimit)) {
 					const clod_detail::MergeVoxelCost cost = clod_detail::MeasureMergeVoxels(piece, settings.nodeBoneLimit);
 					region.cubes += piece.cubes;

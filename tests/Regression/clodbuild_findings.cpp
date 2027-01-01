@@ -661,9 +661,9 @@ int MergeThinned(bool cutout, ThinnedShape shape)
 	bool ok = true;
 	for (size_t n = 0; n < of.size(); ++n) {
 		// A bone may be off by a share of its cells, or more where it has so few that chance alone does it. Two builds that divide a width into
-		// different nodes differ more, since where nodes overlap each has its own cells. Each limit is a little over what is measured.
+		// different nodes differ more, since where nodes overlap each has its own cells. A place that both materials keep also goes to either. Each limit is a little over what is measured.
 		const bool sameNodes = of[n].nodes == thinned[n].nodes;
-		const double slack = !surfaces ? 0.6 : sameNodes ? 0.35 : 0.8;
+		const double slack = !surfaces ? 0.65 : sameNodes ? 0.35 : 0.8;
 		double worst = 0.0;
 		for (const auto& [bone, cells] : of[n].cells) {
 			const auto found = thinned[n].cells.find(bone);

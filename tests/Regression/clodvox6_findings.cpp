@@ -1,6 +1,6 @@
 // Review 2026-12-26, round 6, area clodvox: one check per CPU finding (build/handoff_2026-12-26_review/round6/clodvox.md).
 //
-//   clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|CellLimit|OldVoxels>
+//   clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|CellLimit|PlacesOnce|OldVoxels>
 //
 // Every check runs a control that works today first. Exit code: 0 pass, 1 the bug is there, 2 a control or the setup failed.
 // CPU only, nothing is saved. Without a task runner installed, CLod's loops run on the calling thread.
@@ -23,6 +23,7 @@
 #include <array>
 #include <bit>
 #include <chrono>
+#include <span>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -497,6 +498,68 @@ int CellLimit()
 	return VoxelsFit(apart, due, 1300.0f) ? kBug : kPass;
 }
 
+// Materials voxelized apart, each on a grid of its own: what they draw together has no place twice and loses none, and each keeps its part.
+int PlacesOnce()
+{
+	constexpr float kWidth = 0.1f;
+	constexpr std::array<std::array<uint32_t, 3>, 3> kFirst{ { { 5u, 2u, 0u }, { 0u, 0u, 3u }, { 2u, 1u, 1u } } }; // of each grid, in cells of the lattice they share
+	constexpr std::array<float, 3> kChance{ 0.6f, 0.3f, 0.1f };
+	using Place = std::array<uint32_t, 4>; // the refined group, and where
+	std::mt19937 random(5u);
+	std::uniform_real_distribution<float> chance(0.0f, 1.0f);
+	std::array<clod_detail::MergeVoxelization, 3> materials;
+	for (size_t m = 0u; m < materials.size(); ++m) {
+		VoxelGroupPayload& payload = materials[m].payload;
+		payload.voxelWidth = kWidth, payload.resolution = 48u;
+		payload.aabbMin = { kWidth * (static_cast<float>(kFirst[m][0]) - 20.0f), kWidth * (static_cast<float>(kFirst[m][1]) - 20.0f), kWidth * (static_cast<float>(kFirst[m][2]) - 20.0f) };
+		for (uint32_t x = 8u; x < 40u; ++x) for (uint32_t y = 8u; y < 40u; ++y) for (uint32_t z = 8u; z < 40u; ++z) {
+			if (chance(random) >= kChance[m]) continue;
+			VoxelCell cell{};
+			cell.x = x - kFirst[m][0], cell.y = y - kFirst[m][1], cell.z = z - kFirst[m][2];
+			cell.refinedGroup = y < 24u ? 3 : 7, cell.opacity = 0.4f;
+			payload.activeCells.push_back(cell);
+		}
+	}
+	const auto placesOf = [&](const clod_detail::MergeVoxelization& of, size_t m) {
+		std::vector<Place> places;
+		for (const VoxelCell& cell : of.payload.activeCells) places.push_back({ static_cast<uint32_t>(cell.refinedGroup), cell.x + kFirst[m][0], cell.y + kFirst[m][1], cell.z + kFirst[m][2] });
+		return places;
+	};
+	// What each is due of every group: in a cube, its part of the cells there.
+	std::set<Place> before;
+	std::map<Place, std::pair<std::set<Place>, std::array<double, 3>>> cubes;
+	for (size_t m = 0u; m < materials.size(); ++m) {
+		for (const Place& at : placesOf(materials[m], m)) {
+			auto& [places, cells] = cubes[{ at[0], at[1] / 4u, at[2] / 4u, at[3] / 4u }];
+			before.insert(at), places.insert(at), cells[m] += 1.0;
+		}
+	}
+	std::map<uint32_t, std::array<double, 3>> due;
+	for (const auto& [cube, of] : cubes) {
+		const double all = of.second[0] + of.second[1] + of.second[2];
+		for (size_t m = 0u; m < 3u; ++m) due[cube[0]][m] += of.second[m] / all * static_cast<double>(of.first.size());
+	}
+	std::array<clod_detail::MergeVoxelization*, 3> together{ &materials[0], &materials[1], &materials[2] };
+	const size_t alone = materials[0].payload.activeCells.size();
+	clod_detail::DrawPlacesOnce(std::span(together).first(1u));
+	if (materials[0].payload.activeCells.size() != alone) return Broken("one material alone keeps its cells");
+	clod_detail::DrawPlacesOnce(together);
+
+	std::set<Place> after;
+	size_t cells = 0u;
+	std::map<uint32_t, std::array<double, 3>> kept;
+	bool counted = true;
+	for (size_t m = 0u; m < materials.size(); ++m) {
+		std::set<Place> own;
+		for (const Place& at : placesOf(materials[m], m)) after.insert(at), ++cells, kept[at[0]][m] += 1.0, own.insert({ at[0], (at[1] - kFirst[m][0]) / 4u, (at[2] - kFirst[m][1]) / 4u, (at[3] - kFirst[m][2]) / 4u });
+		counted &= materials[m].cubes == own.size();
+	}
+	double most = 0.0;
+	for (const auto& [group, of] : due) for (size_t m = 0u; m < 3u; ++m) most = (std::max)(most, std::abs(of[m] - kept[group][m]));
+	std::printf("%zu places, %zu after, %zu cells; at most %.1f cells from what one is due\n", before.size(), after.size(), cells, most);
+	return after == before && cells == after.size() && most <= 4.0 && counted ? kPass : kBug;
+}
+
 // An entry of a builder that thinned voxels in another way is a miss, one without voxels is not.
 int OldVoxels()
 {
@@ -527,12 +590,13 @@ int main(int argc, char** argv)
 		{ "PageRoom", &PageRoom },
 		{ "Thinning", &Thinning },
 		{ "CellLimit", &CellLimit },
+		{ "PlacesOnce", &PlacesOnce },
 		{ "OldVoxels", &OldVoxels },
 	};
 	const std::string name = argc == 2 ? argv[1] : "";
 	const auto finding = std::find_if(std::begin(kFindings), std::end(kFindings), [&](const Finding& f) { return name == f.name; });
 	if (finding == std::end(kFindings)) {
-		std::printf("usage: clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|CellLimit|OldVoxels>\n");
+		std::printf("usage: clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|CellLimit|PlacesOnce|OldVoxels>\n");
 		return kBroken;
 	}
 

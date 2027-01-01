@@ -177,6 +177,10 @@ namespace org::clod::clod_detail {
 		VoxelGroupPayload payload; // a cell's refinedGroup: which of the groups given to AppendMergeVoxelGroup
 		uint32_t cubes = 0;
 	};
+	// Voxelizations of the same triangles' materials at one width, each thinned alone: a place that several of them keep is drawn for one only, since the
+	// others' cells would lie in the same depth. In each cube it is the one that is owed most by its part of the cells there. No place is lost.
+	// One can be left without cells.
+	void DrawPlacesOnce(std::span<MergeVoxelization* const> materials);
 	// Cut into pieces that make at most this many clusters each.
 	std::vector<MergeVoxelization> SplitMergeVoxels(MergeVoxelization&& voxels, uint32_t maxClusters, uint32_t nodeBoneLimit);
 	struct MergeVoxelCost
