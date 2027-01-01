@@ -46,6 +46,17 @@ MergeSkeleton::MergeSkeleton(std::span<const ClusterLODMergeJoint> joints)
 	}
 }
 
+float MergeSkeleton::Stray(const XMFLOAT3& position, uint32_t joint, uint32_t other) const
+{
+	const XMVECTOR p = XMLoadFloat3(&position);
+	float most = 0.0f;
+	for (const std::vector<XMFLOAT4X4>& pose : m_poses) {
+		const auto posed = [&](uint32_t j) { return j == kNoJoint ? p : XMVector3TransformCoord(p, XMLoadFloat4x4(&pose[j])); };
+		most = (std::max)(most, XMVectorGetX(XMVector3Length(XMVectorSubtract(posed(joint), posed(other)))));
+	}
+	return most;
+}
+
 XMFLOAT3 MergeSkeleton::PosedDisplacement(uint32_t pose, const XMFLOAT3& position, const ClusterLODMergeInfluences& influences) const
 {
 	const XMVECTOR p = XMLoadFloat3(&position);

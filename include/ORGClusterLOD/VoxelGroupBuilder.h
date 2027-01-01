@@ -120,6 +120,7 @@ struct VoxelizeTrianglesInput
 	// source/candidate voxel payloads.
 	const VoxelSourceTriangleBVH* coverageSourceTriangles = nullptr;
 	const VoxelCoverageMaterialSampler* coverageMaterialSampler = nullptr;
+	bool thinCells = true; // renderPayload: down to as many cells as their coverage adds up to
 	int32_t terminalCoverageRefinedGroupOverride = std::numeric_limits<int32_t>::min();
 
 	// Optional already-voxelized sources. These only define candidate output

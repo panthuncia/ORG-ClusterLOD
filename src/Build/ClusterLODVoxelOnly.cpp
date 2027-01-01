@@ -5,6 +5,7 @@
 #include "Build/ClusterLODBuildState.h"
 #include "Build/ClusterLODVoxelFallback.h"
 #include "Build/ClusterLODHierarchy.h"
+#include "Build/ClusterLODMergeSkinning.h"
 #include "Build/ClusterLODSkinningSidecar.h"
 
 #include <limits>
@@ -84,6 +85,109 @@ namespace clod_detail
 		};
 	}
 
+	// Gives the cells of each cube its heaviest bone, those that this moves too far their own heaviest, and so on; then the cubes of a block of 4 x 4 x 4
+	// the same way, so that a cluster has few bones to list. ClusterLODMergeSettings::voxelBoneStray.
+	static void ShareBones(VoxelGroupPayload& payload, const MergeSkeleton& skeleton, float boneStray)
+	{
+		std::vector<uint32_t> own;
+		for (const VoxelCell& cell : payload.activeCells) own.push_back(cell.dominantBoneIndex);
+		const auto joint = [](uint32_t bone) { return bone == CLOD_VOXEL_STATIC_BONE_INDEX ? MergeSkeleton::kNoJoint : CLodJointNameJoint({ bone }); };
+		const float width = payload.voxelWidth;
+		const auto strays = [&](uint32_t c, uint32_t bone) {
+			if (own[c] == bone) return false;
+			const VoxelCell& cell = payload.activeCells[c];
+			const DirectX::XMFLOAT3 center(payload.aabbMin.x + (static_cast<float>(cell.x) + 0.5f) * width,
+				payload.aabbMin.y + (static_cast<float>(cell.y) + 0.5f) * width, payload.aabbMin.z + (static_cast<float>(cell.z) + 0.5f) * width);
+			return skeleton.Stray(center, joint(own[c]), joint(bone)) > boneStray * width;
+		};
+		// Cells that follow one bone together: one each at first, then those of a cube.
+		std::vector<std::vector<uint32_t>> units(payload.activeCells.size());
+		for (uint32_t c = 0; c < units.size(); ++c) units[c] = { c };
+		for (const uint32_t side : { 4u, 16u })
+		{
+			std::map<std::array<uint32_t, 4>, std::vector<std::vector<uint32_t>>> blocks; // by refined group and place
+			for (std::vector<uint32_t>& unit : units)
+			{
+				const VoxelCell& cell = payload.activeCells[unit.front()];
+				blocks[{ static_cast<uint32_t>(cell.refinedGroup), cell.x / side, cell.y / side, cell.z / side }].push_back(std::move(unit));
+			}
+			units.clear();
+			for (auto& [place, left] : blocks)
+			{
+				while (!left.empty())
+				{
+					std::map<uint32_t, float> weights;
+					for (const std::vector<uint32_t>& unit : left) for (const uint32_t c : unit) weights[payload.activeCells[c].dominantBoneIndex] += payload.activeCells[c].opacity;
+					const uint32_t bone = std::ranges::max_element(weights, {}, [](const auto& entry) { return entry.second; })->first;
+					std::map<std::array<uint32_t, 3>, std::vector<uint32_t>> cubes; // what follows it now
+					std::erase_if(left, [&](const std::vector<uint32_t>& unit) {
+						const VoxelCell& first = payload.activeCells[unit.front()];
+						if (first.dominantBoneIndex != bone && std::ranges::any_of(unit, [&](uint32_t c) { return strays(c, bone); })) return false;
+						std::vector<uint32_t>& cube = cubes[{ first.x / 4u, first.y / 4u, first.z / 4u }];
+						cube.insert(cube.end(), unit.begin(), unit.end());
+						return true;
+					});
+					for (auto& [at, cells] : cubes)
+					{
+						for (const uint32_t c : cells) payload.activeCells[c].dominantBoneIndex = bone;
+						units.push_back(std::move(cells));
+					}
+				}
+			}
+		}
+	}
+
+	// Bits of three coordinates of up to 10 bits, one after another.
+	static uint32_t AlongCurve(uint32_t x, uint32_t y, uint32_t z)
+	{
+		uint32_t key = 0;
+		for (uint32_t bit = 0; bit < 10u; ++bit) key |= (x >> bit & 1u) << (3u * bit + 2u) | (y >> bit & 1u) << (3u * bit + 1u) | (z >> bit & 1u) << (3u * bit);
+		return key;
+	}
+
+	// Keeps about as many cells as their coverage adds up to. A cell that hides at least half of what is behind it stands for a surface and stays:
+	// what is behind a surface cannot fill a gap in it. The others stand for what is seen through, and what they do not show others along the same
+	// view do: no cube is drawn for fewer of them than cellsPerCube, and what a cube is due and does not get goes to the next.
+	// Within a cube they are taken evenly by coverage, since the fullest ones would be the inner ones.
+	static void ThinByCubes(std::vector<VoxelCell>& cells, uint32_t cellsPerCube)
+	{
+		using Cube = std::tuple<int32_t, uint32_t, uint32_t>;
+		std::map<Cube, std::vector<uint32_t>> cubes; // cells, by refined group, place and bone
+		for (uint32_t c = 0; c < cells.size(); ++c)
+		{
+			const VoxelCell& cell = cells[c];
+			cubes[{ cell.refinedGroup, AlongCurve(cell.x / 4u, cell.y / 4u, cell.z / 4u), cell.dominantBoneIndex }].push_back(c);
+		}
+		const auto coverage = [&](uint32_t c) { return static_cast<double>(std::clamp(cells[c].opacity, 0.0f, 1.0f)); };
+		std::vector<VoxelCell> kept;
+		double due = 0.0;
+		for (auto& [cube, of] : cubes)
+		{
+			double covered = 0.0;
+			for (const uint32_t c : of) covered += coverage(c);
+			due += covered;
+			const auto open = std::ranges::stable_partition(of, [&](uint32_t c) { return coverage(c) >= 0.5; });
+			for (auto c = of.begin(); c != open.begin(); ++c) kept.push_back(cells[*c]), covered -= coverage(*c), due -= 1.0;
+			const bool drawn = open.begin() != of.begin();
+			of.erase(of.begin(), open.begin());
+			if (due < (drawn ? 1.0 : static_cast<double>(std::max(cellsPerCube, 1u))) || of.empty()) continue;
+			std::ranges::sort(of, {}, [&](uint32_t c) { return AlongCurve(cells[c].x % 4u, cells[c].y % 4u, cells[c].z % 4u); });
+			const size_t take = std::min(of.size(), static_cast<size_t>(due));
+			due -= static_cast<double>(take);
+			const double step = covered / static_cast<double>(take);
+			double passed = 0.0;
+			for (size_t i = 0, taken = 0; i < of.size() && taken < take; ++i)
+			{
+				passed += coverage(of[i]);
+				// The last ones when no more than what is still to take are left.
+				if (passed < (static_cast<double>(taken) + 0.5) * step && of.size() - i > take - taken) continue;
+				kept.push_back(cells[of[i]]);
+				++taken;
+			}
+		}
+		cells = std::move(kept);
+	}
+
 	bool VoxelizeMergeTriangles(
 		const std::vector<std::byte>& vertices,
 		size_t vertexStrideBytes,
@@ -94,7 +198,10 @@ namespace clod_detail
 		const VoxelCoverageMaterialSampler* coverageMaterialSampler,
 		MergeVoxelCoverage& coverage,
 		MergeVoxelization& out,
-		std::span<const int32_t> refinedGroups)
+		std::span<const int32_t> refinedGroups,
+		const MergeSkeleton* skeleton,
+		float boneStray,
+		uint32_t cellsPerCube)
 	{
 		ZoneScopedN("ClusterLODUtilities::VoxelizeMergeTriangles");
 		out = {};
@@ -150,11 +257,14 @@ namespace clod_detail
 		input.resolution = resolution;
 		input.raysPerCell = std::max(1u, raysPerCell);
 		input.emitSourcePayload = false;
+		input.thinCells = false;
 		VoxelizeTrianglesResult result = VoxelizeTrianglesDetailed(input);
 		if (result.renderPayload.activeCells.empty())
 		{
 			return false;
 		}
+		if (skeleton != nullptr && boneStray > 0.0f) ShareBones(result.renderPayload, *skeleton, boneStray);
+		ThinByCubes(result.renderPayload.activeCells, cellsPerCube);
 		PackVoxelGroupInput packInput{};
 		packInput.payload = &result.renderPayload;
 		packInput.voxelError = ComputeVoxelRepresentationError(voxelWidth);
@@ -260,11 +370,18 @@ namespace clod_detail
 	{
 		MergeGroupOutput out{};
 		MergeVoxelCost cost;
-		const std::vector<CLodVoxelClusterRecord> clusters = PackMergeVoxelsAlone(voxels, nodeBoneLimit, out).clusterRecords;
+		const PackedVoxelGroupBuildResult packed = PackMergeVoxelsAlone(voxels, nodeBoneLimit, out);
+		const std::vector<CLodVoxelClusterRecord>& clusters = packed.clusterRecords;
+		const auto bones = [&](const CLodVoxelClusterRecord& cluster) {
+			std::set<uint32_t> named;
+			for (uint32_t c = 0; c < cluster.cubeCount; ++c) named.insert(packed.cubeRecords[cluster.firstCube + c].dominantBoneIndex);
+			named.erase(CLOD_VOXEL_STATIC_BONE_INDEX);
+			return named.size();
+		};
 		cost.clusters = static_cast<uint32_t>(clusters.size());
 		for (size_t c = 0; c + 1u < clusters.size(); ++c)
 		{
-			cost.clustersAtBoneLimit += clusters[c].refinedGroup == clusters[c + 1u].refinedGroup && clusters[c].cubeCount < CLOD_VOXEL_MAX_CUBES_PER_CLUSTER ? 1u : 0u;
+			cost.clustersAtBoneLimit += clusters[c].refinedGroup == clusters[c + 1u].refinedGroup && clusters[c].cubeCount < CLOD_VOXEL_MAX_CUBES_PER_CLUSTER && bones(clusters[c]) >= nodeBoneLimit ? 1u : 0u;
 		}
 		std::set<int32_t> refined;
 		for (const ClusterLODGroupSegment& segment : out.segments) refined.insert(segment.refinedGroup);

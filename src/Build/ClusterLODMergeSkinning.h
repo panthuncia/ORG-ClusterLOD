@@ -22,6 +22,9 @@ public:
 	static constexpr uint32_t kPoses = 2;
 	static constexpr float kPoseAngle = 0.25f; // radians
 	DirectX::XMFLOAT3 PosedDisplacement(uint32_t pose, const DirectX::XMFLOAT3& position, const ClusterLODMergeInfluences& influences) const;
+	static constexpr uint32_t kNoJoint = UINT32_MAX; // stays where it is
+	// How far the poses put a place apart that follows one joint or the other.
+	float Stray(const DirectX::XMFLOAT3& position, uint32_t joint, uint32_t other) const;
 
 private:
 	std::vector<DirectX::XMFLOAT4X4> m_poses[kPoses]; // by joint: from the bind pose, in hierarchy space

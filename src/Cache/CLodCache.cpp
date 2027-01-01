@@ -749,7 +749,9 @@ namespace CLodCache {
 			// 11: parts with a triangle and a voxel branch, whose voxel clusters named the triangle version of what they refine into.
 			// 12: groups that replace the same clusters together.
 			const uint32_t flags = (data.builderRevision < 11u ? CLOD_GROUP_FLAG_BRANCH_VOXEL : 0u) | (data.builderRevision < 12u ? CLOD_GROUP_FLAG_USED_WITH_NEXT : 0u);
-			return std::ranges::any_of(data.prebuiltData.groups, [&](const ClusterLODGroup& group) { return (group.flags & flags) != 0u; });
+			const auto any = [&](uint32_t of) { return std::ranges::any_of(data.prebuiltData.groups, [&](const ClusterLODGroup& group) { return (group.flags & of) != 0u; }); };
+			// 13: meshes that place parts, where voxels merge.
+			return any(flags) || (data.builderRevision < 13u && !data.prebuiltData.externalParts.empty() && any(CLOD_GROUP_FLAG_BRANCH_VOXEL));
 		}
 
 		static constexpr uint32_t kContainerMagic = 0x444F4C43u; // CLOD

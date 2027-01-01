@@ -210,11 +210,19 @@ struct ClusterLODMergeSettings
 	// Whether it replaces its children (VoxelMergePays), by what they and it cost to draw, in cubes: one a cube or triangle, and these a cluster
 	// and a leaf of the traversal. It must cost less by the factor, and take no more bytes than the last for each cube saved, on top of half of
 	// what its children take: all placements of a part share the part's pages, but no two share a merged node's, so the first merge of
-	// a place has to earn them. A coarser one over it adds little.
+	// a place has to earn them. A coarser one over it adds little. The bytes are there once, and every placement of the mesh saves the cubes: how
+	// often it is placed is not known here, so who builds it says what a saved cube is worth. The default is for a mesh that is placed once.
 	float voxelClusterCost = 64.0f;
 	float voxelLeafCost = 64.0f;
 	float voxelMergeGain = 1.25f;
-	float voxelMergeBytes = 64.0f;
+	float voxelMergeBytes = 16.0f;
+	// The voxels of a cube follow one bone, its heaviest, if the skeleton's stand-in poses (MergeSkeleton) put them within this many voxels of
+	// where their own bone does. The others make another cube of that place. The skeletons do not say how far their joints turn, so the poses
+	// are an assumption: they decide how closely a cube follows its branches, and never a bound. 0: a cube for each bone. They turn a joint by
+	// 0.25 rad, much more than wind does: a pine's voxels that all follow the heaviest bone of their cube stray by less than one in a strong wind.
+	float voxelBoneStray = 2.0f;
+	// A cube of fewer voxels than this is not drawn; the next ones along the curve take over what it covers.
+	uint32_t voxelCellsPerCube = 3;
 	uint32_t voxelRaysPerCell = 8;
 	// The most source triangles a node's voxels are made from; more are thinned out. That is about a hundred for each cell of a usual node
 	// of voxels. All the triangles of a tree would take tens of gigabytes.

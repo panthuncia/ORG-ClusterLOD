@@ -3082,7 +3082,7 @@ VoxelizeTrianglesResult VoxelizeTrianglesDetailed(const VoxelizeTrianglesInput& 
 	if (input.emitRenderPayload)
 	{
 		ZoneScopedN("VoxelGroupBuilder::VoxelizeTrianglesDetailed::PruneCoverage");
-		detailedResult.prunedCellCount = PruneCellsByPureCoverage(detailedResult.renderPayload.activeCells);
+		if (input.thinCells) detailedResult.prunedCellCount = PruneCellsByPureCoverage(detailedResult.renderPayload.activeCells);
 	}
 	TracyPlot("CLOD.Voxelize.SourceCells", static_cast<int64_t>(detailedResult.sourcePayload.activeCells.size()));
 	TracyPlot("CLOD.Voxelize.RenderCells", static_cast<int64_t>(detailedResult.renderPayload.activeCells.size()));
