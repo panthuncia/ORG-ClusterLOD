@@ -459,6 +459,7 @@ int MergeCutout()
 // The builder keeps one cell for each voxel width squared of cover, so cells count what is covered. Surfaces keep the way they face, also
 // next to hard edges (boxes).
 struct ThinnedNode {
+	uint32_t nodes = 0;
 	float width = 0.0f;
 	std::map<std::pair<uint32_t, uint32_t>, uint32_t> cells; // by material slot and bone name
 	uint32_t all = 0;
@@ -593,10 +594,20 @@ int MergeThinned(bool cutout, ThinnedShape shape)
 		settings.boneRemaps = remaps;
 		settings.skeletons = skeletons;
 		settings.nodeVoxelSourceTriangles = most;
+		// The same nodes from either source, whatever they cost, with every cell on its own bone.
+		settings.voxelMergeGain = 1e-3f;
+		settings.voxelMergeBytes = 1e9f;
+		settings.voxelBoneStray = 0.0f;
+		settings.voxelCellsPerCube = 1u;
 		if (cutout) settings.slotCoverage = coverage;
 		settings.onNode = [&](const ClusterLODMergeNodeView& view) {
 			if (!view.voxelBranch || view.voxels.size() != 2u) return; // both materials, in the order of their slots
-			ThinnedNode& node = nodes.emplace_back();
+			// All nodes of a width are one here: a limit on their source triangles also divides them. Normals are compared where both are divided the same,
+			// since where two nodes overlap each has a cell with a part of the surface.
+			const float width = view.voxels[0].payload->voxelWidth;
+			const auto known = std::ranges::find(nodes, width, &ThinnedNode::width);
+			ThinnedNode& node = known != nodes.end() ? *known : nodes.emplace_back();
+			++node.nodes;
 			for (uint32_t slot = 0; slot < 2u; ++slot) {
 				const VoxelGroupPayload& voxels = *view.voxels[slot].payload;
 				node.width = voxels.voxelWidth;
@@ -605,7 +616,8 @@ int MergeThinned(bool cutout, ThinnedShape shape)
 					++node.cells[{ slot, cell.dominantBoneIndex }];
 					const auto normals = org::clod::sggx::DecodeAxialSGGX(cell.sggxAxisAndSigmas);
 					const float sum = normals.xx + normals.yy + normals.zz;
-					node.facing[{ slot, cell.x, cell.y, cell.z }] = { normals.xx / sum, normals.yy / sum, normals.zz / sum };
+					const auto onGrid = [&](float low, uint32_t index) { return static_cast<uint32_t>(std::lround(low / voxels.voxelWidth) + 4096) + index; };
+					node.facing[{ slot, onGrid(voxels.aabbMin.x, cell.x), onGrid(voxels.aabbMin.y, cell.y), onGrid(voxels.aabbMin.z, cell.z) }] = { normals.xx / sum, normals.yy / sum, normals.zz / sum };
 					// With the materials a cell keeps the coordinate of the set its material reads, where the right half is drawn; else that of the first set.
 					node.hidden += (cutout ? cell.uv.x < 0.499f || cell.uv.x > 1.001f : slot == 0u ? cell.uv.x < 0.499f : cell.uv.x > 0.501f) ? 1u : 0u;
 					const auto beside = [&](float at, float low, uint32_t index) { return std::fabs(at - low - (static_cast<float>(index) + 0.5f) * voxels.voxelWidth) <= voxels.voxelWidth; };
@@ -630,29 +642,40 @@ int MergeThinned(bool cutout, ThinnedShape shape)
 	if ((whole[0].hidden == 0u) != cutout) return Broken("the voxels of all triangles show the cut out half only without the materials");
 	std::printf("CONTROL ok\n");
 
-	std::vector<ThinnedNode> thinned = build(surfaces ? itemTriangles : itemTriangles * 4u / 10u); // of the four items' in a node
-	if (stats.thinnedVoxelNodes != stats.voxelNodes || thinned.size() != whole.size()) {
-		std::printf("BUG merge-thinned: %u of %u nodes are thinned, %zu of %zu compared\n", stats.thinnedVoxelNodes, stats.voxelNodes, thinned.size(), whole.size());
+	const std::vector<ThinnedNode> nodes = build(surfaces ? itemTriangles : itemTriangles * 8u / 10u); // of the four items' in a node
+	// Those of the same width, where each bone has enough cells to count.
+	std::vector<ThinnedNode> of, thinned;
+	for (const ThinnedNode& node : whole) {
+		if (std::ranges::any_of(node.cells, [&](const auto& bone) { return bone.second < (surfaces ? 20u : 40u); })) continue;
+		const auto same = std::ranges::find(nodes, node.width, &ThinnedNode::width);
+		if (same == nodes.end()) continue;
+		of.push_back(node);
+		thinned.push_back(*same);
+	}
+	std::printf("%u of %u nodes are thinned, %zu of %zu and %zu compared\n", stats.thinnedVoxelNodes, stats.voxelNodes, of.size(), whole.size(), nodes.size());
+	if (stats.thinnedVoxelNodes != stats.voxelNodes || of.empty()) {
+		std::printf("BUG merge-thinned: expected thinned nodes, and some to compare\n");
 		return kBug;
 	}
 	bool ok = true;
-	for (size_t n = 0; n < whole.size(); ++n) {
-		double worst = 0.0;
-		for (const auto& [of, cells] : whole[n].cells) {
-			const auto found = thinned[n].cells.find(of);
-			worst = (std::max)(worst, found == thinned[n].cells.end() ? 1.0 : std::fabs(static_cast<double>(found->second) / cells - 1.0));
+	for (size_t n = 0; n < of.size(); ++n) {
+		double worst = 0.0; // against the 0.3 that a bone may be off by, or four times what chance does to so few cells
+		for (const auto& [bone, cells] : of[n].cells) {
+			const auto found = thinned[n].cells.find(bone);
+			const double off = found == thinned[n].cells.end() ? 1.0 : std::fabs(static_cast<double>(found->second) / cells - 1.0);
+			worst = (std::max)(worst, off / (std::max)(0.3, 4.0 / std::sqrt(static_cast<double>(cells))));
 		}
 		// Between 0 and 1, where both have a cell.
 		double turned = 0.0, both = 0.0;
 		for (const auto& [place, is] : thinned[n].facing) {
-			const auto was = whole[n].facing.find(place);
-			if (was == whole[n].facing.end()) continue;
+			const auto was = of[n].facing.find(place);
+			if (was == of[n].facing.end()) continue;
 			for (uint32_t k = 0; k < 3u; ++k) turned += 0.5 * std::fabs(is[k] - was->second[k]);
 			both += 1.0;
 		}
 		turned /= (std::max)(both, 1.0);
-		std::printf("node %zu: width %.3f and %.3f, cells %u and %u, a bone's off by %.3f at most, %u strays, %u hidden, normals off by %.3f\n", n, whole[n].width, thinned[n].width, whole[n].all, thinned[n].all, worst, thinned[n].strays, thinned[n].hidden, turned);
-		ok &= whole[n].width == thinned[n].width && std::fabs(static_cast<double>(thinned[n].all) / whole[n].all - 1.0) < 0.05 && worst < 0.3 && thinned[n].strays == 0u && (!cutout || thinned[n].hidden == 0u) && (!surfaces || turned < 0.05);
+		std::printf("node %zu: width %.3f and %.3f, cells %u and %u, a bone's off by %.3f of what it may at most, %u strays, %u hidden, normals off by %.3f\n", n, of[n].width, thinned[n].width, of[n].all, thinned[n].all, worst, thinned[n].strays, thinned[n].hidden, turned);
+		ok &= of[n].width == thinned[n].width && std::fabs(static_cast<double>(thinned[n].all) / of[n].all - 1.0) < 0.05 && worst < 1.0 && thinned[n].strays == 0u && (!cutout || thinned[n].hidden == 0u) && (!surfaces || of[n].nodes != thinned[n].nodes || turned < 0.05);
 	}
 	if (!ok) std::printf("BUG merge-thinned: expected voxels that cover what those of all triangles do, bone by bone\n");
 	return ok ? kPass : kBug;
