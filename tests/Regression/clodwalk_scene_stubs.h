@@ -112,6 +112,11 @@ bool CLodDrawSphereOccluded(ClodMeshTemplate mesh, ClodCamera, float3 center, fl
 	return ClodTestAsk(CLodWorkGraphIsPhase2() ? Test::NodeNewDepth : Test::NodeDepth, g_thread.draw, g_thread.placement, asuint(center.x),
 		asuint(radius));
 }
+bool CLodVoxelLeafOccluded(uint, float4, const ClodBoundingSphere& bounds, const float4x4&, float, float, const ClodCamera&, uint, const float4x4&, const float4x4&)
+{
+	return ClodTestAsk(CLodWorkGraphIsPhase2() ? Test::NodeNewDepth : Test::NodeDepth, g_thread.draw, g_thread.placement, asuint(bounds.sphere.x),
+		asuint(bounds.sphere.w));
+}
 uint CLodResolveAnimatedNodeCullSphere(uint, float4 bind, CLodMeshMetadata, uint, uint, uint, ClodBoundingSphere& bounds)
 {
 	bounds.sphere = bind;

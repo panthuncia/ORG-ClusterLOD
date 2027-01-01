@@ -473,4 +473,22 @@ bool CLodDrawSphereOccluded(
     return occluded;
 }
 
+// Whether a voxel leaf is behind a depth pyramid. Its cubes are where its bones put them, or where they were built: both have to be.
+bool CLodVoxelLeafOccluded(uint classification, float4 bindSphere, ClodBoundingSphere resolvedSphere, row_major matrix objectModelMatrix, float uniformScale,
+    float displacementBound, ClodCamera camera, uint depthMapDescriptorIndex, row_major matrix view, row_major matrix projection)
+{
+    if (classification != CLOD_NODE_CULL_EXPLICIT_LIVE_BOUNDS && classification != CLOD_NODE_CULL_STATIC_BIND_POSE)
+    {
+        return false;
+    }
+    if (!CLodSphereOccludedFine(camera, ToViewSpace(resolvedSphere.sphere.xyz, objectModelMatrix, view), (resolvedSphere.sphere.w + displacementBound) * uniformScale,
+            depthMapDescriptorIndex, projection))
+    {
+        return false;
+    }
+    return classification == CLOD_NODE_CULL_STATIC_BIND_POSE ||
+        CLodSphereOccludedFine(camera, ToViewSpace(bindSphere.xyz, objectModelMatrix, view), (bindSphere.w + displacementBound) * uniformScale, depthMapDescriptorIndex,
+            projection);
+}
+
 #endif // CLOD_CULLING_BOUNDS_HLSLI

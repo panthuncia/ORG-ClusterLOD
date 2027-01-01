@@ -560,11 +560,14 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
     }
     if (occlusionCulled) {
         WGTelemetryAdd(WG_COUNTER_OBJECT_CULL_REJECTED_OCCLUSION, 1u);
-        ReplayTryAppendNode(
+        // Without room to look at it again it is drawn.
+        occlusionCulled = ReplayTryAppendNode(
             drawRecordIndex,
             CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX,
             topNodeId,
             CLOD_ASSEMBLY_TRANSFORM_SENTINEL);
+    }
+    if (occlusionCulled) {
         g_clodRasterDone = true;
         if (!CLodWalkPurposes().rays) {
             return;
@@ -829,6 +832,34 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             {
                 WGTelemetryAdd(WG_COUNTER_ASSEMBLY_PART_VOXEL_RASTER_WORK_RECORDS, 1);
             }
+#if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+            // Most voxels of a forest are behind others: tested against the last frame's depth, then those that seemed hidden against what
+            // the first phase drew. The first test may be wrong either way, so the pose and place of the last frame are not looked up.
+            if (CLodWorkGraphOcclusionEnabled() && !cullCamera.isOrtho)
+            {
+                StructuredBuffer<CLodViewDepthSRVIndex> voxelDepths = ResourceDescriptorHeap[CLOD_WG_VIEW_DEPTH_SRV_INDICES_DESCRIPTOR_INDEX];
+                const uint voxelDepth = voxelDepths[cullViewId].linearDepthSRVIndex;
+                if (voxelDepth != 0u)
+                {
+                    // The matrices from the buffer: of cullCamera they would be in registers from the top.
+                    const ClodCamera depthCamera = cameras[cullViewId];
+                    row_major matrix depthView = depthCamera.prevView;
+                    row_major matrix depthProjection = depthCamera.prevUnjitteredProjection;
+                    if (replaySource)
+                    {
+                        depthView = depthCamera.view;
+                        depthProjection = depthCamera.projection;
+                    }
+                    const bool hidden = CLodVoxelLeafOccluded(nodeCullClassification, nodeBindSphere, nodeCullBounds, objectModelMatrix, cullUniformScale,
+                        instanceData.displacementBound, depthCamera, voxelDepth, depthView, depthProjection);
+                    if (hidden && (replaySource || ReplayTryAppendNode(rec.drawRecordIndex, rec.viewId, nodeLocalId, rec.assemblyTransformIndex)))
+                    {
+                        WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_OCCLUSION, 1);
+                        return;
+                    }
+                }
+            }
+#endif
             // Clusters that may deform are tested by their live bounds, in PureComputeSkinnedVoxelLeavesCS.
             bool voxelsDeform = deformForTraversal;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
@@ -972,10 +1003,10 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         }
     }
 
+    if (occlusionCulled && !replaySource) {
+        occlusionCulled = ReplayTryAppendNode(rec.drawRecordIndex, rec.viewId, nodeLocalId, rec.assemblyTransformIndex);
+    }
     if (occlusionCulled) {
-        if (!replaySource) {
-            ReplayTryAppendNode(rec.drawRecordIndex, rec.viewId, nodeLocalId, rec.assemblyTransformIndex);
-        }
         walkedFor.raster = false;
         if (!walkedFor.rays) {
             return;
