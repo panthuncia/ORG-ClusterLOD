@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstring>
 #include <utility>
 
@@ -29,10 +30,28 @@ namespace org::clod {
 		constexpr std::uint32_t kTriangleBits = 7u, kClusterBits = 26u;
 		constexpr std::uint32_t kVoxelFlag = 0x80000000u;
 
+		constexpr std::string_view kDiagnosticPrefix = "CLod::Diagnostics/";
+
 	} // namespace
 
 	std::shared_ptr<org::Resource> FindCLodDiagnosticBuffer(CLodDiagnosticVariant variant, CLodDiagnosticBuffer buffer) {
 		return CLodDiagnosticsRegistry::Instance().Find(variant, buffer);
+	}
+
+	std::string CLodDiagnosticBufferIdentifier(CLodDiagnosticVariant variant, CLodDiagnosticBuffer buffer) {
+		return std::string(kDiagnosticPrefix) + std::to_string(static_cast<unsigned>(variant)) + "/" + std::to_string(static_cast<unsigned>(buffer));
+	}
+
+	std::optional<CLodDiagnosticBufferName> ParseCLodDiagnosticBufferIdentifier(std::string_view identifier) {
+		if (!identifier.starts_with(kDiagnosticPrefix)) return std::nullopt;
+		const char* const end = identifier.data() + identifier.size();
+		unsigned variant = 0u, buffer = 0u;
+		const auto first = std::from_chars(identifier.data() + kDiagnosticPrefix.size(), end, variant);
+		if (first.ec != std::errc{} || first.ptr == end || *first.ptr != '/') return std::nullopt;
+		const auto second = std::from_chars(first.ptr + 1, end, buffer);
+		if (second.ec != std::errc{} || second.ptr != end || variant > static_cast<unsigned>(CLodDiagnosticVariant::RayTracing) ||
+			buffer > static_cast<unsigned>(CLodDiagnosticBuffer::VirtualShadowFrame)) return std::nullopt;
+		return CLodDiagnosticBufferName{ static_cast<CLodDiagnosticVariant>(variant), static_cast<CLodDiagnosticBuffer>(buffer) };
 	}
 
 	std::uint32_t FindCLodVisibleClusterCapacity(CLodDiagnosticVariant variant) {

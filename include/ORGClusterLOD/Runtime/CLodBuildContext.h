@@ -114,6 +114,9 @@ struct CLodStreamingGraphBinding;
 		void RecordDiagnostic(CLodDiagnosticRecord record);
 		// Host: the records the build made, in the order they were made, for CommitCLodDiagnostics.
 		std::vector<CLodDiagnosticRecord> TakeDiagnostics();
+		// The buffer FindCLodDiagnosticBuffer will find for these names once this build's records are committed, as far as the records
+		// name one; null otherwise. Any thread.
+		std::shared_ptr<org::Resource> RecordedDiagnostic(CLodDiagnosticVariant variant, CLodDiagnosticBuffer buffer) const;
 
 	private:
 		mutable std::mutex m_mutex;

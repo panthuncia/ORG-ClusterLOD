@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -51,6 +52,17 @@ namespace org::clod {
 	// The buffer a variant published under that name and that is still alive, or null. Builds its lookup at each call: a
 	// caller that asks every frame keeps a CLodDiagnosticBufferLookup instead.
 	std::shared_ptr<org::Resource> FindCLodDiagnosticBuffer(CLodDiagnosticVariant variant, CLodDiagnosticBuffer buffer);
+
+	struct CLodDiagnosticBufferName {
+		CLodDiagnosticVariant variant = CLodDiagnosticVariant::VisibilityBuffer;
+		CLodDiagnosticBuffer buffer = CLodDiagnosticBuffer::WorkGraphTelemetry;
+	};
+
+	// One name for a diagnostic buffer in every graph: each graph has its own buffers, so a tool that reads one again and again asks
+	// its host for the name. The host finds the buffer of the graph it builds with CLodBuildContext::RecordedDiagnostic.
+	std::string CLodDiagnosticBufferIdentifier(CLodDiagnosticVariant variant, CLodDiagnosticBuffer buffer);
+	// What such a name stands for; nothing for any other text.
+	std::optional<CLodDiagnosticBufferName> ParseCLodDiagnosticBufferIdentifier(std::string_view identifier);
 
 	// The capacity, in clusters, of the variant's visible cluster buffer; 0 when it has none published.
 	std::uint32_t FindCLodVisibleClusterCapacity(CLodDiagnosticVariant variant);

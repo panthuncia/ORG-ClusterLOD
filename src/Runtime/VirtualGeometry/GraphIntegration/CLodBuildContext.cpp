@@ -1,5 +1,6 @@
 #include <ORGClusterLOD/Runtime/CLodBuildContext.h>
 
+#include <algorithm>
 #include <utility>
 
 #include "VirtualGeometry/GraphIntegration/CLodDiagnosticsRegistry.h"
@@ -70,6 +71,22 @@ namespace org::clod {
 	std::vector<CLodDiagnosticRecord> CLodBuildContext::TakeDiagnostics() {
 		std::scoped_lock lock(m_mutex);
 		return std::exchange(m_diagnostics, {});
+	}
+
+	std::shared_ptr<org::Resource> CLodBuildContext::RecordedDiagnostic(CLodDiagnosticVariant variant, CLodDiagnosticBuffer buffer) const {
+		std::scoped_lock lock(m_mutex);
+		for (size_t i = 0; i < m_diagnostics.size(); ++i) {
+			const auto& record = m_diagnostics[i];
+			if (record.kind != CLodDiagnosticRecord::Kind::Publish || !record.resource || record.variant != variant ||
+				!(record.buffers & CLodDiagnosticBufferBit(buffer))) continue;
+			// Taken out again, or replaced under its name.
+			const bool gone = std::any_of(m_diagnostics.begin() + static_cast<std::ptrdiff_t>(i) + 1, m_diagnostics.end(), [&](const CLodDiagnosticRecord& later) {
+				return later.kind == CLodDiagnosticRecord::Kind::Unpublish ? later.resource == record.resource
+					: !record.key.empty() && later.key == record.key && later.resource != record.resource;
+			});
+			if (!gone) return record.resource;
+		}
+		return {};
 	}
 
 } // namespace org::clod
