@@ -94,22 +94,13 @@ VoxelGroupPayload MeshIngest::BuildVoxelOnlyPayload(
 		coverageSourceTriangles.Build(
 			&m_vertices,
 			m_vertexSize,
-			&m_indices,
-			nullptr,
-			0u,
-			nullptr,
-			m_clusterLODBuilderSettings.doubleSidedVoxelSourceNormals);
+			&m_indices);
 	}
 
 	VoxelizeTrianglesInput voxelInput{};
-	voxelInput.vertices = &m_vertices;
-	voxelInput.vertexStrideBytes = m_vertexSize;
-	voxelInput.triangleIndices = &m_indices;
-	voxelInput.doubleSidedTriangles = m_clusterLODBuilderSettings.doubleSidedVoxelSourceNormals;
-	voxelInput.coverageSourceTriangles = coverageSourceTriangles.IsValid() ? &coverageSourceTriangles : nullptr;
+	voxelInput.source = &coverageSourceTriangles;
 	voxelInput.coverageMaterialSampler = coverageMaterialSampler;
 	voxelInput.aabbMin = grid.aabbMin;
-	voxelInput.aabbMax = grid.aabbMax;
 	voxelInput.voxelWidth = grid.voxelWidth;
 	voxelInput.resolution = grid.resolution;
 	voxelInput.raysPerCell = m_clusterLODBuilderSettings.voxelRaysPerCell;

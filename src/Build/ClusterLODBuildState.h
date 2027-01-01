@@ -196,29 +196,15 @@ namespace org::clod::clod_detail {
 
 	class MergeSkeleton;
 
-	// The triangles to trace, made by the first voxelization of them and used again for other widths.
-	struct MergeVoxelCoverage
-	{
-		VoxelSourceTriangleBVH triangles;
-		std::vector<int32_t> refinedGroups;
-		std::vector<uint32_t> firstTriangles; // of each placement, or empty
-	};
-	// Voxelizes triangles (org::clod::VertexLayout: position, normal, then UV set 0) at voxelWidth. False when nothing is
-	// covered or the grid would be too large. The same coverage goes with the same triangles, which it points into.
+	// Voxelizes triangles at voxelWidth. False when nothing is covered or the grid would be too large.
 	bool VoxelizeMergeTriangles(
-		const std::vector<std::byte>& vertices,
-		size_t vertexStrideBytes,
-		const std::vector<uint32_t>& indices,
+		const VoxelSourceTriangleBVH& source,
 		float voxelWidth,
 		uint32_t raysPerCell,
-		const std::vector<std::byte>* skinningVertices, // MergeSkinVertex by vertex, or null
 		const VoxelCoverageMaterialSampler* coverageMaterialSampler, // or null
-		MergeVoxelCoverage& coverage,
 		MergeVoxelization& out,
-		std::span<const int32_t> refinedGroups = {}, // by triangle; empty: all 0
-		const MergeSkeleton* skeleton = nullptr, // of the skinning vertices; null: a cube for each bone
-		float boneStray = 0.0f, // ClusterLODMergeSettings::voxelBoneStray
-		uint32_t cellsPerCube = 1u); // ClusterLODMergeSettings::voxelCellsPerCube
+		const MergeSkeleton* skeleton = nullptr, // of the bones; null: a cube for each bone
+		float boneStray = 0.0f); // ClusterLODMergeSettings::voxelBoneStray
 	// An accepted voxelization as group `groupIndex`, a cell refining into the one of refinedGroups that it names: its packed records go into
 	// state's voxel mapping, and the group (CLOD_GROUP_FLAG_IS_VOXEL; bounds, depth and firstSegment are the caller's)
 	// with its segments and pages is returned.

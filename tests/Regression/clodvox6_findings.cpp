@@ -1,10 +1,11 @@
 // Review 2026-12-26, round 6, area clodvox: one check per CPU finding (build/handoff_2026-12-26_review/round6/clodvox.md).
 //
-//   clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|ClosedWalls|CellLimit|PlacesOnce|CoarseLevels|OldVoxels>
+//   clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|ClosedWalls|LooseLeaves|CutOutWall|Placed|Threads|CellLimit|PlacesOnce|CoarseLevels|OldVoxels>
 //
 // Every check runs a control that works today first. Exit code: 0 pass, 1 the bug is there, 2 a control or the setup failed.
 // CPU only, nothing is saved. Without a task runner installed, CLod's loops run on the calling thread.
 
+#include <ORGClusterLOD/CLodBuildHost.h>
 #include <ORGClusterLOD/CLodVertexFormat.h>
 #include <ORGClusterLOD/CachePaths.h>
 #include <ORGClusterLOD/CLodCache.h>
@@ -22,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <span>
@@ -33,12 +35,14 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <random>
 #include <set>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -123,13 +127,12 @@ int TailCoverage()
 		float size;
 	};
 	constexpr double kTolerance = 1.3; // each level's estimate is from a few rays a cell; growing by a cell's face would be 2.25
-	for (const Shape shape : { Shape{ 4000u, 0.02f }, Shape{ 12000u, 0.015f }, Shape{ 24000u, 0.015f } }) {
+	for (const Shape shape : { Shape{ 60000u, 0.01f }, Shape{ 120000u, 0.01f } }) {
 		const Scatter mesh = MakeLeaves(shape.leaves, shape.size);
 		ClusterLODBuilderSettings settings = GetDefaultBuilderSettings();
 		settings.coveragePreservationMode = ClusterLODCoveragePreservationMode::Voxel;
 		settings.voxelFork = ClusterLODVoxelForkMode::Off;
 		settings.doubleSidedVoxelSourceNormals = true;
-		settings.voxelRaysPerCell = 16u;
 		const auto build = [&](uint32_t tailLevels) {
 			settings.voxelTailMaxLevels = tailLevels;
 			return BuildClusterLODArtifactsFromGeometry(
@@ -209,7 +212,7 @@ int OblateAxial()
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// F5: the material sampler is given the surface's own normal, whether or not the surface is double sided. The sampler here turns a
+// F5: the material sampler is given the surface's own normal, from whichever side a ray comes. The sampler here turns a
 // tangent-space normal into the surface's frame as SARP's grass sampler does (GrassVoxelTextureSampling.h, TransformSampledNormal:
 // b = cross(n, t)). The surface is z = const with u along x, so the tangent normal (0.5, 0, 0.866) is that vector in space.
 int SamplerNormal()
@@ -223,9 +226,9 @@ int SamplerNormal()
 	constexpr float kTiltX = 0.5f, kTiltZ = 0.8660254f;
 
 	// The x of the cells' mean axis, the axis taken with z up. False when there is no cell.
-	const auto axisX = [&](bool doubleSided, float& outX) {
+	const auto axisX = [&](float& outX) {
 		VoxelSourceTriangleBVH source;
-		source.Build(&vertices, VertexLayout::VertexSize(kFlags), &indices, nullptr, 0u, nullptr, doubleSided);
+		source.Build(&vertices, VertexLayout::VertexSize(kFlags), &indices);
 		const VoxelCoverageMaterialSampler sampler = [](const VoxelCoverageHit& hit) {
 			const sggx::Float3 n(hit.normal.x, hit.normal.y, hit.normal.z), t(1.0f, 0.0f, 0.0f);
 			const sggx::Float3 bent = (t * kTiltX + n * kTiltZ).normalized();
@@ -235,14 +238,9 @@ int SamplerNormal()
 			return sample;
 		};
 		VoxelizeTrianglesInput input{};
-		input.vertices = &vertices;
-		input.vertexStrideBytes = VertexLayout::VertexSize(kFlags);
-		input.triangleIndices = &indices;
-		input.doubleSidedTriangles = doubleSided;
-		input.coverageSourceTriangles = &source;
+		input.source = &source;
 		input.coverageMaterialSampler = &sampler;
 		input.aabbMin = { 0.0f, 0.0f, 0.0f };
-		input.aabbMax = { 1.0f, 1.0f, 1.0f };
 		input.voxelWidth = 0.25f;
 		input.resolution = 4u;
 		input.raysPerCell = 32u;
@@ -256,11 +254,9 @@ int SamplerNormal()
 	};
 
 	float x = 0.0f;
-	if (!axisX(false, x) || std::abs(x - kTiltX) > 0.02f) return Broken("a single-sided surface's cells hold the sampled normal");
-	std::printf("CONTROL ok\n");
-	if (!axisX(true, x)) return Broken("the double-sided surface has cells");
+	if (!axisX(x)) return Broken("the surface has cells");
 	if (std::abs(x - kTiltX) > 0.02f) {
-		std::printf("BUG clodvox-F5: expected the double-sided cells' axis at x = %.3f (z up), got %.3f\n", kTiltX, x);
+		std::printf("BUG clodvox-F5: expected the cells' axis at x = %.3f (z up), got %.3f\n", kTiltX, x);
 		return kBug;
 	}
 	return kPass;
@@ -366,14 +362,81 @@ int PageRoom()
 	return nearlyFull > 20u ? kPass : Broken("pages that are nearly full");
 }
 
-// The thinning of voxel levels (ThinByCubes, docs/clod-unified-parts-plan.md "One thinning for all voxel levels").
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The thinning of voxel levels (docs/clod-voxel-rays.md in BasicRenderer): the cells of a level, as the builder makes them of triangles.
+constexpr float kTurn = 6.28318531f;
+struct Mesh {
+	std::vector<std::byte> vertices;
+	std::vector<uint32_t> indices;
+	void Quad(const sggx::Float3& corner, const sggx::Float3& u, const sggx::Float3& v)
+	{
+		const sggx::Float3 normal = u.cross(v).normalized();
+		for (const uint32_t at : { 0u, 1u, 2u, 1u, 3u, 2u }) {
+			const float s = (at & 1u) != 0u ? 1.0f : 0.0f, t = (at & 2u) != 0u ? 1.0f : 0.0f;
+			const sggx::Float3 p = corner + u * s + v * t;
+			indices.push_back(static_cast<uint32_t>(indices.size()));
+			AppendVertex(vertices, { p.x, p.y, p.z }, { normal.x, normal.y, normal.z }, { s, t });
+		}
+	}
+	// Around an axis through `middle`, both ways by half the length.
+	void Post(const sggx::Float3& middle, const sggx::Float3& axis, float radius, float length, uint32_t sides)
+	{
+		sggx::Float3 a, b;
+		sggx::BuildFallbackBasis(axis, a, b);
+		for (uint32_t side = 0u; side < sides; ++side) {
+			const float from = kTurn * static_cast<float>(side) / static_cast<float>(sides), to = kTurn * static_cast<float>(side + 1u) / static_cast<float>(sides);
+			const sggx::Float3 p = a * (radius * std::cos(from)) + b * (radius * std::sin(from)), q = a * (radius * std::cos(to)) + b * (radius * std::sin(to));
+			Quad(middle + p - axis * (0.5f * length), q - p, axis * length);
+		}
+	}
+};
+
+// A cell is 1 wide.
+VoxelizeTrianglesResult LevelOf(const Mesh& mesh, uint32_t size, const VoxelCoverageMaterialSampler* sampler = nullptr, bool thin = true)
+{
+	VoxelSourceTriangleBVH source;
+	source.Build(&mesh.vertices, VertexLayout::VertexSize(kFlags), &mesh.indices);
+	VoxelizeTrianglesInput input{};
+	input.source = &source;
+	input.coverageMaterialSampler = sampler;
+	input.voxelWidth = 1.0f;
+	input.resolution = size;
+	input.thin = thin;
+	return VoxelizeTrianglesDetailed(input);
+}
+
+// The drawn cells as solid boxes.
+struct Boxes {
+	uint32_t size;
+	std::vector<uint8_t> drawn;
+	Boxes(const std::vector<VoxelCell>& cells, uint32_t size) : size(size), drawn(size_t{ size } * size * size)
+	{
+		for (const VoxelCell& cell : cells) drawn[(size_t{ cell.x } * size + cell.y) * size + cell.z] = 1u;
+	}
+	bool Blocks(const sggx::Float3& from, const sggx::Float3& along, float length) const
+	{
+		for (float t = 0.0f; t < length; t += 0.04f) {
+			const sggx::Float3 p = from + along * t;
+			if (p.x < 0.0f || p.y < 0.0f || p.z < 0.0f) continue;
+			const auto x = static_cast<uint32_t>(p.x), y = static_cast<uint32_t>(p.y), z = static_cast<uint32_t>(p.z);
+			if (x < size && y < size && z < size && drawn[(size_t{ x } * size + y) * size + z] != 0u) return true;
+		}
+		return false;
+	}
+};
+
+struct Chance {
+	std::mt19937 state{ 11u };
+	float operator()(float least, float most) { return least + (most - least) * static_cast<float>(state() >> 8u) * 0x1p-24f; }
+	sggx::Float3 Direction()
+	{
+		const float z = (*this)(-1.0f, 1.0f), turn = (*this)(0.0f, kTurn), r = std::sqrt((std::max)(0.0f, 1.0f - z * z));
+		return { r * std::cos(turn), r * std::sin(turn), z };
+	}
+};
+
 int Thinning()
 {
-	const auto cubesOf = [](const std::vector<VoxelCell>& cells) {
-		std::map<std::array<uint32_t, 4>, uint32_t> cubes; // cells, by refined group and place
-		for (const VoxelCell& cell : cells) ++cubes[{ static_cast<uint32_t>(cell.refinedGroup), cell.x / 4u, cell.y / 4u, cell.z / 4u }];
-		return cubes;
-	};
 	const auto block = [](std::vector<VoxelCell>& cells, int32_t group, std::array<uint32_t, 3> at, uint32_t count, float opacity) {
 		for (uint32_t c = 0u; c < count; ++c) {
 			VoxelCell cell{};
@@ -384,240 +447,350 @@ int Thinning()
 			cells.push_back(cell);
 		}
 	};
-	// Groups that cover 3.3 cells each: each draws 3 itself, in one cube. So does one that covers 2, and one that covers hardly anything draws a cell.
+	// A cell for each 1.5 that are covered, for every group on its own; one that covers hardly anything draws a cell.
 	std::vector<VoxelCell> cells;
-	for (uint32_t g = 0u; g < 40u; ++g) block(cells, static_cast<int32_t>(g), { g % 8u * 32u, g / 8u * 32u, 0u }, 33u, 0.1f);
-	block(cells, 40, { 0u, 0u, 64u }, 20u, 0.1f);
-	block(cells, 41, { 64u, 0u, 64u }, 3u, 0.05f);
+	for (uint32_t g = 0u; g < 40u; ++g) block(cells, static_cast<int32_t>(g), { 0u, 0u, 0u }, 256u, 0.3f); // all in one place
+	block(cells, 40, { 64u, 0u, 64u }, 3u, 0.05f);
 	const size_t before = cells.size();
-	const uint32_t removed = ThinByCubes(cells, 4u, false);
+	const uint32_t removed = ThinByCubes(cells, 0u, false);
 	std::map<int32_t, uint32_t> drawn;
 	for (const VoxelCell& cell : cells) ++drawn[cell.refinedGroup];
-	for (int32_t g = 0; g < 42; ++g) {
-		const uint32_t expected = g < 40 ? 3u : g == 40 ? 2u : 1u;
-		if (drawn[g] == expected) continue;
-		std::printf("BUG: refined group %d draws %u cells for %u\n", g, drawn[g], expected);
+	for (int32_t g = 0; g < 41; ++g) {
+		if (g < 40 ? drawn[g] >= 50u && drawn[g] <= 52u : drawn[g] == 1u) continue;
+		std::printf("BUG: refined group %d draws %u cells\n", g, drawn[g]);
 		return kBug;
 	}
 	if (removed + cells.size() != before) return Broken("the number of cells removed");
-	if (cubesOf(cells).size() != 42u) {
-		std::printf("BUG: %zu cubes for 42 groups of a few cells\n", cubesOf(cells).size());
+	// Few cells far apart come together in fewer cubes, and none is missing farther than a cube from where it is due.
+	cells.clear();
+	Chance chance;
+	std::map<std::array<uint32_t, 3>, double> due;
+	for (uint32_t c = 0u; c < 6000u; ++c) {
+		VoxelCell cell{};
+		cell.x = static_cast<uint32_t>(chance(0.0f, 64.0f)), cell.y = static_cast<uint32_t>(chance(0.0f, 64.0f)), cell.z = static_cast<uint32_t>(chance(0.0f, 8.0f));
+		cell.opacity = cell.x < 32u ? 0.2f : 0.1f, cell.refinedGroup = 0;
+		cells.push_back(cell);
+		due[{ cell.x / 4u, cell.y / 4u, cell.z / 4u }] += cell.opacity / 1.5;
+	}
+	double all = 0.0, worst = 0.0;
+	for (const auto& [at, of] : due) all += of;
+	ThinByCubes(cells, 0u, false);
+	std::map<std::array<uint32_t, 3>, double> has;
+	for (const VoxelCell& cell : cells) has[{ cell.x / 4u, cell.y / 4u, cell.z / 4u }] += 1.0;
+	const size_t cubes = has.size();
+	const auto within = [](const std::map<std::array<uint32_t, 3>, double>& of, uint32_t x, uint32_t y, uint32_t reach) { // columns of two cubes
+		double sum = 0.0;
+		for (const auto& [at, is] : of) sum += at[0] + reach >= x && at[0] <= x + reach && at[1] + reach >= y && at[1] <= y + reach ? is : 0.0;
+		return sum;
+	};
+	for (uint32_t x = 0u; x < 16u; ++x) for (uint32_t y = 0u; y < 16u; ++y) for (uint32_t reach = 1u; reach < 4u; ++reach) {
+		const double here = within(has, x, y, reach);
+		worst = (std::max)({ worst, here - within(due, x, y, reach + 1u), within(due, x, y, reach - 1u) - here });
+	}
+	std::printf("field: %zu cells for %.0f, in %zu of %zu cubes; %.1f of a place are farther than a cube from it\n", cells.size(), all, cubes, due.size(), worst);
+	if (std::abs(static_cast<double>(cells.size()) - all) > 0.06 * all || static_cast<double>(cubes) > 0.75 * static_cast<double>(cells.size()) || worst > 1.5) return kBug;
+
+	// What fills the half of one row and the half of the next closes the strip between them: a cell for each of its places, though they cover hardly anything.
+	for (uint32_t axis = 0u; axis < 3u; ++axis) for (const bool isAlongU : { true, false }) {
+		constexpr uint32_t kLength = 32u;
+		std::vector<VoxelCell> halves;
+		for (uint32_t k = 0u; k < kLength; ++k) for (const bool isNext : { false, true }) {
+			std::array<uint32_t, 3> at{};
+			at[axis] = 5u;
+			at[(axis + (isAlongU ? 1u : 2u)) % 3u] = isNext ? 10u : 9u;
+			at[(axis + (isAlongU ? 2u : 1u)) % 3u] = 2u * k; // the next place is too far to help
+			VoxelCell& cell = halves.emplace_back();
+			cell.x = at[0], cell.y = at[1], cell.z = at[2];
+			cell.opacity = 0.001f;
+			cell.met[axis] = (isAlongU ? 0x3333u : 0x00FFu) << (isNext ? 0u : isAlongU ? 2u : 8u);
+		}
+		ThinByCubes(halves, 4u, false);
+		if (halves.size() == kLength) continue;
+		std::printf("BUG: %zu cells for %u places that are blocked between two rows\n", halves.size(), kLength);
 		return kBug;
 	}
-	// A wide field: as many cells as are covered, in cubes of four, though a cube's cells have three bones and the cube is one.
-	cells.clear();
-	block(cells, 0, { 0u, 0u, 0u }, 4096u, 0.05f);
-	ThinByCubes(cells, 4u, false);
-	const size_t cubes = cubesOf(cells).size();
-	std::printf("field: %zu cells in %zu cubes\n", cells.size(), cubes);
-	if (cells.size() < 203u || cells.size() > 207u || cubes * 4u > cells.size() + 8u) return kBug;
 
-	// The levels of a mesh: a post that stands between the lines of the grid is drawn in its every row, and leaves in few cubes.
-	const auto voxelize = [](const std::vector<std::byte>& vertices, const std::vector<uint32_t>& indices, float width, uint32_t resolution, uint32_t cellsPerCube) {
-		VoxelSourceTriangleBVH source;
-		source.Build(&vertices, VertexLayout::VertexSize(kFlags), &indices, nullptr, 0u, nullptr, true);
-		VoxelizeTrianglesInput input{};
-		input.vertices = &vertices;
-		input.vertexStrideBytes = VertexLayout::VertexSize(kFlags);
-		input.triangleIndices = &indices;
-		input.doubleSidedTriangles = true;
-		input.coverageSourceTriangles = &source;
-		input.aabbMin = { 0.0f, 0.0f, 0.0f };
-		input.aabbMax = { width * static_cast<float>(resolution), width * static_cast<float>(resolution), width * static_cast<float>(resolution) };
-		input.voxelWidth = width;
-		input.resolution = resolution;
-		input.raysPerCell = 64u;
-		if (cellsPerCube != 0u) input.cellsPerCube = cellsPerCube;
-		return VoxelizeTrianglesDetailed(input);
-	};
+	// A post that stands between the lines of the grid is drawn in its every row.
 	uint32_t rows = 0u, open = 0u;
-	for (const float middle : { 0.95f, 1.0f, 1.05f, 1.12f }) {
-		std::vector<std::byte> vertices;
-		std::vector<uint32_t> indices;
-		constexpr float kHalf = 0.08f, kHeight = 3.2f; // thinner ones may lose a row: no two cells beside each other fill it
-		for (uint32_t side = 0u; side < 4u; ++side) {
-			const float x = side == 0u ? 1.0f : side == 2u ? -1.0f : 0.0f, z = side == 1u ? 1.0f : side == 3u ? -1.0f : 0.0f;
-			for (const uint32_t corner : { 0u, 1u, 2u, 1u, 3u, 2u }) {
-				const float along = (corner & 1u) != 0u ? 1.0f : -1.0f;
-				indices.push_back(static_cast<uint32_t>(indices.size()));
-				AppendVertex(vertices, { middle + kHalf * (x + along * z), (corner & 2u) != 0u ? kHeight : 0.0f, middle + kHalf * (z - along * x) }, { x, 0.0f, z }, { 0.0f, 0.0f });
-			}
-		}
-		const VoxelizeTrianglesResult post = voxelize(vertices, indices, 0.1f, 32u, 0u);
+	for (const float middle : { 9.5f, 10.0f, 10.5f, 11.2f }) for (const float half : { 0.8f, 1.1f }) {
+		Mesh post;
+		post.Post({ middle, 16.0f, middle }, { 0.0f, 1.0f, 0.0f }, half * 1.4142f, 32.0f, 4u);
 		std::set<uint32_t> levels;
-		for (const VoxelCell& cell : post.renderPayload.activeCells) levels.insert(cell.y);
-		rows += 30u;
-		for (uint32_t y = 1u; y < 31u; ++y) open += levels.contains(y) ? 0u : 1u;
+		for (const VoxelCell& cell : LevelOf(post, 32u).renderPayload.activeCells) levels.insert(cell.y);
+		for (uint32_t y = 1u; y < 31u; ++y) ++rows, open += levels.contains(y) ? 0u : 1u;
 	}
 	std::printf("posts: %u of %u rows not drawn\n", open, rows);
-	if (open != 0u) return kBug;
-	const Scatter leaves = MakeLeaves(6000u, 0.01f);
-	std::array<size_t, 2> drawnCells{}, drawnCubes{};
-	for (const uint32_t most : { 0u, 1u }) { // the default, and a cube for any cell
-		const VoxelizeTrianglesResult level = voxelize(leaves.vertices, leaves.indices, 1.0f / 32.0f, 32u, most);
-		drawnCells[most] = level.renderPayload.activeCells.size(), drawnCubes[most] = cubesOf(level.renderPayload.activeCells).size();
-		if (level.prunedCellCount != level.sourcePayload.activeCells.size() - drawnCells[most]) return Broken("prunedCellCount");
-	}
-	std::printf("leaves: %zu cells in %zu cubes, %zu in %zu with a cube for any cell\n", drawnCells[0], drawnCubes[0], drawnCells[1], drawnCubes[1]);
-	if (drawnCells[1] < 100u) return Broken("enough leaves");
-	return static_cast<double>(drawnCubes[0]) < 0.75 * static_cast<double>(drawnCubes[1]) ? kPass : kBug;
+	return open == 0u ? kPass : kBug;
 }
 
-// What a surface hides along an axis is asked of the rays along that axis (CloseSurfaces), so it is closed whichever way it faces, with the 8 rays that
-// levels are built with: 4 of them go along x, and 2 along y and z.
+// What a surface hides is hidden by its level, whichever way it faces and wherever the grid cuts it.
 int ClosedWalls()
 {
 	constexpr uint32_t kSize = 32u;
-	using Point = std::array<float, 3>;
-	struct Mesh {
-		std::vector<std::byte> vertices;
-		std::vector<uint32_t> indices;
-		void Quad(const Point& corner, const Point& u, const Point& v, const Point& normal)
-		{
-			for (const uint32_t at : { 0u, 1u, 2u, 1u, 3u, 2u }) {
-				Point p = corner;
-				for (uint32_t axis = 0u; axis < 3u; ++axis) p[axis] += ((at & 1u) != 0u ? u[axis] : 0.0f) + ((at & 2u) != 0u ? v[axis] : 0.0f);
-				indices.push_back(static_cast<uint32_t>(indices.size()));
-				AppendVertex(vertices, { p[0], p[1], p[2] }, { normal[0], normal[1], normal[2] }, { 0.0f, 0.0f });
-			}
+	// Walls that face an axis: no row is open.
+	for (uint32_t axis = 0u; axis < 3u; ++axis) for (const float at : { 16.0f, 16.02f, 16.4f, 16.7f, 16.98f }) {
+		const auto placed = [&](float a, float b, float c) {
+			std::array<float, 3> p{};
+			p[axis] = a, p[(axis + 1u) % 3u] = b, p[(axis + 2u) % 3u] = c;
+			return sggx::Float3(p[0], p[1], p[2]);
+		};
+		Mesh wall;
+		wall.Quad(placed(at, 3.3f, 3.3f), placed(0.0f, 25.4f, 0.0f), placed(0.0f, 0.0f, 25.4f));
+		std::set<std::pair<uint32_t, uint32_t>> drawn;
+		const VoxelizeTrianglesResult level = LevelOf(wall, kSize);
+		for (const VoxelCell& cell : level.renderPayload.activeCells) {
+			const std::array<uint32_t, 3> p{ cell.x, cell.y, cell.z };
+			drawn.emplace(p[(axis + 1u) % 3u], p[(axis + 2u) % 3u]);
 		}
-	};
-	const auto cellsOf = [](const Mesh& mesh, uint32_t rays) { // a cell is 1 wide
+		uint32_t open = 0u;
+		for (uint32_t row = 6u; row < 26u; ++row) for (uint32_t column = 6u; column < 26u; ++column) open += drawn.contains({ row, column }) ? 0u : 1u;
+		if (open == 0u && drawn.size() == level.renderPayload.activeCells.size()) continue;
+		std::printf("BUG: a wall at %.2f across %c has %u of 400 rows open, and %zu cells in %zu rows\n", at, "xyz"[axis], open, level.renderPayload.activeCells.size(), drawn.size());
+		return kBug;
+	}
+	// Walls at any angle and place, and seen from any side but along them.
+	Chance chance;
+	uint32_t open = 0u, sights = 0u;
+	float most = 0.0f;
+	double cells = 0.0;
+	constexpr uint32_t kWalls = 40u;
+	for (uint32_t w = 0u; w < kWalls; ++w) {
+		const sggx::Float3 normal = chance.Direction(), middle(16.0f + chance(0.0f, 1.0f), 16.0f + chance(0.0f, 1.0f), 16.0f + chance(0.0f, 1.0f));
+		sggx::Float3 u, v;
+		sggx::BuildFallbackBasis(normal, u, v);
+		Mesh wall;
+		wall.Quad(middle - u * 10.0f - v * 10.0f, u * 20.0f, v * 20.0f);
+		const VoxelizeTrianglesResult level = LevelOf(wall, kSize);
+		cells += static_cast<double>(level.renderPayload.activeCells.size()) / 400.0;
+		const Boxes boxes(level.renderPayload.activeCells, kSize);
+		uint32_t here = 0u;
+		constexpr uint32_t kSights = 1000u;
+		for (uint32_t k = 0u; k < kSights; ++k) {
+			sggx::Float3 along = chance.Direction();
+			while (std::abs(along.dot(normal)) < 0.4f) along = chance.Direction();
+			here += boxes.Blocks(middle + u * chance(-5.0f, 5.0f) + v * chance(-5.0f, 5.0f) - along * 4.0f, along, 8.0f) ? 0u : 1u;
+		}
+		open += here, sights += kSights;
+		most = (std::max)(most, 100.0f * static_cast<float>(here) / kSights);
+	}
+	std::printf("walls at any angle: %.2f%% open, %.1f%% of the worst, %.2f cells a square\n", 100.0f * static_cast<float>(open) / static_cast<float>(sights), most, cells / kWalls);
+	if (open * 50u > sights || most > 6.0f || cells / kWalls > 1.5) return kBug;
+	// Trunks that stand any way: from 16 directions, nothing is seen through the middle.
+	for (uint32_t way = 0u; way < 6u; ++way) {
+		const sggx::Float3 axis = way < 3u ? sggx::Float3(way == 0u ? 1.0f : 0.0f, way == 1u ? 1.0f : 0.0f, way == 2u ? 1.0f : 0.0f) : chance.Direction();
+		sggx::Float3 a, b;
+		sggx::BuildFallbackBasis(axis, a, b);
+		const sggx::Float3 middle(16.3f, 16.3f, 16.3f);
+		Mesh trunk;
+		trunk.Post(middle, axis, 3.5f, 64.0f, 24u);
+		const Boxes boxes(LevelOf(trunk, kSize).renderPayload.activeCells, kSize);
+		uint32_t seen = 0u, worst = 0u;
+		constexpr uint32_t kSights = 500u;
+		for (uint32_t direction = 0u; direction < 16u; ++direction) {
+			const float turn = kTurn * static_cast<float>(direction) / 16.0f;
+			const sggx::Float3 along = a * std::cos(turn) + b * std::sin(turn), across = axis.cross(along);
+			uint32_t here = 0u;
+			for (uint32_t k = 0u; k < kSights; ++k) here += boxes.Blocks(middle + across * chance(-2.5f, 2.5f) + axis * chance(-10.0f, 10.0f) - along * 6.0f, along, 12.0f) ? 0u : 1u;
+			seen += here, worst = (std::max)(worst, here);
+		}
+		std::printf("a trunk: %.2f%% see-through from 16 directions, %.1f%% from the worst\n", 100.0 * seen / (16.0 * kSights), 100.0 * worst / kSights);
+		if (100u * worst > 2u * kSights) return kBug;
+	}
+	return kPass;
+}
+
+// Leaves that hang apart are no wall, however many: together their voxels cover as much as they do, from every side.
+int LooseLeaves()
+{
+	constexpr uint32_t kSize = 32u;
+	for (const float density : { 0.01f, 0.05f, 0.15f, 0.4f }) { // squares of leaf in a cell
+		Chance chance;
+		Mesh leaves;
+		constexpr float kLeaf = 0.6f;
+		const auto count = static_cast<uint32_t>(density * 24.0f * 24.0f * 24.0f / (kLeaf * kLeaf));
+		for (uint32_t leaf = 0u; leaf < count; ++leaf) {
+			sggx::Float3 u, v;
+			sggx::BuildFallbackBasis(chance.Direction(), u, v);
+			leaves.Quad({ chance(4.0f, 28.0f), chance(4.0f, 28.0f), chance(4.0f, 28.0f) }, u * kLeaf, v * kLeaf);
+		}
 		VoxelSourceTriangleBVH source;
-		source.Build(&mesh.vertices, VertexLayout::VertexSize(kFlags), &mesh.indices, nullptr, 0u, nullptr, true);
+		source.Build(&leaves.vertices, VertexLayout::VertexSize(kFlags), &leaves.indices);
+		const VoxelizeTrianglesResult level = LevelOf(leaves, kSize);
+		const Boxes boxes(level.renderPayload.activeCells, kSize);
+		double ofLeaves = 0.0, ofVoxels = 0.0;
+		std::vector<VoxelRayHit> hits;
+		for (uint32_t k = 0u; k < 8000u; ++k) {
+			const sggx::Float3 along = chance.Direction(), from = sggx::Float3(chance(8.0f, 24.0f), chance(8.0f, 24.0f), chance(8.0f, 24.0f)) - along * 24.0f;
+			hits.clear();
+			source.AlongRay({ from.x, from.y, from.z }, { along.x, along.y, along.z }, 48.0f, hits);
+			ofLeaves += hits.empty() ? 0.0 : 1.0, ofVoxels += boxes.Blocks(from, along, 48.0f) ? 1.0 : 0.0;
+		}
+		// By how much light they take away: it adds up where what is covered does not.
+		const double ratio = std::log1p(-ofVoxels / 8000.0) / std::log1p(-ofLeaves / 8000.0);
+		const auto voxels = static_cast<double>(level.renderPayload.activeCells.size());
+		std::printf("%.2f squares of leaf a cell: %zu voxels for %.0f squares; they block %.3f and the leaves %.3f, %.2f times as dense\n", density, level.renderPayload.activeCells.size(),
+			density * 24.0 * 24.0 * 24.0, ofVoxels / 8000.0, ofLeaves / 8000.0, ratio);
+		// A leaf covers half its area on average and a voxel one and a half squares. The sparsest leaves are few for rays.
+		if (std::abs(voxels / (density * 24.0 * 24.0 * 24.0 / 3.0) - 1.0) > 0.15 || (density > 0.02f && (ratio < 0.8 || ratio > 1.25))) return kBug;
+	}
+	return kPass;
+}
+
+// Where a material cuts a wall out, its level is open; where it does not, closed. Holes smaller than a cell make it no wall, but something that covers half.
+int CutOutWall()
+{
+	constexpr uint32_t kSize = 32u;
+	Mesh wall;
+	wall.Quad({ 16.4f, 0.0f, 0.0f }, { 0.0f, 32.0f, 0.0f }, { 0.0f, 0.0f, 32.0f });
+	const VoxelCoverageMaterialSampler stripes = [](const VoxelCoverageHit& hit) { return VoxelCoverageMaterialSample{ .accepted = std::fmod(hit.position.y, 16.0f) < 8.0f }; };
+	const VoxelCoverageMaterialSampler mesh = [](const VoxelCoverageHit& hit) { return VoxelCoverageMaterialSample{ .accepted = std::fmod(hit.position.y * 2.0f, 1.0f) < 0.5f }; };
+	uint32_t wrong = 0u, solid = 0u;
+	for (const VoxelCell& cell : LevelOf(wall, kSize, &stripes).renderPayload.activeCells) ++(cell.y % 16u < 8u ? solid : wrong);
+	const size_t screen = LevelOf(wall, kSize, &mesh).renderPayload.activeCells.size();
+	std::printf("stripes: %u cells for 512, %u where it is cut out; a fine screen that covers half: %zu cells\n", solid, wrong, screen);
+	return wrong == 0u && solid == 512u && screen < 320u ? kPass : kBug;
+}
+
+// A mesh that is placed many times gives the cells of its copies: turned, stretched, mirrored, each with its refined group and bones.
+int Placed()
+{
+	constexpr uint32_t kSize = 48u;
+	const Scatter leaves = MakeLeaves(500u, 0.1f);
+	Mesh post;
+	post.Post({ 0.5f, 0.5f, 0.5f }, { 0.0f, 0.0f, 1.0f }, 0.15f, 1.0f, 12u);
+	std::array<VoxelSourceTriangleBVH, 2> meshes;
+	meshes[0].Build(&leaves.vertices, VertexLayout::VertexSize(kFlags), &leaves.indices);
+	meshes[1].Build(&post.vertices, VertexLayout::VertexSize(kFlags), &post.indices);
+	Chance chance;
+	std::vector<VoxelSourcePlacement> placements;
+	Mesh copies;
+	std::vector<int32_t> groups;
+	for (uint32_t i = 0u; i < 12u; ++i) {
+		using namespace DirectX;
+		const sggx::Float3 axis = chance.Direction();
+		const XMMATRIX m = XMMatrixScaling(chance(8.0f, 16.0f), chance(8.0f, 16.0f), chance(8.0f, 16.0f) * (i % 3u == 0u ? -1.0f : 1.0f)) *
+			XMMatrixRotationAxis(XMVectorSet(axis.x, axis.y, axis.z, 0.0f), chance(0.0f, kTurn)) * XMMatrixTranslation(chance(16.0f, 32.0f), chance(16.0f, 32.0f), chance(16.0f, 32.0f));
+		XMFLOAT4X4 f;
+		XMStoreFloat4x4(&f, m);
+		ClusterLODAssemblyTransform t{};
+		t.row0 = { f._11, f._21, f._31, f._41 }, t.row1 = { f._12, f._22, f._32, f._42 }, t.row2 = { f._13, f._23, f._33, f._43 };
+		const std::vector<std::byte>& vertices = i % 2u == 0u ? leaves.vertices : post.vertices;
+		const std::vector<uint32_t>& indices = i % 2u == 0u ? leaves.indices : post.indices;
+		const auto base = static_cast<uint32_t>(copies.vertices.size() / VertexLayout::VertexSize(kFlags));
+		const XMMATRIX ofNormals = XMMatrixTranspose(XMMatrixInverse(nullptr, m));
+		for (size_t v = 0; v < vertices.size() / VertexLayout::VertexSize(kFlags); ++v) {
+			const std::byte* from = vertices.data() + v * VertexLayout::VertexSize(kFlags);
+			XMFLOAT3 p, n;
+			XMFLOAT2 uv;
+			std::memcpy(&p, from + VertexLayout::PositionOffset, sizeof(p));
+			std::memcpy(&n, from + VertexLayout::NormalOffset, sizeof(n));
+			std::memcpy(&uv, from + VertexLayout::TexcoordOffset(kFlags), sizeof(uv));
+			XMStoreFloat3(&p, XMVector3TransformCoord(XMLoadFloat3(&p), m));
+			XMStoreFloat3(&n, XMVector3Normalize(XMVector3TransformNormal(XMLoadFloat3(&n), ofNormals)));
+			AppendVertex(copies.vertices, p, n, uv);
+		}
+		for (const uint32_t index : indices) copies.indices.push_back(base + index);
+		groups.insert(groups.end(), indices.size() / 3u, static_cast<int32_t>(i % 5u));
+		placements.push_back({ .mesh = &meshes[i % 2u], .toSource = t, .group = static_cast<int32_t>(i % 5u) });
+	}
+	VoxelSourceTriangleBVH placed, copied;
+	placed.Build(std::move(placements));
+	copied.Build(&copies.vertices, VertexLayout::VertexSize(kFlags), &copies.indices, nullptr, 0u, &groups);
+	const auto cellsOf = [](const VoxelSourceTriangleBVH& source) {
 		VoxelizeTrianglesInput input{};
-		input.vertices = &mesh.vertices;
-		input.vertexStrideBytes = VertexLayout::VertexSize(kFlags);
-		input.triangleIndices = &mesh.indices;
-		input.doubleSidedTriangles = true;
-		input.coverageSourceTriangles = &source;
-		input.aabbMax = { kSize, kSize, kSize };
+		input.source = &source;
 		input.voxelWidth = 1.0f;
 		input.resolution = kSize;
-		input.raysPerCell = rays;
-		return VoxelizeTrianglesDetailed(input).renderPayload.activeCells;
+		input.thin = false;
+		std::map<std::array<uint32_t, 4>, VoxelCell> cells;
+		for (const VoxelCell& cell : VoxelizeTrianglesDetailed(input).renderPayload.activeCells) cells[{ static_cast<uint32_t>(cell.refinedGroup), cell.x, cell.y, cell.z }] = cell;
+		return cells;
 	};
-	struct Open { uint32_t rows = 0u, pairs = 0u; };
-	const auto openRows = [](const std::vector<VoxelCell>& cells, uint32_t along) { // of 400 in the middle of a wall; and pairs of them side by side
-		std::set<std::pair<uint32_t, uint32_t>> drawn;
-		for (const VoxelCell& cell : cells) {
-			const std::array<uint32_t, 3> p{ cell.x, cell.y, cell.z };
-			drawn.emplace(p[(along + 1u) % 3u], p[(along + 2u) % 3u]);
+	const auto cells = cellsOf(placed), others = cellsOf(copied);
+	uint32_t differ = 0u, turned = 0u;
+	for (const auto& [at, cell] : others) {
+		const auto found = cells.find(at);
+		if (found == cells.end() || found->second.met != cell.met) {
+			++differ;
+			continue;
 		}
-		Open open;
-		for (uint32_t row = 6u; row < 26u; ++row) for (uint32_t column = 6u; column < 26u; ++column) {
-			if (drawn.contains({ row, column })) continue;
-			++open.rows;
-			open.pairs += (drawn.contains({ row + 1u, column }) ? 0u : 1u) + (drawn.contains({ row, column + 1u }) ? 0u : 1u);
-		}
-		return open;
-	};
-	// Walls that face an axis, either way, wherever the grid cuts them: no row is open.
-	for (uint32_t way = 0u; way < 6u; ++way) {
-		const uint32_t axis = way / 2u;
-		for (const float at : { 16.02f, 16.4f, 16.7f, 16.98f }) {
-			Point corner{ 3.3f, 3.3f, 3.3f }, u{}, v{}, normal{};
-			corner[axis] = at, normal[axis] = way % 2u == 0u ? 1.0f : -1.0f;
-			u[(axis + 1u + way % 2u) % 3u] = 25.4f, v[(axis + 2u - way % 2u) % 3u] = 25.4f;
-			Mesh wall;
-			wall.Quad(corner, u, v, normal);
-			if (const uint32_t open = openRows(cellsOf(wall, 8u), axis).rows; open != 0u) {
-				std::printf("BUG: a wall at %.2f that faces %c%c has %u of 400 rows open\n", at, way % 2u == 0u ? '+' : '-', "xyz"[axis], open);
-				return kBug;
-			}
-		}
+		const auto a = sggx::DecodeAxialSGGX(cell.sggxAxisAndSigmas), b = sggx::DecodeAxialSGGX(found->second.sggxAxisAndSigmas);
+		turned += std::abs(a.xx - b.xx) + std::abs(a.yy - b.yy) + std::abs(a.zz - b.zz) + std::abs(a.xy - b.xy) > 0.1f ? 1u : 0u;
 	}
-	// A trunk of 7 cells along each axis: looked at from 16 directions, nothing is seen through its middle.
-	for (uint32_t up = 0u; up < 3u; ++up) {
-		const uint32_t a = (up + 1u) % 3u, b = (up + 2u) % 3u;
-		constexpr uint32_t kSides = 24u;
-		constexpr float kRadius = 3.5f, kMiddle = 16.3f, kTurn = 6.28318531f;
-		Mesh trunk;
-		for (uint32_t side = 0u; side < kSides; ++side) {
-			const float from = kTurn * static_cast<float>(side) / kSides, to = kTurn * static_cast<float>(side + 1u) / kSides, between = 0.5f * (from + to);
-			Point corner{}, u{}, v{}, normal{};
-			corner[a] = kMiddle + kRadius * std::cos(from), corner[b] = kMiddle + kRadius * std::sin(from);
-			u[a] = kRadius * (std::cos(to) - std::cos(from)), u[b] = kRadius * (std::sin(to) - std::sin(from));
-			v[up] = kSize, normal[a] = std::cos(between), normal[b] = std::sin(between);
-			trunk.Quad(corner, u, v, normal);
+	std::printf("%zu cells of placements, %zu of copies; %u differ, %u by their normals alone\n", cells.size(), others.size(), differ, turned);
+	if (others.size() < 3000u) return Broken("enough cells");
+	// A ray may pass the edge of a triangle on either side.
+	return differ * 200u < others.size() && turned * 200u < others.size() && cells.size() < others.size() + others.size() / 200u ? kPass : kBug;
+}
+
+// The same cells on any number of threads.
+int Threads()
+{
+	struct Runner final : ITaskRunner {
+		uint32_t threads = 1u;
+		void ParallelFor(std::string_view, size_t count, const std::function<void(size_t)>& body) override
+		{
+			std::atomic<size_t> next{ 0u };
+			std::vector<std::thread> others;
+			const auto all = static_cast<uint32_t>((std::min)(size_t{ threads }, count));
+			std::atomic<uint32_t> here{ 0u };
+			const auto work = [&] {
+				for (++here; here < all;) std::this_thread::yield(); // or the first one is done before the others are there
+				for (size_t i; (i = next++) < count; std::this_thread::yield()) body(i);
+			};
+			for (uint32_t t = 1u; t < all; ++t) others.emplace_back(work);
+			work();
+			for (std::thread& other : others) other.join();
 		}
-		std::vector<std::vector<std::array<float, 2>>> levels(kSize);
-		for (const VoxelCell& cell : cellsOf(trunk, 8u)) {
-			const std::array<uint32_t, 3> p{ cell.x, cell.y, cell.z };
-			levels[p[up]].push_back({ static_cast<float>(p[a]) + 0.5f - kMiddle, static_cast<float>(p[b]) + 0.5f - kMiddle });
-		}
-		float worst = 0.0f, sum = 0.0f;
-		for (uint32_t direction = 0u; direction < 16u; ++direction) {
-			const float turn = kTurn * static_cast<float>(direction) / 16.0f, c = std::cos(turn), s = std::sin(turn);
-			const float reach = 0.5f * (std::abs(c) + std::abs(s)); // of a cell, across the sight
-			uint32_t open = 0u, sights = 0u;
-			for (uint32_t level = 1u; level + 1u < kSize; ++level) for (float across = -2.5f; across <= 2.5f; across += 0.25f) {
-				++sights;
-				open += std::ranges::any_of(levels[level], [&](const std::array<float, 2>& cell) { return std::abs(cell[1] * c - cell[0] * s - across) <= reach; }) ? 0u : 1u;
-			}
-			const float share = 100.0f * static_cast<float>(open) / static_cast<float>(sights);
-			worst = std::max(worst, share), sum += share;
-		}
-		std::printf("a trunk along %c: %.1f%% see-through from 16 directions, %.1f%% from the worst\n", "xyz"[up], sum / 16.0f, worst);
-		if (worst > 5.0f) return kBug;
+	} runner;
+	Chance chance;
+	Mesh mesh;
+	mesh.Post({ 16.3f, 16.0f, 16.3f }, { 0.0f, 1.0f, 0.0f }, 3.5f, 32.0f, 24u);
+	for (uint32_t leaf = 0u; leaf < 12000u; ++leaf) {
+		sggx::Float3 u, v;
+		sggx::BuildFallbackBasis(chance.Direction(), u, v);
+		mesh.Quad({ chance(1.0f, 31.0f), chance(1.0f, 31.0f), chance(1.0f, 31.0f) }, u * 0.5f, v * 0.5f);
 	}
-	// A wall between two axes crosses two cells of a row, and what each hides is taken to lie anywhere in the row: together they seem to let some through. So
-	// one of two rows beside each other is closed, and the other may stay open. A few rays miss some of that.
-	uint32_t pairs = 0u, rows = 0u, most = 0u;
-	for (uint32_t way = 0u; way < 3u; ++way) {
-		const uint32_t a = way, b = (way + 1u) % 3u, c = (way + 2u) % 3u;
-		for (const float at : { 0.02f, 0.4f, 0.7f }) {
-			Point corner{}, u{}, v{}, normal{};
-			corner[a] = 3.3f + at, corner[b] = 3.3f, corner[c] = 3.3f;
-			u[a] = u[b] = 25.0f, v[c] = 25.4f, normal[a] = 0.7071f, normal[b] = -0.7071f;
-			Mesh wall;
-			wall.Quad(corner, u, v, normal);
-			for (const uint32_t rays : { 8u, 384u }) {
-				const std::vector<VoxelCell> cells = cellsOf(wall, rays);
-				for (const uint32_t along : { a, b }) {
-					const Open open = openRows(cells, along);
-					if (rays == 384u) pairs += open.pairs;
-					else rows += open.rows, most = std::max(most, open.pairs);
-				}
-			}
-		}
+	std::vector<std::array<uint32_t, 5>> first;
+	bool same = true;
+	for (const uint32_t threads : { 0u, 1u, 3u, 8u }) { // 0: none installed
+		runner.threads = threads;
+		SetTaskRunner(threads == 0u ? nullptr : &runner);
+		std::vector<std::array<uint32_t, 5>> cells;
+		for (const VoxelCell& cell : LevelOf(mesh, 32u).renderPayload.activeCells) cells.push_back({ cell.x, cell.y, cell.z, std::bit_cast<uint32_t>(cell.opacity), std::bit_cast<uint32_t>(cell.uv.x) });
+		if (first.empty()) first = cells;
+		same &= cells == first;
 	}
-	std::printf("walls between two axes: %u of 7200 rows open with 8 rays, at most %u pairs side by side in 400 rows, and %u with 384 rays\n", rows, most, pairs);
-	if (pairs != 0u || most > 10u) return kBug;
-	return kPass;
+	SetTaskRunner(nullptr);
+	std::printf("%zu cells, %s on any number of threads\n", first.size(), same ? "the same" : "NOT the same");
+	if (first.size() < 1000u) return Broken("enough cells");
+	return same ? kPass : kBug;
 }
 
 // A level may have so many cells, and those that only close a surface do not count: unless they take cubes, or more than half the limit on top.
 int CellLimit()
 {
-	const auto thinned = [](std::vector<VoxelCell> cells, VoxelsDue& due) {
+	// A sheet across y whose cells block every ray along it, and so much along the others that the coverage is as given.
+	const auto thinned = [](uint32_t size, uint32_t apart, float coverage, VoxelsDue& due) {
+		std::vector<VoxelCell> cells;
+		for (uint32_t x = 0u; x < size; ++x) for (uint32_t z = 0u; z < size; ++z) {
+			VoxelCell cell{};
+			cell.x = x * apart, cell.z = z * apart, cell.refinedGroup = 0, cell.opacity = coverage;
+			cell.met[1] = 0xFFFFu;
+			cells.push_back(cell);
+		}
 		due = CountVoxelsDue(cells);
 		ThinByCubes(cells, 4u, false);
 		return cells;
 	};
-	const auto sheet = [](uint32_t size, uint32_t apart, const auto& coverage) {
-		std::vector<VoxelCell> cells;
-		for (uint32_t x = 0u; x < size; ++x) for (uint32_t z = 0u; z < size; ++z) {
-			VoxelCell cell{};
-			cell.x = x * apart, cell.z = z * apart, cell.refinedGroup = 0, cell.opacity = coverage(x, z);
-			cells.push_back(cell);
-		}
-		return cells;
-	};
 	VoxelsDue due;
-	// Every cell of it hides more than half: all stay, and its coverage asks for two in three.
-	const std::vector<VoxelCell> wall = thinned(sheet(40u, 1u, [](uint32_t x, uint32_t) { return x % 4u == 0u ? 0.9f : 0.6f; }), due);
-	std::printf("wall: %zu cells in place of %u, limit %u\n", wall.size(), due.cells, due.cells);
-	if (wall.size() <= due.cells) return Broken("a wall keeps more than its coverage");
-	if (!VoxelsFit(wall, due, static_cast<float>(due.cells))) return kBug; // what closes it counts
-	if (VoxelsFit(wall, due, static_cast<float>(due.cells) - 1.0f)) return kBug; // what is due does
-	// All surface, each cell just over a half: twice what is due.
-	const std::vector<VoxelCell> all = thinned(sheet(40u, 1u, [](uint32_t, uint32_t) { return 0.5f; }), due);
-	std::printf("all surface: %zu cells in place of %u\n", all.size(), due.cells);
-	if (all.size() != 1600u || due.cells != 800u) return Broken("every cell of it stays");
-	if (VoxelsFit(all, due, 801.0f) || !VoxelsFit(all, due, 1100.0f)) return kBug;
+	const std::vector<VoxelCell> wall = thinned(40u, 1u, 0.7f, due);
+	std::printf("wall: %zu cells in place of %u\n", wall.size(), due.cells);
+	if (wall.size() != 1600u || due.cells < 740u || due.cells > 750u) return Broken("a wall stays whole, and is due less");
+	if (VoxelsFit(wall, due, static_cast<float>(due.cells) - 1.0f)) return kBug; // what is due counts
+	if (VoxelsFit(wall, due, 1000.0f) || !VoxelsFit(wall, due, 1100.0f)) return kBug;
 	// Cells far from each other: every one is a cube, and only the half of them is due.
-	const std::vector<VoxelCell> apart = thinned(sheet(40u, 8u, [](uint32_t, uint32_t) { return 0.7f; }), due);
+	const std::vector<VoxelCell> apart = thinned(40u, 8u, 0.7f, due);
 	std::printf("apart: %zu cells and cubes in place of %u and %u\n", apart.size(), due.cells, due.cubes);
 	if (apart.size() != 1600u || due.cubes >= 1200u) return Broken("cubes of one cell each");
 	return VoxelsFit(apart, due, 1300.0f) ? kBug : kPass;
@@ -773,6 +946,10 @@ int main(int argc, char** argv)
 		{ "PageRoom", &PageRoom },
 		{ "Thinning", &Thinning },
 		{ "ClosedWalls", &ClosedWalls },
+		{ "LooseLeaves", &LooseLeaves },
+		{ "CutOutWall", &CutOutWall },
+		{ "Placed", &Placed },
+		{ "Threads", &Threads },
 		{ "CellLimit", &CellLimit },
 		{ "PlacesOnce", &PlacesOnce },
 		{ "CoarseLevels", &CoarseLevels },
@@ -781,7 +958,7 @@ int main(int argc, char** argv)
 	const std::string name = argc == 2 ? argv[1] : "";
 	const auto finding = std::find_if(std::begin(kFindings), std::end(kFindings), [&](const Finding& f) { return name == f.name; });
 	if (finding == std::end(kFindings)) {
-		std::printf("usage: clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|ClosedWalls|CellLimit|PlacesOnce|CoarseLevels|OldVoxels>\n");
+		std::printf("usage: clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|ClosedWalls|LooseLeaves|CutOutWall|Placed|Threads|CellLimit|PlacesOnce|CoarseLevels|OldVoxels>\n");
 		return kBroken;
 	}
 

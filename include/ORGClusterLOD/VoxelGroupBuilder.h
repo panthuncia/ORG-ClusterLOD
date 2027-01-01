@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <span>
@@ -20,29 +21,41 @@ uint32_t ComputeVoxelClusterCullMetadata(
 	uint32_t firstCube,
 	uint32_t cubeCount);
 
-struct VoxelSourceCandidatePayload
+// The rays that ask cells what they cover go along the axes, in a raster of this many by as many on a cell's face: even, so that half a face has its
+// own, and at most 64.
+constexpr uint32_t VoxelRaysAcross(uint32_t raysPerCell)
 {
-	const VoxelGroupPayload* payload = nullptr;
-	float expansionRadius = 0.0f;
-};
-
-struct VoxelSourcePayloadInstance
-{
-	const VoxelGroupPayload* payload = nullptr;
-	ClusterLODAssemblyTransform localToTarget{};
-	float expansionRadius = 0.0f;
-	int32_t refinedGroupOverride = std::numeric_limits<int32_t>::min();
-};
+	uint32_t across = 2u;
+	while (across < 8u && 3u * (across + 2u) * (across + 2u) <= raysPerCell) across += 2u;
+	return across;
+}
 
 struct VoxelSourceTriangleSample
 {
 	DirectX::XMFLOAT3 positions[3]{};
 	DirectX::XMFLOAT3 normals[3]{};
 	DirectX::XMFLOAT2 uvs[3]{};
-	uint64_t uvChartId = std::numeric_limits<uint64_t>::max();
-	uint32_t dominantBoneIndex = CLOD_VOXEL_STATIC_BONE_INDEX;
+	const std::byte* vertices[3]{}; // the corners as the source was given them
 };
 
+struct VoxelRayHit
+{
+	float t = 0.0f, u = 0.0f, v = 0.0f;
+	uint64_t triangle = 0;
+};
+
+class VoxelSourceTriangleBVH;
+
+// A mesh that is there many times is traced as that, in its own space.
+struct VoxelSourcePlacement
+{
+	const VoxelSourceTriangleBVH* mesh = nullptr; // no placements itself
+	ClusterLODAssemblyTransform toSource{};
+	int32_t group = 0;                          // the refined group of its triangles
+	std::function<uint32_t(uint32_t)> boneOf; // a bone of the mesh, as cells name it; empty: as the mesh does
+};
+
+// The triangles that voxel levels are traced against: of one mesh, or of placements of meshes. Reads what it is given in place.
 class VoxelSourceTriangleBVH
 {
 public:
@@ -55,39 +68,27 @@ public:
 		const std::vector<uint32_t>* triangleIndices,
 		const std::vector<std::byte>* skinningVertices = nullptr,
 		size_t skinningVertexStrideBytes = 0,
-		const std::vector<int32_t>* triangleRefinedGroupIds = nullptr,
-		bool doubleSidedTriangles = false,
-		bool buildRefinedGroupScenes = true,
-		std::span<const uint32_t> firstTriangles = {}); // where each placement of a mesh begins: no UV chart goes on into the next
+		const std::vector<int32_t>* triangleRefinedGroupIds = nullptr);
+	void Build(std::vector<VoxelSourcePlacement> placements);
 	void SetRefinedGroupDomainMap(std::vector<std::vector<int32_t>> refinedGroupDomainMap);
 
 	bool IsValid() const;
-	bool IntersectNearest(
-		int32_t refinedGroupFilter,
-		const DirectX::XMFLOAT3& origin,
-		const DirectX::XMFLOAT3& direction,
-		float tMin,
-		float tMax,
-		uint32_t& outTriangleIndex,
-		float& outT,
-		float& outU,
-		float& outV) const;
-	bool GetTriangleSample(
-		uint32_t triangleIndex,
-		VoxelSourceTriangleSample& outSample) const;
+	// Adds every triangle a ray meets up to tMax, in any order.
+	void AlongRay(const DirectX::XMFLOAT3& origin, const DirectX::XMFLOAT3& direction, float tMax, std::vector<VoxelRayHit>& hits) const;
+	void Bounds(DirectX::XMFLOAT3& low, DirectX::XMFLOAT3& high) const;
+	VoxelSourceTriangleSample TriangleSample(uint64_t triangle) const;
+	int32_t GroupOf(uint64_t triangle) const;
+	uint64_t UvChart(uint64_t triangle) const;
+	uint32_t DominantBone(uint64_t triangle) const;
+	std::vector<int32_t> Groups() const; // that triangles have, ascending
+	// The groups of the triangles that a level draws for a refined group.
+	std::vector<int32_t> DomainOf(int32_t refinedGroup) const;
 	DirectX::XMFLOAT2 UvDensity() const { return m_uvDensity; }
-
-	const std::vector<std::byte>* Vertices() const { return m_vertices; }
-	size_t VertexStrideBytes() const { return m_vertexStrideBytes; }
-	const std::vector<std::byte>* SkinningVertices() const { return m_skinningVertices; }
-	size_t SkinningVertexStrideBytes() const { return m_skinningVertexStrideBytes; }
-	const std::vector<uint32_t>* TriangleIndices() const { return m_triangleIndices; }
-	const std::vector<int32_t>* TriangleRefinedGroupIds() const { return m_triangleRefinedGroupIds; }
-	bool DoubleSidedTriangles() const { return m_doubleSidedTriangles; }
 
 private:
 	struct EmbreeScene;
-	DirectX::XMFLOAT2 ComputeUvDensity() const;
+	void ComputeUvDensity();
+	uint32_t DominantBone(uint32_t triangle, const std::function<uint32_t(uint32_t)>& boneOf) const;
 
 	const std::vector<std::byte>* m_vertices = nullptr;
 	size_t m_vertexStrideBytes = 0;
@@ -95,59 +96,38 @@ private:
 	size_t m_skinningVertexStrideBytes = 0;
 	const std::vector<uint32_t>* m_triangleIndices = nullptr;
 	const std::vector<int32_t>* m_triangleRefinedGroupIds = nullptr;
-	bool m_doubleSidedTriangles = false;
 	DirectX::XMFLOAT2 m_uvDensity = { 0.0f, 0.0f };
+	float m_area = 0.0f;
 	std::vector<std::vector<int32_t>> m_refinedGroupDomainMap;
+	std::vector<VoxelSourcePlacement> m_placements;
 	std::unique_ptr<EmbreeScene> m_embreeScene;
 };
 
-// Input: triangle-based source geometry to voxelize into a single group.
+// A refined group that gets cells, and whose domain they show (VoxelSourceTriangleBVH::DomainOf).
+struct VoxelRefinedGroup
+{
+	int32_t refinedGroup = -1;
+	int32_t domain = -1;
+};
+
 struct VoxelizeTrianglesInput
 {
-	// Source vertices (interleaved, position at offset 0 as float3).
-	const std::vector<std::byte>* vertices = nullptr;
-	size_t vertexStrideBytes = 0;
-	const std::vector<std::byte>* skinningVertices = nullptr;
-	size_t skinningVertexStrideBytes = 0;
-
-	// Source triangle indices into the vertex buffer (3 per triangle).
-	const std::vector<uint32_t>* triangleIndices = nullptr;
-	const std::vector<int32_t>* triangleRefinedGroupIds = nullptr;
-	bool doubleSidedTriangles = false;
-
-	// Optional authoritative original source geometry used only for per-cell
-	// coverage tracing. Candidate generation still uses triangleIndices and
-	// source/candidate voxel payloads.
-	const VoxelSourceTriangleBVH* coverageSourceTriangles = nullptr;
+	const VoxelSourceTriangleBVH* source = nullptr;
 	const VoxelCoverageMaterialSampler* coverageMaterialSampler = nullptr;
-	uint32_t cellsPerCube = 4u; // renderPayload: ThinByCubes, for cubes of one bone each, whatever their cells have; 0: every cell
-	int32_t terminalCoverageRefinedGroupOverride = std::numeric_limits<int32_t>::min();
+	std::vector<VoxelRefinedGroup> groups; // empty: every group of the source
+	bool thin = true; // renderPayload: ThinByCubes, for cubes of one bone each, whatever their cells have; false: every cell
 
-	// Optional already-voxelized sources. These only define candidate output
-	// cells; coverage is evaluated from triangle sources.
-	const std::vector<const VoxelGroupPayload*>* sourceVoxelPayloads = nullptr;
-	const std::vector<VoxelSourcePayloadInstance>* sourceVoxelPayloadInstances = nullptr;
-
-	// Optional already-voxelized sources used only to define candidate output
-	// cells. Coverage for these candidates is evaluated from triangle sources.
-	const std::vector<VoxelSourceCandidatePayload>* candidateVoxelPayloads = nullptr;
-	const std::vector<VoxelSourcePayloadInstance>* candidateVoxelPayloadInstances = nullptr;
-
-	// World-space AABB of the geometry to voxelize.
+	// The grid: its corner, and cells per axis.
 	DirectX::XMFLOAT3 aabbMin{};
-	DirectX::XMFLOAT3 aabbMax{};
 	float voxelWidth = 0.0f;
-
-	// Resolution (cells per axis) for the output voxel grid.
 	uint32_t resolution = 32;
 
-	// Number of rays cast per active cell for opacity sampling.
-	uint32_t raysPerCell = 64;
+	// How many rays ask a cell what it covers, those of its three faces together: VoxelRaysAcross makes a raster of them.
+	uint32_t raysPerCell = 48;
 
 	// Output selection. Both default to true for compatibility with existing callers.
 	bool emitRenderPayload = true;
 	bool emitSourcePayload = true;
-
 };
 
 // What the coverage of cells asks for, were surfaces not closed: as many as it adds up to in each refined group, and the cubes they lie in when
@@ -165,46 +145,21 @@ struct VoxelizeTrianglesResult
 	// Pre-prune candidate cells retained so coarser parents can reintroduce
 	// cells trimmed from this group's render payload.
 	VoxelGroupPayload sourcePayload;
-	uint32_t triangleCandidateCellCount = 0;
-	uint32_t voxelCandidateCellCount = 0;
-	uint32_t candidateCellCount = 0;
-	uint32_t positiveCoverageCellCount = 0;
 	float totalCoverage = 0.0f;
-	float maxCoverage = 0.0f;
 	uint32_t prunedCellCount = 0;
 	VoxelsDue due; // of renderPayload, before thinning
-	uint64_t sourceCoverageQueryCount = 0;
-	uint64_t sourceCoverageTriangleCandidateCount = 0;
-	uint64_t sourceCoverageTriangleTestCount = 0;
-	uint64_t sourceCoverageOutOfCellRejectionCount = 0;
-
-	struct RefinedGroupStats
-	{
-		int32_t refinedGroup = -1;
-		uint32_t candidateKeys = 0;
-		uint32_t triangleOwnedCells = 0;
-		uint32_t candidateOwnedCells = 0;
-		uint32_t candidateOnlyCells = 0;
-		uint32_t positiveCoverageCells = 0;
-		uint32_t zeroCoverageDroppedCells = 0;
-		uint32_t emittedSourceCells = 0;
-		float totalCoverage = 0.0f;
-		float maxCoverage = 0.0f;
-	};
-	std::vector<RefinedGroupStats> refinedGroupStats;
 };
 
-// Voxelize a triangle set into a single VoxelGroupPayload.
-// Rasterizes triangles into a 3D grid via triangle-AABB overlap (SAT),
-// then casts rays for per-cell opacity sampling.
+// The cells of a grid that rays along its rows meet triangles in, and what the rays say of each. All cells of a row are asked by the same rays, each
+// traced once from end to end.
 VoxelGroupPayload VoxelizeTriangles(const VoxelizeTrianglesInput& input);
 VoxelizeTrianglesResult VoxelizeTrianglesDetailed(const VoxelizeTrianglesInput& input);
 
-// The thinning of every voxel level. Keeps about as many cells as their coverage adds up to, in each refined group, and one at least. Those that close
-// a surface stay: what is behind it cannot fill a gap in it. The others stand for what is seen through, and what they do not show others along the
-// same view do: no cube is drawn for fewer of them than cellsPerCube, and what a cube is due and does not get goes to the next of its group.
-// cubePerBone: as PackVoxelGroupInput's. Returns how many cells it removed.
-uint32_t ThinByCubes(std::vector<VoxelCell>& cells, uint32_t cellsPerCube, bool cubePerBone);
+// The thinning of every voxel level, so that it blocks as much as its source does. Cells stay that close a surface: where the source blocks all rays
+// of a row, its level does too. Where they cover less than all cells do together, others follow, each refined group's within a cube of where they are
+// missing, and one at least. raysAcross: of the rays that the cells' bits are of (VoxelRaysAcross); 0: they have none, and nothing is closed.
+// cubePerBone: as PackVoxelGroupInput's. Returns how many cells it removed. The result does not depend on the number of threads.
+uint32_t ThinByCubes(std::vector<VoxelCell>& cells, uint32_t raysAcross, bool cubePerBone);
 
 VoxelsDue CountVoxelsDue(const std::vector<VoxelCell>& cells);
 // Whether thinned cells are within a limit. Those that only close a surface do not count, as long as the level takes no more cubes than are due

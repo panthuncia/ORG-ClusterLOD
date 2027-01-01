@@ -208,36 +208,22 @@ namespace clod_detail
 	}
 
 	bool VoxelizeMergeTriangles(
-		const std::vector<std::byte>& vertices,
-		size_t vertexStrideBytes,
-		const std::vector<uint32_t>& indices,
+		const VoxelSourceTriangleBVH& source,
 		float voxelWidth,
 		uint32_t raysPerCell,
-		const std::vector<std::byte>* skinningVertices,
 		const VoxelCoverageMaterialSampler* coverageMaterialSampler,
-		MergeVoxelCoverage& coverage,
 		MergeVoxelization& out,
-		std::span<const int32_t> refinedGroups,
 		const MergeSkeleton* skeleton,
-		float boneStray,
-		uint32_t cellsPerCube)
+		float boneStray)
 	{
 		ZoneScopedN("ClusterLODUtilities::VoxelizeMergeTriangles");
 		out = {};
-		const size_t vertexCount = vertexStrideBytes != 0u ? vertices.size() / vertexStrideBytes : 0u;
-		if (vertexCount == 0u || indices.empty() || !(voxelWidth > 0.0f) || !std::isfinite(voxelWidth))
+		if (!source.IsValid() || !(voxelWidth > 0.0f) || !std::isfinite(voxelWidth))
 		{
 			return false;
 		}
-		DirectX::XMFLOAT3 aabbMin(std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
-		DirectX::XMFLOAT3 aabbMax(std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest());
-		for (const uint32_t index : indices)
-		{
-			if (index >= vertexCount) return false;
-			const DirectX::XMFLOAT3 position = ReadGroupVertexPosition(vertices, vertexStrideBytes, index);
-			aabbMin = DirectX::XMFLOAT3(std::min(aabbMin.x, position.x), std::min(aabbMin.y, position.y), std::min(aabbMin.z, position.z));
-			aabbMax = DirectX::XMFLOAT3(std::max(aabbMax.x, position.x), std::max(aabbMax.y, position.y), std::max(aabbMax.z, position.z));
-		}
+		DirectX::XMFLOAT3 aabbMin, aabbMax;
+		source.Bounds(aabbMin, aabbMax);
 		// A cubic grid of whole cubes on the lattice of this width through the origin, so that the cubes of all nodes and materials line up.
 		// Runtime cube placement needs one scalar width.
 		const float cubeWidth = 4.0f * voxelWidth;
@@ -249,41 +235,23 @@ namespace clod_detail
 			return false;
 		}
 		const uint32_t resolution = 4u * (static_cast<uint32_t>(std::floor(longest / cubeWidth)) + 1u);
-		const float extent = static_cast<float>(resolution) * voxelWidth;
-		const DirectX::XMFLOAT3 gridMax(gridMin.x + extent, gridMin.y + extent, gridMin.z + extent);
 
-		// AppendMergeVoxelGroup names the real refined groups.
-		if (coverage.refinedGroups.empty())
-		{
-			if (refinedGroups.empty()) coverage.refinedGroups.assign(indices.size() / 3u, 0);
-			else coverage.refinedGroups.assign(refinedGroups.begin(), refinedGroups.end());
-			coverage.triangles.Build(&vertices, vertexStrideBytes, &indices, skinningVertices, skinningVertices ? sizeof(MergeSkinVertex) : 0u, &coverage.refinedGroups, true,
-				true, coverage.firstTriangles);
-		}
-		VoxelizeTrianglesInput input{};
-		input.vertices = &vertices;
-		input.vertexStrideBytes = vertexStrideBytes;
-		input.triangleIndices = &indices;
-		input.triangleRefinedGroupIds = &coverage.refinedGroups;
-		input.skinningVertices = skinningVertices;
-		input.skinningVertexStrideBytes = skinningVertices ? sizeof(MergeSkinVertex) : 0u;
-		input.doubleSidedTriangles = true;
-		input.coverageSourceTriangles = coverage.triangles.IsValid() ? &coverage.triangles : nullptr;
+		VoxelizeTrianglesInput input{}; // AppendMergeVoxelGroup names the real refined groups
+		input.source = &source;
 		input.coverageMaterialSampler = coverageMaterialSampler;
 		input.aabbMin = gridMin;
-		input.aabbMax = gridMax;
 		input.voxelWidth = voxelWidth;
 		input.resolution = resolution;
 		input.raysPerCell = std::max(1u, raysPerCell);
 		input.emitSourcePayload = false;
-		input.cellsPerCube = 0u; // thinned below, when the cubes have their bones
+		input.thin = false; // thinned below, when the cubes have their bones
 		VoxelizeTrianglesResult result = VoxelizeTrianglesDetailed(input);
 		if (result.renderPayload.activeCells.empty())
 		{
 			return false;
 		}
 		if (skeleton != nullptr && boneStray > 0.0f) ShareBones(result.renderPayload, *skeleton, boneStray);
-		ThinByCubes(result.renderPayload.activeCells, cellsPerCube, true);
+		ThinByCubes(result.renderPayload.activeCells, VoxelRaysAcross(input.raysPerCell), true);
 		out.cubes = CountMergeCubes(result.renderPayload);
 		out.payload = std::move(result.renderPayload);
 		return out.cubes != 0u;
@@ -717,21 +685,12 @@ ClusterLODPrebuildArtifacts BuildVoxelOnlyClusterLODArtifactsFromGeometry(
 		coverageSourceTriangles.Build(
 			&vertices,
 			vertexStrideBytes,
-			&indices,
-			nullptr,
-			0u,
-			nullptr,
-			settings.doubleSidedVoxelSourceNormals);
+			&indices);
 	}
 
 	VoxelizeTrianglesInput voxelInput{};
-	voxelInput.vertices = &vertices;
-	voxelInput.vertexStrideBytes = vertexStrideBytes;
-	voxelInput.triangleIndices = &indices;
-	voxelInput.doubleSidedTriangles = settings.doubleSidedVoxelSourceNormals;
-	voxelInput.coverageSourceTriangles = coverageSourceTriangles.IsValid() ? &coverageSourceTriangles : nullptr;
+	voxelInput.source = &coverageSourceTriangles;
 	voxelInput.aabbMin = aabbMin;
-	voxelInput.aabbMax = aabbMax;
 	voxelInput.voxelWidth = voxelWidth;
 	voxelInput.resolution = voxelResolution;
 	voxelInput.raysPerCell = settings.voxelRaysPerCell;

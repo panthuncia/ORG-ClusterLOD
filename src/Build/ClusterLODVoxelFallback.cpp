@@ -81,10 +81,6 @@ namespace org::clod::clod_detail
 		uint32_t failedBuilds = 0;
 		uint32_t coverageBvhBuilds = 0;
 		uint32_t coverageBvhReuses = 0;
-		uint64_t sourceCoverageQueries = 0;
-		uint64_t sourceCoverageCandidates = 0;
-		uint64_t sourceCoverageTests = 0;
-		uint64_t sourceCoverageOutOfCell = 0;
 		uint64_t analysisUs = 0;
 		uint64_t sourceBuildUs = 0;
 		uint64_t coverageBvhUs = 0;
@@ -1812,6 +1808,19 @@ namespace org::clod::clod_detail
 		}
 	}
 
+	// The refined groups that a voxel level's triangles are of. Those without one show the group's own domain.
+	std::vector<VoxelRefinedGroup> RefinedGroupsOfTriangles(const VoxelFallbackGroupBuildInput& input, uint32_t groupIndex)
+	{
+		std::vector<VoxelRefinedGroup> groups;
+		const auto add = [&](int32_t refined) {
+			if (std::ranges::find(groups, refined, &VoxelRefinedGroup::refinedGroup) != groups.end()) return;
+			groups.push_back({ .refinedGroup = refined, .domain = refined < 0 ? static_cast<int32_t>(groupIndex) : refined });
+		};
+		for (const int32_t refined : input.voxelTriangleRefinedGroupIds) if (groups.empty() || groups.back().refinedGroup != refined) add(refined);
+		if (input.voxelTriangleRefinedGroupIds.empty() && !input.voxelTriangleIndices.empty()) add(-1);
+		return groups;
+	}
+
 	std::vector<std::vector<int32_t>> BuildVoxelCoverageDomainMap(
 		const ClusterLODBuildState& state,
 		const std::vector<uint8_t>& buildVoxelGroupMask)
@@ -1935,18 +1944,11 @@ namespace org::clod::clod_detail
 			return false;
 		}
 
-		std::vector<VoxelSourcePayloadInstance> sourceInstances;
-		sourceInstances.push_back(VoxelSourcePayloadInstance{
-			.payload = &sourcePayload,
-			.expansionRadius = GetVoxelCandidateExpansionRadiusForPayload(&sourcePayload),
-			.refinedGroupOverride = static_cast<int32_t>(coverageGroupIndex) });
 		VoxelizeTrianglesInput voxelInput{};
-		voxelInput.sourceVoxelPayloadInstances = &sourceInstances;
-		voxelInput.candidateVoxelPayloadInstances = &sourceInstances;
-		voxelInput.coverageSourceTriangles = coverageSourceTriangles;
+		voxelInput.groups = { { .refinedGroup = static_cast<int32_t>(coverageGroupIndex), .domain = static_cast<int32_t>(coverageGroupIndex) } };
+		voxelInput.source = coverageSourceTriangles;
 		voxelInput.coverageMaterialSampler = coverageMaterialSampler;
 		voxelInput.aabbMin = aabbMin;
-		voxelInput.aabbMax = aabbMax;
 		voxelInput.voxelWidth = voxelWidth;
 		voxelInput.resolution = resolution;
 		voxelInput.raysPerCell = std::max(1u, settings.voxelRaysPerCell);
@@ -2229,17 +2231,9 @@ namespace org::clod::clod_detail
 					++trialled;
 					const float longestExtent = std::max({ analysis.aabbMax.x - analysis.aabbMin.x, analysis.aabbMax.y - analysis.aabbMin.y, analysis.aabbMax.z - analysis.aabbMin.z });
 					VoxelizeTrianglesInput input{};
-					input.vertices = &source.voxelVertices;
-					input.vertexStrideBytes = vertexStrideBytes;
-					input.skinningVertices = source.voxelSkinningVertices.empty() ? nullptr : &source.voxelSkinningVertices;
-					input.skinningVertexStrideBytes = skinningVertexStrideBytes;
-					input.triangleIndices = &source.voxelTriangleIndices;
-					input.triangleRefinedGroupIds = source.voxelTriangleRefinedGroupIds.empty() ? nullptr : &source.voxelTriangleRefinedGroupIds;
-					input.doubleSidedTriangles = settings.doubleSidedVoxelSourceNormals;
-					input.coverageSourceTriangles = &coverageSource;
-					input.terminalCoverageRefinedGroupOverride = static_cast<int32_t>(groupIndex);
+					input.groups = RefinedGroupsOfTriangles(source, groupIndex);
+					input.source = &coverageSource;
 					input.aabbMin = analysis.aabbMin;
-					input.aabbMax = analysis.aabbMax;
 					input.voxelWidth = width;
 					input.resolution = std::max(std::max(2u, settings.voxelMinResolution), static_cast<uint32_t>(std::ceil(longestExtent / width)));
 					input.raysPerCell = settings.voxelRaysPerCell;
@@ -2820,10 +2814,6 @@ namespace org::clod::clod_detail
 			bool acceptedBudgetOverflowForQuality = false;
 			PackedVoxelGroupBuildResult packed{};
 			float packedVoxelRepresentationError = 0.0f;
-			uint32_t lastPositiveCoverageCellCount = 0u;
-			uint32_t lastCandidateCellCount = 0u;
-			uint32_t lastTriangleCandidateCellCount = 0u;
-			uint32_t lastVoxelCandidateCellCount = 0u;
 			VoxelFallbackGroupBuildInput qualityTriangleSourceInput;
 			bool useQualityTriangleSources = false;
 			const bool sourceVoxelsTooCoarseForSeed =
@@ -2851,7 +2841,7 @@ namespace org::clod::clod_detail
 			auto logBuildFailure = [&](const char* reason)
 			{
 				spdlog::error(
-					"ClusterLOD voxel build failed: group={} depth={} reason={} source_tris={} source_voxel_groups={} target_resolution={} voxel_width={} representation_error={} auto_acceptance_error={} require_budget={} require_quality={} force_replace={} payload_cells={} packed_cubes={} packed_clusters={} payload_fits_budget={} voxel_budget={} cube_budget={} positive_coverage={} candidate_cells={} triangle_candidates={} voxel_candidates={}",
+					"ClusterLOD voxel build failed: group={} depth={} reason={} source_tris={} source_voxel_groups={} target_resolution={} voxel_width={} representation_error={} auto_acceptance_error={} require_budget={} require_quality={} force_replace={} payload_cells={} packed_cubes={} packed_clusters={} payload_fits_budget={} voxel_budget={} cube_budget={}",
 					groupIndex,
 					group.depth,
 					reason,
@@ -2869,11 +2859,7 @@ namespace org::clod::clod_detail
 					packed.clusterRecords.size(),
 					payloadFitsBudget,
 					buildInput.analysis.voxelBudget,
-					buildInput.analysis.cubeBudget,
-					lastPositiveCoverageCellCount,
-					lastCandidateCellCount,
-					lastTriangleCandidateCellCount,
-					lastVoxelCandidateCellCount);
+					buildInput.analysis.cubeBudget);
 			};
 			auto packCurrentPayload = [&]() {
 				PackVoxelGroupInput packInput{};
@@ -2896,8 +2882,6 @@ namespace org::clod::clod_detail
 				}
 				return maxClusterCubeCount;
 			};
-			const VoxelSourceTriangleBVH* voxelCoverageSourceTriangles = sharedVoxelCoverageSourceTriangles;
-
 			const uint32_t retryCount = std::max(1u, settings.voxelFallbackMaxRetryCount + 1u);
 			bool qualityLimitExceeded = false;
 			for (uint32_t attempt = 0; attempt < retryCount; ++attempt)
@@ -2923,85 +2907,28 @@ namespace org::clod::clod_detail
 					}
 				}
 
-				std::vector<VoxelSourcePayloadInstance> sourceVoxelPayloadInstances;
-				std::vector<VoxelSourcePayloadInstance> candidateVoxelPayloadInstances;
-				if (!useQualityTriangleSources && !buildInput.sourceVoxelGroupIndices.empty())
+				VoxelizeTrianglesInput voxelInput{};
+				voxelInput.groups = RefinedGroupsOfTriangles(useQualityTriangleSources ? qualityTriangleSourceInput : buildInput, groupIndex);
+				if (!useQualityTriangleSources)
 				{
-					sourceVoxelPayloadInstances.reserve(buildInput.sourceVoxelGroupIndices.size() * 2ull);
-					candidateVoxelPayloadInstances.reserve(buildInput.sourceVoxelGroupIndices.size() * 2ull);
-					for (uint32_t sourceVoxelGroupIndex : buildInput.sourceVoxelGroupIndices)
+					for (const uint32_t of : buildInput.sourceVoxelGroupIndices)
 					{
-						std::vector<VoxelSourcePayloadRef> sourcePayloadRefs;
-						AppendVoxelSourcePayloadRefsForGroup(state, sourceVoxelGroupIndex, sourcePayloadRefs);
-						if (sourcePayloadRefs.empty())
-						{
-							spdlog::error(
-								"ClusterLOD voxel source refs empty: group={} depth={} source_group={} source_depth={} source_flags=0x{:X} source_required={} carry_cells={} render_payload_present={}",
-								groupIndex,
-								group.depth,
-								sourceVoxelGroupIndex,
-								sourceVoxelGroupIndex < state.groups.size() ? std::max(state.groups[sourceVoxelGroupIndex].depth, 0) : 0,
-								sourceVoxelGroupIndex < state.groups.size() ? state.groups[sourceVoxelGroupIndex].flags : 0u,
-								sourceVoxelGroupIndex < requiredVoxelSourceMask.size() ? static_cast<uint32_t>(requiredVoxelSourceMask[sourceVoxelGroupIndex]) : 0u,
-								sourceVoxelGroupIndex < state.voxelCarryPayloads.size() ? state.voxelCarryPayloads[sourceVoxelGroupIndex].activeCells.size() : 0ull,
-								GetVoxelRenderPayloadForGroup(state, sourceVoxelGroupIndex) != nullptr);
-						}
-						for (const VoxelSourcePayloadRef& payloadRef : sourcePayloadRefs)
-						{
-							if (payloadRef.payload != nullptr)
-							{
-								sourceVoxelPayloadInstances.push_back(VoxelSourcePayloadInstance{
-									.payload = payloadRef.payload,
-									.expansionRadius = 0.0f,
-									.refinedGroupOverride = static_cast<int32_t>(sourceVoxelGroupIndex) });
-								candidateVoxelPayloadInstances.push_back(VoxelSourcePayloadInstance{
-									.payload = payloadRef.payload,
-									.expansionRadius = payloadRef.expansionRadius,
-									.refinedGroupOverride = static_cast<int32_t>(sourceVoxelGroupIndex) });
-							}
-						}
+						const auto refined = static_cast<int32_t>(of);
+						if (std::ranges::find(voxelInput.groups, refined, &VoxelRefinedGroup::refinedGroup) == voxelInput.groups.end()) voxelInput.groups.push_back({ refined, refined });
 					}
 				}
-
-				const VoxelFallbackGroupBuildInput& voxelSourceInput = useQualityTriangleSources
-					? qualityTriangleSourceInput
-					: buildInput;
-				VoxelizeTrianglesInput voxelInput{};
-				voxelInput.vertices = voxelSourceInput.voxelVertices.empty() ? nullptr : &voxelSourceInput.voxelVertices;
-				voxelInput.vertexStrideBytes = vertexStrideBytes;
-				voxelInput.skinningVertices = voxelSourceInput.voxelSkinningVertices.empty() ? nullptr : &voxelSourceInput.voxelSkinningVertices;
-				voxelInput.skinningVertexStrideBytes = skinningVertexStrideBytes;
-				voxelInput.triangleIndices = voxelSourceInput.voxelTriangleIndices.empty() ? nullptr : &voxelSourceInput.voxelTriangleIndices;
-				voxelInput.triangleRefinedGroupIds = voxelSourceInput.voxelTriangleRefinedGroupIds.empty() ? nullptr : &voxelSourceInput.voxelTriangleRefinedGroupIds;
-				voxelInput.doubleSidedTriangles = settings.doubleSidedVoxelSourceNormals;
-				voxelInput.coverageSourceTriangles = voxelCoverageSourceTriangles;
+				voxelInput.source = sharedVoxelCoverageSourceTriangles;
 				voxelInput.coverageMaterialSampler = coverageMaterialSampler;
-				voxelInput.terminalCoverageRefinedGroupOverride = static_cast<int32_t>(groupIndex);
-				voxelInput.sourceVoxelPayloadInstances = sourceVoxelPayloadInstances.empty() ? nullptr : &sourceVoxelPayloadInstances;
-				voxelInput.candidateVoxelPayloadInstances = candidateVoxelPayloadInstances.empty() ? nullptr : &candidateVoxelPayloadInstances;
 				voxelInput.aabbMin = buildInput.analysis.aabbMin;
-				voxelInput.aabbMax = buildInput.analysis.aabbMax;
 				voxelInput.voxelWidth = voxelWidth;
 				voxelInput.resolution = resolution;
 				voxelInput.raysPerCell = settings.voxelRaysPerCell;
 				const auto voxelizeStart = std::chrono::steady_clock::now();
 				VoxelizeTrianglesResult voxelResult = VoxelizeTrianglesDetailed(voxelInput);
 				stats.voxelizeUs += elapsedUsSince(voxelizeStart);
-				lastPositiveCoverageCellCount = voxelResult.positiveCoverageCellCount;
-				lastCandidateCellCount = voxelResult.candidateCellCount;
-				lastTriangleCandidateCellCount = voxelResult.triangleCandidateCellCount;
-				lastVoxelCandidateCellCount = voxelResult.voxelCandidateCellCount;
-				{
-					ZoneScopedN("ClusterLODUtilities::VoxelFallback::ReleaseVoxelSourceInstances");
-					sourceVoxelPayloadInstances.clear();
-					candidateVoxelPayloadInstances.clear();
-				}
-				stats.sourceCoverageQueries += voxelResult.sourceCoverageQueryCount;
-				stats.sourceCoverageCandidates += voxelResult.sourceCoverageTriangleCandidateCount;
-				stats.sourceCoverageTests += voxelResult.sourceCoverageTriangleTestCount;
-				stats.sourceCoverageOutOfCell += voxelResult.sourceCoverageOutOfCellRejectionCount;
 				spdlog::debug(
-					"ClusterLOD voxel build detail: group={} depth={} attempt={} resolution={} voxel_width={} target_voxel_width={} representation_error={} child_cut_acceptance_error={} max_source_voxel_width={} inherited_min_voxel_width={} max_quality_voxel_width={} source_tris={} source_voxel_groups={} coverage_source_tris={} coverage_source_vertices={} source_primitives={} cube_budget={} tri_candidates={} voxel_candidates={} candidates={} positive_cells={} total_coverage={} max_coverage={} source_cells={} render_cells={} pruned={} source_coverage_queries={} source_coverage_candidates={} source_coverage_tests={} source_coverage_out_of_cell={}",
+					"ClusterLOD voxel build detail: group={} depth={} attempt={} resolution={} voxel_width={} target_voxel_width={} representation_error={} max_source_voxel_width={} "
+					"inherited_min_voxel_width={} max_quality_voxel_width={} refined_groups={} coverage_source_tris={} cube_budget={} total_coverage={} source_cells={} render_cells={} pruned={}",
 					groupIndex,
 					group.depth,
 					attempt,
@@ -3009,47 +2936,16 @@ namespace org::clod::clod_detail
 					voxelWidth,
 					buildInput.analysis.targetVoxelWidth,
 					voxelRepresentationError,
-					childCutAcceptanceError,
 					maxSourceVoxelWidth,
 					inheritedMinVoxelWidth,
 					maxQualityVoxelWidth,
-					voxelSourceInput.voxelTriangleIndices.size() / 3ull,
-					useQualityTriangleSources ? 0ull : buildInput.sourceVoxelGroupIndices.size(),
+					voxelInput.groups.size(),
 					sharedCoverageBuildInput.voxelTriangleIndices.size() / 3ull,
-					sharedCoverageBuildInput.voxelVertexCount,
-					buildInput.analysis.sourcePrimitiveCountForCubeBudget,
 					buildInput.analysis.cubeBudget,
-					voxelResult.triangleCandidateCellCount,
-					voxelResult.voxelCandidateCellCount,
-					voxelResult.candidateCellCount,
-					voxelResult.positiveCoverageCellCount,
 					voxelResult.totalCoverage,
-					voxelResult.maxCoverage,
 					voxelResult.sourcePayload.activeCells.size(),
 					voxelResult.renderPayload.activeCells.size(),
-					voxelResult.prunedCellCount,
-					voxelResult.sourceCoverageQueryCount,
-					voxelResult.sourceCoverageTriangleCandidateCount,
-					voxelResult.sourceCoverageTriangleTestCount,
-					voxelResult.sourceCoverageOutOfCellRejectionCount);
-				for (const VoxelizeTrianglesResult::RefinedGroupStats& stats : voxelResult.refinedGroupStats)
-				{
-					spdlog::debug(
-						"ClusterLOD voxel refined detail: group={} depth={} attempt={} refined_group={} candidates={} tri_owned={} candidate_owned={} candidate_only={} positive={} zero_dropped={} emitted={} total_coverage={} max_coverage={}",
-						groupIndex,
-						group.depth,
-						attempt,
-						stats.refinedGroup,
-						stats.candidateKeys,
-						stats.triangleOwnedCells,
-						stats.candidateOwnedCells,
-						stats.candidateOnlyCells,
-						stats.positiveCoverageCells,
-						stats.zeroCoverageDroppedCells,
-						stats.emittedSourceCells,
-						stats.totalCoverage,
-						stats.maxCoverage);
-				}
+					voxelResult.prunedCellCount);
 				payload = std::move(voxelResult.renderPayload);
 				state.voxelCarryPayloads[groupIndex] = std::move(voxelResult.sourcePayload);
 				LogVoxelPayloadRefinedGroupCells("render", groupIndex, group.depth, payload);
@@ -3370,9 +3266,7 @@ namespace org::clod::clod_detail
 					&sharedCoverageBuildInput.voxelTriangleIndices,
 					sharedCoverageBuildInput.voxelSkinningVertices.empty() ? nullptr : &sharedCoverageBuildInput.voxelSkinningVertices,
 					skinningVertexStrideBytes,
-					sharedCoverageBuildInput.voxelTriangleRefinedGroupIds.empty() ? nullptr : &sharedCoverageBuildInput.voxelTriangleRefinedGroupIds,
-					settings.doubleSidedVoxelSourceNormals,
-					false);
+					sharedCoverageBuildInput.voxelTriangleRefinedGroupIds.empty() ? nullptr : &sharedCoverageBuildInput.voxelTriangleRefinedGroupIds);
 				sharedCoverageSourceTriangles.SetRefinedGroupDomainMap(BuildVoxelCoverageDomainMap(state, mask));
 			}
 			stats.coverageBvhUs += elapsedUsSince(coverageBvhStart);
@@ -3978,7 +3872,7 @@ namespace org::clod::clod_detail
 		TracyPlot("CLOD.VoxelFallback.FailedBuilds", static_cast<int64_t>(stats.failedBuilds));
 
 		spdlog::info(
-			"ClusterLOD voxel fallback: analyzed={} valid={} auto_candidates={} accepted_seeds={} forced={} propagated={} voxel_groups={} triangle_groups={} payloads={} clusters={} cubes={} traversal_error_underreports={} voxel_boundary_rewrites={} parent_error_raises={} failed={} coverage_bvh_builds={} coverage_bvh_reuses={} source_coverage(queries={} candidates={} tests={} out_of_cell={}) timing_ms(analysis={:.2f} source={:.2f} coverage_bvh={:.2f} voxelize={:.2f} pack={:.2f})",
+			"ClusterLOD voxel fallback: analyzed={} valid={} auto_candidates={} accepted_seeds={} forced={} propagated={} voxel_groups={} triangle_groups={} payloads={} clusters={} cubes={} traversal_error_underreports={} voxel_boundary_rewrites={} parent_error_raises={} failed={} coverage_bvh_builds={} coverage_bvh_reuses={} timing_ms(analysis={:.2f} source={:.2f} coverage_bvh={:.2f} voxelize={:.2f} pack={:.2f})",
 			stats.analyzedGroups,
 			stats.validGroups,
 			stats.autoCandidateGroups,
@@ -3996,10 +3890,6 @@ namespace org::clod::clod_detail
 			stats.failedBuilds,
 			stats.coverageBvhBuilds,
 			stats.coverageBvhReuses,
-			stats.sourceCoverageQueries,
-			stats.sourceCoverageCandidates,
-			stats.sourceCoverageTests,
-			stats.sourceCoverageOutOfCell,
 			static_cast<double>(stats.analysisUs) / 1000.0,
 			static_cast<double>(stats.sourceBuildUs) / 1000.0,
 			static_cast<double>(stats.coverageBvhUs) / 1000.0,

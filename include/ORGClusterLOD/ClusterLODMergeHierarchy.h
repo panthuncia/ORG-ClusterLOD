@@ -221,12 +221,8 @@ struct ClusterLODMergeSettings
 	// are an assumption: they decide how closely a cube follows its branches, and never a bound. 0: a cube for each bone. They turn a joint by
 	// 0.25 rad, much more than wind does: a pine's voxels that all follow the heaviest bone of their cube stray by less than one in a strong wind.
 	float voxelBoneStray = 2.0f;
-	// A cube of fewer voxels than this is not drawn, unless one closes a surface; the next ones along the curve take over what it covers.
-	uint32_t voxelCellsPerCube = 4;
-	uint32_t voxelRaysPerCell = 8;
-	// The most source triangles a node's voxels are made from; more are thinned out. That is about a hundred for each cell of a usual node
-	// of voxels. All the triangles of a tree would take tens of gigabytes.
-	uint32_t nodeVoxelSourceTriangles = 1'000'000;
+	// VoxelizeTrianglesInput::raysPerCell
+	uint32_t voxelRaysPerCell = 48;
 	// Child nodes with few clusters refine together, as one member set, up to this many clusters: every set is a group to visit,
 	// request and load.
 	uint32_t memberSetClusters = 64;
@@ -264,7 +260,6 @@ struct ClusterLODMergeStats
 	uint32_t voxelItems = 0;            // items with a voxel branch
 	uint32_t voxelBranchNodes = 0;      // nodes of the voxel branch
 	uint32_t voxelNodes = 0;            // voxel-branch nodes with voxel groups
-	uint32_t thinnedVoxelNodes = 0;     // of those, the ones over nodeVoxelSourceTriangles
 	uint64_t voxelCubes = 0;
 	uint64_t voxelBranchNodeTriangles = 0;
 	uint32_t voxelBranchTopPortals = 0;

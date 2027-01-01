@@ -209,8 +209,8 @@ struct VoxelCell
 	DirectX::XMFLOAT2 uv = { 0.0f, 0.0f };
 	uint32_t dominantBoneIndex = CLOD_VOXEL_STATIC_BONE_INDEX;
 	int32_t refinedGroup = -1;
-	// The share of what is behind it that the cell hides, seen along x, y and z. Negative where no ray said so: its opacity stands for it.
-	DirectX::XMFLOAT3 hides = { -1.0f, -1.0f, -1.0f };
+	// Which rays along x, y and z meet something in the cell: a bit for each ray of its face (VoxelRowRay). All cells of a row have the same rays.
+	std::array<uint64_t, 3> met{};
 };
 
 struct VoxelGroupPayload
@@ -613,7 +613,7 @@ struct ClusterLODBuilderSettings
 	ClusterLODCoveragePreservationMode coveragePreservationMode = ClusterLODCoveragePreservationMode::PrioritizeEdges;
 	uint32_t voxelGridBaseResolution = 32u;
 	uint32_t voxelMinResolution = 0u;
-	uint32_t voxelRaysPerCell = 64u;
+	uint32_t voxelRaysPerCell = 48u;
 	float voxelFallbackScalingFactor = 0.75f;
 	uint32_t voxelFallbackMaxRetryCount = 1000u;
 	float voxelFallbackGrowthFactor = 1.1f;
