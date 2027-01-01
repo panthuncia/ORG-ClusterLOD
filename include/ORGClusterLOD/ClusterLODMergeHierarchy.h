@@ -221,8 +221,8 @@ struct ClusterLODMergeSettings
 	// are an assumption: they decide how closely a cube follows its branches, and never a bound. 0: a cube for each bone. They turn a joint by
 	// 0.25 rad, much more than wind does: a pine's voxels that all follow the heaviest bone of their cube stray by less than one in a strong wind.
 	float voxelBoneStray = 2.0f;
-	// A cube of fewer voxels than this is not drawn; the next ones along the curve take over what it covers.
-	uint32_t voxelCellsPerCube = 3;
+	// A cube of fewer voxels than this is not drawn, unless one closes a surface; the next ones along the curve take over what it covers.
+	uint32_t voxelCellsPerCube = 4;
 	uint32_t voxelRaysPerCell = 8;
 	// The most source triangles a node's voxels are made from; more are thinned out. That is about a hundred for each cell of a usual node
 	// of voxels. All the triangles of a tree would take tens of gigabytes.
