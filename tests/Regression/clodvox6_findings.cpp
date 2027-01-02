@@ -1,6 +1,6 @@
 // Review 2026-12-26, round 6, area clodvox: one check per CPU finding (build/handoff_2026-12-26_review/round6/clodvox.md).
 //
-//   clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|ClosedWalls|LooseLeaves|CutOutWall|Placed|Threads|CellLimit|PlacesOnce|CoarseLevels|OldVoxels>
+//   clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|ClosedWalls|LooseLeaves|CutOutWall|Placed|Threads|CellLimit|PlacesOnce|CoarseLevels|NoneMissed|OldVoxels>
 //
 // Every check runs a control that works today first. Exit code: 0 pass, 1 the bug is there, 2 a control or the setup failed.
 // CPU only, nothing is saved. Without a task runner installed, CLod's loops run on the calling thread.
@@ -916,6 +916,116 @@ int CoarseLevels()
 	return ok && last->cubes < 64u ? kPass : kBug;
 }
 
+// No merge that pays is passed over. Once one node stands for all, the next widths are traced here as well, all of it at each, and what the builder made has to
+// be what pays by that. The builder looks at coarser voxels first to save rays, which at last are larger than the whole: of those it must not conclude anything.
+int NoneMissed()
+{
+	constexpr uint32_t kItems = 12u, kMaterials = 4u;
+	uint32_t made = 0u, refused = 0u, wrong = 0u, scenes = 0u;
+	for (uint32_t seed = 1u; seed <= 6u; ++seed) {
+		std::mt19937 random(seed);
+		std::uniform_real_distribution<float> chance(-1.0f, 1.0f);
+		std::vector<ClusterLODMergeGeometry> geometries(kMaterials);
+		for (ClusterLODMergeGeometry& clump : geometries) {
+			clump.error = 0.05f;
+			for (uint32_t leaf = 0u; leaf < 200u; ++leaf) {
+				const DirectX::XMVECTOR at = DirectX::XMVectorSet(chance(random), chance(random), chance(random), 0.0f);
+				const DirectX::XMVECTOR u = DirectX::XMVector3Normalize(DirectX::XMVectorSet(chance(random), chance(random), chance(random), 0.0f));
+				const DirectX::XMVECTOR n = DirectX::XMVector3Normalize(DirectX::XMVector3Cross(u, DirectX::XMVectorSet(chance(random), chance(random), chance(random), 0.0f)));
+				const DirectX::XMVECTOR v = DirectX::XMVector3Cross(n, u);
+				const auto base = static_cast<uint32_t>(clump.positions.size());
+				for (const auto& [a, b] : { std::pair{ -0.1f, -0.1f }, std::pair{ 0.1f, -0.1f }, std::pair{ 0.1f, 0.1f }, std::pair{ -0.1f, 0.1f } }) {
+					DirectX::XMStoreFloat3(&clump.positions.emplace_back(), DirectX::XMVectorAdd(at, DirectX::XMVectorAdd(DirectX::XMVectorScale(u, a), DirectX::XMVectorScale(v, b))));
+					DirectX::XMStoreFloat3(&clump.normals.emplace_back(), n);
+					clump.uvs.push_back({ a, b });
+				}
+				clump.indices.insert(clump.indices.end(), { base, base + 1u, base + 2u, base, base + 2u, base + 3u });
+			}
+		}
+		std::vector<ClusterLODMergeItem> items(kItems);
+		std::array<std::vector<std::byte>, kMaterials> vertices;
+		std::array<std::vector<uint32_t>, kMaterials> indices;
+		for (uint32_t i = 0u; i < kItems; ++i) {
+			const uint32_t material = i % kMaterials;
+			ClusterLODMergeItem& item = items[i];
+			item.geometry = item.voxelGeometry = item.materialBase = material;
+			item.partLodSphere = { 0.0f, 0.0f, 0.0f, 2.0f };
+			const DirectX::XMMATRIX to = DirectX::XMMatrixTranslation(2.0f * chance(random), 4.0f * chance(random), 2.0f * chance(random));
+			DirectX::XMStoreFloat4x4(&item.partToHierarchy, to);
+			const auto base = static_cast<uint32_t>(vertices[material].size() / sizeof(DirectX::XMFLOAT3));
+			for (const DirectX::XMFLOAT3& position : geometries[material].positions) {
+				DirectX::XMFLOAT3 at;
+				DirectX::XMStoreFloat3(&at, DirectX::XMVector3TransformCoord(DirectX::XMLoadFloat3(&position), to));
+				const auto bytes = std::as_bytes(std::span(&at, 1u));
+				vertices[material].insert(vertices[material].end(), bytes.begin(), bytes.end());
+			}
+			for (const uint32_t index : geometries[material].indices) indices[material].push_back(base + index);
+		}
+		std::array<VoxelSourceTriangleBVH, kMaterials> triangles;
+		for (uint32_t m = 0u; m < kMaterials; ++m) {
+			triangles[m].Build(&vertices[m], sizeof(DirectX::XMFLOAT3), &indices[m]);
+			if (!triangles[m].IsValid()) return Broken("rays for the triangles of a material");
+		}
+		ClusterLODMergeSettings settings;
+		settings.assembly = true;
+		settings.materialSlotCount = kMaterials;
+		settings.voxelMergeBytes = 1e6f; // only what is drawn decides
+		std::vector<ClusterLODMergeVoxelLevel> levels;
+		settings.voxelLevels = &levels;
+		ClusterLODMergeStats stats{};
+		(void)BuildClusterLODMergeHierarchy(geometries, items, settings, &stats);
+		std::ranges::sort(levels, {}, &ClusterLODMergeVoxelLevel::width);
+
+		struct Drawn
+		{
+			double cubes = 0.0, clusters = 0.0;
+		};
+		const auto trace = [&](float width) {
+			std::array<clod_detail::MergeVoxelization, kMaterials> voxels;
+			std::vector<clod_detail::MergeVoxelization*> together;
+			for (uint32_t m = 0u; m < kMaterials; ++m) {
+				if (clod_detail::VoxelizeMergeTriangles(triangles[m], width, settings.voxelRaysPerCell, nullptr, voxels[m])) together.push_back(&voxels[m]);
+			}
+			clod_detail::DrawPlacesOnce(together);
+			Drawn drawn;
+			for (clod_detail::MergeVoxelization* const of : together) {
+				if (of->cubes == 0u) continue;
+				drawn.cubes += of->cubes;
+				drawn.clusters += clod_detail::MeasureMergeVoxels(*of, settings.nodeBoneLimit).clusters;
+			}
+			return drawn;
+		};
+		// VoxelMergePays for a node over one other: each material is a cluster and a leaf here.
+		const auto pays = [&](const Drawn& child, const Drawn& node) {
+			const double fewer = child.clusters - node.clusters;
+			const double gone = (std::max)(fewer, 0.0) * (settings.voxelClusterCost + settings.voxelLeafCost), more = (std::max)(-fewer, 0.0) * (settings.voxelClusterCost + settings.voxelLeafCost);
+			const double before = child.cubes + gone, after = node.cubes + more;
+			return after * settings.voxelMergeGain <= before && before - after >= (settings.voxelMergeGain - 1.0) * settings.voxelClusterCost;
+		};
+		Drawn top;
+		for (const ClusterLODMergeVoxelLevel& level : levels) {
+			if (top.cubes > 0.0) {
+				const Drawn now = trace(level.width);
+				const bool right = now.cubes > 0.0 && pays(top, now);
+				(right ? made : refused) += 1u;
+				if (right != (level.nodes == 1u)) {
+					++wrong;
+					std::printf("seed %u, width %.3f: %.0f cubes in %.0f clusters over %.0f in %.0f %s, but the builder %s\n", seed, level.width, now.cubes, now.clusters, top.cubes, top.clusters,
+						right ? "pay" : "do not pay", level.nodes == 1u ? "made them" : "did not make them");
+				}
+			}
+			// From where a material is a cluster, its leaves are as many.
+			if (level.nodes == 1u && (top.cubes > 0.0 || (level.entities == level.regions || level.regions == 1u)) && level.clusters <= kMaterials) {
+				if (top.cubes == 0.0) ++scenes;
+				top = { static_cast<double>(level.cubes), static_cast<double>(level.clusters) };
+			}
+		}
+	}
+	std::printf("%u scenes, %u widths that pay, %u that do not, %u wrong\n", scenes, made, refused, wrong);
+	if (scenes < 6u || made < 12u || refused < 12u) return Broken("nodes over all of each scene");
+	return wrong == 0u ? kPass : kBug;
+}
+
 // An entry of a builder that thinned voxels in another way is a miss, one without voxels is not.
 int OldVoxels()
 {
@@ -953,12 +1063,13 @@ int main(int argc, char** argv)
 		{ "CellLimit", &CellLimit },
 		{ "PlacesOnce", &PlacesOnce },
 		{ "CoarseLevels", &CoarseLevels },
+		{ "NoneMissed", &NoneMissed },
 		{ "OldVoxels", &OldVoxels },
 	};
 	const std::string name = argc == 2 ? argv[1] : "";
 	const auto finding = std::find_if(std::begin(kFindings), std::end(kFindings), [&](const Finding& f) { return name == f.name; });
 	if (finding == std::end(kFindings)) {
-		std::printf("usage: clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|ClosedWalls|LooseLeaves|CutOutWall|Placed|Threads|CellLimit|PlacesOnce|CoarseLevels|OldVoxels>\n");
+		std::printf("usage: clodvox6_findings <F1|F4|F5|CutOut|PageRoom|Thinning|ClosedWalls|LooseLeaves|CutOutWall|Placed|Threads|CellLimit|PlacesOnce|CoarseLevels|NoneMissed|OldVoxels>\n");
 		return kBroken;
 	}
 
