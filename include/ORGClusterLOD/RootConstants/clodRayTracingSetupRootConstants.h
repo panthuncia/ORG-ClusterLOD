@@ -361,10 +361,14 @@
 #define CLOD_RT_OMM_INDEX_UNIT_BYTES 512u // One cluster's indices: MS_MESHLET_SIZE triangles at 4 bytes.
 
 // The coarse cut buffer culling fills, see CLOD_WG_RT_COARSE_CUT_DESCRIPTOR_INDEX.
-#define CLOD_RT_COARSE_CONSUMER_CAPACITY (1u << 18)
+// Raw: [record count, 3 unused][one word per mesh: 1 + the record of the first instance, which is traversed for all]
+// [records: draw, assembly transform, mesh]. What is before the records is cleared every frame.
+#define CLOD_RT_COARSE_RECORD_CAPACITY (1u << 19) // As many as there are TLAS rows by default.
+#define CLOD_RT_COARSE_RECORD_BYTES 12u
 #define CLOD_RT_COARSE_MESH_ENTRIES (1u << 18)
-#define CLOD_RT_COARSE_MESH_TABLE_BYTES (16u + CLOD_RT_COARSE_CONSUMER_CAPACITY * 8u)
-#define CLOD_RT_COARSE_BUFFER_BYTES (CLOD_RT_COARSE_MESH_TABLE_BYTES + CLOD_RT_COARSE_MESH_ENTRIES * 4u)
+#define CLOD_RT_COARSE_MESH_TABLE_OFFSET 16u
+#define CLOD_RT_COARSE_RECORDS_OFFSET (CLOD_RT_COARSE_MESH_TABLE_OFFSET + CLOD_RT_COARSE_MESH_ENTRIES * 4u)
+#define CLOD_RT_COARSE_BUFFER_BYTES (CLOD_RT_COARSE_RECORDS_OFFSET + CLOD_RT_COARSE_RECORD_CAPACITY * CLOD_RT_COARSE_RECORD_BYTES)
 
 // Word offsets into the counters buffer.
 #define CLOD_RT_COUNTER_INSTANCES 0u

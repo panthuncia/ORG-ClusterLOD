@@ -305,7 +305,9 @@ bool CLodRtOutOfReach(ClodCamera camera, float3 viewSpaceCenter, float worldRadi
 // An instance for which even the most detailed group below the coarsest level is within the error threshold, and every
 // coarsest group is outside it, selects exactly the coarsest level, wherever it is. The first of a mesh is traversed
 // as normal. The rest would produce the same list for rays, so they skip that and use its BLAS. Raster goes on by itself.
-bool CLodRtTakeCoarseCutWithoutTraversal(CLodMeshMetadata metadata, uint meshIndex, uint drawRecordIndex, row_major matrix model, uint viewId)
+// An instance is a draw, or what a portal of the draw places (placement: its transform).
+bool CLodRtTakeCoarseCutWithoutTraversal(
+    CLodMeshMetadata metadata, uint meshIndex, uint drawRecordIndex, uint placement, row_major matrix model, uint viewId)
 {
     if (CLOD_CULLING_LIST_COUNTERS == 2 || CLodForcedLevelEnabled(metadata) || meshIndex >= CLOD_RT_COARSE_MESH_ENTRIES) {
         return false;
@@ -333,18 +335,15 @@ bool CLodRtTakeCoarseCutWithoutTraversal(CLodMeshMetadata metadata, uint meshInd
     }
 
     RWByteAddressBuffer coarse = ResourceDescriptorHeap[CLOD_WG_RT_COARSE_CUT_DESCRIPTOR_INDEX];
+    uint record = 0u;
+    coarse.InterlockedAdd(0u, 1u, record);
+    if (record >= CLOD_RT_COARSE_RECORD_CAPACITY) {
+        return false;
+    }
+    coarse.Store3(CLOD_RT_COARSE_RECORDS_OFFSET + record * CLOD_RT_COARSE_RECORD_BYTES, uint3(drawRecordIndex, placement, meshIndex));
     uint provider = 0u;
-    coarse.InterlockedCompareExchange(CLOD_RT_COARSE_MESH_TABLE_BYTES + meshIndex * 4u, 0u, drawRecordIndex + 1u, provider);
-    if (provider == 0u) {
-        return false;
-    }
-    uint consumer = 0u;
-    coarse.InterlockedAdd(0u, 1u, consumer);
-    if (consumer >= CLOD_RT_COARSE_CONSUMER_CAPACITY) {
-        return false;
-    }
-    coarse.Store2(16u + consumer * 8u, uint2(drawRecordIndex, provider - 1u));
-    return true;
+    coarse.InterlockedCompareExchange(CLOD_RT_COARSE_MESH_TABLE_OFFSET + meshIndex * 4u, 0u, record + 1u, provider);
+    return provider != 0u;
 }
 #endif
 
@@ -587,7 +586,8 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
 #if CLOD_ROUTES && CLOD_RT_VIEW && !CLOD_RT_VIEW_PATH_TRACED
         !raysLeaveClusters && // its cut lacks clusters that another draw of the mesh may have
 #endif
-        CLodRtTakeCoarseCutWithoutTraversal(clodMeshMetadata, clodMeshMetadataIndex, drawRecordIndex, objectModelMatrix, CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX)) {
+        CLodRtTakeCoarseCutWithoutTraversal(clodMeshMetadata, clodMeshMetadataIndex, drawRecordIndex, CLOD_ASSEMBLY_TRANSFORM_SENTINEL, objectModelMatrix,
+            CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX)) {
         g_clodRaysDone = true;
         if (CLOD_RT_VIEW || g_clodRasterDone) {
             return;
@@ -771,13 +771,31 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
         {
             WGTelemetryAdd(WG_COUNTER_PART_PORTAL_RECORDS, 1);
         }
-        const CLodWalkPortal portal = CLodWalkOpenPortal(node, nodeLocalId, nodePageHeader,
-            CLodWalkPageOf(nodeLocalId, nodePageHeader, CLodEnterPageOwner(nodeLocalId, nodePageHeader)),
-            skinnedAssemblyPortal, forceLodDecision, walkView);
+        const uint portalDirectory = CLodEnterPageOwner(nodeLocalId, nodePageHeader);
+        CLodWalkPortal portal = CLodWalkOpenPortal(node, nodeLocalId, nodePageHeader,
+            CLodWalkPageOf(nodeLocalId, nodePageHeader, portalDirectory), skinnedAssemblyPortal, forceLodDecision, walkView);
         if (!portal.open) {
             WGTelemetryAdd(WG_COUNTER_TRAVERSE_REJECTED_BY_ERROR_RECORDS, 1);
             return;
         }
+#if CLOD_RT_VIEW || CLOD_UNIFIED_RT
+        if (portal.openFor.rays && portal.reference != 0u && !forceLodDecision
+#if !CLOD_RT_VIEW_PATH_TRACED
+            && !CLodDrawMixesRayTracingCoverage(instanceData, clodMeshMetadata) // the placement's own materials and bones say which clusters it has
+#endif
+        ) {
+            const uint part = CLodLoadPartReference(portalDirectory, portal.reference).part;
+            const CLodMeshMetadata partMetadata = CLodLoadMeshMetadata(part);
+            if (CLodNodeIsPartsTop(portal.nodeName, partMetadata.rootPageSlot) &&
+                CLodRtTakeCoarseCutWithoutTraversal(partMetadata, part, rec.drawRecordIndex, portal.instanceName,
+                    ClodComposeAssemblyModel(instanceTransformIndex, portal.instanceName), rec.viewId)) {
+                portal.openFor.rays = false;
+                if (!portal.openFor.raster) {
+                    return;
+                }
+            }
+        }
+#endif
         uint portalIndex = 0u;
         InterlockedAdd(nextCounter[0], 1u, portalIndex);
         if (portalIndex >= CLodListCapacity(CLOD_LIST_NODES)) {

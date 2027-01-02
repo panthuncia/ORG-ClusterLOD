@@ -2233,7 +2233,7 @@ void CLodRayTracingSystem::RecordSceneEnd(org::RecordingContext& recording, cons
     commands.CopyBufferRegion(m_slabTable.Handle(), 0u, m_slabUpload.Handle(), tableBase, sizeof(m_slabWords));
     Transition(commands, { m_slabTable.Handle() }, kCopyDest, kUav);
 
-    RecordSceneClear(recording, pipelines, m_coarseCut, m_coarseCut.bytes); // Culling starts with it empty next frame.
+    RecordSceneClear(recording, pipelines, m_coarseCut, CLOD_RT_COARSE_RECORDS_OFFSET); // Culling starts with it empty next frame.
     // The next frame: the tails, its frame number, an empty request list.
     const org::modules::record::MiscConstants end = CacheConstants();
     recording.BindComputePipeline(pipelines.cacheEnd);

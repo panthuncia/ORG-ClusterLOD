@@ -213,7 +213,7 @@ static void Phase1(World& world, Lists& lists)
 	g_lists = &lists;
 	for (const uint counter : { kNodeCountA, kNodeCountB, kLeafCount, kRunCount, kVoxelLeafCount, kRequestCounter }) Count(counter) = 0u;
 	for (const uint buffer : { kReplayState, kUsedPages }) std::fill(world.heap[buffer].begin(), world.heap[buffer].end(), 0u);
-	std::fill_n(world.heap[kCoarseCut].begin() + CLOD_RT_COARSE_MESH_TABLE_BYTES / 4u, 64u, 0u);
+	std::fill_n(world.heap[kCoarseCut].begin() + CLOD_RT_COARSE_MESH_TABLE_OFFSET / 4u, 64u, 0u);
 	world.heap[kCoarseCut][0] = 0u;
 
 	CullObjects(kDraws, world.rasterDraws);
@@ -229,8 +229,11 @@ static void Phase1(World& world, Lists& lists)
 		const uint* row = replay.data() + (CLOD_REPLAY_MESHLET_REGION_OFFSET + i * CLOD_MESHLET_REPLAY_STRIDE_BYTES) / 4u;
 		lists.replayed.push_back({ 1u + row[1], row[0], row[2] ^ row[3] << 20u, row[4], row[5] });
 	}
+	const auto record = [&](uint i) { return world.heap[kCoarseCut].data() + (CLOD_RT_COARSE_RECORDS_OFFSET + i * CLOD_RT_COARSE_RECORD_BYTES) / 4u; };
 	for (uint i = 0u; i < world.heap[kCoarseCut][0]; ++i) {
-		lists.coarse.push_back({ world.heap[kCoarseCut][4u + i * 2u], world.heap[kCoarseCut][5u + i * 2u], 0u, 0u, 0u });
+		const uint* taker = record(i);
+		const uint first = world.heap[kCoarseCut][CLOD_RT_COARSE_MESH_TABLE_OFFSET / 4u + taker[2]] - 1u;
+		if (first != i) lists.coarse.push_back({ taker[0], taker[1], record(first)[0], record(first)[1], taker[2] });
 	}
 }
 

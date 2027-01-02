@@ -52,6 +52,9 @@ inline constexpr Fault kFaults[] = {
 	{ "clusters that do not write depth are in both lists", "include/clodClusterCull.hlsli", "                    lateEmit = survives;\n#endif\n                    survives = false;",
 		"                    lateEmit = survives;\n#endif" },
 	{ "every cluster of a mesh is late", "include/clodClusterCull.hlsli", "                if (lateCluster) {", "                if (g_world->draws[b.drawRecordIndex].late != 0u) {" },
+	{ "raster loses the placements that rays take a shortcut for", "computeCulling.hlsl", "                if (!portal.openFor.raster) {", "                if (true) {" },
+	{ "placements share clusters that raster keeps of some", "computeCulling.hlsl",
+		"            && !CLodDrawMixesRayTracingCoverage(instanceData, clodMeshMetadata)", "" },
 	{ "levels that are missing are not reported", "computeCulling.hlsl", "    CLodNoteTraversalDropped(nodeCounter[0]);\n", "" },
 };
 

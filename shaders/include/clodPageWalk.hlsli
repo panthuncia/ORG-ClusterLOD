@@ -457,6 +457,7 @@ struct CLodWalkPortal
     CLodWalkFor openFor;
     uint nodeName;
     uint instanceName; // the transform of all that is below
+    uint reference; // of the part behind it, 0 for the portal's own
 };
 
 // The entry of the clusters that stand for the portal's part in raster's branch.
@@ -584,7 +585,8 @@ CLodWalkPortal CLodWalkOpenPortal(CLodPageNode node, uint nodeName, CLodPartPage
     }
     const uint instanceWord = slab.Load(pageBytes + header.instancesOffset * CLOD_PAGE_SECTION_UNIT + record.instance * CLOD_PART_INSTANCE_STRIDE +
         CLOD_PART_INSTANCE_RECORD_PART_NAME_BYTE_OFFSET);
-    const uint directory = CLodEnterReference(page.directory, instanceWord & 0x1FFFFu);
+    portal.reference = instanceWord & 0x1FFFFu;
+    const uint directory = CLodEnterReference(page.directory, portal.reference);
     const uint target = CLodPageInPart(directory, CLodPortalNodeEntry(record));
     if (target == CLOD_PAGE_NONE)
     {

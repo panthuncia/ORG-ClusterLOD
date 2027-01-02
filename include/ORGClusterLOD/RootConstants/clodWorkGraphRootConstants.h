@@ -44,8 +44,8 @@
 #define CLOD_WG_DYNAMIC_WIND_BOUNDS_CACHE_GENERATION UintRootConstant39
 #define CLOD_WG_DYNAMIC_WIND_VISIBLE_MEMBERSHIP_DESCRIPTOR_INDEX UintRootConstant40
 
-// Bound only when CLOD_RT_VIEW is set. Raw: [consumer count, 3 unused][consumers: draw, provider draw][one word per mesh:
-// the first draw + 1 that qualified].
+// Bound only where culling lists clusters for rays. Instances that select exactly their mesh's coarsest level: CLOD_RT_COARSE_* in
+// clodRayTracingSetupRootConstants.h.
 #define CLOD_WG_RT_COARSE_CUT_DESCRIPTOR_INDEX UintRootConstant47
 // Unified main view (CLOD_UNIFIED_RT): the ray tracing view's cluster list, which phase 1 also writes.
 #define CLOD_WG_RT_VISIBLE_CLUSTERS_DESCRIPTOR_INDEX UintRootConstant17

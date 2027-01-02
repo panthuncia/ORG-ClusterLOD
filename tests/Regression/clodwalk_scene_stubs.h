@@ -80,6 +80,10 @@ ClodInstanceTransform ClodLoadAssemblyInstanceTransform(ClodDrawRecord record, u
 	return transform;
 }
 bool CLodDrawIsRayTracingCovered(ClodMeshTemplate mesh, CLodMeshMetadata) { return g_world->draws[mesh.materialSlotBase].covered; }
+bool CLodDrawMixesRayTracingCoverage(ClodMeshTemplate mesh, CLodMeshMetadata)
+{
+	return g_world->draws[mesh.materialSlotBase].displaced || g_world->draws[mesh.materialSlotBase].late == 2u;
+}
 bool ClodTestClusterDisplaces(uint draw, uint page, uint cluster)
 {
 	return g_world->draws[draw].displaced && g_world->Says(Test::Displaced, draw, page, cluster, 0u);

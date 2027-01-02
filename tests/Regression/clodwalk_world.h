@@ -64,7 +64,7 @@ struct Lists {
 	std::vector<Row> late;     // triangle clusters that do not write depth
 	std::vector<Row> voxels;   // voxel leaves
 	std::vector<Row> rays;     // triangle clusters
-	std::vector<Row> coarse;   // instances with another's clusters
+	std::vector<Row> coarse;   // instances with another's clusters: draw and placement, the other's, their part
 	std::vector<Row> replayed; // nodes and clusters that phase 1 gave to phase 2
 	std::vector<Row> requests;
 	std::vector<uint32_t> used; // the bits of kUsedPages

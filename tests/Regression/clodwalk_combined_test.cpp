@@ -1,6 +1,6 @@
 // One walk of the cluster hierarchy for raster and rays gives what two walks give (BasicRenderer/docs/clod-combined-culling.md).
 //
-//   clodwalk_combined_test agree|faults|settles [seed] [count]
+//   clodwalk_combined_test agree|faults|settles|placements [seed] [count]
 //
 // The shaders themselves are run, turned into C++ (clodwalk_hlsl_to_cpp.cpp, clodwalk_variant.cpp): the object, node, leaf and cluster
 // kernels for raster alone, for rays alone and for both, and raster's phase 2. The hierarchies are random and need not make sense: pages
@@ -12,6 +12,8 @@
 //           those kept for raster are the same. Rays keep, if they may, what a view of theirs that streams keeps, and ask for nothing. Raster asks its camera as often as alone. The walk reads no more nodes than the two together.
 //           Where levels are missing, that is reported
 //           With routes, the clusters that do not write depth are in the late list, and nothing else changes
+//   placements  placements that select exactly their part's coarsest level list it once, for the first; the others take it from
+//           there.
 //   faults  each fault of clodwalk_faults.h, put into the shaders, is noticed
 #include <algorithm>
 #include <bit>
@@ -19,6 +21,9 @@
 #include <cstdlib>
 #include <random>
 #include <string>
+
+#define CLOD_ROOT_CONSTANT_SLOTS_H // only the layout of a buffer
+#include <ORGClusterLOD/RootConstants/clodRayTracingSetupRootConstants.h>
 
 #include "clodwalk_faults.h"
 #include "clodwalk_world.h"
@@ -40,6 +45,7 @@ constexpr uint32_t kFirstInstance = 3968u, kMaxInstances = 6u, kFirstPortal = 43
 constexpr uint32_t kClusterStride = 64u, kDirectory = 5568u, kReferences = 8u;
 constexpr uint32_t kTriangleMagic = 0x4C435254u, kUnloadable = 0x80000000u, kNoSource = 0xFFFFu;
 constexpr uint32_t kPoolBufferBits = 18u;
+constexpr uint32_t kTraced = 1u, kVoxelsStandIn = 2u; // flags of a node
 
 struct Random {
 	std::mt19937 engine;
@@ -94,6 +100,72 @@ public:
 		for (uint32_t part = static_cast<uint32_t>(m_parts.size()); part-- > 0u;) BuildPart(part);
 		Store(place, everythingIn);
 		BuildDraws();
+	}
+
+	// Each draw places one part through portals that rays take at any distance; the part is one leaf, which every view selects.
+	void BuildPlacements(uint32_t draws, uint32_t placements)
+	{
+		World& w = m_world;
+		std::ranges::fill(w.percent, 0u); // nothing is hidden
+		w.percent[static_cast<uint32_t>(Test::Displaced)] = 50u; // of a displaced draw
+		w.capacity = 1u << 16u;
+		w.levels = 8u;
+		m_parts.resize(2u);
+		for (uint32_t index = 0u; index < 2u; ++index) {
+			m_parts[index].pages.resize(1u);
+			m_parts[index].pages[0].address = (index + 1u) * 2u;
+			for (uint32_t& reference : m_references[index]) reference = 1u;
+		}
+		const auto node = [](Page& page, uint32_t block, uint32_t word, uint32_t content) {
+			page.At(block * 64u) = word;
+			page.At(block * 64u + 4u) = content;
+			for (const uint32_t sphere : { 16u, 32u }) page.Put(block * 64u + sphere + 12u, 1.0f);
+			for (uint32_t channel = 0u; channel < 3u; ++channel) page.Put(block * 64u + 48u + channel * 4u, 3.0e38f);
+		};
+		constexpr uint32_t kBothBranches = 3u << 2u;
+		Page& root = m_parts[0].pages[0];
+		root.nodes = 1u + placements;
+		node(root, 2u, placements << 5u, 3u);
+		root.At(kFirstLink + 12u) = asuint(1.0f); // one link, without an error: far away
+		root.At(kFirstLink + 28u) = 1u << 15u;
+		for (uint32_t i = 0u; i < placements; ++i) {
+			node(root, 3u + i, 3u | kBothBranches | (kTraced | kVoxelsStandIn) << 9u, i);
+			root.At(kFirstInstance + i * 64u + 48u) = 1u;
+			root.At(kFirstPortal + i * 16u) = i | (1u | 1u << 15u) << 16u;
+			root.At(kFirstPortal + i * 16u + 4u) = 2u;
+			root.At(kFirstPortal + i * 16u + 8u) = kNoSource | kNoSource << 16u;
+		}
+		Page& leaf = m_parts[1].pages[0];
+		leaf.nodes = 1u;
+		node(leaf, 2u, 1u | kBothBranches | kTraced << 9u, 0u);
+		leaf.At(2u * 64u + 8u) = kClusters << 16u;
+		for (uint32_t index = 0u; index < 2u; ++index) Headers(index);
+		Store(4u, true);
+		w.draws.clear();
+		w.heap[kDraws].clear();
+		for (uint32_t i = 0u; i < draws; ++i) {
+			Draw draw;
+			for (uint32_t axis = 0u; axis < 3u; ++axis) (&draw.model[axis].x)[axis] = 1.0f;
+			draw.model[3] = { static_cast<float>(i) * 20.0f, 0.0f, -500.0f, 1.0f };
+			draw.covered = true;
+			w.draws.push_back(draw);
+			w.heap[kDraws].insert(w.heap[kDraws].end(), { i, 1u });
+		}
+		w.rasterDraws = draws;
+		w.lateDraws = 0u;
+		w.heap[kLateDraws].assign(2u, 0u);
+		w.heap[kGenerations].assign(draws, 1u);
+		SetCoarse(true);
+	}
+	// What the store writes for the placed part: that every view selects its one level. Without it, each placement is walked.
+	void SetCoarse(bool known)
+	{
+		std::vector<uint32_t>& metadata = m_world.heap[kMetadata];
+		for (uint32_t index = 0u; index < 2u; ++index) {
+			metadata[index * 16u + 4u] = asuint(-1.0f);
+			metadata[index * 16u + 5u] = asuint(index == 1u && known ? 3.0e38f : 0.0f); // 0: what opens portals
+			metadata[index * 16u + 13u] = 0u;
+		}
 	}
 
 	uint32_t PartCount() const { return static_cast<uint32_t>(m_parts.size()); }
@@ -221,6 +293,12 @@ private:
 		}
 		part.pages[0].nodes = 1u;
 		Node(index, 0u, 2u, 0u);
+		Headers(index);
+	}
+
+	void Headers(uint32_t index)
+	{
+		Part& part = m_parts[index];
 		for (uint32_t entry = 0u; entry < part.pages.size(); ++entry) {
 			Page& page = part.pages[entry];
 			page.At(0u) = kTriangleMagic;
@@ -330,7 +408,7 @@ void Prepare(World& w)
 	for (const uint32_t counter : { kNodeCountA, kNodeCountB, kLeafCount, kRunCount, kVoxelLeafCount }) w.heap[counter].assign(1u, 0u);
 	for (const uint32_t list : { kNodesA, kNodesB, kLeaves, kVoxelLeaves }) w.heap[list].assign(3u << 16u, 0u);
 	w.heap[kRuns].assign(5u << 16u, 0u);
-	w.heap[kCoarseCut].assign((16u + (8u << 18u) + (4u << 18u)) / 4u, 0u);
+	w.heap[kCoarseCut].assign(CLOD_RT_COARSE_BUFFER_BYTES / 4u, 0u);
 	// The camera, at the origin without a turn. It looks along -z; its other planes are as far away as can be.
 	std::vector<float> camera(4u + 5u * 16u + 6u * 4u + 4u, 0.0f);
 	for (uint32_t matrix = 0u; matrix < 5u; ++matrix) {
@@ -559,6 +637,48 @@ int Settles(World& world, uint32_t seed, uint32_t count)
 	return 0;
 }
 
+int Placements(World& world)
+{
+	constexpr uint32_t kTrees = 40u, kPlacements = kMaxInstances, kAll = kTrees * kPlacements;
+	using Instance = std::pair<uint32_t, uint32_t>;
+	for (const char* name : { "rays", "both_voxels" }) {
+		const Walk& walk = Find(name);
+		for (const bool displaced : { false, true }) { // the last draw, whose placements do not have all of the part's clusters
+			Builder builder(world, 1u, false);
+			builder.BuildPlacements(kTrees, kPlacements);
+			world.draws.back().displaced = displaced;
+			Lists shared, walked;
+			walk.phase1(world, shared);
+			builder.SetCoarse(false);
+			walk.phase1(world, walked);
+			if (!walked.coarse.empty() || (!displaced && walked.rays.size() != size_t{ kAll } * kClusters)) {
+				std::printf("BROKEN: %s lists %zu clusters for rays without sharing, and %zu placements share\n", name, walked.rays.size(), walked.coarse.size());
+				return 2;
+			}
+			const uint32_t own = displaced ? kPlacements : 0u; // placements that are walked beside the first
+			if (shared.coarse.size() != kAll - 1u - own || shared.rays.size() > size_t{ 1u + own } * kClusters) {
+				std::printf("FAIL %s: %u placements of one part, of them %u with clusters of their own, list %zu clusters for rays, and %zu share\n", name, kAll, own,
+					shared.rays.size(), shared.coarse.size());
+				return 1;
+			}
+			// With the other's clusters as its own, each has what it has when it is walked.
+			std::vector<Row> all = shared.rays;
+			for (const Row& taker : shared.coarse) {
+				for (const Row& row : shared.rays) {
+					if (Instance(row[0], row[1]) == Instance(taker[2], taker[3])) all.push_back({ taker[0], taker[1], row[2], row[3], row[4] });
+				}
+			}
+			for (const std::string& difference : { Same("rays' clusters of all placements", walked.rays, all), Same("raster's clusters", walked.raster, shared.raster) }) {
+				if (difference.empty()) continue;
+				std::printf("FAIL %s: %s\n", name, difference.c_str());
+				return 1;
+			}
+			std::printf("%s: %u placements list %zu clusters for rays, %zu walked one by one\n", name, kAll, shared.rays.size(), walked.rays.size());
+		}
+	}
+	return 0;
+}
+
 int Faults(World& world, uint32_t seed, uint32_t count)
 {
 	int missed = 0;
@@ -590,8 +710,9 @@ int main(int argc, char** argv)
 	World world;
 	Prepare(world);
 	if (mode == "agree") return Agree(world, seed, count);
+	if (mode == "placements") return Placements(world);
 	if (mode == "faults") return Faults(world, seed, count);
 	if (mode == "settles") return Settles(world, seed, count);
-	std::puts("usage: clodwalk_combined_test agree|faults|settles [seed] [count]");
+	std::puts("usage: clodwalk_combined_test agree|faults|settles|placements [seed] [count]");
 	return 2;
 }

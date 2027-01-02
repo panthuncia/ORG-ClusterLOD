@@ -1376,7 +1376,8 @@ uint CLodRtPlacementOwnersBase()
     return CLOD_RT_SCENE_DRAW_TABLE_ENTRIES * 16u;
 }
 
-uint CLodRtInstanceKey(uint draw, uint transformIndex)
+// claim: false for a key that another pass claimed; INVALID when none did.
+uint CLodRtInstanceKey(uint draw, uint transformIndex, bool claim)
 {
     if (draw >= CLOD_RT_SCENE_DRAW_KEYS) {
         return CLOD_RT_INVALID_KEY;
@@ -1393,9 +1394,12 @@ uint CLodRtInstanceKey(uint draw, uint transformIndex)
     uint slot = CLodRtPlacementMix(transformIndex ^ CLodRtPlacementMix(draw + 0x9E3779B9u)) % placements;
     for (uint probe = 0u; probe < CLOD_RT_PLACEMENT_PROBES; ++probe) {
         uint64_t previous = 0ull;
-        drawTable.InterlockedCompareExchange64(CLodRtPlacementOwnersBase() + slot * 8u, 0ull, owner, previous);
-        if (previous == 0ull || previous == owner) {
+        drawTable.InterlockedCompareExchange64(CLodRtPlacementOwnersBase() + slot * 8u, 0ull, claim ? owner : 0ull, previous);
+        if (previous == owner || (claim && previous == 0ull)) {
             return CLOD_RT_SCENE_DRAW_KEYS + slot;
+        }
+        if (previous == 0ull) {
+            break;
         }
         slot = slot + 1u == placements ? 0u : slot + 1u;
     }
@@ -1527,7 +1531,7 @@ void CLodRtCountCS(uint3 id : SV_DispatchThreadID)
     const uint4 packed = CLodRtLoadCluster(id.x);
     const uint draw = CLodVisibleClusterInstanceID(packed);
     const uint transformIndex = CLodRtClusterTransform(id.x);
-    const uint key = CLodRtInstanceKey(draw, transformIndex);
+    const uint key = CLodRtInstanceKey(draw, transformIndex, true);
     RWByteAddressBuffer counters = ResourceDescriptorHeap[CLOD_RT_SCENE_COUNTERS_UAV];
     if (key == CLOD_RT_INVALID_KEY) {
         counters.InterlockedAdd(CLOD_RT_COUNTER_DROPPED_CLUSTERS * 4u, 1u);
@@ -1636,20 +1640,36 @@ void CLodRtAllocateCS(uint3 id : SV_DispatchThreadID)
     }
 }
 
-// Instances that took the coarsest level from another draw of the mesh without being traversed.
+// Instances, draws and placements alike, that take the coarsest level from another of the mesh without being traversed.
 [numthreads(64, 1, 1)]
 void CLodRtAddCoarseConsumersCS(uint3 id : SV_DispatchThreadID)
 {
     RWByteAddressBuffer coarse = ResourceDescriptorHeap[CLOD_RT_SCENE_COARSE_CUT_UAV];
-    if (id.x >= min(coarse.Load(0u), CLOD_RT_COARSE_CONSUMER_CAPACITY)) {
+    if (id.x >= min(coarse.Load(0u), CLOD_RT_COARSE_RECORD_CAPACITY)) {
         return;
     }
-    const uint2 pair = coarse.Load2(16u + id.x * 8u);
+    const uint3 record = coarse.Load3(CLOD_RT_COARSE_RECORDS_OFFSET + id.x * CLOD_RT_COARSE_RECORD_BYTES);
+    const uint first = coarse.Load(CLOD_RT_COARSE_MESH_TABLE_OFFSET + record.z * 4u) - 1u;
+    if (first == id.x) {
+        return; // Traversed: it is in the list.
+    }
+    const uint2 provider = coarse.Load2(CLOD_RT_COARSE_RECORDS_OFFSET + first * CLOD_RT_COARSE_RECORD_BYTES);
     RWByteAddressBuffer counters = ResourceDescriptorHeap[CLOD_RT_SCENE_COUNTERS_UAV];
     RWByteAddressBuffer drawTable = ResourceDescriptorHeap[CLOD_RT_SCENE_DRAW_TABLE_UAV];
-    const uint providerRow = drawTable.Load(pair.y * CLOD_RT_DRAW_ENTRY_BYTES);
+    const uint providerKey = CLodRtInstanceKey(provider.x, provider.y, false);
+    const uint providerRow = providerKey == CLOD_RT_INVALID_KEY ? 0u : drawTable.Load(providerKey * CLOD_RT_DRAW_ENTRY_BYTES);
+    RWStructuredBuffer<uint> instanceList = ResourceDescriptorHeap[CLOD_RT_SCENE_INSTANCE_LIST_UAV];
     if (providerRow == 0u) {
         return; // Nothing of this mesh was selected, which means nothing it needs has a CLAS yet.
+    }
+    if (providerRow > CLOD_RT_SCENE_INSTANCE_CAPACITY || instanceList[providerRow - 1u] != providerKey) {
+        counters.InterlockedAdd(CLOD_RT_COUNTER_DROPPED_INSTANCES * 4u, 1u); // It had no row itself: this is its key yet.
+        return;
+    }
+    const uint key = CLodRtInstanceKey(record.x, record.y, true);
+    if (key == CLOD_RT_INVALID_KEY) {
+        counters.InterlockedAdd(CLOD_RT_COUNTER_DROPPED_INSTANCES * 4u, 1u);
+        return;
     }
     uint row = 0u;
     counters.InterlockedAdd(CLOD_RT_COUNTER_INSTANCES * 4u, 1u, row);
@@ -1657,11 +1677,10 @@ void CLodRtAddCoarseConsumersCS(uint3 id : SV_DispatchThreadID)
         counters.InterlockedAdd(CLOD_RT_COUNTER_DROPPED_INSTANCES * 4u, 1u);
         return;
     }
-    RWStructuredBuffer<uint> instanceList = ResourceDescriptorHeap[CLOD_RT_SCENE_INSTANCE_LIST_UAV];
     RWStructuredBuffer<uint> instanceBlas = ResourceDescriptorHeap[CLOD_RT_SCENE_INSTANCE_BLAS_UAV];
-    instanceList[row] = pair.x;
+    instanceList[row] = key;
     RWStructuredBuffer<uint4> instanceRows = ResourceDescriptorHeap[CLOD_RT_SCENE_INSTANCE_ROWS_UAV];
-    instanceRows[row] = uint4(pair.x, CLOD_ASSEMBLY_TRANSFORM_SENTINEL, 0u, 0u);
+    instanceRows[row] = uint4(record.xy, instanceRows[providerRow - 1u].z, 0u); // The same part takes as many materials.
     instanceBlas[row] = CLOD_RT_INSTANCE_BLAS_VIA_ROW | (providerRow - 1u);
     counters.InterlockedAdd(CLOD_RT_COUNTER_COARSE_CONSUMERS * 4u, 1u);
 }
@@ -1673,7 +1692,7 @@ void CLodRtAllocateFinishCS()
     counters.Store(CLOD_RT_COUNTER_BLAS_ARGS * 4u, min(counters.Load(CLOD_RT_COUNTER_BLAS_ARGS * 4u), CLOD_RT_SCENE_BLAS_CAPACITY));
     counters.Store(CLOD_RT_COUNTER_CLUSTERS * 4u, min(counters.Load(CLOD_RT_COUNTER_CLUSTERS * 4u), CLOD_RT_SCENE_REFERENCE_CAPACITY));
     counters.Store(CLOD_RT_COUNTER_TLAS_INSTANCES * 4u, min(counters.Load(CLOD_RT_COUNTER_INSTANCES * 4u), CLOD_RT_SCENE_INSTANCE_CAPACITY));
-    StructuredBuffer<uint> rawCounter = ResourceDescriptorHeap[CLOD_RT_SCENE_CLUSTER_COUNTER_SRV]; // EXPERIMENT: demand, unclamped
+    StructuredBuffer<uint> rawCounter = ResourceDescriptorHeap[CLOD_RT_SCENE_CLUSTER_COUNTER_SRV]; // Culling keeps it to the capacity.
     counters.Store(CLOD_RT_COUNTER_LIST_CLUSTERS * 4u, rawCounter[0]);
 }
 
@@ -1684,7 +1703,7 @@ void CLodRtPlaceCS(uint3 id : SV_DispatchThreadID)
         return;
     }
     const uint4 packed = CLodRtLoadCluster(id.x);
-    const uint key = CLodRtInstanceKey(CLodVisibleClusterInstanceID(packed), CLodRtClusterTransform(id.x));
+    const uint key = CLodRtInstanceKey(CLodVisibleClusterInstanceID(packed), CLodRtClusterTransform(id.x), false);
     if (key == CLOD_RT_INVALID_KEY) {
         return;
     }
