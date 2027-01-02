@@ -245,7 +245,7 @@ static void Phase2(World& world, Lists& lists)
 	g_lists = &lists;
 	// SeedFromOcclusionReplay.
 	const uint replayedNodes = world.heap[kReplayState][0], replayedClusters = world.heap[kReplayState][1];
-	Count(kNodeCountA) = Count(kRunCount) = 0u;
+	Count(kNodeCountA) = Count(kRunCount) = Count(kLeafCount) = 0u;
 	Shared(true);
 	CLOD_PC_FRONTIER_OUTPUT_DESCRIPTOR_INDEX = kNodesA;
 	CLOD_PC_FRONTIER_OUTPUT_COUNT_DESCRIPTOR_INDEX = kNodeCountA;
@@ -253,6 +253,7 @@ static void Phase2(World& world, Lists& lists)
 	Shared(true);
 	CLOD_PC_CLUSTER_OUTPUT_DESCRIPTOR_INDEX = kRuns;
 	CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX = kRunCount;
+	CLOD_PC_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX = kLeafCount; // of voxel clusters, none here: clodcull_voxel_cluster_occlusion_gpu.cpp has them
 	Threads(min(replayedClusters, world.capacity), 32u, [](uint i) { SeedPureComputeReplayClustersCS({ i, 0u, 0u }); });
 	CullRuns(true);
 

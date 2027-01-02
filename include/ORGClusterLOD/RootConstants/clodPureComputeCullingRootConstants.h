@@ -14,6 +14,9 @@
 // ExpandPureComputeVoxelLeavesCS): CLOD_LIST_VOXEL_LEAVES. A leaf past its end is drawn without its clusters' live bounds tests.
 #define CLOD_PC_VOXEL_LEAF_OUTPUT_DESCRIPTOR_INDEX UintRootConstant33
 #define CLOD_PC_VOXEL_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX UintRootConstant34
+// Of PureComputeSkinnedVoxelClustersCS, in views that replay voxel clusters: 1 when its clusters are at the end of the list of cluster
+// runs, the first in the last place.
+#define CLOD_PC_VOXEL_CLUSTERS_FROM_END UintRootConstant22
 #define CLOD_PC_OBJECT_CULL_ACTIVE_DRAW_COUNT UintRootConstant20
 #define CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX UintRootConstant21
 #define CLOD_PC_OBJECT_CULL_ACTIVE_DRAW_SET_SRV_INDEX UintRootConstant24

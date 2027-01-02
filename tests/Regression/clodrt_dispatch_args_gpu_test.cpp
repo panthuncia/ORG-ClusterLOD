@@ -56,7 +56,7 @@ std::vector<uint8_t> CompileArgsShader() {
 	}
 	text += "#include \"clodPureComputeCullingRootConstants.h\"\n#include \"orgDispatch.hlsli\"\n";
 	text += Function(source, "uint3 PureComputeDispatchGroups", "uint3") + "\n";
-	text += "void CLodNoteListWanted(uint list, uint wanted) {}\n";
+	text += "void CLodNoteListWanted(uint list, uint wanted, bool drawnAnyway) {}\n";
 	text += Function(source, "void BuildPureComputeDispatchArgsCS", "[numthreads");
 	text += "\n";
 	const std::vector<std::wstring> includes = { CLOD_ROOT_CONSTANTS_DIR, ORG_MODULE_SHADERS_DIR };
