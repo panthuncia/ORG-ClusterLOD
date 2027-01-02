@@ -94,7 +94,9 @@ void CLodNoteListWanted(uint list, uint wanted)
         const uint first = CLOD_LIST_DEMAND_FIRST + view * CLOD_LIST_DEMAND_STRIDE;
         const uint capacity = CLodListCapacity(list);
         InterlockedMax(demand[first + list], wanted);
-        InterlockedAdd(demand[first + CLOD_LIST_DROPPED], wanted - min(wanted, capacity));
+        if (list != CLOD_LIST_VOXEL_LEAVES) { // what finds no place there is drawn all the same
+            InterlockedAdd(demand[first + CLOD_LIST_DROPPED], wanted - min(wanted, capacity));
+        }
     }
 }
 
@@ -871,7 +873,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
                     ResourceDescriptorHeap[CLOD_PC_VOXEL_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX];
                 uint voxelLeafIndex = 0u;
                 InterlockedAdd(voxelLeafCounter[0], 1u, voxelLeafIndex);
-                if (voxelLeafIndex < CLOD_PC_VOXEL_LEAF_CAPACITY)
+                if (voxelLeafIndex < CLodListCapacity(CLOD_LIST_VOXEL_LEAVES))
                 {
                     RWStructuredBuffer<PureComputeTraverseNodeRecord> voxelLeaves =
                         ResourceDescriptorHeap[CLOD_PC_VOXEL_LEAF_OUTPUT_DESCRIPTOR_INDEX];
@@ -1151,7 +1153,7 @@ void ExpandPureComputeVoxelLeavesCS(const uint3 dispatchThreadID : SV_DispatchTh
     RWStructuredBuffer<PureComputeClusterRunRecord> voxelClusters = ResourceDescriptorHeap[CLOD_PC_CLUSTER_OUTPUT_DESCRIPTOR_INDEX];
     RWStructuredBuffer<uint> voxelClusterCounter = ResourceDescriptorHeap[CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX];
     const uint index = OrgDispatchLinearThread(dispatchThreadID.xy, 64u);
-    if (index >= min(voxelLeafCount[0], CLOD_PC_VOXEL_LEAF_CAPACITY)) {
+    if (index >= min(voxelLeafCount[0], CLodListCapacity(CLOD_LIST_VOXEL_LEAVES))) {
         return;
     }
 

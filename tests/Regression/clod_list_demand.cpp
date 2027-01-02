@@ -23,7 +23,8 @@ int main() {
 	expect(CLodListCapacityRevision() == 0u, "a list no graph has does not grow");
 
 	const CLodListCapacities first = CLodListCapacitiesFor(CLOD_LIST_VIEW_CAMERA, kVisible);
-	for (const uint32_t capacity : first.of) expect(capacity == 11u * kUnit, "a list holds the visible list, in whole units");
+	for (uint32_t list = 0u; list < CLOD_LIST_KINDS; ++list)
+		expect(first.of[list] == (list == CLOD_LIST_VOXEL_LEAVES ? 1u : 11u) * kUnit, "a list holds the visible list, in whole units; that of voxel leaves one unit");
 
 	leaves = 11u * kUnit;
 	CLodObserveListDemand(words);
@@ -38,6 +39,15 @@ int main() {
 	expect(CLodListCapacitiesFor(CLOD_LIST_VIEW_SHADOW, kVisible).of[CLOD_LIST_LEAVES] == 11u * kUnit, "the other views stay");
 	const auto unpacked = [&](uint32_t list) { return ((grown.Packed() >> (list * CLOD_LIST_CAPACITY_BITS)) & ((1u << CLOD_LIST_CAPACITY_BITS) - 1u)) * kUnit; };
 	for (uint32_t list = 0u; list < CLOD_LIST_KINDS; ++list) expect(unpacked(list) == grown.of[list], "the shader reads the same length");
+
+	auto& voxelLeaves = words[CLOD_LIST_VIEW_SHADOW * CLOD_LIST_DEMAND_STRIDE + CLOD_LIST_VOXEL_LEAVES];
+	voxelLeaves = kUnit;
+	CLodObserveListDemand(words);
+	expect(CLodListCapacityRevision() == 1u, "a list of voxel leaves that is just full stays");
+	voxelLeaves = kUnit + 1u;
+	CLodObserveListDemand(words);
+	expect(CLodListCapacityRevision() == 2u && CLodListCapacitiesFor(CLOD_LIST_VIEW_SHADOW, kVisible).of[CLOD_LIST_VOXEL_LEAVES] == 2u * kUnit,
+		"the list of voxel leaves grows like the others");
 
 	leaves = 0xFFFFFFFFu;
 	CLodObserveListDemand(words);

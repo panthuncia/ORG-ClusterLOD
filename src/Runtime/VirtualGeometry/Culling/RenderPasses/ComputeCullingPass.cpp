@@ -112,8 +112,7 @@ void ComputeCullingPass::CreateFrontiers()
     f.leafDispatchArgs = scalar(sizeof(DispatchArguments), "CLod Pure Compute Leaf Dispatch Args");
     f.clusterDispatchArgs = scalar(sizeof(DispatchArguments), "CLod Pure Compute Cluster Dispatch Args");
     if (m_voxelQueueTable.Enabled()) {
-        f.voxelLeaves = CreateWorkingBuffer(CLOD_PC_VOXEL_LEAF_CAPACITY, CLodPureComputeNodeFrontierStrideBytes, true,
-            "CLod Pure Compute Skinned Voxel Leaves", frontierUsage);
+        f.voxelLeaves = frontier(CLOD_LIST_VOXEL_LEAVES, CLodPureComputeNodeFrontierStrideBytes, "CLod Pure Compute Skinned Voxel Leaves");
         f.voxelLeafCounter = scalar(sizeof(uint32_t), "CLod Pure Compute Skinned Voxel Leaf Counter");
     }
 }
@@ -537,6 +536,7 @@ void ComputeCullingPass::Update(const org::UpdateExecutionContext& executionCont
         for (const auto& nodes : {f.currentNodes, f.nextNodes}) nodes->ResizeStructured(m_listCapacities.of[CLOD_LIST_NODES]);
         f.leaves->ResizeStructured(m_listCapacities.of[CLOD_LIST_LEAVES]);
         f.clusters->ResizeStructured(m_listCapacities.of[CLOD_LIST_RUNS]);
+        if (f.voxelLeaves) f.voxelLeaves->ResizeStructured(m_listCapacities.of[CLOD_LIST_VOXEL_LEAVES]);
         for (const auto& scalar : {f.currentNodeCounter, f.nextNodeCounter, f.leafCounter,
                  f.clusterCounter, f.nodeDispatchArgs, f.leafDispatchArgs, f.clusterDispatchArgs})
             scalar->ResizeStructured(1u);

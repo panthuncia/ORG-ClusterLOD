@@ -516,7 +516,7 @@ private:
         UavBarrier({frontiers.clusterCounter});
         ReclaimArgs(frontiers.leafDispatchArgs, m_leafArgsInUse);
         BuildDispatchArgs(frontiers.voxelLeafCounter, frontiers.leafDispatchArgs, kTraverseThreadsPerGroup,
-            CLOD_PC_VOXEL_LEAF_CAPACITY, CLOD_LIST_KINDS);
+            m_bindings.listCapacities.of[CLOD_LIST_VOXEL_LEAVES], CLOD_LIST_VOXEL_LEAVES);
         UavToIndirect({frontiers.leafDispatchArgs});
         Bind(m_programs->expandVoxelLeaves);
         RootConstants constants = m_shared;

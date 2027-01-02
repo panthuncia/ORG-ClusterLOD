@@ -11,10 +11,9 @@
 // CLOD_WG_VISIBLE_CLUSTER_TRANSFORM_INDICES_DESCRIPTOR_INDEX in that slot.
 #define CLOD_PC_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX UintRootConstant42
 // The leaves of skinned voxels traversal defers to a kernel of their own (PureComputeSkinnedVoxelClustersCS, behind
-// ExpandPureComputeVoxelLeavesCS), and how many the buffer holds. A leaf past that is drawn without its clusters' live bounds tests.
+// ExpandPureComputeVoxelLeavesCS): CLOD_LIST_VOXEL_LEAVES. A leaf past its end is drawn without its clusters' live bounds tests.
 #define CLOD_PC_VOXEL_LEAF_OUTPUT_DESCRIPTOR_INDEX UintRootConstant33
 #define CLOD_PC_VOXEL_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX UintRootConstant34
-#define CLOD_PC_VOXEL_LEAF_CAPACITY 65536u
 #define CLOD_PC_OBJECT_CULL_ACTIVE_DRAW_COUNT UintRootConstant20
 #define CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX UintRootConstant21
 #define CLOD_PC_OBJECT_CULL_ACTIVE_DRAW_SET_SRV_INDEX UintRootConstant24
@@ -39,16 +38,17 @@
 // The lists of the traversal and how many entries each holds: for all of them in one constant, in units (CLodListCapacities::Packed).
 #define CLOD_PC_LIST_CAPACITIES UintRootConstant46
 #define CLOD_LIST_CAPACITY_UNIT 65536u
-#define CLOD_LIST_CAPACITY_BITS 10u
+#define CLOD_LIST_CAPACITY_BITS 8u
 #define CLOD_LIST_NODES 0u // of one level
 #define CLOD_LIST_LEAVES 1u
 #define CLOD_LIST_RUNS 2u // of clusters
-#define CLOD_LIST_KINDS 3u
+#define CLOD_LIST_VOXEL_LEAVES 3u // that deform
+#define CLOD_LIST_KINDS 4u
 
 // What a frame wanted of each, whether or not there was room: words in CLod::StreamingLoadCounter behind the count of requests, which the
 // streaming readback brings to the host each frame (CLodListDemand.h).
-#define CLOD_LIST_DROPPED CLOD_LIST_KINDS // the entries of all lists that found no place
-#define CLOD_LIST_DEMAND_STRIDE 4u
+#define CLOD_LIST_DROPPED CLOD_LIST_KINDS // the entries that found no place and are missing on the screen: not of CLOD_LIST_VOXEL_LEAVES
+#define CLOD_LIST_DEMAND_STRIDE (CLOD_LIST_KINDS + 1u)
 #define CLOD_LIST_VIEW_CAMERA 0u
 #define CLOD_LIST_VIEW_SHADOW 1u
 #define CLOD_LIST_VIEW_RAYS 2u

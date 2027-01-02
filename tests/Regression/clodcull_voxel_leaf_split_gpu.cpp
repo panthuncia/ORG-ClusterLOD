@@ -186,7 +186,7 @@ struct Programs {
 Result RunScene(Gpu& gpu, const Programs& programs, const Scene& scene, bool split) {
 	std::array<uint32_t, kRootConstants> constants{};
 	constants[20] = Gpu::Srv(kLeaves), constants[21] = Gpu::Srv(kLeafCount), constants[24] = Gpu::Uav(kClusters), constants[25] = Gpu::Uav(kClusterCount);
-	constants[46] = 1u | 1u << CLOD_LIST_CAPACITY_BITS | 1u << 2u * CLOD_LIST_CAPACITY_BITS;
+	for (uint32_t list = 0u; list < CLOD_LIST_KINDS; ++list) constants[46] |= 1u << list * CLOD_LIST_CAPACITY_BITS;
 	gpu.Write(kLeafCount, { scene.count });
 	gpu.Write(kClusterCount, { 0u });
 	gpu.Write(kNoted, { 0u, 0u });

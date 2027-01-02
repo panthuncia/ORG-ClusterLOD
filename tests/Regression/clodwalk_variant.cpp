@@ -116,7 +116,7 @@ static void Shared(bool phase2)
 	if (CLOD_UNIFIED_RT && g_world->raysKeepPages) CLOD_WG_FLAGS |= CLOD_WG_FLAG_RAYS_KEEP_PAGES;
 	CLOD_WG_VISIBLE_CLUSTERS_CAPACITY = g_world->capacity;
 	const uint units = g_world->capacity / CLOD_LIST_CAPACITY_UNIT;
-	CLOD_PC_LIST_CAPACITIES = units | units << CLOD_LIST_CAPACITY_BITS | units << 2u * CLOD_LIST_CAPACITY_BITS;
+	CLOD_PC_LIST_CAPACITIES = units | units << CLOD_LIST_CAPACITY_BITS | units << 2u * CLOD_LIST_CAPACITY_BITS | 1u << CLOD_LIST_VOXEL_LEAVES * CLOD_LIST_CAPACITY_BITS;
 	CLOD_WG_FORCED_LEVEL = g_world->forcedLevel;
 	CLOD_WG_OCCLUSION_REPLAY_BUFFER_DESCRIPTOR_INDEX = kReplay;
 	CLOD_WG_OCCLUSION_REPLAY_STATE_DESCRIPTOR_INDEX = kReplayState;
@@ -164,7 +164,7 @@ static void NoteUnfinished(uint nodeCount, bool phase2)
 static void TakeDeferredVoxels()
 {
 	const StructuredBuffer<PureComputeTraverseNodeRecord> leaves = ResourceDescriptorHeap[kVoxelLeaves];
-	for (uint i = 0u; i < min(Count(kVoxelLeafCount), CLOD_PC_VOXEL_LEAF_CAPACITY); ++i) {
+	for (uint i = 0u; i < min(Count(kVoxelLeafCount), CLodListCapacity(CLOD_LIST_VOXEL_LEAVES)); ++i) {
 		const TraverseNodeRecord rec = UnpackPureComputeTraverseNodeRecord(leaves[i]);
 		const uint name = rec.nodeIdPacked & CLOD_WALK_NODE_MASK;
 		const uint directory = CLodEnterPageOwner(name, CLodLoadPartPageHeader(CLodPageDescriptorIndex(name), CLodPageByteOffset(name)));
