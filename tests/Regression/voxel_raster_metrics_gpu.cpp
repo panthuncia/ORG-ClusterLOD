@@ -23,20 +23,6 @@ constexpr uint64_t kAll = ~uint64_t{ 0 };
 constexpr uint64_t kLayer = 0xFFFF; // the farthest 16 cells: a cell's number is x + 4 y + 16 z, and the camera looks down the z axis
 uint64_t Cell(uint32_t x, uint32_t y, uint32_t z) { return uint64_t{ 1 } << (x + 4u * y + 16u * z); }
 
-// A cube at a place in cubes, with its cells and their bounds.
-void Add(std::vector<uint32_t>& slab, std::array<uint32_t, 3> place, uint64_t cells) {
-	std::array<uint32_t, 3> low{ 3, 3, 3 }, high{};
-	for (uint32_t i = 0; i < 64; ++i)
-		if (cells >> i & 1u)
-			for (uint32_t a = 0; a < 3; ++a) {
-				const uint32_t at = i >> 2u * a & 3u;
-				low[a] = std::min(low[a], at);
-				high[a] = std::max(high[a], at);
-			}
-	const uint32_t bounds = low[0] | low[1] << 2 | low[2] << 4 | high[0] << 6 | high[1] << 8 | high[2] << 10;
-	slab.insert(slab.end(), { place[0] | place[1] << 10 | place[2] << 20, 0u, static_cast<uint32_t>(cells), static_cast<uint32_t>(cells >> 32), 0u, 0u, 0u, bounds });
-}
-
 struct Case {
 	const char* name;
 	Scenario scene;
@@ -106,13 +92,13 @@ std::vector<Case> Cases() {
 	return cases;
 }
 
-// The lanes' share: two cubes drawn cell by cell, 64 pixels and one, by two of the 32 lanes.
+// The lanes' share: two cubes drawn cell by cell, 64 cells of a pixel each and one. The 32 lanes take them in three goes of 32, 32 and 1.
 int LaneShare(Raster& raster) {
 	Scenario scene{ .bone = Move(0, 0, -100), .width = 0.1f, .cubes = 2, .parallel = true };
 	Add(scene.slab, { 0, 0, 0 }, kAll);
 	Add(scene.slab, { 1, 0, 0 }, Cell(0, 0, 0));
 	const Json json = Json::parse(org::clod::CLodVoxelRasterMetricsToJson(raster.Run(scene).metrics));
-	const double share = json["camera"]["phase1"]["ratios"].value("lanes_at_work_share", 0.0), expected = 65.0 / (32.0 * 64.0);
+	const double share = json["camera"]["phase1"]["ratios"].value("lanes_at_work_share", 0.0), expected = 65.0 / (32.0 * 3.0);
 	if (std::abs(share - expected) < 1e-9) return 0;
 	std::printf("  lanes at work: %g, expected %g\n", share, expected);
 	return 1;

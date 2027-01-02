@@ -391,22 +391,77 @@ bool VoxelRasterCubeSeen(int2 rectMin, int2 rectMax, uint pixelCount, uint nearD
     return seen;
 }
 
-// A cube cell by cell: each occupied cell in the pixels around its place, by the ray the trace has there. Where cells cover a pixel together,
-// the nearest one's depth stays, which is the trace's.
-void VoxelRasterDrawCells(in const VoxelRasterCellPlaces places, int2 rectMin, int2 rectMax, uint nearDepthBits, in const VoxelRasterScreen screen,
-    in const VoxelRasterCubeRays rays, uint2 cells, uint visibleClusterIndex, uint cubeOffset, RWTexture2D<uint64_t> visibilityBuffer)
+// Which bit is the n-th set one, n from 0. Any number when there are fewer.
+uint VoxelRasterNthSetBit(uint bits, uint n)
 {
-    [loop]
-    for (uint n = 0u; n < 64u && any(cells != 0u); ++n)
+    uint at = 0u;
+    [unroll]
+    for (uint half = 16u; half != 0u; half >>= 1u)
     {
-        const bool lower = cells.x != 0u;
-        const uint bits = lower ? cells.x : cells.y;
-        const uint cell = firstbitlow(bits) + (lower ? 0u : 32u);
-        cells = lower ? uint2(bits & (bits - 1u), cells.y) : uint2(0u, bits & (bits - 1u));
-        const float3 at = float3(cell & 3u, (cell >> 2u) & 3u, cell >> 4u);
+        const uint below = countbits((bits >> at) & ((1u << half) - 1u));
+        const bool upper = n >= below;
+        n -= upper ? below : 0u;
+        at += upper ? half : 0u;
+    }
+    return at;
+}
+
+// Cubes cell by cell: each occupied cell in the pixels around its place, by the ray the trace has there. Where cells cover a pixel together,
+// the nearest one's depth stays, which is the trace's.
+// Every lane comes with its cube, and with cellCount = 0 when the cube is not to be drawn this way. The cells of all 32 cubes are one row, and
+// lane i takes cells i, i + 32, ... of it, so that no lane waits for the cube with the most cells. A lane reads what it needs of a cell's cube
+// from the lane that placed it. Nothing is stored, so there is no limit to the cells. The fewer words are read, and the fewer are alive
+// together, the faster: the rectangle is packed, and the rays come after the cell's pixels.
+void VoxelRasterDrawCells(uint lane, uint cellCount, in const VoxelRasterCellPlaces places, int2 rectMin, int2 rectMax, uint nearDepthBits,
+    in const VoxelRasterScreen screen, in const VoxelRasterCubeRays rays, uint2 cells, uint visibleClusterIndex, uint cubeOffset,
+    RWTexture2D<uint64_t> visibilityBuffer)
+{
+    const uint total = WaveActiveSum(cellCount);
+    const uint firstCell = WavePrefixSum(cellCount);
+    // Past every cell for a cube without cells. By select, and no && in a wave operation's argument: both become branches, and DXC then moves the
+    // operation into them, where a lane sees only the lanes that went the same way (Regression_voxel_raster_cells looks for it).
+    const uint start = select(cellCount != 0u, firstCell, 0xFFFFFFFFu);
+    const uint drawn = WaveActiveBallot(cellCount != 0u).x;
+    const uint nthDrawn = VoxelRasterNthSetBit(drawn, lane) & 31u;
+#if CLOD_VOXEL_RASTER_METRICS
+    const uint2 laneBins = g_voxelMetricBins;
+#endif
+    [loop]
+    for (uint base = 0u; base < total; base += 32u)
+    {
+        // The cube of cell base + lane is the last one that starts at or before it.
+        const uint startedBefore = WaveActiveBallot(start < base).x;
+        const uint starts = WaveActiveBitOr(select(start - base < 32u, 1u << ((start - base) & 31u), 0u));
+        const uint started = countbits(startedBefore) + countbits(starts & (0xFFFFFFFFu >> (31u - lane)));
+        const uint owner = WaveReadLaneAt(nthDrawn, (started - 1u) & 31u);
+        const uint2 ownerCells = WaveReadLaneAt(cells, owner);
+        const uint n = base + lane - WaveReadLaneAt(firstCell, owner);
+        const uint lowerCells = countbits(ownerCells.x);
+        const uint cell = n < lowerCells ? VoxelRasterNthSetBit(ownerCells.x, n) : 32u + VoxelRasterNthSetBit(ownerCells.y, n - lowerCells);
+        const float3 at = float3(cell & 3u, (cell >> 2u) & 3u, (cell >> 4u) & 3u);
+
+        VoxelRasterCellPlaces ownerPlaces;
+        ownerPlaces.first = WaveReadLaneAt(places.first, owner);
+        ownerPlaces.perX = WaveReadLaneAt(places.perX, owner);
+        ownerPlaces.perY = WaveReadLaneAt(places.perY, owner);
+        ownerPlaces.perZ = WaveReadLaneAt(places.perZ, owner);
+        ownerPlaces.reach = WaveReadLaneAt(places.reach, owner);
+        const uint2 ownerRect = WaveReadLaneAt(uint2(rectMin) | (uint2(rectMax) << 16u), owner);
         int2 low;
         int2 high;
-        VoxelRasterCellPixels(places, at, rectMin, rectMax, low, high);
+        VoxelRasterCellPixels(ownerPlaces, at, int2(ownerRect & 0xFFFFu), int2(ownerRect >> 16u), low, high);
+        // Past the last cell.
+        high.y = base + lane < total ? high.y : low.y - 1;
+
+        const uint ownerDepthBits = WaveReadLaneAt(nearDepthBits, owner);
+        VoxelRasterCubeRays ownerRays;
+        ownerRays.origin = WaveReadLaneAt(rays.origin, owner);
+        ownerRays.perX = WaveReadLaneAt(rays.perX, owner);
+        ownerRays.perY = WaveReadLaneAt(rays.perY, owner);
+        ownerRays.perDepth = WaveReadLaneAt(rays.perDepth, owner);
+#if CLOD_VOXEL_RASTER_METRICS
+        g_voxelMetricBins = WaveReadLaneAt(laneBins, owner);
+#endif
         [loop]
         for (int y = low.y; y <= high.y; ++y)
         {
@@ -418,7 +473,7 @@ void VoxelRasterDrawCells(in const VoxelRasterCellPlaces places, int2 rectMin, i
                 ++g_voxelMetricLanePixels;
 #endif
                 VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_PROJECTED_PIXELS, 1u);
-                if (!VoxelRasterPassesDepthPretestBits(pixel, nearDepthBits, visibilityBuffer))
+                if (!VoxelRasterPassesDepthPretestBits(pixel, ownerDepthBits, visibilityBuffer))
                 {
                     VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_DEPTH_REJECTED, 1u);
                     continue;
@@ -426,7 +481,7 @@ void VoxelRasterDrawCells(in const VoxelRasterCellPlaces places, int2 rectMin, i
                 VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_QUEUED_PIXELS, 1u);
                 float3 origin;
                 float3 direction;
-                VoxelRasterPixelRay(screen, rays, pixel, origin, direction);
+                VoxelRasterPixelRay(screen, ownerRays, pixel, origin, direction);
                 const float depth = VoxelRasterEnterCell(origin, direction, at + 0.5f);
 #if CLOD_VOXEL_RASTER_METRICS
                 VoxelMetricAdd(CLOD_VM_CELL_STEPS, 1u);
@@ -436,10 +491,16 @@ void VoxelRasterDrawCells(in const VoxelRasterCellPlaces places, int2 rectMin, i
                     VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_DDA_MISSES, 1u);
                     continue;
                 }
-                VoxelRasterWriteHit(pixel, depth, visibleClusterIndex, cubeOffset, visibilityBuffer);
+                VoxelRasterWriteHit(pixel, depth, visibleClusterIndex, cubeOffset - lane + owner, visibilityBuffer);
             }
         }
+#if CLOD_VOXEL_RASTER_METRICS
+        VoxelMetricRound();
+#endif
     }
+#if CLOD_VOXEL_RASTER_METRICS
+    g_voxelMetricBins = laneBins;
+#endif
 }
 #endif
 
@@ -835,6 +896,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
 #else
         const bool large = !direct && pixelCount > CLOD_VOXEL_RASTER_LARGE_CUBE_PIXELS;
 #if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+        uint cellCount = 0u;
         if (direct)
         {
 #if CLOD_VOXEL_RASTER_METRICS
@@ -850,9 +912,10 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
             }
             else
             {
-                VoxelRasterDrawCells(places, rectMin, rectMax, nearDepthBits, screen, rays, cells, visibleClusterIndex, cubeOffset, visibilityBuffer);
+                cellCount = countbits(cells.x) + countbits(cells.y);
             }
         }
+        VoxelRasterDrawCells(lane, cellCount, places, rectMin, rectMax, nearDepthBits, screen, rays, cells, visibleClusterIndex, cubeOffset, visibilityBuffer);
 #endif
         // A small cube is its lane's.
         if (!direct && !large)

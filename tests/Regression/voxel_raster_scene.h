@@ -33,7 +33,7 @@ inline constexpr std::array<uint32_t, 2> kHollow = [] {
 		if ((cell & 3u) % 3u == 0u || (cell >> 2 & 3u) % 3u == 0u || (cell >> 4) % 3u == 0u) mask[cell / 32] |= 1u << cell % 32;
 	return mask;
 }();
-inline constexpr uint32_t kQueued = 116, kCounters = 512;
+inline constexpr uint32_t kTested = 115, kQueued = 116, kCounters = 512;
 enum Buffer : uint32_t { Work, WorkCount, Args, Clusters, Transforms, Views, Slab, Tiles, Counters, Guard, Visibility, Scene, Pages, Atlas };
 
 // What the shader takes of the host's and the module's headers, over the test's buffers.
@@ -115,14 +115,37 @@ uint TestBallot(bool taken)
     GroupMemoryBarrierWithGroupSync();
     return all;
 }
+// Each lane can ask for another one.
+groupshared uint4 g_testLanes[32];
 uint4 TestReadBits(uint4 value, uint lane)
 {
     GroupMemoryBarrierWithGroupSync();
-    if (g_testLane == lane) g_testValue = value;
+    g_testLanes[g_testLane] = value;
     GroupMemoryBarrierWithGroupSync();
-    const uint4 read = g_testValue;
+    const uint4 read = g_testLanes[lane & 31u];
     GroupMemoryBarrierWithGroupSync();
     return read;
+}
+uint TestPrefixSum(uint value)
+{
+    GroupMemoryBarrierWithGroupSync();
+    g_testLanes[g_testLane].x = value;
+    GroupMemoryBarrierWithGroupSync();
+    uint sum = 0u;
+    for (uint i = 0u; i < g_testLane; ++i) sum += g_testLanes[i].x;
+    GroupMemoryBarrierWithGroupSync();
+    return sum;
+}
+uint TestOr(uint value)
+{
+    GroupMemoryBarrierWithGroupSync();
+    if (g_testLane == 0u) g_testValue = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    InterlockedOr(g_testValue.x, value);
+    GroupMemoryBarrierWithGroupSync();
+    const uint all = g_testValue.x;
+    GroupMemoryBarrierWithGroupSync();
+    return all;
 }
 uint TestReadLane(uint value, uint lane) { return TestReadBits(value, lane).x; }
 int TestReadLane(int value, uint lane) { return asint(TestReadBits(asuint(value), lane).x); }
@@ -146,6 +169,7 @@ uint TestMax(uint value)
     TestSum(value);
     return g_testValue.y;
 }
+float2 TestReadLane(float2 value, uint lane) { return asfloat(TestReadBits(uint4(asuint(value), 0u, 0u), lane).xy); }
 float3 TestReadLane(float3 value, uint lane) { return asfloat(TestReadBits(uint4(asuint(value), 0u), lane).xyz); }
 )";
 
@@ -176,7 +200,7 @@ inline Matrix All(float value) {
 
 struct Result {
 	std::vector<uint32_t> image;
-	uint64_t traced = 0, tracedInTiles = 0;
+	uint64_t traced = 0, tracedInTiles = 0, tested = 0; // tested: pixels compared with the depth, of all dispatches
 	uint32_t tileGroups = 0, rejected = 0, cut = 0, split = 0, recorded = 0;
 	float recordedBone = 0; // the first recorded cube's matrix, its first element
 	double milliseconds = 0;
@@ -196,9 +220,24 @@ struct Scenario {
 	bool draw = true; // false: the first dispatch only, and the arguments of the second
 };
 
+// A cube at a place in cubes, with its cells and their bounds.
+inline void Add(std::vector<uint32_t>& slab, std::array<uint32_t, 3> place, uint64_t cells) {
+	std::array<uint32_t, 3> low{ 3, 3, 3 }, high{};
+	for (uint32_t i = 0; i < 64; ++i)
+		if (cells >> i & 1u)
+			for (uint32_t a = 0; a < 3; ++a) {
+				const uint32_t at = i >> 2u * a & 3u;
+				low[a] = std::min(low[a], at);
+				high[a] = std::max(high[a], at);
+			}
+	const uint32_t bounds = low[0] | low[1] << 2 | low[2] << 4 | high[0] << 6 | high[1] << 8 | high[2] << 10;
+	slab.insert(slab.end(), { place[0] | place[1] << 10 | place[2] << 20, 0u, static_cast<uint32_t>(cells), static_cast<uint32_t>(cells >> 32), 0u, 0u, 0u, bounds });
+}
+
 class Raster {
 public:
-	Raster(Gpu& gpu, const std::string& source, bool shadow, bool whole, bool metrics = false) : m_gpu(gpu), m_shadow(shadow), m_metrics(metrics), m_tiled(source.find("VoxelRasterBuildTileArgsCS") != std::string::npos) {
+	// The shader's text over the test's buffers. waves: with its wave operations as they are, to look at what DXC makes of them; it runs on no WARP.
+	static std::string Kernels(const std::string& source, bool shadow, bool whole, bool metrics, bool waves = false) {
 		std::string text = source;
 		// The metrics' own files, where the raster includes them. A test may have put its own text in their place.
 		for (const char* file : { "clodVoxelRasterMetrics.hlsli", "clodVoxelRasterExamine.hlsli" })
@@ -219,30 +258,13 @@ public:
 		Replace(text, "= VsmSlicesBuffer();", "= ResourceDescriptorHeap[TEST_SCENE];");
 		Replace(text, "= VsmViewSlicesBuffer();", "= ResourceDescriptorHeap[TEST_SCENE];");
 		Replace(text, "ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::StreamingLoadCounter)]", "ResourceDescriptorHeap[TEST_GUARD]", false);
-		Replace(text, "[WaveSize(32)]", "");
-		Replace(text, "const uint lane = WaveGetLaneIndex();", "const uint lane = g_testLane;");
-		Replace(text, "uint3 groupThreadID : SV_GroupThreadID)\n{\n", "uint3 groupThreadID : SV_GroupThreadID)\n{\n    g_testLane = groupThreadID.x;\n");
-		for (size_t at = 0; (at = text.find("WaveActiveBallot(", at)) != std::string::npos;) {
-			const size_t end = text.find(").x;", at);
-			Require(end != std::string::npos, "a ballot is not read as one word");
-			text.erase(end + 1, 2);
-			text.replace(at, 17, "TestBallot(");
-		}
-		Replace(text, "WaveReadLaneAt(", "TestReadLane(");
-		if (metrics) {
-			Replace(text, "WaveActiveSum(", "TestSum(");
-			Replace(text, "WaveActiveMax(", "TestMax(");
-			Replace(text, "WaveIsFirstLane()", "(g_testLane == 0u)");
-			Replace(text, "visibilityBuffer[pixel.xy]", "visibilityBuffer[pixel.x + pixel.y * TEST_WIDTH]");
-			Replace(text, "visibilityBuffer.GetDimensions(size.x, size.y);", "size = uint2(TEST_WIDTH, TEST_HEIGHT);");
-		}
-		for (const char* other : { "WaveActive", "WaveRead", "WavePrefix", "WaveGet" }) Require(text.find(other) == std::string::npos, std::string("the test does not know ") + other);
+		if (waves) Replace(text, "const uint lane = WaveGetLaneIndex();", "const uint lane = WaveGetLaneIndex();\n    g_testLane = lane;");
+		else UseGroupForWave(text, metrics);
 		Replace(text, "const CLodPagePlace page", "const TestPage page");
 		Replace(text, "CLodPagePlaceOf(", "TestPagePlaceOf(");
 		Replace(text, "CLodLoadVoxelPageHeader(", "TestPageHeader(");
 		Replace(text, "CLodLoadVoxelClusterFromPage(", "TestCluster(");
 		Replace(text, "const ClodCullingCamera camera", "const TestCamera camera");
-
 		std::string head = "#define ResourceDescriptorIndex(name) 0u\n#define CLOD_VOXEL_RASTER_TELEMETRY 1\n#define PSO_SKINNED " + std::string(shadow ? "0" : "1") +
 			"\n#define CLOD_VOXEL_RASTER_WORK_STRIDE 4\n#define CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW " + (shadow ? "1" : "0") +
 			"\n#define TEST_WIDTH " + std::to_string(kWidth) + "u\n#define TEST_HEIGHT " + std::to_string(kHeight) + "u\n#define TEST_SHADOW_PAGES " +
@@ -253,11 +275,41 @@ public:
 			"#include \"VsmShaders/vsmClipmap.hlsli\"\n#include \"VsmShaders/vsmDepth.hlsli\"\n#include \"ORGModuleServices/Modules/orgDispatch.hlsli\"\n"
 			"#include \"clodRasterizationRootConstants.h\"\n#include \"clodPureComputeCullingRootConstants.h\"\n#include \"CLodShaders/include/clodVoxelRasterCube.hlsli\"\n" +
 			vsm_review::Block(ReadText(CLOD_RASTER_TYPES), "struct ClodViewRasterInfo");
+		return head + includes + kStubs + kWave + (shadow ? kShadowStubs : "") + text;
+	}
+
+	static std::vector<std::wstring> Includes() { return { CLOD_ROOT_CONSTANTS_DIR, STAGED_SHADERS_DIR, std::wstring(STAGED_SHADERS_DIR) + L"/VsmShaders" }; }
+
+	static void UseGroupForWave(std::string& text, bool metrics) {
+		Replace(text, "[WaveSize(32)]", "");
+		Replace(text, "const uint lane = WaveGetLaneIndex();", "const uint lane = g_testLane;");
+		Replace(text, "uint3 groupThreadID : SV_GroupThreadID)\n{\n", "uint3 groupThreadID : SV_GroupThreadID)\n{\n    g_testLane = groupThreadID.x;\n");
+		for (size_t at = 0; (at = text.find("WaveActiveBallot(", at)) != std::string::npos;) {
+			const size_t end = text.find(").x;", at);
+			Require(end != std::string::npos, "a ballot is not read as one word");
+			text.erase(end + 1, 2);
+			text.replace(at, 17, "TestBallot(");
+		}
+		Replace(text, "WaveReadLaneAt(", "TestReadLane(");
+		// A shadow has none of these; neither does a raster from before the cells were dealt out.
+		Replace(text, "WaveActiveSum(", "TestSum(", false);
+		Replace(text, "WavePrefixSum(", "TestPrefixSum(", false);
+		Replace(text, "WaveActiveBitOr(", "TestOr(", false);
+		if (metrics) {
+			Replace(text, "WaveActiveMax(", "TestMax(");
+			Replace(text, "WaveIsFirstLane()", "(g_testLane == 0u)");
+			Replace(text, "visibilityBuffer[pixel.xy]", "visibilityBuffer[pixel.x + pixel.y * TEST_WIDTH]");
+			Replace(text, "visibilityBuffer.GetDimensions(size.x, size.y);", "size = uint2(TEST_WIDTH, TEST_HEIGHT);");
+		}
+		for (const char* other : { "WaveActive", "WaveRead", "WavePrefix", "WaveGet" }) Require(text.find(other) == std::string::npos, std::string("the test does not know ") + other);
+	}
+
+	Raster(Gpu& gpu, const std::string& source, bool shadow, bool whole, bool metrics = false) : m_gpu(gpu), m_shadow(shadow), m_metrics(metrics), m_tiled(source.find("VoxelRasterBuildTileArgsCS") != std::string::npos) {
+		const std::string text = Kernels(source, shadow, whole, metrics);
 		const auto compile = [&](const std::string& entry, const std::string& defines) {
 			// Compile keeps one name for the entry; the others keep theirs.
 			return m_gpu.Compile("VoxelRasterGuard" + entry + (shadow ? "S" : "V") + (whole ? "W" : "") + (metrics ? "M" : "") + (defines.empty() ? "" : defines.find("METRICS 2") != std::string::npos ? "X" : "T"), entry,
-				defines + head + includes + kStubs + kWave + (shadow ? kShadowStubs : "") + text,
-				{ CLOD_ROOT_CONSTANTS_DIR, STAGED_SHADERS_DIR, std::wstring(STAGED_SHADERS_DIR) + L"/VsmShaders" });
+				defines + text, Includes());
 		};
 		m_buildArgs = compile("VoxelRasterBuildDispatchArgsCS", "");
 		const std::string counting = metrics ? "#define CLOD_VOXEL_RASTER_METRICS 1\n" : "", examining = "#define CLOD_VOXEL_RASTER_METRICS 2\n";
@@ -370,6 +422,7 @@ public:
 			result.recorded = words[CLOD_VOXEL_GUARD_RECORDED];
 			result.recordedBone = std::bit_cast<float>(words[CLOD_VOXEL_GUARD_RECORDED + 1u + 17u]);
 		}
+		result.tested = m_gpu.Read(Counters)[kTested];
 		if (m_metrics) {
 			m_gpu.Run(m_buildArgs.Get(), constants, { 1, 1, 1 });
 			m_gpu.Run(m_examine.Get(), constants, groups());
