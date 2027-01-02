@@ -7,9 +7,9 @@
 #endif
 #define CLOD_VOXEL_CLUSTER_LIVE_BOUNDS CLOD_PC_VOXEL_LEAF_ONLY
 // The occlusion test of each voxel cluster in a camera's culling (CLodVoxelClusterOccluded): how many texels of the depth pyramid its
-// rectangle may be wide, 4 or 16. More find more clusters and read more texels; the picture is the same. 0: no such test.
+// rectangle may be wide. More find more clusters and read more texels; the picture is the same. 4 is measured: 16 costs more than it finds. 0: no test.
 #ifndef CLOD_VOXEL_CLUSTER_OCCLUSION
-#define CLOD_VOXEL_CLUSTER_OCCLUSION 16
+#define CLOD_VOXEL_CLUSTER_OCCLUSION 4
 #endif
 // Phase 2 takes the replayed clusters, of triangles and of voxels, into one list of cluster runs: no more may be put off than fit there.
 uint CLodListCapacity(uint list);
