@@ -380,7 +380,6 @@
 #define CLOD_RT_COARSE_RECORDS_OFFSET (CLOD_RT_COARSE_TABLE_OFFSET + CLOD_RT_COARSE_TABLE_ENTRIES * CLOD_RT_COARSE_TABLE_ENTRY_BYTES)
 #define CLOD_RT_COARSE_BUFFER_BYTES (CLOD_RT_COARSE_RECORDS_OFFSET + CLOD_RT_COARSE_RECORD_CAPACITY * CLOD_RT_COARSE_RECORD_BYTES)
 #define CLOD_RT_CUT_MOST_ASKED 64u // Groups asked one by one for an instance; with more between, walking it costs little beside.
-#define CLOD_RT_CUT_MOST_ASKEW 1.00001f // Of turns and scales along the axes that are multiplied together: rounding alone.
 #define CLOD_RT_CUT_ROUNDING 9.5367431640625e-7f // 16 steps of a float, more than the sums of a group's place add up to.
 
 // Word offsets into the counters buffer.

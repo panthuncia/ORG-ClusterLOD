@@ -414,10 +414,9 @@ bool CLodRtTakeCutWithoutTraversal(
     const float scale = MaxAxisScale_RowVector(model);
     const float reach = CLodRtReach(model);
     // Drawn out askew, a node need not hold what is below it, as the walk moves a sphere's center with the matrix and its radius with the
-    // largest scale. What the walk then finds is not a matter of the groups alone.
-    if (reach > scale * CLOD_RT_CUT_MOST_ASKEW) {
-        return false;
-    }
+    // largest scale. It does hold the sphere that is smaller by this, as two centers are at most the part's width apart. So the walk finds
+    // each group whose error is above the threshold with the smaller sphere too, and where that is in doubt the instance is walked.
+    const float askew = max(reach - scale, 0.0f) * 2.0f * metadata.cutSphere.w;
     const float3 center = mul(float4(metadata.cutSphere.xyz, 1.0f), model).xyz;
     // The walk computes a group's place for itself: it may be off by some steps of the largest number in it.
     ConstantBuffer<ClodFrameConstants> perFrame = ClodFrame();
@@ -426,7 +425,8 @@ bool CLodRtTakeCutWithoutTraversal(
         + (length(metadata.cutSphere.xyz) + metadata.cutSphere.w) * reach);
     float least = 0.0f;
     float most = 0.0f;
-    CLodRayDistances(center, metadata.cutSphere.w * reach + rounding, lodCam.viewZ, lodCam.zNear, least, most);
+    // A sphere smaller than a point needs CLodRayViewSlack of it to a side: at most 1.5 times the way from the side to a point.
+    CLodRayDistances(center, metadata.cutSphere.w * reach + rounding + 1.5f * askew, lodCam.viewZ, lodCam.zNear, least, most);
     const float threshold = lodCam.errorOverDistanceThreshold;
     const float allBelow = threshold * least / scale * (1.0f - CLOD_RT_CUT_ROUNDING);
     const float allAbove = threshold * most / scale * (1.0f + CLOD_RT_CUT_ROUNDING);
@@ -461,9 +461,12 @@ bool CLodRtTakeCutWithoutTraversal(
         if (++asked > CLOD_RT_CUT_MOST_ASKED) {
             return false;
         }
-        const float errorOverDistance = CLodRayGeometricError(mul(float4(group.sphere.xyz, 1.0f), model).xyz, group.sphere.w * scale, group.error,
-            scale, lodCam.viewZ, lodCam.zNear, false);
+        const float3 groupCenter = mul(float4(group.sphere.xyz, 1.0f), model).xyz;
+        const float errorOverDistance = CLodRayGeometricError(groupCenter, group.sphere.w * scale, group.error, scale, lodCam.viewZ, lodCam.zNear, false);
         const bool wanted = errorOverDistance > threshold;
+        if (wanted && CLodRayGeometricError(groupCenter, group.sphere.w * scale - askew, group.error, scale, lodCam.viewZ, lodCam.zNear, false) <= threshold) {
+            return false;
+        }
         if (first == CLOD_RT_COARSE_NO_GROUP) {
             first = wanted ? at : first;
         }

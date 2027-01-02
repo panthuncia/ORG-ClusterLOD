@@ -896,7 +896,7 @@ int Placements(World& world, uint32_t seed, uint32_t count)
 		std::printf("%s: %u scenes of parts with many groups list %llu clusters for rays, %llu walked one by one; %llu instances share, %llu of them where the "
 					"store leaves out groups\n",
 			name, count, totals.listed, totals.walked, totals.shared, totals.sharedLeftOut);
-		// Two in five are drawn out askew, and walked.
+		// Two in five are drawn out askew, and walked where that leaves a group in doubt.
 		if (totals.sharedLeftOut == 0u || totals.walked == 0u || totals.listed * 4u > totals.walked * 3u) {
 			std::printf("BROKEN: the scenes leave something out\n");
 			return 2;
