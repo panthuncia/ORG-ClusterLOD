@@ -31,6 +31,7 @@ Names go as the code they belong to is replaced (BasicRenderer `docs/clod-unifie
 | **Link** | The bounds, error and target pages of what clusters refine into, in the page of the clusters | `CLodLink`, `CLodWalkLinkHides` |
 | **Page walk** | The GPU's walk down the hierarchy, which reads nodes, links and runs from the pages | `clodPageWalk.hlsli` |
 | **Part record** | A part's row on the GPU | `CLodMeshMetadata`, named by `partIndex` |
+| **Cut groups** | A part's triangle groups sorted by error, by which culling knows that two instances have the same cut for rays. A host has to bind the table | `CLod::CutGroups`, `CLodCutGroups.h` |
 | **Template**, **draw** | Host rows: a root with its materials; one placed object | `meshTemplateIndex`, `drawRecordIndex` |
 
 Rules:
