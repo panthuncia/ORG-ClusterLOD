@@ -9,6 +9,14 @@
 // Everything is relative to the view: x to the right, y up, z the depth. A cube is its corner and the three edges of one cell there. So a
 // point of a pixel's ray at depth t has the cell coordinates origin + t * direction, and the first occupied cell's t is the depth to write.
 
+// 1 and 2: counts what the raster's work was good for (clodVoxelRasterMetrics.hlsli).
+#ifndef CLOD_VOXEL_RASTER_METRICS
+#define CLOD_VOXEL_RASTER_METRICS 0
+#endif
+#if CLOD_VOXEL_RASTER_METRICS
+static uint g_voxelRasterCellSteps = 0u; // the cells the last VoxelRasterFirstCell visited
+#endif
+
 // Pixel centers to the view plane: a slope (offset over depth) in a perspective view, an offset in an orthographic one.
 struct VoxelRasterScreen
 {
@@ -189,6 +197,9 @@ float VoxelRasterFirstCell(float3 origin, float3 direction, uint2 cells, uint ac
     const float3 cellMin = float3(VoxelRasterBoundsMin(activeBounds));
     const float3 cellMax = float3(VoxelRasterBoundsEnd(activeBounds));
     cellIndex = 0u;
+#if CLOD_VOXEL_RASTER_METRICS
+    g_voxelRasterCellSteps = 0u;
+#endif
     const float3 inv = rcp(select(abs(direction) < 1.0e-12f, 1.0e-12f, direction));
     const float3 low = (cellMin - origin) * inv;
     const float3 high = (cellMax - origin) * inv;
@@ -211,6 +222,9 @@ float VoxelRasterFirstCell(float3 origin, float3 direction, uint2 cells, uint ac
     [loop]
     for (uint i = 0u; i < 10u; ++i)
     {
+#if CLOD_VOXEL_RASTER_METRICS
+        ++g_voxelRasterCellSteps;
+#endif
         if ((((index & 32) != 0 ? cells.y : cells.x) >> (index & 31)) & 1u)
         {
             cellIndex = uint(index) & 63u;

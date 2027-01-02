@@ -1838,7 +1838,8 @@ void CLodRasterPipeline::GatherStructuralPasses(org::RenderGraph& rg, ICLodPipel
                     m_vsm.staticPhysicalPages,
                     m_vsm.physicalPages,
                     slabGroup,
-                    m_visibleClusterCapacity));
+                    m_visibleClusterCapacity,
+                    phaseIndex));
         if (phaseFeedsPrimaryVisibility(phaseIndex)) {
             auto voxelInsertPoint = org::ExternalInsertPoint::After(lastRasterPassName);
             voxelInsertPoint.AlsoBefore(std::string(org::clod::kAnchorVisibilityRead));

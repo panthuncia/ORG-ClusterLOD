@@ -31,7 +31,10 @@ struct VoxelRasterBindings {
     org::DeclaredViewToken pageTable, physicalPages, dynamicPages;
     CLodViewRasterDeclaration viewRasterInfoLayout;
     uint32_t voxelWorkCapacity = 0;
-    bool hasTelemetry = false, virtualShadow = false;
+    bool hasTelemetry = false, virtualShadow = false, metrics = false;
+    // With metrics (CLodVoxelRasterMetrics.h): the same clusters looked for in the picture, and its voxel pixels counted.
+    std::array<org::modules::ModulePipeline, 2> examine;
+    org::modules::ModulePipeline pictureArgs, picture;
 };
 struct VoxelRasterFrame {
     uint32_t viewRasterInfoTable = 0;
@@ -61,7 +64,8 @@ public:
         std::shared_ptr<org::PixelBuffer> virtualShadowPhysicalPagesTexture,
         std::shared_ptr<org::PixelBuffer> virtualShadowDynamicPagesTexture,
         std::shared_ptr<org::ResourceGroup> slabResourceGroup,
-        uint32_t voxelWorkCapacity);
+        uint32_t voxelWorkCapacity,
+        uint32_t phaseIndex);
     ~VoxelSoftwareRasterizationPass() override;
 
     VoxelRasterBindings Declare(org::PassBuilder& builder);
@@ -94,6 +98,7 @@ private:
     std::shared_ptr<org::ResourceGroup> m_slabResourceGroup;
     CLodRasterOutputKind m_outputKind = CLodRasterOutputKind::VisibilityBuffer;
     uint32_t m_voxelWorkCapacity = 0u;
+    uint32_t m_phaseIndex = 1u;
     bool m_declaredResourcesChanged = true;
     org::modules::PipelineRevisionSet m_pipelines;
     VoxelRasterFrame m_taken{};

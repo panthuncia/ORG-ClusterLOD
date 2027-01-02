@@ -374,6 +374,8 @@ set(CLOD_SHADER_INCLUDE_FILES
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodUvRemap.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodVisKeySpace.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodVoxelRasterCube.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodVoxelRasterExamine.hlsli"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodVoxelRasterMetrics.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/clodVoxelRasterWork.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/sggxCommon.hlsli"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/include/vertex.hlsli"
@@ -413,6 +415,7 @@ set(CLOD_SHADER_ROOT_CONSTANT_HEADERS
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodVirtualShadowBlockExpandRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodVirtualShadowBuildArgsRootConstants.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodVirtualShadowReportCompletionRootConstants.h"
+    "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodVoxelRasterMetrics.h"
     "${CMAKE_CURRENT_LIST_DIR}/include/ORGClusterLOD/RootConstants/clodWorkGraphRootConstants.h")
 target_sources(CLodCacheFormat PRIVATE ${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES} ${CLOD_SHADER_GENERATED_INCLUDE_FILES})
 set_source_files_properties(${CLOD_SHADER_FILES} ${CLOD_SHADER_INCLUDE_FILES} ${CLOD_SHADER_GENERATED_INCLUDE_FILES} PROPERTIES HEADER_FILE_ONLY ON)
@@ -424,6 +427,7 @@ set(CLOD_RUNTIME_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/CLodCullingWorkloads.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/CLodListDemand.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Voxels/CLodVoxelRasterGuard.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Voxels/CLodVoxelRasterMetrics.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/RenderPasses/ComputeCullingCommands.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/RenderPasses/ComputeCullingPass.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/RenderPasses/LateClusterCullPass.cpp"

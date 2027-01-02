@@ -6,6 +6,7 @@
 
 #include <ORGClusterLOD/Runtime/CLodCommon.h>
 #include <ORGClusterLOD/Runtime/CLodListDemand.h>
+#include <ORGClusterLOD/Runtime/CLodVoxelRasterMetrics.h>
 #include <ORGClusterLOD/Runtime/CLodHost.h>
 #include <ORGClusterLOD/Runtime/CLodFrame.h>
 #include <ORGClusterLOD/Runtime/CLodSceneInput.h>
@@ -136,7 +137,7 @@ void CLodStreamingBeginFramePass::Record(const CLodStreamingBeginFrameBindings& 
         org::modules::record::PushMiscConstants(context, constants);
         context.Commands().Dispatch((count + 63u) / 64u, 1, 1);
     };
-    clear(bindings.loadCounter, 0u, CLOD_STREAMING_COUNTER_WORDS);
+    clear(bindings.loadCounter, 0u, org::clod::CLodStreamingCounterWords());
     clear(bindings.usedPageBits, 0u, CLodUsedPageBitsWordCount);
     clear(bindings.loadRequestKeys, 0xffffffffu, CLodStreamingRequestCapacity);
 }

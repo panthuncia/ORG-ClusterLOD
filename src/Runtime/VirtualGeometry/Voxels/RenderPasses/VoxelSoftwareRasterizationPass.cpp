@@ -12,6 +12,7 @@
 #include "Resources/Buffers/Buffer.h"
 #include <ORGClusterLOD/Runtime/CLodResourceNames.h>
 #include <ORGClusterLOD/Runtime/CLodTelemetry.h>
+#include <ORGClusterLOD/Runtime/CLodVoxelRasterMetrics.h>
 #include <ORGClusterLOD/RootConstants/clodRasterizationRootConstants.h>
 
 namespace org::clod {
@@ -50,13 +51,25 @@ void VoxelSoftwareRasterizationPass::Record(const VoxelRasterBindings& bindings,
         for (uint32_t i = 0; i < 2; ++i)
             org::modules::record::DispatchComputeIndirect(context, pipelines[i], constants[i], bindings.commandSignature, bindings.indirectArgs[i].Resource());
     };
-    step(bindings.buildArgs, frame.telemetry ? bindings.telemetryRaster : bindings.raster);
-    context.BufferBarriers({bindings.indirectArgs[0].Resource(), bindings.indirectArgs[1].Resource()},
+    const bool counting = frame.telemetry || bindings.metrics;
+    const auto argumentsToShader = [&] { context.BufferBarriers({bindings.indirectArgs[0].Resource(), bindings.indirectArgs[1].Resource()},
         rhi::ResourceAccessType::IndirectArgument, rhi::ResourceAccessType::UnorderedAccess,
-        rhi::ResourceSyncState::ExecuteIndirect, rhi::ResourceSyncState::ComputeShading);
+        rhi::ResourceSyncState::ExecuteIndirect, rhi::ResourceSyncState::ComputeShading); };
+    step(bindings.buildArgs, counting ? bindings.telemetryRaster : bindings.raster);
+    argumentsToShader();
     context.BufferBarriers({bindings.tileLists[0].Resource(), bindings.tileLists[1].Resource()},
         rhi::ResourceAccessType::UnorderedAccess, rhi::ResourceAccessType::UnorderedAccess);
-    step(bindings.buildTileArgs, frame.telemetry ? bindings.telemetryTiles : bindings.tiles);
+    step(bindings.buildTileArgs, counting ? bindings.telemetryTiles : bindings.tiles);
+    if (!bindings.metrics) return;
+    context.UavBarrier();
+    argumentsToShader();
+    step(bindings.buildArgs, bindings.examine);
+    if (bindings.virtualShadow) return;
+    argumentsToShader();
+    org::modules::record::DispatchCompute(context, bindings.pictureArgs, constants[0], 1u);
+    context.BufferBarriers({bindings.indirectArgs[0].Resource(), bindings.indirectArgs[1].Resource()}, rhi::ResourceAccessType::UnorderedAccess,
+        rhi::ResourceAccessType::IndirectArgument, rhi::ResourceSyncState::ComputeShading, rhi::ResourceSyncState::ExecuteIndirect);
+    org::modules::record::DispatchComputeIndirect(context, bindings.picture, constants[0], bindings.commandSignature, bindings.indirectArgs[0].Resource());
 }
 
 VoxelSoftwareRasterizationPass::VoxelSoftwareRasterizationPass(
@@ -76,7 +89,8 @@ VoxelSoftwareRasterizationPass::VoxelSoftwareRasterizationPass(
     std::shared_ptr<org::PixelBuffer> virtualShadowPhysicalPagesTexture,
     std::shared_ptr<org::PixelBuffer> virtualShadowDynamicPagesTexture,
     std::shared_ptr<org::ResourceGroup> slabResourceGroup,
-    uint32_t voxelWorkCapacity)
+    uint32_t voxelWorkCapacity,
+    uint32_t phaseIndex)
     : m_visibleClustersBuffer(std::move(visibleClustersBuffer))
     , m_visibleClusterTransformIndicesBuffer(std::move(visibleClusterTransformIndicesBuffer))
     , m_voxelWorkRecordsBuffers{ std::move(rigidVoxelWorkRecordsBuffer), std::move(skinnedVoxelWorkRecordsBuffer) }
@@ -90,6 +104,7 @@ VoxelSoftwareRasterizationPass::VoxelSoftwareRasterizationPass(
     , m_slabResourceGroup(std::move(slabResourceGroup))
     , m_outputKind(outputKind)
     , m_voxelWorkCapacity(voxelWorkCapacity)
+    , m_phaseIndex(phaseIndex)
 {
 }
 
@@ -144,6 +159,16 @@ VoxelRasterBindings VoxelSoftwareRasterizationPass::Declare(org::PassBuilder& de
     telemetryDefines.push_back({ L"CLOD_VOXEL_RASTER_TELEMETRY", L"1" });
     auto skinnedTelemetryDefines = skinnedDefines;
     skinnedTelemetryDefines.push_back({ L"CLOD_VOXEL_RASTER_TELEMETRY", L"1" });
+    const bool metrics = CLodVoxelRasterMetricsWanted();
+    const auto withMetrics = [&](std::vector<org::modules::PipelineShaderDefine> of, const wchar_t* kind) {
+        of.push_back({ L"CLOD_VOXEL_RASTER_METRICS", kind });
+        of.push_back({ L"CLOD_VOXEL_RASTER_METRICS_PHASE", m_phaseIndex == 2u ? L"1u" : L"0u" });
+        return of;
+    };
+    if (metrics) {
+        telemetryDefines = withMetrics(std::move(telemetryDefines), L"1");
+        skinnedTelemetryDefines = withMetrics(std::move(skinnedTelemetryDefines), L"1");
+    }
     const auto rasterPipeline = [&](std::string_view base, std::vector<org::modules::PipelineShaderDefine> rasterDefines) {
         return org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/voxelSoftwareRaster.hlsl",
             L"VoxelRasterCS", pipelineId(base), std::move(rasterDefines)));
@@ -170,6 +195,19 @@ VoxelRasterBindings VoxelSoftwareRasterizationPass::Declare(org::PassBuilder& de
         builder->ShaderResource(m_visibleClustersBuffer).View(),
         builder->ShaderResource(m_visibleClusterTransformIndicesBuffer).View(),
         {}};
+    bindings.metrics = metrics;
+    if (metrics) {
+        bindings.examine = {rasterPipeline("CLod.VoxelRaster.Examine.Rigid", withMetrics(defines, L"2")),
+            rasterPipeline("CLod.VoxelRaster.Examine.Skinned", withMetrics(skinnedDefines, L"2"))};
+        if (m_outputKind != CLodRasterOutputKind::VirtualShadow) {
+            const auto picturePipeline = [&](const wchar_t* entry, std::string_view name) {
+                return org::clod::CLodPipelineService().DeclarePipeline(org::modules::ComputePipeline(L"CLodShaders/voxelSoftwareRaster.hlsl", entry,
+                    pipelineId(name), withMetrics(defines, L"2")));
+            };
+            bindings.pictureArgs = picturePipeline(L"VoxelRasterPictureArgsCS", "CLod.VoxelRaster.PictureArgs");
+            bindings.picture = picturePipeline(L"VoxelRasterPictureCS", "CLod.VoxelRaster.Picture");
+        }
+    }
     bindings.viewRasterInfoLayout = m_viewRasterInfoTable.Declaration();
     bindings.voxelWorkCapacity = m_voxelWorkCapacity;
     bindings.hasTelemetry = static_cast<bool>(m_telemetryBuffer);
@@ -192,6 +230,13 @@ VoxelRasterBindings VoxelSoftwareRasterizationPass::Declare(org::PassBuilder& de
     m_pipelines.Add(bindings.buildTileArgs);
     for (const auto* pipelines : {&bindings.raster, &bindings.telemetryRaster, &bindings.tiles, &bindings.telemetryTiles})
         for (const auto& pipeline : *pipelines) m_pipelines.Add(pipeline);
+    if (metrics) {
+        for (const auto& pipeline : bindings.examine) m_pipelines.Add(pipeline);
+        if (!bindings.virtualShadow) {
+            m_pipelines.Add(bindings.pictureArgs);
+            m_pipelines.Add(bindings.picture);
+        }
+    }
     return bindings;
 }
 

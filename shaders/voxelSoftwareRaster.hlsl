@@ -61,6 +61,10 @@ _Static_assert(sizeof(CLodVoxelRasterWork) == CLOD_VOXEL_RASTER_WORK_STRIDE, "th
 #define CLOD_VOXEL_RASTER_TILE_SIZE 256u
 #endif
 
+#if CLOD_VOXEL_RASTER_METRICS
+#include "CLodShaders/include/clodVoxelRasterMetrics.hlsli"
+#endif
+
 static const uint WG_COUNTER_VOXEL_RASTER_WORK_GROUPS = 105u;
 static const uint WG_COUNTER_VOXEL_RASTER_SCISSOR_REJECTED = 111u;
 static const uint WG_COUNTER_VOXEL_RASTER_DEPTH_REJECTED = 112u;
@@ -86,6 +90,20 @@ static const uint VOXEL_RASTER_DISTRIBUTION_FOOTPRINT_BIN_COUNT = 6u;
 
 void VoxelRasterTelemetryAdd(uint counterIndex, uint value)
 {
+#if CLOD_VOXEL_RASTER_METRICS == 1
+    // The counters that both have.
+    switch (counterIndex)
+    {
+    case WG_COUNTER_VOXEL_RASTER_PREPARED_CUBE_CANDIDATES: VoxelMetricAdd(CLOD_VM_CUBES, value); break;
+    case WG_COUNTER_VOXEL_RASTER_PROJECTED_PIXELS: VoxelMetricAdd(CLOD_VM_PIXEL_TESTS, value); break;
+    case WG_COUNTER_VOXEL_RASTER_DEPTH_REJECTED: VoxelMetricAdd(CLOD_VM_TESTS_BEHIND, value); break;
+    case WG_COUNTER_VOXEL_RASTER_QUEUED_PIXELS: VoxelMetricAdd(CLOD_VM_RAYS, value); break;
+    case WG_COUNTER_VOXEL_RASTER_DDA_MISSES: VoxelMetricAdd(CLOD_VM_RAYS_MISSED, value); break;
+    case WG_COUNTER_VOXEL_RASTER_VISIBILITY_WRITES: VoxelMetricAdd(CLOD_VM_WRITES, value); break;
+    case WG_COUNTER_VOXEL_RASTER_VISIBILITY_WINS: VoxelMetricAdd(CLOD_VM_NEAREST, value); break;
+    default: break;
+    }
+#endif
 #if CLOD_VOXEL_RASTER_TELEMETRY
     if (CLOD_RASTER_TELEMETRY_DESCRIPTOR_INDEX == 0xFFFFFFFFu)
     {
@@ -181,6 +199,9 @@ void VoxelRasterWriteHit(
     RWTexture2D<uint> physicalPages)
 {
     VoxelRasterWriteVirtualShadow(pixel, linearDepth, clipmapInfo, pageTable, physicalPages);
+#if CLOD_VOXEL_RASTER_METRICS == 1
+    VoxelMetricAdd(CLOD_VM_WRITES, 1u);
+#endif
 }
 
 // Whether the page under a pixel takes this cluster's layer.
@@ -310,6 +331,9 @@ void VoxelRasterQueueTiles(uint lane, uint workIndex, uint cube, int2 rectMin, i
 void VoxelRasterDrawPixel(uint2 pixel, bool testPage, uint nearDepthBits, in const VoxelRasterScreen screen, in const VoxelRasterCubeRays rays, uint2 cells, uint bounds,
     uint visibleClusterIndex, uint cubeOffset VOXEL_RASTER_OUTPUT_TARGET_PARAMS)
 {
+#if CLOD_VOXEL_RASTER_METRICS
+    ++g_voxelMetricLanePixels;
+#endif
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
     if (testPage && !VoxelRasterPageTakesPixel(pixel, clipmapInfo, pageTable))
     {
@@ -329,6 +353,9 @@ void VoxelRasterDrawPixel(uint2 pixel, bool testPage, uint nearDepthBits, in con
     VoxelRasterPixelRay(screen, rays, pixel, origin, direction);
     uint cellIndex;
     const float depth = VoxelRasterFirstCell(origin, direction, cells, bounds, cellIndex);
+#if CLOD_VOXEL_RASTER_METRICS
+    VoxelMetricTracedRay(g_voxelRasterCellSteps);
+#endif
     if (depth <= 0.0f)
     {
         VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_DDA_MISSES, 1u);
@@ -358,6 +385,9 @@ bool VoxelRasterCubeSeen(int2 rectMin, int2 rectMax, uint pixelCount, uint nearD
             ++pixel.y;
         }
     }
+#if CLOD_VOXEL_RASTER_METRICS
+    VoxelMetricAdd(CLOD_VM_CUBE_TEST_READS, seen ? uint((pixel.y - rectMin.y) * (rectMax.x - rectMin.x + 1) + pixel.x - rectMin.x) : 0u);
+#endif
     return seen;
 }
 
@@ -384,6 +414,9 @@ void VoxelRasterDrawCells(in const VoxelRasterCellPlaces places, int2 rectMin, i
             for (int x = low.x; x <= high.x; ++x)
             {
                 const uint2 pixel = uint2(x, y);
+#if CLOD_VOXEL_RASTER_METRICS
+                ++g_voxelMetricLanePixels;
+#endif
                 VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_PROJECTED_PIXELS, 1u);
                 if (!VoxelRasterPassesDepthPretestBits(pixel, nearDepthBits, visibilityBuffer))
                 {
@@ -395,6 +428,9 @@ void VoxelRasterDrawCells(in const VoxelRasterCellPlaces places, int2 rectMin, i
                 float3 direction;
                 VoxelRasterPixelRay(screen, rays, pixel, origin, direction);
                 const float depth = VoxelRasterEnterCell(origin, direction, at + 0.5f);
+#if CLOD_VOXEL_RASTER_METRICS
+                VoxelMetricAdd(CLOD_VM_CELL_STEPS, 1u);
+#endif
                 if (depth <= 0.0f)
                 {
                     VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_DDA_MISSES, 1u);
@@ -438,6 +474,10 @@ void VoxelRasterDrawPages(uint lane, int2 rectMin, int2 rectMax, uint nearDepthB
         }
     }
 }
+#endif
+
+#if CLOD_VOXEL_RASTER_METRICS == 2
+#include "CLodShaders/include/clodVoxelRasterExamine.hlsli"
 #endif
 
 #if !CLOD_VOXEL_RASTER_TILES
@@ -531,6 +571,15 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
     const uint4 packedCluster = CLodLoadVisibleClusterPacked(visibleClusters, visibleClusterIndex);
     const uint viewId = CLodVisibleClusterViewID(packedCluster);
     const uint lane = WaveGetLaneIndex();
+#if CLOD_VOXEL_RASTER_METRICS == 1
+    if (lane == 0u)
+    {
+        VoxelMetricFirstCluster(visibleClusterIndex);
+    }
+#elif CLOD_VOXEL_RASTER_METRICS == 2
+    RWStructuredBuffer<uint> metricWords = VoxelMetricWords();
+    const uint firstCluster = ~metricWords[VOXEL_METRIC_BLOCK + CLOD_VM_FIRST_CLUSTER];
+#endif
     if (lane == 0u && !CLOD_VOXEL_RASTER_TILES)
     {
         VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_WORK_GROUPS, 1u);
@@ -619,6 +668,10 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
     const uint firstCubeAddress = page.slabByteOffset + pageHeader.cubeRecordsOffset + cluster.firstCube * CLOD_VOXEL_CUBE_RECORD_STRIDE;
 
     const uint cubeCount = min(cluster.cubeCount, CLOD_VOXEL_MAX_CUBES_PER_CLUSTER);
+#if CLOD_VOXEL_RASTER_METRICS == 2
+    uint clusterFates = 0u;
+    uint2 clusterBins = g_voxelMetricBins;
+#endif
 #if CLOD_VOXEL_RASTER_TILES
     const uint cubeOffset = tile.y & 0xFFu;
 #else
@@ -635,6 +688,9 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
         uint bounds = 0u;
         VoxelRasterCubeRays rays = (VoxelRasterCubeRays)0;
         bool direct = false;
+#if CLOD_VOXEL_RASTER_METRICS == 2
+        uint fate = CLOD_VM_FATE_NO_PAGE; // of a cube without pixels to look at
+#endif
 #if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
         VoxelRasterCellPlaces places = (VoxelRasterCellPlaces)0;
 #endif
@@ -655,8 +711,14 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
             cubeCells = VoxelRasterTransformCells(cubeCells, toView, toViewOrigin);
 #endif
             const VoxelRasterCube cube = VoxelRasterViewCube(cubeCells);
+#if CLOD_VOXEL_RASTER_METRICS
+            g_voxelMetricBins = VoxelMetricBinsOf(screen, cube);
+#endif
 #if !CLOD_VOXEL_RASTER_TILES
             VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_PREPARED_CUBE_CANDIDATES, 1u);
+#if CLOD_VOXEL_RASTER_METRICS == 1
+            VoxelMetricAdd(CLOD_VM_CELLS, countbits(cells.x) + countbits(cells.y));
+#endif
 #endif
             const uint3 cellMin = VoxelRasterBoundsMin(bounds);
             const uint3 cellEnd = VoxelRasterBoundsEnd(bounds);
@@ -677,7 +739,7 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
                 const uint3 span = cellEnd - cellMin;
                 VoxelRasterTelemetryRecordDistribution(
                     nearDepth, float(max(size.x, size.y)) / float(max(span.x, max(span.y, span.z))), countbits(cells.x) + countbits(cells.y));
-#if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+#if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW && CLOD_VOXEL_RASTER_METRICS != 2
                 if (VoxelRasterPlaceCells(screen, cube, places))
                 {
                     const float2 width = places.reach * 2.0f;
@@ -690,11 +752,70 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
             else
             {
                 VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_SCISSOR_REJECTED, 1u);
+#if CLOD_VOXEL_RASTER_METRICS == 2
+                fate = VoxelRasterUnplacedFate(screen, cube, float3(cellMin), float3(cellEnd), cells);
+#endif
             }
         }
 
         const uint nearDepthBits = asuint(nearDepth) >> 1u;
-#if CLOD_VOXEL_RASTER_TILES
+#if CLOD_VOXEL_RASTER_METRICS == 2
+        VoxelRasterFound found = (VoxelRasterFound)0;
+        const bool large = pixelCount > CLOD_VOXEL_RASTER_LARGE_CUBE_PIXELS;
+        for (uint i = 0u; i < (large ? 0u : pixelCount); ++i)
+        {
+            const uint width = uint(rectMax.x - rectMin.x + 1);
+            VoxelRasterExaminePixel(uint2(rectMin) + uint2(i % width, i / width), screen, rays, cells, bounds, visibleClusterIndex, cubeOffset,
+                firstCluster, found VOXEL_RASTER_OUTPUT_TARGET_ARGS);
+        }
+        VoxelRasterCountFound(found);
+        fate = pixelCount != 0u ? VoxelRasterFate(found.flags) : fate;
+        uint largeLanes = WaveActiveBallot(large).x;
+        while (largeLanes != 0u)
+        {
+            const uint owner = firstbitlow(largeLanes);
+            largeLanes &= largeLanes - 1u;
+            const int2 ownerMin = WaveReadLaneAt(rectMin, owner);
+            const uint width = uint(WaveReadLaneAt(rectMax.x, owner) - ownerMin.x + 1);
+            const uint count = WaveReadLaneAt(pixelCount, owner);
+            const uint2 ownerCells = WaveReadLaneAt(cells, owner);
+            const uint ownerBounds = WaveReadLaneAt(bounds, owner);
+            VoxelRasterCubeRays ownerRays;
+            ownerRays.origin = WaveReadLaneAt(rays.origin, owner);
+            ownerRays.perX = WaveReadLaneAt(rays.perX, owner);
+            ownerRays.perY = WaveReadLaneAt(rays.perY, owner);
+            ownerRays.perDepth = WaveReadLaneAt(rays.perDepth, owner);
+            const uint2 ownerBins = WaveReadLaneAt(g_voxelMetricBins, owner);
+            if (!VoxelRasterRaysUsable(ownerRays) || count > CLOD_VOXEL_RASTER_MAX_CUBE_PIXELS)
+            {
+                fate = lane == owner ? CLOD_VM_FATE_LARGE : fate;
+                continue;
+            }
+            found = (VoxelRasterFound)0;
+            for (uint i = lane; i < count; i += 32u)
+            {
+                VoxelRasterExaminePixel(uint2(ownerMin) + uint2(i % width, i / width), screen, ownerRays, ownerCells, ownerBounds, visibleClusterIndex,
+                    cubeOffset - lane + owner, firstCluster, found VOXEL_RASTER_OUTPUT_TARGET_ARGS);
+            }
+            const uint2 laneBins = g_voxelMetricBins;
+            g_voxelMetricBins = ownerBins;
+            VoxelRasterCountFound(found);
+            g_voxelMetricBins = laneBins;
+            uint flags = 0u;
+            for (uint flag = VOXEL_FOUND_VISIBLE; flag <= VOXEL_FOUND_NO_PAGE; flag <<= 1u)
+            {
+                const uint lanes = WaveActiveBallot((found.flags & flag) != 0u).x;
+                flags |= lanes != 0u ? flag : 0u;
+            }
+            fate = lane == owner ? VoxelRasterFate(flags) : fate;
+        }
+        if (cubeOffset < cubeCount)
+        {
+            VoxelMetricAdd(CLOD_VM_CUBE_FATES + fate, 1u);
+            clusterFates |= 1u << fate;
+            clusterBins = cubeOffset == 0u ? g_voxelMetricBins : clusterBins;
+        }
+#elif CLOD_VOXEL_RASTER_TILES
         if (pixelCount != 0u)
         {
             rectMin = int2(tile.z & 0xFFFFu, tile.z >> 16u);
@@ -716,10 +837,16 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
 #if !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
         if (direct)
         {
+#if CLOD_VOXEL_RASTER_METRICS
+            VoxelMetricAdd(CLOD_VM_CUBES_DIRECT, 1u);
+#endif
             if (!VoxelRasterCubeSeen(rectMin, rectMax, pixelCount, nearDepthBits, visibilityBuffer))
             {
                 VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_PROJECTED_PIXELS, pixelCount);
                 VoxelRasterTelemetryAdd(WG_COUNTER_VOXEL_RASTER_DEPTH_REJECTED, pixelCount);
+#if CLOD_VOXEL_RASTER_METRICS
+                VoxelMetricAdd(CLOD_VM_CUBES_BEHIND, 1u);
+#endif
             }
             else
             {
@@ -743,6 +870,9 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
                 }
             }
         }
+#if CLOD_VOXEL_RASTER_METRICS
+        VoxelMetricRound();
+#endif
         // All lanes take the pixels of a large one together.
         uint largeLanes = WaveActiveBallot(large).x;
         [loop]
@@ -763,6 +893,10 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
             ownerRays.perY = WaveReadLaneAt(rays.perY, owner);
             ownerRays.perDepth = WaveReadLaneAt(rays.perDepth, owner);
             const uint ownerCube = cubeOffset - lane + owner;
+#if CLOD_VOXEL_RASTER_METRICS
+            const uint2 laneBins = g_voxelMetricBins;
+            const uint2 ownerBins = WaveReadLaneAt(g_voxelMetricBins, owner);
+#endif
             // Of bad data (a bone matrix that is not a number, or was overwritten) every cube covers the whole view.
             if (!VoxelRasterRaysUsable(ownerRays))
             {
@@ -784,15 +918,35 @@ void VoxelRasterCS(uint3 groupId : SV_GroupID, uint3 groupThreadID : SV_GroupThr
                 VoxelRasterQueueTiles(lane, workIndex, ownerCube | (tileMip << 8u), ownerMin, WaveReadLaneAt(rectMax, owner));
                 continue;
             }
+#if CLOD_VOXEL_RASTER_METRICS
+            g_voxelMetricBins = ownerBins;
+#endif
             [loop]
             for (uint i = lane; i < count; i += 32u)
             {
                 VoxelRasterDrawPixel(uint2(ownerMin) + uint2(i % width, i / width), ownerTestPage, ownerDepthBits, screen, ownerRays, ownerCells, ownerBounds,
                     visibleClusterIndex, ownerCube VOXEL_RASTER_OUTPUT_TARGET_ARGS);
             }
+#if CLOD_VOXEL_RASTER_METRICS
+            g_voxelMetricBins = laneBins;
+            g_voxelMetricLanePixels = 0u;
+#endif
         }
 #endif
     }
+#if CLOD_VOXEL_RASTER_METRICS == 2
+    uint clusterFate = cubeCount != 0u ? CLOD_VM_FATES : CLOD_VM_FATE_EMPTY;
+    for (uint other = CLOD_VM_FATES; other-- > 0u;)
+    {
+        const uint lanes = WaveActiveBallot(((clusterFates >> other) & 1u) != 0u).x;
+        clusterFate = lanes != 0u ? other : clusterFate;
+    }
+    if (lane == 0u)
+    {
+        g_voxelMetricBins = clusterBins;
+        VoxelMetricAdd(CLOD_VM_CLUSTER_FATES + clusterFate, 1u);
+    }
+#endif
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
     }
 #endif
