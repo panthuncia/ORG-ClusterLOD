@@ -42,7 +42,7 @@ struct ComputeCullingPrograms {
     org::modules::ModulePipeline seedReplayClusters;
     org::modules::ModulePipeline traverseNodes;
     org::modules::ModulePipeline traverseLeaves;
-    org::modules::ModulePipeline skinnedVoxelLeaves; // Voxel output only.
+    org::modules::ModulePipeline expandVoxelLeaves, skinnedVoxelClusters; // Voxel output only.
     org::modules::ModulePipeline cullClusters;
     org::modules::ModuleCommandSignature dispatchSignature;
 };

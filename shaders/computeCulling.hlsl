@@ -860,7 +860,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
                 }
             }
 #endif
-            // Clusters that may deform are tested by their live bounds, in PureComputeSkinnedVoxelLeavesCS.
+            // Clusters that may deform are tested by their live bounds, in PureComputeSkinnedVoxelClustersCS.
             bool voxelsDeform = deformForTraversal;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
             voxelsDeform = voxelsDeform || (isSkinned && objectInvalidatedThisFrame);
@@ -1139,28 +1139,87 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
 }
 
 #if CLOD_PC_VOXEL_LEAF_ONLY && CLOD_WG_ENABLE_VOXEL_OUTPUT
-// Voxel raster work for the leaves traversal chose and deferred: their clusters are tested by their live bounds here.
+// The clusters of the voxel leaves that traversal deferred, a record each, into the list that the triangles' runs are done with. A leaf's
+// clusters are tested by all their bones, up to thousands of them, so that no thread may have a whole leaf.
+// Here a record is of one cluster, of the page it names, and `directory` has its material slot. One of no cluster holds the place of a
+// cluster whose page is missing.
 [numthreads(64, 1, 1)]
-void PureComputeSkinnedVoxelLeavesCS(const uint3 dispatchThreadID : SV_DispatchThreadID)
+void ExpandPureComputeVoxelLeavesCS(const uint3 dispatchThreadID : SV_DispatchThreadID)
 {
     StructuredBuffer<PureComputeTraverseNodeRecord> voxelLeaves = ResourceDescriptorHeap[CLOD_PC_FRONTIER_INPUT_DESCRIPTOR_INDEX];
     StructuredBuffer<uint> voxelLeafCount = ResourceDescriptorHeap[CLOD_PC_FRONTIER_INPUT_COUNT_DESCRIPTOR_INDEX];
+    RWStructuredBuffer<PureComputeClusterRunRecord> voxelClusters = ResourceDescriptorHeap[CLOD_PC_CLUSTER_OUTPUT_DESCRIPTOR_INDEX];
+    RWStructuredBuffer<uint> voxelClusterCounter = ResourceDescriptorHeap[CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX];
     const uint index = OrgDispatchLinearThread(dispatchThreadID.xy, 64u);
     if (index >= min(voxelLeafCount[0], CLOD_PC_VOXEL_LEAF_CAPACITY)) {
         return;
     }
 
-    const TraverseNodeRecord rec = UnpackPureComputeTraverseNodeRecord(voxelLeaves[index]);
+    PureComputeTraverseNodeRecord leaf = voxelLeaves[index];
+    leaf.nodeIdPacked &= CLOD_WALK_NODE_MASK;
+    const CLodPageNode node = CLodLoadPageNode(leaf.nodeIdPacked);
+    const uint directory = CLodEnterPageOwner(leaf.nodeIdPacked,
+        CLodLoadPartPageHeader(CLodPageDescriptorIndex(leaf.nodeIdPacked), CLodPageByteOffset(leaf.nodeIdPacked)));
+    const uint wanted = CLodPageNodeClusterCount(node);
+
+    const uint waveOffset = WavePrefixSum(wanted);
+    const uint waveWanted = WaveActiveSum(wanted);
+    uint base = 0u;
+    if (WaveIsFirstLane()) {
+        InterlockedAdd(voxelClusterCounter[0], waveWanted, base);
+    }
+    base = WaveReadLaneFirst(base) + waveOffset;
+    const uint capacity = CLodListCapacity(CLOD_LIST_RUNS);
+    const uint written = min(wanted, capacity - min(base, capacity));
+    CLodNoteTraversalDropped(wanted - written);
+
+    PureComputeClusterRunRecord record;
+    record.instanceAndView = leaf.instanceAndView;
+    record.assemblyTransformIndex = leaf.assemblyTransformIndex;
+    CLodVoxelLeafWalk walk = CLodBeginVoxelLeaf(node, directory);
+    CLodVoxelLeafPage page;
+    uint output = 0u;
+    [loop]
+    while (CLodNextVoxelLeafPage(walk, page)) {
+        record.directory = walk.materialSlot;
+        record.pageAddress = page.address;
+        [loop]
+        for (uint i = 0u; i < page.count && output < written; ++i, ++output) {
+            record.clusterIndexAndCount = PackClusterIndexAndCount(page.first + i, 1u);
+            voxelClusters[base + output] = record;
+        }
+    }
+    CLodEndVoxelLeaf(walk);
+    record.directory = 0u;
+    record.pageAddress = 0u;
+    record.clusterIndexAndCount = 0u;
+    [loop]
+    for (; output < written; ++output) {
+        voxelClusters[base + output] = record;
+    }
+}
+
+// Voxel raster work for the clusters ExpandPureComputeVoxelLeavesCS listed, each tested by its live bounds.
+[numthreads(64, 1, 1)]
+void PureComputeSkinnedVoxelClustersCS(const uint3 dispatchThreadID : SV_DispatchThreadID)
+{
+    StructuredBuffer<PureComputeClusterRunRecord> voxelClusters = ResourceDescriptorHeap[CLOD_PC_FRONTIER_INPUT_DESCRIPTOR_INDEX];
+    StructuredBuffer<uint> voxelClusterCount = ResourceDescriptorHeap[CLOD_PC_FRONTIER_INPUT_COUNT_DESCRIPTOR_INDEX];
+    const uint index = OrgDispatchLinearThread(dispatchThreadID.xy, 64u);
+    if (index >= min(voxelClusterCount[0], CLodListCapacity(CLOD_LIST_RUNS))) {
+        return;
+    }
+
+    const CLodClusterRunRecord rec = UnpackPureComputeClusterRunRecord(voxelClusters[index]);
+    if (UnpackClusterCount(rec.clusterIndexAndCount) == 0u) {
+        return;
+    }
     const ClodDrawRecord drawRecord = ClodHostLoadDrawRecord(rec.drawRecordIndex);
     const CLodMeshMetadata clodMeshMetadata = CLodLoadMeshMetadata(ClodLoadMeshMetadataIndex(drawRecord));
     const row_major matrix objectModelMatrix =
         ClodComposeAssemblyModel(drawRecord.instanceTransformIndex, rec.assemblyTransformIndex);
     StructuredBuffer<ClodCamera> cameras = ClodHostCameras();
     const ClodCamera cullCamera = cameras[rec.viewId];
-    const uint nodeName = rec.nodeIdPacked & CLOD_WALK_NODE_MASK;
-    const CLodPageNode node = CLodLoadPageNode(nodeName);
-    const uint leafDirectory = CLodEnterPageOwner(nodeName,
-        CLodLoadPartPageHeader(CLodPageDescriptorIndex(nodeName), CLodPageByteOffset(nodeName)));
 
     bool dirtyPageCullingEnabled = false;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
@@ -1170,13 +1229,16 @@ void PureComputeSkinnedVoxelLeavesCS(const uint3 dispatchThreadID : SV_DispatchT
         (CLodVirtualShadowViewDeformsMesh(rec.viewId, clodMeshMetadata.vertexFlags) ||
             !CLodVirtualShadowInstanceInvalidatedThisFrame(rec.drawRecordIndex));
 #endif
-    CLodAppendVoxelRasterWorkForLeaf(
+    CLodAppendVoxelRasterClusterWork(
         clodMeshMetadata,
         rec.drawRecordIndex,
         rec.assemblyTransformIndex,
         rec.viewId,
-        node,
-        leafDirectory,
+        rec.pageAddress,
+        CLodLoadVoxelPageHeader(CLodPageDescriptorIndex(rec.pageAddress), CLodPageByteOffset(rec.pageAddress)),
+        UnpackClusterFirstIndex(rec.clusterIndexAndCount),
+        1u,
+        rec.directory,
         objectModelMatrix,
         MaxAxisScale_RowVector(objectModelMatrix),
         cullCamera,

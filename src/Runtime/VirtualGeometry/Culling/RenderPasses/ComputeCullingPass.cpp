@@ -163,7 +163,8 @@ ComputeCullingPrograms ComputeCullingPass::DeclarePrograms() const
     if (m_voxelQueueTable.Enabled()) {
         auto voxelLeafDefines = defines;
         voxelLeafDefines.push_back({ L"CLOD_PC_VOXEL_LEAF_ONLY", L"1" });
-        p.skinnedVoxelLeaves = culling(L"PureComputeSkinnedVoxelLeavesCS", voxelLeafDefines, "CLod.PureCompute.SkinnedVoxelLeaf");
+        p.expandVoxelLeaves = culling(L"ExpandPureComputeVoxelLeavesCS", voxelLeafDefines, "CLod.PureCompute.ExpandVoxelLeaves");
+        p.skinnedVoxelClusters = culling(L"PureComputeSkinnedVoxelClustersCS", voxelLeafDefines, "CLod.PureCompute.SkinnedVoxelClusters");
     }
     p.cullClusters = culling(L"PureComputeDenseClusterWorkCS", defines, "CLod.PureCompute.DenseClusterCull");
     p.dispatchSignature = service.DeclareCommandSignature(org::modules::RawDispatchCommandSignature());
@@ -185,7 +186,8 @@ void ComputeCullingPass::ValidatePrograms(const ComputeCullingPrograms& p, org::
     m_voxelQueueTable.ValidateInterface(slots(p.objectCull), false, "object-cull");
     m_voxelQueueTable.ValidateInterface(slots(p.traverseNodes), voxels, "traverse");
     m_voxelQueueTable.ValidateInterface(slots(p.traverseLeaves), voxels, "leaf");
-    if (voxels) m_voxelQueueTable.ValidateInterface(slots(p.skinnedVoxelLeaves), true, "skinned-voxel-leaf");
+    if (voxels) m_voxelQueueTable.ValidateInterface(slots(p.expandVoxelLeaves), false, "expand-voxel-leaves");
+    if (voxels) m_voxelQueueTable.ValidateInterface(slots(p.skinnedVoxelClusters), true, "skinned-voxel-clusters");
     m_voxelQueueTable.ValidateInterface(slots(p.cullClusters), false, "dense-cluster");
     m_validatedPrograms.store(identity, std::memory_order_release);
 }
@@ -461,7 +463,10 @@ void ComputeCullingPass::Revision(std::vector<uint64_t>& out) const
                  &programs.traverseLeaves, &programs.cullClusters, &programs.noteUnfinished})
             org::modules::AppendPipelineRevision(out, *pipeline);
         org::modules::AppendPipelineRevision(out, programs.beginLevel);
-        if (m_voxelQueueTable.Enabled()) org::modules::AppendPipelineRevision(out, programs.skinnedVoxelLeaves);
+        if (m_voxelQueueTable.Enabled()) {
+            org::modules::AppendPipelineRevision(out, programs.expandVoxelLeaves);
+            org::modules::AppendPipelineRevision(out, programs.skinnedVoxelClusters);
+        }
     }
     const auto& s = m_taken.settings;
     out.push_back((s.telemetry ? 1u : 0u) |(s.predictiveInvalidation ? 4u : 0u)

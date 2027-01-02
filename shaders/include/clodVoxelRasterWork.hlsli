@@ -284,10 +284,88 @@ void CLodAppendVoxelRasterClusterWork(
     }
 }
 
-// A voxel group has at most so many pages; the bound is for a page that is not what it should be.
-static const uint CLOD_WALK_MAX_LEAF_PAGES = 64u;
+// The clusters of a voxel leaf, page by page: they go on in the next entries of the part's directory, which are in when the first is.
+struct CLodVoxelLeafWalk
+{
+    uint directory; // the leaf's part's
+    uint entry;
+    uint first; // these clusters are in the next page
+    uint remaining;
+    uint materialSlot; // from the first page on
+    uint run; // of the first page
+    bool begun;
+};
 
-// directory: the leaf's part's. The clusters go on in the next entries, which are in when the first is.
+struct CLodVoxelLeafPage
+{
+    uint address;
+    CLodVoxelPageHeader header;
+    uint first;
+    uint count;
+};
+
+CLodVoxelLeafWalk CLodBeginVoxelLeaf(CLodPageNode node, uint directory)
+{
+    const CLodRunAddress address = { node.target };
+    CLodVoxelLeafWalk walk;
+    walk.directory = directory;
+    walk.entry = CLodRunAddressEntry(address);
+    walk.first = CLodPageNodeFirstCluster(node);
+    walk.remaining = CLodPageNodeClusterCount(node);
+    walk.materialSlot = 0u;
+    walk.begun = false;
+    walk.run = CLodRunAddressRun(address);
+    return walk;
+}
+
+// False at the leaf's end, and at a page that is not what it should be: then walk.remaining clusters are missing. Ends for any page, for
+// each one takes a cluster.
+bool CLodNextVoxelLeafPage(inout CLodVoxelLeafWalk walk, out CLodVoxelLeafPage page)
+{
+    page = (CLodVoxelLeafPage)0;
+    if (walk.remaining == 0u)
+    {
+        return false;
+    }
+    page.address = CLodPageInPart(walk.directory, walk.entry);
+    if (page.address == CLOD_PAGE_NONE)
+    {
+        return false;
+    }
+    const uint slab = CLodPageDescriptorIndex(page.address);
+    const uint pageBytes = CLodPageByteOffset(page.address);
+    page.header = CLodLoadVoxelPageHeader(slab, pageBytes);
+    if (page.header.formatAndKind != CLOD_VOXEL_PAGE_MAGIC || walk.first >= page.header.clusterCount)
+    {
+        return false;
+    }
+    if (!walk.begun)
+    {
+        const CLodPartPageHeader part = CLodLoadPartPageHeader(slab, pageBytes);
+        walk.materialSlot = CLodRunMaterialSlot(CLodLoadPageRun(slab, pageBytes, part.runsOffset, walk.run));
+        walk.begun = true;
+    }
+    page.first = walk.first;
+    page.count = min(walk.remaining, page.header.clusterCount - walk.first);
+    WGTelemetryAdd(WG_COUNTER_TRAVERSE_VOXEL_SEGMENT_PAGE_HITS, 1);
+    walk.remaining -= page.count;
+    walk.first = 0u;
+    ++walk.entry;
+    return true;
+}
+
+// After the walk: says so when clusters are missing.
+void CLodEndVoxelLeaf(CLodVoxelLeafWalk walk)
+{
+    if (walk.remaining != 0u)
+    {
+        WGTelemetryAdd(WG_COUNTER_VOXEL_RASTER_SEGMENT_PAGE_MISSES, 1);
+        CLodNoteVirtualShadowWorkDropped(1u);
+    }
+}
+
+// All clusters of a leaf, one after the other. Pure compute hands the clusters of leaves that deform to a thread each
+// (ExpandPureComputeVoxelLeavesCS): with their bones, the longest leaf decided how long the pass took.
 void CLodAppendVoxelRasterWorkForLeaf(
     CLodMeshMetadata clodMeshMetadata,
     uint drawRecordIndex,
@@ -300,55 +378,27 @@ void CLodAppendVoxelRasterWorkForLeaf(
     ClodCamera cullCamera,
     bool dirtyPageCullingEnabled)
 {
-    const CLodRunAddress address = { node.target };
-    uint entry = CLodRunAddressEntry(address);
-    uint first = CLodPageNodeFirstCluster(node);
-    uint remaining = CLodPageNodeClusterCount(node);
-    uint materialSlot = 0u;
+    CLodVoxelLeafWalk walk = CLodBeginVoxelLeaf(node, directory);
+    CLodVoxelLeafPage page;
     [loop]
-    for (uint i = 0u; i < CLOD_WALK_MAX_LEAF_PAGES && remaining != 0u; ++i, ++entry)
+    while (CLodNextVoxelLeafPage(walk, page))
     {
-        const uint page = CLodPageInPart(directory, entry);
-        if (page == CLOD_PAGE_NONE)
-        {
-            break;
-        }
-        const uint slab = CLodPageDescriptorIndex(page);
-        const uint pageBytes = CLodPageByteOffset(page);
-        const CLodVoxelPageHeader header = CLodLoadVoxelPageHeader(slab, pageBytes);
-        if (header.formatAndKind != CLOD_VOXEL_PAGE_MAGIC || first >= header.clusterCount)
-        {
-            break;
-        }
-        if (i == 0u)
-        {
-            const CLodPartPageHeader part = CLodLoadPartPageHeader(slab, pageBytes);
-            materialSlot = CLodRunMaterialSlot(CLodLoadPageRun(slab, pageBytes, part.runsOffset, CLodRunAddressRun(address)));
-        }
-        const uint count = min(remaining, header.clusterCount - first);
-        WGTelemetryAdd(WG_COUNTER_TRAVERSE_VOXEL_SEGMENT_PAGE_HITS, 1);
         CLodAppendVoxelRasterClusterWork(
             clodMeshMetadata,
             drawRecordIndex,
             assemblyTransformIndex,
             viewId,
-            page,
-            header,
-            first,
-            count,
-            materialSlot,
+            page.address,
+            page.header,
+            page.first,
+            page.count,
+            walk.materialSlot,
             objectModelMatrix,
             lodUniformScale,
             cullCamera,
             dirtyPageCullingEnabled);
-        remaining -= count;
-        first = 0u;
     }
-    if (remaining != 0u)
-    {
-        WGTelemetryAdd(WG_COUNTER_VOXEL_RASTER_SEGMENT_PAGE_MISSES, 1);
-        CLodNoteVirtualShadowWorkDropped(1u);
-    }
+    CLodEndVoxelLeaf(walk);
 }
 #endif
 

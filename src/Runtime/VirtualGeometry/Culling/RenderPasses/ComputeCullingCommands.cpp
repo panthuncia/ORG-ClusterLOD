@@ -505,27 +505,45 @@ private:
         if (!m_clusterArgsInUse) UavToIndirect({f.clusterDispatchArgs});
     }
 
-    // Voxel raster work for the leaves of skinned voxels the levels set aside. They end in the raster queues, so one dispatch
-    // after the last level takes them all.
+    // Voxel raster work for the leaves of skinned voxels the levels set aside. They end in the raster queues, so this is once, after the
+    // last level: the leaves' clusters are listed where the cluster runs were, which are culled by now, and then culled a thread each.
     void CullSkinnedVoxelLeaves()
     {
         const auto& frontiers = m_bindings.frontiers;
         if (!Declared(frontiers.voxelLeaves) || m_frame.traversalDepth == 0u) return;
         UavToRead({frontiers.voxelLeaves, frontiers.voxelLeafCounter});
+        ClearCounter(frontiers.clusterCounter);
+        UavBarrier({frontiers.clusterCounter});
         ReclaimArgs(frontiers.leafDispatchArgs, m_leafArgsInUse);
         BuildDispatchArgs(frontiers.voxelLeafCounter, frontiers.leafDispatchArgs, kTraverseThreadsPerGroup,
             CLOD_PC_VOXEL_LEAF_CAPACITY, CLOD_LIST_KINDS);
         UavToIndirect({frontiers.leafDispatchArgs});
-        Bind(m_programs->skinnedVoxelLeaves);
+        Bind(m_programs->expandVoxelLeaves);
         RootConstants constants = m_shared;
         constants[CLOD_PC_FRONTIER_INPUT_DESCRIPTOR_INDEX] = Srv(frontiers.voxelLeaves);
         constants[CLOD_PC_FRONTIER_INPUT_COUNT_DESCRIPTOR_INDEX] = Srv(frontiers.voxelLeafCounter);
+        constants[CLOD_PC_CLUSTER_OUTPUT_DESCRIPTOR_INDEX] = Uav(frontiers.clusters);
+        constants[CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(frontiers.clusterCounter);
         Push(constants);
-        Mark("cull skinned voxel leaves");
+        Mark("list skinned voxel clusters");
         ExecuteIndirect(frontiers.leafDispatchArgs);
         EndStage();
         m_leafArgsInUse = true;
-        ReadToUav({frontiers.voxelLeaves, frontiers.voxelLeafCounter});
+
+        UavToRead({frontiers.clusters, frontiers.clusterCounter});
+        ReclaimArgs(frontiers.clusterDispatchArgs, m_clusterArgsInUse);
+        BuildDispatchArgs(frontiers.clusterCounter, frontiers.clusterDispatchArgs, kTraverseThreadsPerGroup,
+            m_bindings.listCapacities.of[CLOD_LIST_RUNS], CLOD_LIST_RUNS);
+        UavToIndirect({frontiers.clusterDispatchArgs});
+        Bind(m_programs->skinnedVoxelClusters);
+        constants[CLOD_PC_FRONTIER_INPUT_DESCRIPTOR_INDEX] = Srv(frontiers.clusters);
+        constants[CLOD_PC_FRONTIER_INPUT_COUNT_DESCRIPTOR_INDEX] = Srv(frontiers.clusterCounter);
+        Push(constants);
+        Mark("cull skinned voxel clusters");
+        ExecuteIndirect(frontiers.clusterDispatchArgs);
+        EndStage();
+        m_clusterArgsInUse = true;
+        ReadToUav({frontiers.voxelLeaves, frontiers.voxelLeafCounter, frontiers.clusters, frontiers.clusterCounter});
     }
 
     void CreateRasterBucketCommand()
