@@ -745,19 +745,19 @@ int Threads()
 	} runner;
 	Chance chance;
 	Mesh mesh;
-	mesh.Post({ 16.3f, 16.0f, 16.3f }, { 0.0f, 1.0f, 0.0f }, 3.5f, 32.0f, 24u);
-	for (uint32_t leaf = 0u; leaf < 12000u; ++leaf) {
+	mesh.Post({ 32.3f, 32.0f, 32.3f }, { 0.0f, 1.0f, 0.0f }, 9.5f, 64.0f, 24u);
+	for (uint32_t leaf = 0u; leaf < 60000u; ++leaf) {
 		sggx::Float3 u, v;
 		sggx::BuildFallbackBasis(chance.Direction(), u, v);
-		mesh.Quad({ chance(1.0f, 31.0f), chance(1.0f, 31.0f), chance(1.0f, 31.0f) }, u * 0.5f, v * 0.5f);
+		mesh.Quad({ chance(1.0f, 63.0f), chance(1.0f, 63.0f), chance(1.0f, 63.0f) }, u, v);
 	}
 	std::vector<std::array<uint32_t, 5>> first;
 	bool same = true;
-	for (const uint32_t threads : { 0u, 1u, 3u, 8u }) { // 0: none installed
+	for (const uint32_t threads : { 0u, 1u, 3u, 8u, 8u, 8u, 8u }) { // 0: none installed; more than once, as threads do not always meet
 		runner.threads = threads;
 		SetTaskRunner(threads == 0u ? nullptr : &runner);
 		std::vector<std::array<uint32_t, 5>> cells;
-		for (const VoxelCell& cell : LevelOf(mesh, 32u).renderPayload.activeCells) cells.push_back({ cell.x, cell.y, cell.z, std::bit_cast<uint32_t>(cell.opacity), std::bit_cast<uint32_t>(cell.uv.x) });
+		for (const VoxelCell& cell : LevelOf(mesh, 64u).renderPayload.activeCells) cells.push_back({ cell.x, cell.y, cell.z, std::bit_cast<uint32_t>(cell.opacity), std::bit_cast<uint32_t>(cell.uv.x) });
 		if (first.empty()) first = cells;
 		same &= cells == first;
 	}

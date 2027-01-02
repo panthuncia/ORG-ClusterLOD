@@ -738,41 +738,14 @@ namespace
 		DivideIntoRegions(entities, std::move(rest), maxRadius, regions);
 	}
 
-	// Points on the triangles, spread evenly over their area.
-	struct GeometrySample
+	double AreaOf(const ClusterLODMergeGeometry& g)
 	{
-		std::vector<XMFLOAT3> positions;
-		std::vector<uint16_t> slots; // part-local, by point
-		double area = 0.0;
-	};
-
-	GeometrySample SampleGeometry(const ClusterLODMergeGeometry& g)
-	{
-		constexpr size_t kPoints = 4096;
-		const size_t triangles = g.indices.size() / 3u;
-		const auto corner = [&](size_t t, size_t c) { return XMLoadFloat3(&g.positions[g.indices[t * 3u + c]]); };
-		const auto area = [&](size_t t) {
-			return 0.5 * static_cast<double>(XMVectorGetX(XMVector3Length(XMVector3Cross(corner(t, 1) - corner(t, 0), corner(t, 2) - corner(t, 0)))));
-		};
 		double total = 0.0;
-		GeometrySample sample;
-		for (size_t t = 0; t < triangles; ++t) total += area(t);
-		if (!(total > 0.0) || !std::isfinite(total)) return sample;
-		sample.area = total;
-		sample.positions.reserve(kPoints);
-		// The golden ratio's powers place the points in the triangles without a pattern.
-		double passed = 0.0;
-		for (size_t t = 0; t < triangles; ++t) {
-			passed += area(t);
-			while (sample.positions.size() < kPoints && (static_cast<double>(sample.positions.size()) + 0.5) * total <= passed * static_cast<double>(kPoints)) {
-				const double i = static_cast<double>(sample.positions.size()) + 0.5;
-				auto u = static_cast<float>(i * 0.7548776662 - std::floor(i * 0.7548776662)), v = static_cast<float>(i * 0.5698402910 - std::floor(i * 0.5698402910));
-				if (u + v > 1.0f) u = 1.0f - u, v = 1.0f - v;
-				sample.slots.push_back(t < g.triangleSlots.size() ? g.triangleSlots[t] : uint16_t{ 0 });
-				XMStoreFloat3(&sample.positions.emplace_back(), corner(t, 0) + (corner(t, 1) - corner(t, 0)) * u + (corner(t, 2) - corner(t, 0)) * v);
-			}
+		for (size_t t = 0; t + 2u < g.indices.size(); t += 3u) {
+			const XMVECTOR a = XMLoadFloat3(&g.positions[g.indices[t]]), b = XMLoadFloat3(&g.positions[g.indices[t + 1u]]), c = XMLoadFloat3(&g.positions[g.indices[t + 2u]]);
+			total += 0.5 * static_cast<double>(XMVectorGetX(XMVector3Length(XMVector3Cross(b - a, c - a))));
 		}
-		return sample;
+		return std::isfinite(total) ? total : 0.0;
 	}
 
 	// The one place that decides whether voxels merge, for every mesh. What node and children both have to draw in clusters and leaves is left out: no
@@ -784,64 +757,6 @@ namespace
 		const double childrenCost = children.Cost(settings) - shared, nodeCost = node.Cost(settings) - shared, saved = childrenCost - nodeCost;
 		return nodeCost * settings.voxelMergeGain <= childrenCost && saved >= (settings.voxelMergeGain - 1.0) * settings.voxelClusterCost &&
 			nodeBytes <= saved * settings.voxelMergeBytes + 0.5 * childrenBytes;
-	}
-
-	// Whether it could pay, before anything is traced: from the cubes that points on the triangles are in, a material's apart. Thinning keeps about
-	// as many voxels of a cube as triangles of its area cover, a third of a voxel for each square of its width: a triangle shows half of its area
-	// on average, and a voxel one and a half squares. How many cubes
-	// the points miss follows from how many they hit once and twice (Chao 1984), never too many, however uneven the cubes are.
-	bool VoxelMergeCouldPay(const std::vector<Entity>& entities, std::span<const uint32_t> children, const VoxelDrawing& childrenDrawing, double childrenBytes, float width, const ItemGeometry& items,
-		std::span<const GeometrySample> samples)
-	{
-		const ClusterLODMergeSettings& settings = items.settings;
-		struct Hits
-		{
-			std::unordered_map<uint64_t, std::pair<uint32_t, float>> cubes; // points, and the voxels that their area covers
-			double once = 0.0, twice = 0.0, kept = 0.0;
-		};
-		std::map<uint32_t, Hits> slots; // by palette slot
-		double points = 0.0, covered = 0.0;
-		const auto keeps = [&](double voxels) { return -std::expm1(-voxels); }; // the chance that a cube is drawn
-		const auto pays = [&]() {
-			double cubes = 0.0;
-			for (const auto& [slot, of] : slots) cubes += of.kept + of.once * (std::max)(of.once - 1.0, 0.0) / (2.0 * (of.twice + 1.0)) * keeps(covered / (std::max)(points, 1.0));
-			constexpr double kSure = 0.9; // it is an estimate, off by a twentieth or so for cubes
-			const double bytes = cubes * sizeof(CLodVoxelCubeRecord) + (std::max)(covered, cubes) * sizeof(CLodVoxelAttributeSample);
-			return VoxelMergePays(childrenDrawing, childrenBytes, VoxelDrawing{ cubes, std::ceil(cubes / CLOD_VOXEL_MAX_CUBES_PER_CLUSTER), 1.0 }.Times(kSure), kSure * bytes, settings);
-		};
-		if (!pays()) return false;
-		const float perCube = 1.0f / (4.0f * width);
-		for (const uint32_t child : children) {
-			for (const uint32_t item : entities[child].voxelItems) {
-				const GeometrySample& sample = samples[items.items[item].voxelGeometry];
-				if (sample.positions.empty()) continue;
-				const XMMATRIX m = XMLoadFloat4x4(&items.items[item].partToHierarchy);
-				const float scale = MaxScale(items.items[item].partToHierarchy) / width;
-				const auto voxels = static_cast<float>(sample.area * scale * scale / (3.0 * static_cast<double>(sample.positions.size()))); // a point's
-				Hits* hits = nullptr;
-				uint32_t last = 0;
-				for (size_t p = 0; p < sample.positions.size(); ++p) {
-					if (hits == nullptr || sample.slots[p] != last) {
-						last = sample.slots[p];
-						const uint32_t slot = items.items[item].materialBase + last;
-						hits = &slots[slot < items.slotOf.size() ? items.slotOf[slot] : slot];
-					}
-					XMFLOAT3 at;
-					XMStoreFloat3(&at, XMVectorFloor(XMVectorScale(XMVector3TransformCoord(XMLoadFloat3(&sample.positions[p]), m), perCube)));
-					const auto part = [](float v) { return static_cast<uint64_t>(static_cast<int64_t>(v)) & 0x1FFFFFu; };
-					auto& [count, of] = hits->cubes[part(at.x) | part(at.y) << 21u | part(at.z) << 42u];
-					hits->once += count == 0u ? 1.0 : count == 1u ? -1.0 : 0.0;
-					hits->twice += count == 1u ? 1.0 : count == 2u ? -1.0 : 0.0;
-					hits->kept += keeps(of + voxels) - keeps(of);
-					++count;
-					of += voxels;
-				}
-				points += static_cast<double>(sample.positions.size());
-				covered += static_cast<double>(voxels) * static_cast<double>(sample.positions.size());
-				if (!pays()) return false;
-			}
-		}
-		return true;
 	}
 
 	// The children in sets near each other, each with no more to wait for than a link can name. Items and nodes apart: a set that a portal is in
@@ -972,6 +887,44 @@ namespace
 		node.rep.sphere = SphereAround(entities, region.children);
 	}
 
+	// What a region costs to draw in voxels of a width, as its rays found. Finer voxels never cost less.
+	struct TracedCost
+	{
+		VoxelDrawing drawing;
+		float width = 0.0f;
+
+		// The least it can cost at another width. The cubes of a surface halve from one width to the next, a step of 1.41, and those that fill a
+		// space fall with the width cubed. Nothing falls faster.
+		VoxelDrawing AtLeast(float at) const
+		{
+			const double by = (std::max)(1.0, static_cast<double>(at) / width);
+			return drawing.Times(1.0 / (by * by * by));
+		}
+	};
+
+	// Coarse voxels first, for a 64th, a 16th and a quarter of the rays: what does not pay in them does not in finer ones. That holds while the region is
+	// larger than a cube of them; of a single cube each width shows something else.
+	TracedCost TraceRegionIfItCanPay(const std::vector<Entity>& entities, VoxelRegion& region, float width, uint32_t skinBase, const clod_detail::MergeSkeleton* skeleton, const ItemGeometry& items)
+	{
+		const float across = 2.0f * SphereAround(entities, region.children).w;
+		TracedCost last;
+		for (const float times : { 8.0f, 4.0f, 2.0f }) {
+			if (4.0f * width * times > across) continue;
+			// A quarter of the rays is worth it only where it will refuse: where a surface's cubes, four times the last ones, would not pay. This guess
+			// decides how much is traced, and never what comes of it.
+			if (times == 2.0f && (last.width == 0.0f || VoxelMergePays(region.childrenDrawing, region.childrenBytes, last.drawing.Times(4.0), 0.0, items.settings))) break;
+			VoxelRegion coarse;
+			coarse.children = region.children;
+			coarse.childrenDrawing = region.childrenDrawing;
+			TraceRegion(entities, coarse, width * times, skinBase, skeleton, items);
+			if (coarse.node.voxels.empty()) continue;
+			last = { coarse.node.drawing, width * times };
+			if (!VoxelMergePays(region.childrenDrawing, region.childrenBytes, last.drawing, 0.0, items.settings)) return last;
+		}
+		TraceRegion(entities, region, width, skinBase, skeleton, items);
+		return { region.node.drawing, region.traced ? width : 0.0f };
+	}
+
 	// The voxel branch's levels, over items and nodes drawn as voxels: at each width, a step of 1.41 after another, what is near each other becomes
 	// one node where that is cheaper to draw. How many children a node has follows from their size and the width. What never pays stays as it
 	// is, in `active` with the coarsest nodes. All of `active` follows one skeleton, or none.
@@ -983,12 +936,12 @@ namespace
 		const ClusterLODMergeSettings& settings = items.settings;
 		if (active.empty() || !settings.voxelNodes) return;
 		const float window = (std::max)(settings.minNodeDrawWindow, 1.01f);
-		std::vector<GeometrySample> samples(items.geometries.size());
+		std::vector<double> areas(items.geometries.size());
 		{
 			std::set<uint32_t> used;
 			for (const uint32_t e : active) for (const uint32_t item : entities[e].voxelItems) used.insert(items.items[item].voxelGeometry);
 			const std::vector<uint32_t> list(used.begin(), used.end());
-			org::clod::ParallelFor("ClusterLODMergeHierarchy::SampleGeometry", list.size(), [&](size_t i) { samples[list[i]] = SampleGeometry(items.geometries[list[i]]); });
+			org::clod::ParallelFor("ClusterLODMergeHierarchy::AreaOf", list.size(), [&](size_t i) { areas[list[i]] = AreaOf(items.geometries[list[i]]); });
 		}
 		float width = (std::numeric_limits<float>::max)();
 		for (const uint32_t e : active) width = (std::min)(width, window * (std::max)(entities[e].rep.error, entities[e].rep.sphere.w * 1e-4f));
@@ -1012,10 +965,7 @@ namespace
 			return { static_cast<double>(cut.primitives), static_cast<double>(cut.clusters), 1.0 };
 		};
 
-		// What a node over some items cost where it was last traced. The cubes of a surface halve from one width to the next, so a node that cost far
-		// too much is not traced again right away.
-		constexpr double kMostSavedAStep = 2.5;
-		std::map<std::vector<uint32_t>, VoxelDrawing> costs;
+		std::map<std::vector<uint32_t>, TracedCost> costs; // of a region over some items, where it was last traced
 		for (; width <= widest && !active.empty(); width *= kStep) {
 			const auto start = std::chrono::steady_clock::now();
 			ClusterLODMergeVoxelLevel& stats = [&]() -> ClusterLODMergeVoxelLevel& {
@@ -1043,7 +993,8 @@ namespace
 				}
 				// One placement has its part's own levels, which all placements share.
 				if (regions[i].children.size() == 1u && entities[regions[i].children.front()].leaf) return;
-				could[i] = VoxelMergeCouldPay(entities, regions[i].children, regions[i].childrenDrawing, regions[i].childrenBytes, width, items, samples) ? 1u : 0u;
+				// What a region really costs only its rays tell. Not traced is what even a single cube would not pay for.
+				could[i] = VoxelMergePays(regions[i].childrenDrawing, regions[i].childrenBytes, VoxelDrawing{ 1.0, 1.0, 1.0 }, 0.0, settings) ? 1u : 0u;
 			});
 			for (size_t i = 0; i < regions.size(); ++i) {
 				if (could[i] == 0u) continue;
@@ -1052,15 +1003,14 @@ namespace
 				std::ranges::sort(region.items);
 				const auto known = costs.find(region.items);
 				if (known == costs.end()) continue;
-				known->second = known->second.Times(1.0 / kMostSavedAStep);
-				if (!VoxelMergePays(region.childrenDrawing, region.childrenBytes, known->second, 0.0, settings)) could[i] = 0u;
+				if (!VoxelMergePays(region.childrenDrawing, region.childrenBytes, known->second.AtLeast(width), 0.0, settings)) could[i] = 0u;
 			}
 			// A few at a time, or one: what rays meet on a square of surface as wide as a voxel takes about a kilobyte until the voxels are made of it.
 			const auto weigh = [&](const VoxelRegion& region) {
 				double area = 0.0;
 				for (const uint32_t item : region.items) {
 					const float scale = MaxScale(items.items[item].partToHierarchy);
-					area += samples[items.items[item].voxelGeometry].area * scale * scale;
+					area += areas[items.items[item].voxelGeometry] * scale * scale;
 				}
 				return area / (static_cast<double>(width) * width);
 			};
@@ -1075,9 +1025,10 @@ namespace
 					held += of;
 					together.push_back(&regions[first]);
 				}
-				org::clod::ParallelFor("ClusterLODMergeHierarchy::TraceRegion", together.size(), [&](size_t i) { TraceRegion(entities, *together[i], width, skinBase, skeleton, items); });
-				for (VoxelRegion* const region : together) {
-					if (region->traced) costs[region->items] = region->node.drawing;
+				std::vector<TracedCost> found(together.size());
+				org::clod::ParallelFor("ClusterLODMergeHierarchy::TraceRegion", together.size(), [&](size_t i) { found[i] = TraceRegionIfItCanPay(entities, *together[i], width, skinBase, skeleton, items); });
+				for (size_t i = 0; i < together.size(); ++i) {
+					if (found[i].width > 0.0f) costs[together[i]->items] = found[i];
 				}
 			}
 			const bool any = std::ranges::any_of(regions, [](const VoxelRegion& region) { return region.pays; });

@@ -1546,8 +1546,8 @@ namespace CLodCache {
 		const uint32_t flags = (data.builderRevision < 11u ? CLOD_GROUP_FLAG_BRANCH_VOXEL : 0u) | (data.builderRevision < 12u ? CLOD_GROUP_FLAG_USED_WITH_NEXT : 0u);
 		const auto any = [&](uint32_t of) { return std::ranges::any_of(data.prebuiltData.groups, [&](const ClusterLODGroup& group) { return (group.flags & of) != 0u; }); };
 		// 13: meshes that place parts, where voxels merge.
-		// 14 and 15: the thinning of all voxels.
-		if (data.builderRevision < 15u && any(CLOD_GROUP_FLAG_IS_VOXEL)) return true;
+		// 14 to 16: which cells of all voxel levels are drawn.
+		if (data.builderRevision < 16u && any(CLOD_GROUP_FLAG_IS_VOXEL)) return true;
 		return any(flags) || (data.builderRevision < 13u && !data.prebuiltData.externalParts.empty() && any(CLOD_GROUP_FLAG_BRANCH_VOXEL));
 	}
 
