@@ -6,6 +6,14 @@
 #define CLOD_PC_VOXEL_LEAF_ONLY 0
 #endif
 #define CLOD_VOXEL_CLUSTER_LIVE_BOUNDS CLOD_PC_VOXEL_LEAF_ONLY
+// The occlusion test of each voxel cluster in a camera's culling (CLodVoxelClusterOccluded): how many texels of the depth pyramid its
+// rectangle may be wide, 4 or 16. More find more clusters and read more texels; the picture is the same. 0: no such test.
+#ifndef CLOD_VOXEL_CLUSTER_OCCLUSION
+#define CLOD_VOXEL_CLUSTER_OCCLUSION 16
+#endif
+// Phase 2 takes the replayed clusters, of triangles and of voxels, into one list of cluster runs: no more may be put off than fit there.
+uint CLodListCapacity(uint list);
+#define CLOD_CLUSTER_REPLAY_CAPACITY min(CLOD_MESHLET_REPLAY_CAPACITY, CLodListCapacity(CLOD_LIST_RUNS))
 #include "CLodShaders/include/clodClusterCull.hlsli"
 #include "CLodShaders/include/clodVoxelRasterWork.hlsli"
 #include "CLodShaders/include/clodPageWalk.hlsli"
@@ -73,13 +81,16 @@ CLodClusterRunRecord UnpackPureComputeClusterRunRecord(PureComputeClusterRunReco
     return record;
 }
 
+// Whether phase 1 may put off voxel clusters to phase 2: the views that test them for occlusion.
+#define CLOD_PC_REPLAYS_VOXEL_CLUSTERS (CLOD_WG_ENABLE_VOXEL_OUTPUT && !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW)
+
 uint CLodListCapacity(uint list)
 {
     return ((CLOD_PC_LIST_CAPACITIES >> (list * CLOD_LIST_CAPACITY_BITS)) & ((1u << CLOD_LIST_CAPACITY_BITS) - 1u)) * CLOD_LIST_CAPACITY_UNIT;
 }
 
-// Tells the host how many entries a list was asked to take.
-void CLodNoteListWanted(uint list, uint wanted)
+// Tells the host how many entries a list was asked to take. drawnAnyway: what finds no place is not missing on the screen.
+void CLodNoteListWanted(uint list, uint wanted, bool drawnAnyway)
 {
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
     const uint view = CLOD_LIST_VIEW_SHADOW;
@@ -94,7 +105,7 @@ void CLodNoteListWanted(uint list, uint wanted)
         const uint first = CLOD_LIST_DEMAND_FIRST + view * CLOD_LIST_DEMAND_STRIDE;
         const uint capacity = CLodListCapacity(list);
         InterlockedMax(demand[first + list], wanted);
-        if (list != CLOD_LIST_VOXEL_LEAVES) { // what finds no place there is drawn all the same
+        if (!drawnAnyway) {
             InterlockedAdd(demand[first + CLOD_LIST_DROPPED], wanted - min(wanted, capacity));
         }
     }
@@ -136,7 +147,7 @@ void BuildPureComputeDispatchArgsCS()
     const uint count = min(counterBuffer[0], max(1u, CLOD_PC_DISPATCH_COUNT_LIMIT));
     const uint threadsPerGroup = max(1u, CLOD_PC_DISPATCH_THREADS_PER_GROUP);
     dispatchArgs[0] = PureComputeDispatchGroups(count, threadsPerGroup);
-    CLodNoteListWanted(CLOD_PC_DISPATCH_LIST, counterBuffer[0]);
+    CLodNoteListWanted(CLOD_PC_DISPATCH_LIST, counterBuffer[0], CLOD_PC_DISPATCH_LIST == CLOD_LIST_VOXEL_LEAVES);
 }
 
 // A level: the arguments for its nodes, and an empty list for those that they lead to.
@@ -149,7 +160,7 @@ void BeginPureComputeLevelCS()
     dispatchArgs[0] = PureComputeDispatchGroups(
         min(nodeCounter[0], max(1u, CLOD_PC_DISPATCH_COUNT_LIMIT)), max(1u, CLOD_PC_DISPATCH_THREADS_PER_GROUP));
     nextNodeCounter[0] = 0u;
-    CLodNoteListWanted(CLOD_LIST_NODES, nodeCounter[0]);
+    CLodNoteListWanted(CLOD_LIST_NODES, nodeCounter[0], false);
     CLodCountListed(CLOD_LISTED_LEVELS, nodeCounter[0] != 0u ? 1u : 0u);
 }
 
@@ -186,6 +197,9 @@ void BuildPureComputeReplayDispatchArgsCS()
     const uint count = min(rawCount, min(CLodListCapacity(CLOD_PC_REPLAY_SOURCE_INDEX == 0u ? CLOD_LIST_NODES : CLOD_LIST_RUNS), replayCapacity));
     const uint threadsPerGroup = max(1u, CLOD_PC_DISPATCH_THREADS_PER_GROUP);
     dispatchArgs[0] = PureComputeDispatchGroups(count, threadsPerGroup);
+    if (CLOD_PC_REPLAY_SOURCE_INDEX != 0u) {
+        CLodNoteListWanted(CLOD_LIST_RUNS, min(rawCount, CLOD_MESHLET_REPLAY_CAPACITY), true);
+    }
 }
 
 [numthreads(64, 1, 1)]
@@ -255,6 +269,9 @@ void SeedPureComputeReplayNodesCS(const uint3 dispatchThreadID : SV_DispatchThre
     }
 }
 
+// The replayed clusters, those of triangles from the front of the list of cluster runs and those of voxels from its end
+// (PureComputeSkinnedVoxelClustersCS with CLOD_PC_VOXEL_CLUSTERS_FROM_END), a counter each. They cannot meet: together they fit.
+// Whatever CLOD_VOXEL_CLUSTER_OCCLUSION is here, so that a reload may change the kernels one after the other.
 [numthreads(32, 1, 1)]
 void SeedPureComputeReplayClustersCS(const uint3 dispatchThreadID : SV_DispatchThreadID)
 {
@@ -265,9 +282,11 @@ void SeedPureComputeReplayClustersCS(const uint3 dispatchThreadID : SV_DispatchT
 
     const uint count = min(replayState[0].meshletWriteCount, min(CLodListCapacity(CLOD_LIST_RUNS), CLOD_MESHLET_REPLAY_CAPACITY));
     const uint index = OrgDispatchLinearThread(dispatchThreadID.xy, 32u);
+#if !CLOD_PC_REPLAYS_VOXEL_CLUSTERS
     if (index == 0u) {
         outCounter[0] = count;
     }
+#endif
     if (index >= count) {
         return;
     }
@@ -283,7 +302,28 @@ void SeedPureComputeReplayClustersCS(const uint3 dispatchThreadID : SV_DispatchT
     record.clusterIndexAndCount = head.w;
     record.pageAddress = tail.x;
     record.assemblyTransformIndex = tail.y;
+#if CLOD_PC_REPLAYS_VOXEL_CLUSTERS
+    RWStructuredBuffer<uint> voxelCounter = ResourceDescriptorHeap[CLOD_PC_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX];
+    const uint ofVoxels = (record.clusterIndexAndCount & CLOD_REPLAYED_VOXEL_CLUSTER) != 0u ? 1u : 0u;
+    const uint ofTriangles = 1u - ofVoxels;
+    record.clusterIndexAndCount &= ~CLOD_REPLAYED_VOXEL_CLUSTER;
+    const uint voxelsBefore = WavePrefixSum(ofVoxels);
+    const uint voxelsHere = WaveActiveSum(ofVoxels);
+    const uint trianglesBefore = WavePrefixSum(ofTriangles);
+    const uint trianglesHere = WaveActiveSum(ofTriangles);
+    uint voxelBase = 0u;
+    uint triangleBase = 0u;
+    if (WaveIsFirstLane()) {
+        InterlockedAdd(voxelCounter[0], voxelsHere, voxelBase);
+        InterlockedAdd(outCounter[0], trianglesHere, triangleBase);
+    }
+    voxelBase = WaveReadLaneFirst(voxelBase);
+    triangleBase = WaveReadLaneFirst(triangleBase);
+    const uint place = ofVoxels != 0u ? CLodListCapacity(CLOD_LIST_RUNS) - 1u - (voxelBase + voxelsBefore) : triangleBase + trianglesBefore;
+    outFrontier[place] = PackPureComputeClusterRunRecord(record);
+#else
     outFrontier[index] = PackPureComputeClusterRunRecord(record);
+#endif
 }
 
 #if CLOD_RT_VIEW || CLOD_UNIFIED_RT
@@ -1201,7 +1241,8 @@ void ExpandPureComputeVoxelLeavesCS(const uint3 dispatchThreadID : SV_DispatchTh
     }
 }
 
-// Voxel raster work for the clusters ExpandPureComputeVoxelLeavesCS listed, each tested by its live bounds.
+// Voxel raster work for the clusters ExpandPureComputeVoxelLeavesCS listed, each tested by its live bounds. And in phase 2 for those, rigid
+// ones too, that phase 1 put off because they seemed hidden: they are at the end of the list (SeedPureComputeReplayClustersCS).
 [numthreads(64, 1, 1)]
 void PureComputeSkinnedVoxelClustersCS(const uint3 dispatchThreadID : SV_DispatchThreadID)
 {
@@ -1212,7 +1253,15 @@ void PureComputeSkinnedVoxelClustersCS(const uint3 dispatchThreadID : SV_Dispatc
         return;
     }
 
-    const CLodClusterRunRecord rec = UnpackPureComputeClusterRunRecord(voxelClusters[index]);
+#if CLOD_PC_REPLAYS_VOXEL_CLUSTERS
+    const uint place = CLOD_PC_VOXEL_CLUSTERS_FROM_END != 0u ? CLodListCapacity(CLOD_LIST_RUNS) - 1u - index : index;
+    if (CLOD_PC_VOXEL_CLUSTERS_FROM_END != 0u) {
+        WGTelemetryAdd(WG_COUNTER_PHASE2_REPLAY_CLUSTER_BUCKET_RECORDS_CONSUMED, 1u);
+    }
+#else
+    const uint place = index;
+#endif
+    const CLodClusterRunRecord rec = UnpackPureComputeClusterRunRecord(voxelClusters[place]);
     if (UnpackClusterCount(rec.clusterIndexAndCount) == 0u) {
         return;
     }

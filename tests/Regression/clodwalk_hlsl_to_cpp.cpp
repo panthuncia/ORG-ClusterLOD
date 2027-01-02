@@ -102,6 +102,10 @@ int main(int argc, char** argv)
 		out += Translate(load(name));
 	}
 	out += "#include \"clodwalk_scene_stubs.h\"\n";
+	// computeCulling.hlsl sets how many clusters may be replayed before it includes the records. The same definition again, further down, is allowed.
+	const std::string culling = load("computeCulling.hlsl");
+	const size_t capacity = Once(culling, "#define CLOD_CLUSTER_REPLAY_CAPACITY ");
+	out += "uint CLodListCapacity(uint list);\n" + culling.substr(capacity, culling.find('\n', capacity) + 1u - capacity);
 	for (const char* name : { "include/clodCullingRecords.hlsli", "include/clodTraversal.hlsli", "include/clodPageWalk.hlsli" }) {
 		out += Translate(load(name));
 	}
@@ -114,7 +118,7 @@ int main(int argc, char** argv)
 	out += "#define CLODWALK_CLUSTER_DECISION_FOLLOWS 1\n#include \"clodwalk_cluster_stub.h\"\n";
 	out += Translate(cluster.substr(begin, end - begin));
 	out += "#undef CLODWALK_CLUSTER_DECISION_FOLLOWS\n#include \"clodwalk_cluster_stub.h\"\n";
-	out += Translate(load("computeCulling.hlsl"));
+	out += Translate(culling);
 	if (fault != 0u && faultFile.empty()) Fail("the fault's file is not one of the shaders");
 
 	std::ofstream file(argv[2], std::ios::binary);

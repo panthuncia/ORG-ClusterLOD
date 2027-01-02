@@ -31,6 +31,7 @@ const char* const kScene = R"(
 #define CLOD_WG_ENABLE_VOXEL_OUTPUT 1
 #define CLOD_PC_VOXEL_LEAF_ONLY 1
 #define CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW 0
+#define CLOD_PC_REPLAYS_VOXEL_CLUSTERS 1
 static const uint CLOD_PAGE_NONE = 0u;
 static const uint CLOD_VOXEL_PAGE_MAGIC = 7u;
 static const uint CLOD_WALK_NODE_MASK = 0x0FFFFFFFu;

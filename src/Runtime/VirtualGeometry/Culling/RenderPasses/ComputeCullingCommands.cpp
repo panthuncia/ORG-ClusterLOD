@@ -360,6 +360,7 @@ private:
         RootConstants clusters = m_shared;
         clusters[CLOD_PC_CLUSTER_OUTPUT_DESCRIPTOR_INDEX] = Uav(frontiers.clusters);
         clusters[CLOD_PC_CLUSTER_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(frontiers.clusterCounter);
+        clusters[CLOD_PC_LEAF_OUTPUT_COUNT_DESCRIPTOR_INDEX] = Uav(frontiers.leafCounter); // Of the replayed voxel clusters.
         Push(clusters);
         Mark("seed replay clusters");
         ExecuteIndirect(frontiers.clusterDispatchArgs);
@@ -368,7 +369,37 @@ private:
 
         UavToRead({frontiers.currentNodes, frontiers.currentNodeCounter, frontiers.clusters, frontiers.clusterCounter});
         CullClusterFrontier();
+        if (Declared(frontiers.voxelLeaves) && m_bindings.perViewDepthOcclusion) CullReplayedVoxelClusters();
         ReadToUav({frontiers.clusters, frontiers.clusterCounter});
+    }
+
+    // The voxel clusters phase 1 put off, tested against the new depth pyramid. They are at the end of the list whose front the replayed
+    // triangle clusters have, and their count is where the traversal will count leaves: it starts that list and its arguments anew.
+    void CullReplayedVoxelClusters()
+    {
+        const auto& frontiers = m_bindings.frontiers;
+        UavToRead({frontiers.leafCounter});
+        ReclaimArgs(frontiers.leafDispatchArgs, m_leafArgsInUse);
+        BuildDispatchArgs(frontiers.leafCounter, frontiers.leafDispatchArgs, kTraverseThreadsPerGroup,
+            m_bindings.listCapacities.of[CLOD_LIST_RUNS], CLOD_LIST_KINDS);
+        UavToIndirect({frontiers.leafDispatchArgs});
+        CullVoxelClusters(frontiers.leafCounter, frontiers.leafDispatchArgs, true, "cull replayed voxel clusters");
+        m_leafArgsInUse = true;
+        ReadToUav({frontiers.leafCounter});
+    }
+
+    // Raster work for the voxel clusters at the front or at the end of the list of cluster runs, a thread each.
+    void CullVoxelClusters(const Token& counter, const Token& arguments, bool fromEnd, const char* stage)
+    {
+        Bind(m_programs->skinnedVoxelClusters);
+        RootConstants constants = m_shared;
+        constants[CLOD_PC_FRONTIER_INPUT_DESCRIPTOR_INDEX] = Srv(m_bindings.frontiers.clusters);
+        constants[CLOD_PC_FRONTIER_INPUT_COUNT_DESCRIPTOR_INDEX] = Srv(counter);
+        constants[CLOD_PC_VOXEL_CLUSTERS_FROM_END] = fromEnd ? 1u : 0u;
+        Push(constants);
+        Mark(stage);
+        ExecuteIndirect(arguments);
+        EndStage();
     }
 
     // Dense cluster culling: each cluster record expands across
@@ -535,14 +566,9 @@ private:
         BuildDispatchArgs(frontiers.clusterCounter, frontiers.clusterDispatchArgs, kTraverseThreadsPerGroup,
             m_bindings.listCapacities.of[CLOD_LIST_RUNS], CLOD_LIST_RUNS);
         UavToIndirect({frontiers.clusterDispatchArgs});
-        Bind(m_programs->skinnedVoxelClusters);
-        constants[CLOD_PC_FRONTIER_INPUT_DESCRIPTOR_INDEX] = Srv(frontiers.clusters);
-        constants[CLOD_PC_FRONTIER_INPUT_COUNT_DESCRIPTOR_INDEX] = Srv(frontiers.clusterCounter);
-        Push(constants);
-        Mark("cull skinned voxel clusters");
-        ExecuteIndirect(frontiers.clusterDispatchArgs);
-        EndStage();
+        CullVoxelClusters(frontiers.clusterCounter, frontiers.clusterDispatchArgs, false, "cull skinned voxel clusters");
         m_clusterArgsInUse = true;
+        UavBarrier({m_bindings.replay}); // Phase 1 puts off clusters here last.
         ReadToUav({frontiers.voxelLeaves, frontiers.voxelLeafCounter, frontiers.clusters, frontiers.clusterCounter});
     }
 

@@ -19,8 +19,44 @@
 #endif
 #endif
 
+// Whether, and with how many texels, CLodAppendVoxelRasterClusterWork tests each cluster of a camera's view for occlusion
+// (computeCulling.hlsl). Work graphs go without: their phase 2 takes the replayed clusters for triangles'.
+#ifndef CLOD_VOXEL_CLUSTER_OCCLUSION
+#define CLOD_VOXEL_CLUSTER_OCCLUSION 0
+#endif
+
 #if CLOD_WG_ENABLE_VOXEL_OUTPUT
 _Static_assert(sizeof(CLodVoxelRasterWork) == CLOD_VOXEL_RASTER_WORK_STRIDE, "the program and this shader disagree on the voxel queue's entry");
+
+#if CLOD_VOXEL_CLUSTER_OCCLUSION && !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+// Whether a voxel cluster's sphere is behind the depth: in phase 1 that of the last frame, seen with its matrices, in phase 2 what phase 1
+// of this frame drew. The sphere is where the cluster is now, in both: phase 1 may be wrong either way, and phase 2 looks again at what it
+// put off. The last pose is not computed, as a kernel with two bone loops can hang the GPU (W308).
+bool CLodVoxelClusterOccluded(uint viewId, float3 worldCenter, float worldRadius)
+{
+    if (!CLodWorkGraphOcclusionEnabled())
+    {
+        return false;
+    }
+    StructuredBuffer<CLodViewDepthSRVIndex> depths = ResourceDescriptorHeap[CLOD_WG_VIEW_DEPTH_SRV_INDICES_DESCRIPTOR_INDEX];
+    const uint depth = depths[viewId].linearDepthSRVIndex;
+    StructuredBuffer<ClodCamera> cameras = ClodHostCameras();
+    const ClodCamera camera = cameras[viewId];
+    if (depth == 0u || camera.isOrtho)
+    {
+        return false;
+    }
+    row_major matrix depthView = camera.prevView;
+    row_major matrix depthProjection = camera.prevUnjitteredProjection;
+    if (CLodWorkGraphIsPhase2())
+    {
+        depthView = camera.view;
+        depthProjection = camera.projection;
+    }
+    return CLodSphereOccludedBySpan(camera, mul(float4(worldCenter, 1.0f), depthView).xyz, worldRadius, depth, depthProjection,
+        float(CLOD_VOXEL_CLUSTER_OCCLUSION), CLOD_VOXEL_CLUSTER_OCCLUSION + 2u);
+}
+#endif
 
 void CLodAppendVoxelRasterClusterWork(
     CLodMeshMetadata clodMeshMetadata,
@@ -202,6 +238,21 @@ void CLodAppendVoxelRasterClusterWork(
             WGTelemetryAdd(WG_COUNTER_VOXEL_RASTER_PROJECTION_REJECTED, 1);
             continue;
         }
+#if CLOD_VOXEL_CLUSTER_OCCLUSION && !CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW
+        // Only with bounds that hold the cluster as it is posed. What phase 1 finds hidden goes to phase 2, and is drawn when there is no
+        // room to look at it again.
+        if (hasConservativeClusterBounds &&
+            CLodVoxelClusterOccluded(viewId, clusterWorldCenter, clusterWorldRadius + voxelInstanceData.displacementBound * lodUniformScale))
+        {
+            if (CLodWorkGraphIsPhase2() ||
+                ReplayTryAppendVoxelCluster(
+                    drawRecordIndex, viewId, materialSlot, pageLocalClusterIndex, voxelPageAddress, assemblyTransformIndex))
+            {
+                WGTelemetryAdd(WG_COUNTER_CLUSTER_CULL_REJECTED_OCCLUSION, 1);
+                continue;
+            }
+        }
+#endif
 
         bool clusterUsesDynamicShadowLayer = voxelUsesDynamicSkinnedRaster;
 #if CLOD_SW_RASTER_OUTPUT_VIRTUAL_SHADOW

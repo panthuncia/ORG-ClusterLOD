@@ -128,6 +128,15 @@ bool ReplayTryAppendNode(uint drawRecordIndex, uint viewId, uint nodeIdPacked, u
     return true;
 }
 
+// How many clusters phase 1 may put off. Those that find no place are drawn.
+#ifndef CLOD_CLUSTER_REPLAY_CAPACITY
+#define CLOD_CLUSTER_REPLAY_CAPACITY CLOD_MESHLET_REPLAY_CAPACITY
+#endif
+
+// In clusterIndexAndCount of a replayed cluster: it is of voxels, and `directory` has its material slot. A run has 64 clusters at most, so
+// that no count has this bit. Only pure compute replays such clusters, and its seeding takes the bit away.
+#define CLOD_REPLAYED_VOXEL_CLUSTER 0x80000000u
+
 // Write a CLodClusterRunRecord directly to the meshlet replay region.
 bool ReplayTryAppendMeshlet(uint drawRecordIndex, uint viewId, uint directory, uint localMeshletIndex,
                             uint pageAddress, uint assemblyTransformIndex)
@@ -139,7 +148,7 @@ bool ReplayTryAppendMeshlet(uint drawRecordIndex, uint viewId, uint directory, u
 
     uint slot = 0;
     bool valid = false;
-    ReplayReserveMeshletSlotsWave(replayState, CLOD_MESHLET_REPLAY_CAPACITY, slot, valid);
+    ReplayReserveMeshletSlotsWave(replayState, CLOD_CLUSTER_REPLAY_CAPACITY, slot, valid);
 
     if (!valid) {
         return false;
@@ -151,6 +160,27 @@ bool ReplayTryAppendMeshlet(uint drawRecordIndex, uint viewId, uint directory, u
     replayBuffer.Store4(byteOffset,       uint4(drawRecordIndex, viewId,
                                                 directory,
                                                 PackClusterIndexAndCount(localMeshletIndex, 1u)));
+    replayBuffer.Store2(byteOffset + 16u, uint2(pageAddress, assemblyTransformIndex));
+    return true;
+}
+
+// The same for a voxel cluster. Called from loops whose lanes go their own ways, so each takes its place by itself.
+bool ReplayTryAppendVoxelCluster(uint drawRecordIndex, uint viewId, uint materialSlot, uint pageLocalClusterIndex,
+                                 uint pageAddress, uint assemblyTransformIndex)
+{
+    WGTelemetryAdd(WG_COUNTER_PHASE1_OCCLUSION_CLUSTER_REPLAY_ENQUEUE_ATTEMPTS, 1);
+
+    RWByteAddressBuffer replayBuffer = ResourceDescriptorHeap[CLOD_WG_OCCLUSION_REPLAY_BUFFER_DESCRIPTOR_INDEX];
+    RWStructuredBuffer<CLodReplayBufferState> replayState = ResourceDescriptorHeap[CLOD_WG_OCCLUSION_REPLAY_STATE_DESCRIPTOR_INDEX];
+    uint slot = 0u;
+    InterlockedAdd(replayState[0].meshletWriteCount, 1u, slot);
+    if (slot >= CLOD_CLUSTER_REPLAY_CAPACITY) {
+        InterlockedAdd(replayState[0].meshletDropped, 1u);
+        return false;
+    }
+    const uint byteOffset = CLOD_REPLAY_MESHLET_REGION_OFFSET + slot * CLOD_MESHLET_REPLAY_STRIDE_BYTES;
+    replayBuffer.Store4(byteOffset, uint4(drawRecordIndex, viewId, materialSlot,
+                                          PackClusterIndexAndCount(pageLocalClusterIndex, 1u) | CLOD_REPLAYED_VOXEL_CLUSTER));
     replayBuffer.Store2(byteOffset + 16u, uint2(pageAddress, assemblyTransformIndex));
     return true;
 }

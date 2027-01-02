@@ -383,8 +383,10 @@ bool ConservativeAnyHitTexture2DArraySphereQuery(
 #endif
 #define CLOD_FINE_OCCLUSION_MAX_TEXELS 6u
 
-// Whether a sphere is behind the depth pyramid, from every texel of its rectangle at a finer level.
-bool CLodSphereOccludedFine(in const ClodCamera camera, float3 viewSpaceCenter, float radius, uint depthMapDescriptorIndex, row_major matrix projection)
+// Whether a sphere is behind the depth pyramid, from every texel of its rectangle at the level where that is `span` texels wide or less.
+// maxTexels: span + 2, for the ends of a rectangle that are in a texel each.
+bool CLodSphereOccludedBySpan(in const ClodCamera camera, float3 viewSpaceCenter, float radius, uint depthMapDescriptorIndex,
+    row_major matrix projection, float span, uint maxTexels)
 {
     const float nearest = -viewSpaceCenter.z - radius;
     if (nearest <= 0.0f)
@@ -397,16 +399,16 @@ bool CLodSphereOccludedFine(in const ClodCamera camera, float3 viewSpaceCenter, 
     const float4 extents = sphere_screen_extents(viewSpaceCenter, radius, projection);
     const float4 uv = saturate(extents.xwzy * float4(0.5f, -0.5f, 0.5f, -0.5f) + 0.5f);
     const float2 pixels = (uv.zw - uv.xy) * viewRes;
-    const uint mip = uint(clamp(ceil(log2(max(max(pixels.x, pixels.y), 1.0f) / CLOD_FINE_OCCLUSION_SPAN)), 0.0f, camera.numDepthMips - 1.0f));
+    const uint mip = uint(clamp(ceil(log2(max(max(pixels.x, pixels.y), 1.0f) / span)), 0.0f, camera.numDepthMips - 1.0f));
     const uint2 mipRes = max(uint2(1u, 1u), pyramidRes >> mip);
     const uint4 texels = min(uint4(floor(uv * camera.UVScaleToNextPowerOf2.xyxy * float4(mipRes, mipRes))), uint4(mipRes - 1u, mipRes - 1u));
     const uint2 count = texels.zw - texels.xy + 1u;
-    if (any(count > CLOD_FINE_OCCLUSION_MAX_TEXELS))
+    if (any(count > maxTexels))
     {
         return false;
     }
     [loop]
-    for (uint i = 0u; i < min(count.x * count.y, CLOD_FINE_OCCLUSION_MAX_TEXELS * CLOD_FINE_OCCLUSION_MAX_TEXELS); ++i)
+    for (uint i = 0u; i < min(count.x * count.y, maxTexels * maxTexels); ++i)
     {
         if (depth.Load(int3(texels.xy + uint2(i % count.x, i / count.x), mip)) >= nearest)
         {
@@ -414,6 +416,12 @@ bool CLodSphereOccludedFine(in const ClodCamera camera, float3 viewSpaceCenter, 
         }
     }
     return true;
+}
+
+bool CLodSphereOccludedFine(in const ClodCamera camera, float3 viewSpaceCenter, float radius, uint depthMapDescriptorIndex, row_major matrix projection)
+{
+    return CLodSphereOccludedBySpan(camera, viewSpaceCenter, radius, depthMapDescriptorIndex, projection, CLOD_FINE_OCCLUSION_SPAN,
+        CLOD_FINE_OCCLUSION_MAX_TEXELS);
 }
 
 #endif // CLOD_OCCLUSION_CULLING_HLSLI
