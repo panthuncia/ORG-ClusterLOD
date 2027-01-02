@@ -1441,8 +1441,8 @@ void CLodRayTracingSystem::StageOmmLoads() {
     }
     if (m_ommPoolsReady) {
         const uint64_t tick = uint64_t(m_frame) + 1u;
-        const bool arrays = m_ommArraySlabs->Update(tick, m_slabMemoryShort);
-        const bool indices = m_ommIndexSlabs->Update(tick, m_slabMemoryShort);
+        const bool arrays = m_ommArraySlabs->Update(tick);
+        const bool indices = m_ommIndexSlabs->Update(tick);
         m_ommFreedSinceRetry = m_ommFreedSinceRetry || arrays || indices;
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
         if (const auto line = m_ommArraySlabs->Report(seconds)) spdlog::info("CLod RT micromap array memory: {}", *line);
