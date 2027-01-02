@@ -433,6 +433,7 @@ set(CLOD_RUNTIME_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/RenderPasses/LateClusterCullPass.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/RenderPasses/CullingPassCommon.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/Culling/RenderPasses/WorkGraphCullingPass.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GeometryStorage/CLodCutGroups.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GeometryStorage/CLodDiskStreaming.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GeometryStorage/CLodGeometryStore.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Runtime/VirtualGeometry/GeometryStorage/CLodGeometryStoreParts.cpp"
@@ -522,7 +523,8 @@ function(clod_add_runtime target withVirtualShadows withTransparency)
     endif()
     add_library(${target} STATIC ${_sources})
     clod_core_configure(${target})
-    target_include_directories(${target} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/Runtime")
+    target_include_directories(${target} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/Runtime"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
     # ORGClusterLOD/Runtime/CLodFeatures.h: what was built, for the runtime and everything that includes its headers.
     target_compile_definitions(${target} PUBLIC
         CLOD_WITH_VIRTUAL_SHADOWS=$<BOOL:${withVirtualShadows}>

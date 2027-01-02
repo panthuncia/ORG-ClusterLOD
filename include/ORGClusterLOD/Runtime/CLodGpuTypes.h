@@ -39,9 +39,9 @@ struct CLodRuntimeAssemblyTransform
 
 struct CLodMeshMetadata
 {
-    float coarseCutSphere[4]{}; // Object space, enclosing every group.
-    float coarseCutRefineError = -1.0f; // Largest error of any group finer than the coarsest level; negative if there are none.
-    float coarseCutMinError = 0.0f; // Smallest error of a coarsest level group.
+    float cutSphere[4]{}; // Object space, enclosing every group of the triangles' branch.
+    uint32_t firstCutGroup = 0u; // its rows of CLod::CutGroups
+    uint32_t cutGroupCount = 0u; // and CLOD_CUT_GROUPS_PARTIAL; 0: each instance is walked
     uint32_t lodLevelCount = 0u;
     uint32_t maxDepth = 0u;
     uint32_t meshIdentityLo = 0u;
@@ -54,6 +54,16 @@ struct CLodMeshMetadata
     uint32_t numVertices = 0u; // the host mesh's vertex count
 };
 static_assert(sizeof(CLodMeshMetadata) == 64, "CLodMeshMetadata must match the HLSL structured-buffer layout");
+
+// A row of CLod::CutGroups: a group of a part's triangle branch, which are sorted by error. They decide together which clusters rays draw.
+struct CLodCutGroup
+{
+    float sphere[4]{}; // Object space: the LOD bounds
+    float error = 0.0f;
+};
+static_assert(sizeof(CLodCutGroup) == 20, "CLodCutGroup must match the HLSL structured-buffer layout");
+// CLodMeshMetadata::cutGroupCount: groups are left out, all with errors up to that of the first row.
+inline constexpr uint32_t CLOD_CUT_GROUPS_PARTIAL = 1u << 31u;
 
 // A hierarchy root: its portals open other meshes (parts) with transforms, which ray tracing places per row.
 inline constexpr uint32_t CLOD_MESH_FLAG_PART_PORTAL_ROOT = 1u << 0;

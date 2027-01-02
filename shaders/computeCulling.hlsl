@@ -302,48 +302,145 @@ bool CLodRtOutOfReach(ClodCamera camera, float3 viewSpaceCenter, float worldRadi
     return outside;
 }
 
-// An instance for which even the most detailed group below the coarsest level is within the error threshold, and every
-// coarsest group is outside it, selects exactly the coarsest level, wherever it is. The first of a mesh is traversed
-// as normal. The rest would produce the same list for rays, so they skip that and use its BLAS. Raster goes on by itself.
-// An instance is a draw, or what a portal of the draw places (placement: its transform).
-bool CLodRtTakeCoarseCutWithoutTraversal(
-    CLodMeshMetadata metadata, uint meshIndex, uint drawRecordIndex, uint placement, row_major matrix model, uint viewId)
+// No vector gets longer by the matrix than by this factor. It is the largest scale where the axes stay at right angles.
+float CLodRtReach(row_major matrix model)
 {
-    if (CLOD_CULLING_LIST_COUNTERS == 2 || CLodForcedLevelEnabled(metadata) || meshIndex >= CLOD_RT_COARSE_MESH_ENTRIES) {
-        return false;
-    }
-    const ClodCullingCamera lodCam = ClodLoadCullingCamera(CLodResolveLodViewId(viewId));
-    // The per-mesh bounds below are quadric errors; a view selecting with error channels traverses.
-    if (lodCam.isOrtho != 0u || CLodSelectsWithErrorChannels(lodCam)) {
-        return false;
-    }
-    const float scale = MaxAxisScale_RowVector(model);
-    const float3 center = mul(float4(metadata.coarseCutSphere.xyz, 1.0f), model).xyz;
-    const float radius = metadata.coarseCutSphere.w * scale;
-    if (metadata.coarseCutRefineError >= 0.0f) {
-        const float upper = CLodRayGeometricError(center, radius, metadata.coarseCutRefineError, scale, lodCam.viewZ, lodCam.zNear, false);
-        if (upper > lodCam.errorOverDistanceThreshold) {
-            return false;
-        }
-    }
-    // The largest denominator any group can have: off screen, at the far side of the sphere.
-    StructuredBuffer<ClodCamera> cameras = ClodHostCameras();
-    ConstantBuffer<ClodFrameConstants> perFrame = ClodFrame();
-    const float farDistance = (length(center - cameras[perFrame.mainCameraIndex].positionWorldSpace.xyz) + radius) * CLOD_RT_OFFSCREEN_LOD_SCALE;
-    if (metadata.coarseCutMinError * scale / max(farDistance, lodCam.zNear) <= lodCam.errorOverDistanceThreshold) {
-        return false;
-    }
+    const float3 x = model[0].xyz;
+    const float3 y = model[1].xyz;
+    const float3 z = model[2].xyz;
+    const float xy = abs(dot(x, y));
+    const float xz = abs(dot(x, z));
+    const float yz = abs(dot(y, z));
+    return sqrt(max(dot(x, x) + xy + xz, max(dot(y, y) + xy + yz, dot(z, z) + xz + yz)));
+}
 
+// Whether another instance has the same cut of the part already, and is walked for all of them. first and unwanted name the cut
+// (CLodRtTakeCutWithoutTraversal). placement: the instance's transform. False too where there is no room to note it.
+bool CLodRtShareCut(uint part, uint first, uint unwanted, uint drawRecordIndex, uint placement)
+{
     RWByteAddressBuffer coarse = ResourceDescriptorHeap[CLOD_WG_RT_COARSE_CUT_DESCRIPTOR_INDEX];
     uint record = 0u;
     coarse.InterlockedAdd(0u, 1u, record);
     if (record >= CLOD_RT_COARSE_RECORD_CAPACITY) {
         return false;
     }
-    coarse.Store3(CLOD_RT_COARSE_RECORDS_OFFSET + record * CLOD_RT_COARSE_RECORD_BYTES, uint3(drawRecordIndex, placement, meshIndex));
-    uint provider = 0u;
-    coarse.InterlockedCompareExchange(CLOD_RT_COARSE_MESH_TABLE_OFFSET + meshIndex * 4u, 0u, record + 1u, provider);
-    return provider != 0u;
+    const uint name = CLOD_RT_COARSE_KEY_USED | (first << CLOD_RT_COARSE_KEY_PART_BITS) | part;
+    const uint64_t key = (uint64_t(unwanted) << 32u) | uint64_t(name);
+    uint slot = name * 0x9E3779B1u ^ unwanted * 0x85EBCA6Bu;
+    slot = (slot ^ (slot >> 15u)) * 0xC2B2AE35u;
+    slot = (slot ^ (slot >> 16u)) % CLOD_RT_COARSE_TABLE_ENTRIES;
+    bool taken = false;
+    bool found = false;
+    [loop]
+    for (uint probe = 0u; probe < CLOD_RT_COARSE_TABLE_PROBES; ++probe) {
+        const uint entry = CLOD_RT_COARSE_TABLE_OFFSET + slot * CLOD_RT_COARSE_TABLE_ENTRY_BYTES;
+        uint64_t before = 0u;
+        coarse.InterlockedCompareExchange64(entry, uint64_t(0u), key, before);
+        if (before == uint64_t(0u)) {
+            coarse.Store(entry + CLOD_RT_COARSE_TABLE_FIRST_OFFSET, record);
+            found = true;
+            break;
+        }
+        if (before == key) {
+            found = true;
+            taken = true;
+            break;
+        }
+        slot = (slot + 1u) % CLOD_RT_COARSE_TABLE_ENTRIES;
+    }
+    coarse.Store3(CLOD_RT_COARSE_RECORDS_OFFSET + record * CLOD_RT_COARSE_RECORD_BYTES,
+        uint3(drawRecordIndex, placement, found ? slot : CLOD_RT_COARSE_TABLE_ENTRIES));
+    return taken;
+}
+
+// What rays draw of a part follows from which of its groups have an error above the threshold, and from the pages that are in, which are
+// the same for every instance. So instances with the same groups have the same cut: the first is walked as normal, and the others, which
+// would only list the same clusters again, take its BLAS. Raster goes on by itself. An instance is a draw, or what a portal of the draw
+// places (placement: its transform). The part's groups are sorted by error (CLod::CutGroups). Most are all below or all above what any
+// place within the part asks for; those between are asked one by one, as the walk asks them. The cut's name is the first group above the
+// threshold and which of the next 32 are not. Where that does not say all, the instance is walked.
+bool CLodRtTakeCutWithoutTraversal(
+    CLodMeshMetadata metadata, uint meshIndex, uint drawRecordIndex, uint placement, row_major matrix model, uint viewId)
+{
+    const uint groupCount = metadata.cutGroupCount & ~CLOD_CUT_GROUPS_PARTIAL;
+    if (groupCount == 0u || CLOD_CULLING_LIST_COUNTERS == 2 || CLodForcedLevelEnabled(metadata)) {
+        return false;
+    }
+    const ClodCullingCamera lodCam = ClodLoadCullingCamera(CLodResolveLodViewId(viewId));
+    // The groups' errors are the quadric ones; a view selecting with error channels traverses.
+    if (lodCam.isOrtho != 0u || CLodSelectsWithErrorChannels(lodCam)) {
+        return false;
+    }
+    const float scale = MaxAxisScale_RowVector(model);
+    const float reach = CLodRtReach(model);
+    // Drawn out askew, a node need not hold what is below it, as the walk moves a sphere's center with the matrix and its radius with the
+    // largest scale. What the walk then finds is not a matter of the groups alone.
+    if (reach > scale * CLOD_RT_CUT_MOST_ASKEW) {
+        return false;
+    }
+    const float3 center = mul(float4(metadata.cutSphere.xyz, 1.0f), model).xyz;
+    // The walk computes a group's place for itself: it may be off by some steps of the largest number in it.
+    ConstantBuffer<ClodFrameConstants> perFrame = ClodFrame();
+    StructuredBuffer<ClodCamera> cameras = ClodHostCameras();
+    const float rounding = CLOD_RT_CUT_ROUNDING * (length(center) + length(cameras[perFrame.mainCameraIndex].positionWorldSpace.xyz)
+        + (length(metadata.cutSphere.xyz) + metadata.cutSphere.w) * reach);
+    float least = 0.0f;
+    float most = 0.0f;
+    CLodRayDistances(center, metadata.cutSphere.w * reach + rounding, lodCam.viewZ, lodCam.zNear, least, most);
+    const float threshold = lodCam.errorOverDistanceThreshold;
+    const float allBelow = threshold * least / scale * (1.0f - CLOD_RT_CUT_ROUNDING);
+    const float allAbove = threshold * most / scale * (1.0f + CLOD_RT_CUT_ROUNDING);
+
+    StructuredBuffer<CLodCutGroup> groups = ResourceDescriptorHeap[ResourceDescriptorIndex(CLod::CutGroups)];
+    uint from = 0u; // the first group that may be above
+    uint end = groupCount;
+    [loop]
+    while (from < end) {
+        const uint middle = (from + end) / 2u;
+        if (groups[metadata.firstCutGroup + middle].error <= allBelow) {
+            from = middle + 1u;
+        }
+        else {
+            end = middle;
+        }
+    }
+    // Groups that are left out have no error above the first one's.
+    if (from == 0u && (metadata.cutGroupCount & CLOD_CUT_GROUPS_PARTIAL) != 0u) {
+        return false;
+    }
+    uint first = CLOD_RT_COARSE_NO_GROUP;
+    uint unwanted = 0u;
+    uint asked = 0u;
+    uint at = from;
+    [loop]
+    for (; at < groupCount; ++at) {
+        const CLodCutGroup group = groups[metadata.firstCutGroup + at];
+        if (group.error > allAbove) {
+            break;
+        }
+        if (++asked > CLOD_RT_CUT_MOST_ASKED) {
+            return false;
+        }
+        const float errorOverDistance = CLodRayGeometricError(mul(float4(group.sphere.xyz, 1.0f), model).xyz, group.sphere.w * scale, group.error,
+            scale, lodCam.viewZ, lodCam.zNear, false);
+        const bool wanted = errorOverDistance > threshold;
+        if (first == CLOD_RT_COARSE_NO_GROUP) {
+            first = wanted ? at : first;
+        }
+        else if (!wanted) {
+            if (at - first > 32u) {
+                return false;
+            }
+            unwanted |= 1u << (at - first - 1u);
+        }
+    }
+    if (first == CLOD_RT_COARSE_NO_GROUP) {
+        first = at;
+    }
+    if (first >= groupCount) {
+        return false; // nothing to draw
+    }
+    return CLodRtShareCut(meshIndex, first, unwanted, drawRecordIndex, placement);
 }
 #endif
 
@@ -586,7 +683,7 @@ void PureComputeObjectCullCS(const uint3 vDispatchThreadID : SV_DispatchThreadID
 #if CLOD_ROUTES && CLOD_RT_VIEW && !CLOD_RT_VIEW_PATH_TRACED
         !raysLeaveClusters && // its cut lacks clusters that another draw of the mesh may have
 #endif
-        CLodRtTakeCoarseCutWithoutTraversal(clodMeshMetadata, clodMeshMetadataIndex, drawRecordIndex, CLOD_ASSEMBLY_TRANSFORM_SENTINEL, objectModelMatrix,
+        CLodRtTakeCutWithoutTraversal(clodMeshMetadata, clodMeshMetadataIndex, drawRecordIndex, CLOD_ASSEMBLY_TRANSFORM_SENTINEL, objectModelMatrix,
             CLOD_PC_OBJECT_CULL_VIEW_DATA_INDEX)) {
         g_clodRaysDone = true;
         if (CLOD_RT_VIEW || g_clodRasterDone) {
@@ -787,7 +884,7 @@ void PureComputeTraverseFrontierCS(const uint3 dispatchThreadID : SV_DispatchThr
             const uint part = CLodLoadPartReference(portalDirectory, portal.reference).part;
             const CLodMeshMetadata partMetadata = CLodLoadMeshMetadata(part);
             if (CLodNodeIsPartsTop(portal.nodeName, partMetadata.rootPageSlot) &&
-                CLodRtTakeCoarseCutWithoutTraversal(partMetadata, part, rec.drawRecordIndex, portal.instanceName,
+                CLodRtTakeCutWithoutTraversal(partMetadata, part, rec.drawRecordIndex, portal.instanceName,
                     ClodComposeAssemblyModel(instanceTransformIndex, portal.instanceName), rec.viewId)) {
                 portal.openFor.rays = false;
                 if (!portal.openFor.raster) {

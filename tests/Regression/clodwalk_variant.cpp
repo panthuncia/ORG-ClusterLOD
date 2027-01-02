@@ -68,6 +68,7 @@ namespace CLod {
 enum : uint {
 	Frame = clodwalk_test::kFrame,
 	MeshMetadata = clodwalk_test::kMetadata,
+	CutGroups = clodwalk_test::kCutGroups,
 	RootPages = clodwalk_test::kRootPages,
 	StreamingRuntimeState = clodwalk_test::kRuntimeState,
 	StreamingUsedPageBits = clodwalk_test::kUsedPages,
@@ -213,8 +214,7 @@ static void Phase1(World& world, Lists& lists)
 	g_lists = &lists;
 	for (const uint counter : { kNodeCountA, kNodeCountB, kLeafCount, kRunCount, kVoxelLeafCount, kRequestCounter }) Count(counter) = 0u;
 	for (const uint buffer : { kReplayState, kUsedPages }) std::fill(world.heap[buffer].begin(), world.heap[buffer].end(), 0u);
-	std::fill_n(world.heap[kCoarseCut].begin() + CLOD_RT_COARSE_MESH_TABLE_OFFSET / 4u, 64u, 0u);
-	world.heap[kCoarseCut][0] = 0u;
+	std::fill_n(world.heap[kCoarseCut].begin(), CLOD_RT_COARSE_RECORDS_OFFSET / 4u, 0u);
 
 	CullObjects(kDraws, world.rasterDraws);
 	CullObjects(kLateDraws, world.lateDraws);
@@ -232,8 +232,10 @@ static void Phase1(World& world, Lists& lists)
 	const auto record = [&](uint i) { return world.heap[kCoarseCut].data() + (CLOD_RT_COARSE_RECORDS_OFFSET + i * CLOD_RT_COARSE_RECORD_BYTES) / 4u; };
 	for (uint i = 0u; i < world.heap[kCoarseCut][0]; ++i) {
 		const uint* taker = record(i);
-		const uint first = world.heap[kCoarseCut][CLOD_RT_COARSE_MESH_TABLE_OFFSET / 4u + taker[2]] - 1u;
-		if (first != i) lists.coarse.push_back({ taker[0], taker[1], record(first)[0], record(first)[1], taker[2] });
+		if (taker[2] >= CLOD_RT_COARSE_TABLE_ENTRIES) continue; // no room: walked
+		const uint* entry = world.heap[kCoarseCut].data() + (CLOD_RT_COARSE_TABLE_OFFSET + taker[2] * CLOD_RT_COARSE_TABLE_ENTRY_BYTES) / 4u;
+		const uint first = entry[CLOD_RT_COARSE_TABLE_FIRST_OFFSET / 4u];
+		if (first != i) lists.coarse.push_back({ taker[0], taker[1], record(first)[0], record(first)[1], entry[0] & ((1u << CLOD_RT_COARSE_KEY_PART_BITS) - 1u) });
 	}
 }
 

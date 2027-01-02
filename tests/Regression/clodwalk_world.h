@@ -12,7 +12,7 @@ namespace clodwalk_test {
 enum Heap : uint32_t {
 	kNone, kFrame, kMetadata, kRootPages, kUsedPages, kRequests, kRequestKeys, kRequestCounter, kRuntimeState, kSlab0, kSlab1, kCameras, kDepths,
 	kDraws, kLateDraws, kGenerations, kReplay, kReplayState, kNodesA, kNodesB, kLeaves, kNodeCountA, kNodeCountB, kLeafCount,
-	kRuns, kRunCount, kVoxelLeaves, kVoxelLeafCount, kCoarseCut, kHeapSize
+	kRuns, kRunCount, kVoxelLeaves, kVoxelLeafCount, kCoarseCut, kCutGroups, kHeapSize
 };
 
 struct Draw {

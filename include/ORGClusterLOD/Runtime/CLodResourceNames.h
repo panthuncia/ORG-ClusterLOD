@@ -30,6 +30,7 @@ namespace org::clod::res {
 	inline constexpr std::string_view Frame = "CLod::Frame";
 	inline constexpr std::string_view RootPages = "CLod::RootPages"; // uint: where a part's root page is, whose directory says where the others are; 0: not in
 	inline constexpr std::string_view MeshMetadata = "CLod::MeshMetadata";
+	inline constexpr std::string_view CutGroups = "CLod::CutGroups"; // CLodCutGroup: what culling for rays shares cuts by, rows of each part (CLodMeshMetadata::firstCutGroup)
 	inline constexpr std::string_view StreamingLoadCounter = "CLod::StreamingLoadCounter";
 	inline constexpr std::string_view StreamingLoadRequestKeys = "CLod::StreamingLoadRequestKeys";
 	inline constexpr std::string_view StreamingLoadRequests = "CLod::StreamingLoadRequests";

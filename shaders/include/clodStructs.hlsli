@@ -7,9 +7,9 @@
 
 struct CLodMeshMetadata
 {
-    float4 coarseCutSphere; // Object space, enclosing every group.
-    float coarseCutRefineError; // Largest error of any group finer than the coarsest level; negative if there are none.
-    float coarseCutMinError; // Smallest error of a coarsest level group.
+    float4 cutSphere; // Object space, enclosing every group of the triangles' branch.
+    uint firstCutGroup; // its rows of CLod::CutGroups
+    uint cutGroupCount; // and CLOD_CUT_GROUPS_PARTIAL; 0: each instance is walked
     uint lodLevelCount;
     uint maxDepth;
     uint meshIdentityLo;
@@ -21,6 +21,15 @@ struct CLodMeshMetadata
     uint vertexByteSize; // the host's vertex stride
     uint numVertices; // the host mesh's vertex count
 };
+
+// A group of a part's triangle branch, sorted by error: what decides which of them rays draw (computeCulling.hlsl).
+struct CLodCutGroup
+{
+    float4 sphere; // Object space: the LOD bounds
+    float error;
+};
+// Groups are left out, all with errors up to that of the first row.
+static const uint CLOD_CUT_GROUPS_PARTIAL = 1u << 31u;
 
 static const uint CLOD_MESH_FLAG_PART_PORTAL_ROOT = 1u << 0;
 static const uint CLOD_MESH_FLAG_NODE_SKINNING = 1u << 1; // its nodes and clusters have bone lists

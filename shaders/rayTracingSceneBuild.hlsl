@@ -1640,7 +1640,7 @@ void CLodRtAllocateCS(uint3 id : SV_DispatchThreadID)
     }
 }
 
-// Instances, draws and placements alike, that take the coarsest level from another of the mesh without being traversed.
+// Instances, draws and placements alike, that take the cut of another of the part without being traversed.
 [numthreads(64, 1, 1)]
 void CLodRtAddCoarseConsumersCS(uint3 id : SV_DispatchThreadID)
 {
@@ -1649,7 +1649,8 @@ void CLodRtAddCoarseConsumersCS(uint3 id : SV_DispatchThreadID)
         return;
     }
     const uint3 record = coarse.Load3(CLOD_RT_COARSE_RECORDS_OFFSET + id.x * CLOD_RT_COARSE_RECORD_BYTES);
-    const uint first = coarse.Load(CLOD_RT_COARSE_MESH_TABLE_OFFSET + record.z * 4u) - 1u;
+    const uint first = record.z < CLOD_RT_COARSE_TABLE_ENTRIES
+        ? coarse.Load(CLOD_RT_COARSE_TABLE_OFFSET + record.z * CLOD_RT_COARSE_TABLE_ENTRY_BYTES + CLOD_RT_COARSE_TABLE_FIRST_OFFSET) : id.x;
     if (first == id.x) {
         return; // Traversed: it is in the list.
     }

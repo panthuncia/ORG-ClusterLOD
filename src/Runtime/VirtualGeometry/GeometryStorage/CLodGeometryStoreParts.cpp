@@ -474,7 +474,7 @@ bool CLodGeometryStore::RegisterReadPart(ReadPart& read, std::vector<CLodAttache
 			return true;
 		}
 		CLodMeshTableBytes bytes;
-		bytes.AddMesh();
+		bytes.AddMesh(asset.Groups().size());
 		if (!CanAllocate(bytes)) {
 			RequestReserve(bytes);
 			return false;

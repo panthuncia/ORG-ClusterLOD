@@ -9,6 +9,7 @@ struct Fault {
 	const char* file; // in CLod's shader folder
 	const char* text; // there exactly once
 	const char* fault;
+	bool cuts = false; // noticed by instances that share a cut, not by the two walks
 };
 
 inline constexpr Fault kFaults[] = {
@@ -56,6 +57,26 @@ inline constexpr Fault kFaults[] = {
 	{ "placements share clusters that raster keeps of some", "computeCulling.hlsl",
 		"            && !CLodDrawMixesRayTracingCoverage(instanceData, clodMeshMetadata)", "" },
 	{ "levels that are missing are not reported", "computeCulling.hlsl", "    CLodNoteTraversalDropped(nodeCounter[0]);\n", "" },
+	{ "groups between the limits count as below", "computeCulling.hlsl", "error <= allBelow) {",
+		"error <= allAbove) {", true },
+	{ "groups between the limits are not asked", "computeCulling.hlsl", "const bool wanted = errorOverDistance > threshold;",
+		"const bool wanted = true;", true },
+	{ "instances with other groups share", "computeCulling.hlsl", "unwanted |= 1u << (at - first - 1u);",
+		"unwanted |= 0u;", true },
+	{ "the limits leave out the scale", "computeCulling.hlsl", "const float allBelow = threshold * least / scale * ",
+		"const float allBelow = threshold * least * ", true },
+	{ "instances that are drawn out askew share", "computeCulling.hlsl", "if (reach > scale * CLOD_RT_CUT_MOST_ASKEW) {",
+		"if (false) {", true },
+	{ "nobody is walked for the others", "computeCulling.hlsl", "            found = true;\n            break;",
+		"            found = taken = true;\n            break;", true },
+	{ "parts share with each other", "computeCulling.hlsl", "CLOD_RT_COARSE_KEY_PART_BITS) | part;",
+		"CLOD_RT_COARSE_KEY_PART_BITS);", true },
+	{ "groups that are left out are taken for below", "computeCulling.hlsl", "if (from == 0u && (metadata.cutGroupCount",
+		"if (false && (metadata.cutGroupCount", true },
+	{ "a part across the view's edge counts as within", "include/clodTraversal.hlsli", "    if (allInside) {\n        most",
+		"    if (!allOutside) {\n        most", true },
+	{ "a node is outside where what is below is within", "include/clodTraversal.hlsli", "    return max(1.5f * projection, sqrt(1.0f + projection * projection));",
+		"    return 1.5f * projection;", true },
 };
 
 } // namespace clodwalk_test

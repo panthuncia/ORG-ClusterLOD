@@ -179,7 +179,7 @@ size_t FreeMeshes(const clod::CLodGeometryStore& store) {
 	size_t fits = 0;
 	for (size_t step = size_t{ 1 } << 20; step != 0; step >>= 1) {
 		clod::CLodMeshTableBytes bytes;
-		for (size_t i = 0; i < fits + step; ++i) bytes.AddMesh();
+		for (size_t i = 0; i < fits + step; ++i) bytes.AddMesh(0u);
 		if (store.CanAllocate(bytes)) fits += step;
 	}
 	return fits;

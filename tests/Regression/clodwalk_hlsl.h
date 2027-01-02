@@ -160,6 +160,11 @@ struct RWByteAddressBuffer : ByteAddressBuffer {
 		old = Load(o);
 		Store(o, old | v);
 	}
+	void InterlockedCompareExchange64(uint o, uint64_t compare, uint64_t v, uint64_t& old) const
+	{
+		old = Get<uint64_t>(o);
+		if (old == compare) Put(o, v);
+	}
 	void InterlockedCompareExchange(uint o, uint compare, uint v, uint& old) const
 	{
 		old = Load(o);

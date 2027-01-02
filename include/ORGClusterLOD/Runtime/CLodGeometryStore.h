@@ -77,9 +77,10 @@ namespace org::clod {
 		size_t meshes = 0;
 		size_t meshMetadata = 0;
 		size_t rootPages = 0;
+		size_t cutGroups = 0;
 
-		void AddMesh();
-		size_t Total() const { return meshMetadata + rootPages; }
+		void AddMesh(size_t groups);
+		size_t Total() const { return meshMetadata + rootPages + cutGroups; }
 	};
 
 	// A static template: a mesh template row shared by every instance that draws the asset with one material binding.
@@ -307,6 +308,8 @@ namespace org::clod {
 		std::optional<uint32_t> TakePartNumber();
 		void ReleasePartNumber(uint32_t part, std::shared_ptr<const CLodPartPages> pages);
 		void WritePartRow(uint32_t part, const CLodMeshMetadata& row);
+		// Stores the part's CLod::CutGroups and says where in the row. They go with the part's number.
+		void WriteCutGroups(uint32_t part, const CLodPartView& tables, bool opensParts, CLodMeshMetadata& row);
 		void CollectGoneParts() const;
 		static uint32_t RootPageSlot(uint32_t part) { return part + 1u; } // CLodMeshMetadata::rootPageSlot
 		// Its end, if nobody names it any more.
@@ -348,6 +351,8 @@ namespace org::clod {
 		std::shared_ptr<org::Buffer> m_frameConstants;  // CLod::Frame (AcquireCLodFrameConstantsBuffer)
 		std::shared_ptr<org::DynamicBuffer> m_clodMeshMetadata;
 		std::shared_ptr<org::DynamicBuffer> m_clodRootPages;
+		std::shared_ptr<org::DynamicBuffer> m_clodCutGroups;
+		mutable std::unordered_map<uint32_t, std::pair<size_t, size_t>> m_cutGroupRanges; // by part: offset and bytes
 		uint64_t m_activeMeshletCount = 0;
 
 		std::mutex m_preparedCLodContainersMutex;

@@ -360,15 +360,28 @@
 
 #define CLOD_RT_OMM_INDEX_UNIT_BYTES 512u // One cluster's indices: MS_MESHLET_SIZE triangles at 4 bytes.
 
-// The coarse cut buffer culling fills, see CLOD_WG_RT_COARSE_CUT_DESCRIPTOR_INDEX.
-// Raw: [record count, 3 unused][one word per mesh: 1 + the record of the first instance, which is traversed for all]
-// [records: draw, assembly transform, mesh]. What is before the records is cleared every frame.
+// The coarse cut buffer culling fills, see CLOD_WG_RT_COARSE_CUT_DESCRIPTOR_INDEX: instances that select the same cut of a part. It is named
+// for the coarsest level, the first cut that was shared.
+// Raw: [record count, 3 unused][table: a cut's name in 64 bits, the record of the first instance, which is traversed for all, unused]
+// [records: draw, assembly transform, the cut's place in the table, or TABLE_ENTRIES for none]. What is before the records is cleared every
+// frame. A cut's name (computeCulling.hlsl CLodRtShareCut): [unwanted groups behind the first wanted one : 32][used : 1][unused : 1]
+// [the first wanted group : 13][part : 17].
 #define CLOD_RT_COARSE_RECORD_CAPACITY (1u << 19) // As many as there are TLAS rows by default.
 #define CLOD_RT_COARSE_RECORD_BYTES 12u
-#define CLOD_RT_COARSE_MESH_ENTRIES (1u << 18)
-#define CLOD_RT_COARSE_MESH_TABLE_OFFSET 16u
-#define CLOD_RT_COARSE_RECORDS_OFFSET (CLOD_RT_COARSE_MESH_TABLE_OFFSET + CLOD_RT_COARSE_MESH_ENTRIES * 4u)
+#define CLOD_RT_COARSE_KEY_PART_BITS 17u // kMaxCLodParts
+#define CLOD_RT_COARSE_KEY_GROUP_BITS 13u
+#define CLOD_RT_COARSE_KEY_USED 0x80000000u
+#define CLOD_RT_COARSE_NO_GROUP 0xFFFFFFFFu
+#define CLOD_RT_COARSE_TABLE_ENTRIES (1u << 17) // Cuts, not instances. What finds no place within PROBES is walked.
+#define CLOD_RT_COARSE_TABLE_PROBES 16u
+#define CLOD_RT_COARSE_TABLE_ENTRY_BYTES 16u
+#define CLOD_RT_COARSE_TABLE_FIRST_OFFSET 8u
+#define CLOD_RT_COARSE_TABLE_OFFSET 16u
+#define CLOD_RT_COARSE_RECORDS_OFFSET (CLOD_RT_COARSE_TABLE_OFFSET + CLOD_RT_COARSE_TABLE_ENTRIES * CLOD_RT_COARSE_TABLE_ENTRY_BYTES)
 #define CLOD_RT_COARSE_BUFFER_BYTES (CLOD_RT_COARSE_RECORDS_OFFSET + CLOD_RT_COARSE_RECORD_CAPACITY * CLOD_RT_COARSE_RECORD_BYTES)
+#define CLOD_RT_CUT_MOST_ASKED 64u // Groups asked one by one for an instance; with more between, walking it costs little beside.
+#define CLOD_RT_CUT_MOST_ASKEW 1.00001f // Of turns and scales along the axes that are multiplied together: rounding alone.
+#define CLOD_RT_CUT_ROUNDING 9.5367431640625e-7f // 16 steps of a float, more than the sums of a group's place add up to.
 
 // Word offsets into the counters buffer.
 #define CLOD_RT_COUNTER_INSTANCES 0u

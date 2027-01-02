@@ -50,6 +50,9 @@ add_library(CLodEvalCore STATIC
     "src/Core/Image.cpp"
     "src/Core/Image.h"
     "src/Core/MergeHierarchy.cpp"
+    "src/Core/RayCuts.cpp"
+    "src/Core/RayCuts.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../../src/Runtime/VirtualGeometry/GeometryStorage/CLodCutGroups.cpp"
     "src/Core/ViewCost.cpp"
     "src/Core/VoxelFill.cpp"
     "src/Core/TreeLevels.cpp"
@@ -80,6 +83,7 @@ add_library(CLodEvalCore STATIC
 )
 target_include_directories(CLodEvalCore
     PUBLIC "${CMAKE_CURRENT_LIST_DIR}/src"
+    PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../src" "${CMAKE_CURRENT_LIST_DIR}/../../src/Runtime"
     PRIVATE "${CMAKE_CURRENT_LIST_DIR}/third_party")  # stb_image (PNG and JPEG sources)
 target_link_libraries(CLodEvalCore
     PUBLIC

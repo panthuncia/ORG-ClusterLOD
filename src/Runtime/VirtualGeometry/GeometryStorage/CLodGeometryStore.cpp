@@ -1,6 +1,7 @@
 #include <ORGClusterLOD/Runtime/CLodGeometryStore.h>
 
 #include "Resources/ResourceGroup.h"
+#include "VirtualGeometry/GeometryStorage/CLodCutGroups.h"
 #include "VirtualGeometry/GeometryStorage/CLodGeometryStoreInternals.h"
 #include <ORGModuleServices/Buffers/BufferView.h>
 #include <ORGModuleServices/Buffers/DynamicBuffer.h>
@@ -69,10 +70,11 @@ bool HasPages(const CLodMeshAsset& asset) {
 
 }
 
-void CLodMeshTableBytes::AddMesh() {
+void CLodMeshTableBytes::AddMesh(size_t groups) {
 	++meshes;
 	meshMetadata += sizeof(CLodMeshMetadata);
 	rootPages += sizeof(uint32_t);
+	cutGroups += std::min<size_t>(groups, CutGroups::kMost) * sizeof(CLodCutGroup);
 }
 
 CLodGeometryStore::CLodGeometryStore() {
@@ -89,11 +91,14 @@ CLodGeometryStore::CLodGeometryStore() {
 	// Written in place, so it never grows: a row can be written before a larger buffer is published.
 	m_clodRootPages = org::DynamicBuffer::CreateShared(sizeof(uint32_t), kMaxCLodParts, "clodRootPages");
 
+	m_clodCutGroups = org::DynamicBuffer::CreateShared(sizeof(CLodCutGroup), 10000, "clodCutGroups");
+
 	m_clodRootPages->SetUploadPolicyTag(org::runtime::UploadPolicyTag::Coalesced);
 
 	// Tag resources for memory statistics
 	org::memory::SetResourceUsageHint(*m_meshTemplates, "PerMesh, PerMeshInstance, PerObject");
 	org::memory::SetResourceUsageHint(*m_clodMeshMetadata, "Cluster LOD data");
+	org::memory::SetResourceUsageHint(*m_clodCutGroups, "Cluster LOD data");
 	org::memory::SetResourceUsageHint(*m_clodRootPages, "Cluster LOD streaming");
 
 	m_resources[org::clod::res::MeshTemplates] = m_meshTemplates;
@@ -101,6 +106,7 @@ CLodGeometryStore::CLodGeometryStore() {
 	m_resources[org::clod::res::Frame] = m_frameConstants;
 	m_resources[org::clod::res::MeshMetadata] = m_clodMeshMetadata;
 	m_resources[org::clod::res::RootPages] = m_clodRootPages;
+	m_resources[org::clod::res::CutGroups] = m_clodCutGroups;
 
 	// Page pool
 	{
@@ -141,6 +147,7 @@ std::vector<CLodStoreTable> CLodGeometryStore::PublishedTables() const {
 	return {
 		{ org::ResourceIdentifier{ org::clod::res::MeshTemplates }, m_meshTemplates, 2ull, uint32_t(sizeof(CLodMeshTemplate)) },
 		{ org::ResourceIdentifier{ org::clod::res::MeshMetadata }, m_clodMeshMetadata, 5ull, uint32_t(sizeof(CLodMeshMetadata)) },
+		{ org::ResourceIdentifier{ org::clod::res::CutGroups }, m_clodCutGroups, 6ull, uint32_t(sizeof(CLodCutGroup)) },
 	};
 }
 
@@ -217,6 +224,7 @@ std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::
 bool CLodGeometryStore::CanAllocate(const CLodMeshTableBytes& bytes) const {
 	CollectGoneParts();
 	const size_t rows = bytes.meshes - std::min(bytes.meshes, m_freePartNumbers.size());
+	if (!m_clodCutGroups->CanAllocateBytes(bytes.cutGroups)) return false;
 	return rows == 0u || (m_clodMeshMetadata->CanAllocateBytes(rows * sizeof(CLodMeshMetadata)) && m_clodRootPages->CanAllocateBytes(rows * sizeof(uint32_t)));
 }
 
@@ -227,6 +235,12 @@ void CLodGeometryStore::CollectGoneParts() const {
 	{
 		std::lock_guard lock(m_gonePartsMutex);
 		gone.swap(m_goneParts);
+	}
+	for (const uint32_t part : gone) {
+		const auto range = m_cutGroupRanges.find(part);
+		if (range == m_cutGroupRanges.end()) continue;
+		m_clodCutGroups->DeallocateRange(range->second.first, range->second.second);
+		m_cutGroupRanges.erase(range);
 	}
 	m_freePartNumbers.append_range(gone);
 }
@@ -274,6 +288,23 @@ void CLodGeometryStore::WritePartRow(uint32_t part, const CLodMeshMetadata& row)
 	m_clodMeshMetadata->StageWriteRange(&row, sizeof(row), size_t{ part } * sizeof(row));
 }
 
+void CLodGeometryStore::WriteCutGroups(uint32_t part, const CLodPartView& tables, bool opensParts, CLodMeshMetadata& row) {
+	const CutGroups cut = CutGroups::Of(tables, opensParts);
+	std::ranges::copy(cut.sphere, row.cutSphere);
+	row.firstCutGroup = row.cutGroupCount = 0u;
+	if (cut.groups.empty()) return;
+	const size_t bytes = cut.groups.size() * sizeof(CLodCutGroup);
+	const auto view = m_clodCutGroups->AddData(cut.groups.data(), bytes, sizeof(CLodCutGroup));
+	if (view == nullptr) {
+		// Whoever registers meshes reserves room first (CanAllocate). Without rows, every instance of the part is walked.
+		spdlog::warn("CLodGeometryStore: no room for the {} cut groups of part {}: rays walk each of its instances", cut.groups.size(), part);
+		return;
+	}
+	m_cutGroupRanges[part] = { view->GetOffset(), bytes };
+	row.firstCutGroup = static_cast<uint32_t>(view->GetOffset() / sizeof(CLodCutGroup));
+	row.cutGroupCount = static_cast<uint32_t>(cut.groups.size()) | (cut.partial ? CLOD_CUT_GROUPS_PARTIAL : 0u);
+}
+
 CLodGeometryStore::Counts CLodGeometryStore::GetCounts() const {
 	std::lock_guard lock(m_authoringMutex);
 	CollectGoneParts();
@@ -304,12 +335,14 @@ void CLodGeometryStore::UnregisterUnused(const std::shared_ptr<CLodSharedStreami
 
 void CLodGeometryStore::RequestReserve(const CLodMeshTableBytes& bytes) {
 	m_clodMeshMetadata->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.meshMetadata, 256ull * 1024ull));
+	m_clodCutGroups->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.cutGroups, 256ull * 1024ull));
 	m_clodRootPages->RequestAsyncReserveBytes(ReserveBytesWithImportHeadroom(bytes.rootPages, 16ull * 1024ull));
 }
 
 void CLodGeometryStore::ReserveCpuShadows(const CLodMeshTableBytes& bytes) {
 	m_clodMeshMetadata->ReserveCpuShadowAdditionalBytes(bytes.meshMetadata);
 	m_clodRootPages->ReserveCpuShadowAdditionalBytes(bytes.rootPages);
+	m_clodCutGroups->ReserveCpuShadowAdditionalBytes(bytes.cutGroups);
 }
 
 void CLodGeometryStore::RequestTemplateReserve(size_t templateRows) {
@@ -643,43 +676,6 @@ std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::
 		clodMeshMetadata.numVertices = registration.numVertices;
 		clodMeshMetadata.meshFlags = opensParts ? CLOD_MESH_FLAG_PART_PORTAL_ROOT : 0u;
 		if (registration.skinned && !asset.NodeSkinningInfos().empty()) clodMeshMetadata.meshFlags |= CLOD_MESH_FLAG_NODE_SKINNING;
-		{
-			// What it takes to know an instance selects exactly the coarsest level, without traversing it.
-			const auto& groups = asset.Groups();
-			float minimum[3] = { FLT_MAX, FLT_MAX, FLT_MAX };
-			float maximum[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
-			float refineError = -1.0f;
-			float coarsestMinError = FLT_MAX;
-			for (const ClusterLODGroup& group : groups) {
-				// The ray tracing view takes the triangle branch of a forked DAG.
-				if ((ClusterLODGroupBranches(group.flags) & CLOD_BRANCH_TRIANGLE) == 0u) continue;
-				for (int axis = 0; axis < 3; ++axis) {
-					const float center = group.bounds.center[axis];
-					minimum[axis] = (std::min)(minimum[axis], center);
-					maximum[axis] = (std::max)(maximum[axis], center);
-				}
-				if (group.parentGroupId >= 0) refineError = (std::max)(refineError, group.bounds.error);
-				else if (group.pageCount != 0u) coarsestMinError = (std::min)(coarsestMinError, group.bounds.error);
-				// A portal places its part's clusters under its own transform, not the draw's, so another draw cannot take them
-				// over as its coarsest level: 0 makes every instance traverse.
-				if (group.parentGroupId < 0 && (group.flags & CLOD_GROUP_FLAG_HAS_PORTALS) != 0u) coarsestMinError = 0.0f;
-			}
-			const float center[3] = { (minimum[0] + maximum[0]) * 0.5f, (minimum[1] + maximum[1]) * 0.5f, (minimum[2] + maximum[2]) * 0.5f };
-			float radius = 0.0f;
-			for (const ClusterLODGroup& group : groups) {
-				if ((ClusterLODGroupBranches(group.flags) & CLOD_BRANCH_TRIANGLE) == 0u) continue;
-				const float dx = group.bounds.center[0] - center[0];
-				const float dy = group.bounds.center[1] - center[1];
-				const float dz = group.bounds.center[2] - center[2];
-				radius = (std::max)(radius, std::sqrt(dx * dx + dy * dy + dz * dz) + group.bounds.radius);
-			}
-			clodMeshMetadata.coarseCutSphere[0] = center[0];
-			clodMeshMetadata.coarseCutSphere[1] = center[1];
-			clodMeshMetadata.coarseCutSphere[2] = center[2];
-			clodMeshMetadata.coarseCutSphere[3] = radius;
-			clodMeshMetadata.coarseCutRefineError = refineError;
-			clodMeshMetadata.coarseCutMinError = coarsestMinError;
-		}
 		clodMeshMetadata.lodLevelCount = asset.MaxDepth() + 1u;
 		clodMeshMetadata.maxDepth = asset.MaxDepth();
 		const uint64_t meshIdentity = registration.meshIdentity;
@@ -694,6 +690,7 @@ std::shared_ptr<CLodGeometryStore::CLodSharedStreamingState> CLodGeometryStore::
 		}
 		// Nothing can fail from here on.
 		clodMeshMetadata.rootPageSlot = hasPages ? RootPageSlot(*number) : 0u;
+		WriteCutGroups(*number, asset.Part(), opensParts, clodMeshMetadata);
 		sharedState->metadata = clodMeshMetadata;
 		sharedState->clodMeshMetadataIndex = *number;
 		WritePartRow(*number, clodMeshMetadata);

@@ -44,6 +44,7 @@
 #include "Core/TreeLevels.h"
 #include "Core/VoxelLimits.h"
 #include "Core/SharingCensus.h"
+#include "Core/RayCuts.h"
 #include "Core/ViewCost.h"
 #include "Core/Process.h"
 #include "Core/Results.h"
@@ -94,6 +95,9 @@ constexpr const char* kUsage = R"(CLodEval: measure CLod hierarchies.
   CLodEval view-cost <mesh.clodmeta> --eye x,y,z [--eye ...] | --distances a,b,... [--threshold 1] [--branch triangle|voxel] [--open-edges] [--json]
       What a part and the parts it opens draw from a point at 1080 lines and 60 degrees, all around, nothing culled; and with
       --open-edges, whether the drawn surface is closed (cracks between levels or pieces).
+  CLodEval ray-cuts <mesh.clodmeta> --eye x,y,z,yaw,pitch [--eye ...] [--places file] [--size 2560x1600] [--threshold 1]
+      What the ray tracing view lists for copies of a mesh (a line "x y z turn" each; without a file one at the origin) at 60 degrees: every
+      placement's own cut, and with placements that select the same cut sharing it. Exit 1 when a shared cut is not the placement's own.
   CLodEval parts-census <cache tree> --out rows.csv [--threads N]
       Every mesh in a tree: parts per root and per group, coarsest groups and their clusters, and pages each page depends on.
   CLodEval validate <cache root> [--out rows.csv] [--parts <text>] [--threads N]
@@ -156,7 +160,7 @@ Arguments ParseArguments(int argc, char** argv)
 	static const std::vector<std::string> kFlags = { "--force", "--json", "--all", "--reuse-builds", "--open-edges", "--levels", "--splits", "--only-splits", "--outline", "--thin", "--mixes" };
 	static const std::vector<std::string> kValued = {
 		"--variant", "--workspace", "--filter", "--analyzer", "--group", "--cells", "--triangles", "--out", "--asset", "--threshold", "--budget", "--cache-tool", "--size", "--script", "--parts",
-		"--threads", "--groups", "--reach-cut", "--branch", "--meshes", "--metric", "--top", "--tag", "--baseline", "--eye", "--distances", "--elevation", "--height", "--directions", "--materials", "--forest", "--sample", "--turns" };
+		"--threads", "--groups", "--reach-cut", "--branch", "--meshes", "--metric", "--top", "--tag", "--baseline", "--eye", "--distances", "--elevation", "--height", "--directions", "--materials", "--forest", "--sample", "--turns", "--places" };
 	Arguments arguments;
 	for (int index = 2; index < argc; ++index) {
 		const std::string argument = argv[index];
@@ -1730,6 +1734,40 @@ int CommandViewCost(const Arguments& arguments)
 	return kExitOk;
 }
 
+int CommandRayCuts(const Arguments& arguments)
+{
+	if (arguments.positional.empty() || !arguments.Has("--eye")) throw std::runtime_error("ray-cuts needs a cache file and --eye x,y,z,yaw,pitch");
+	std::string error;
+	const std::unique_ptr<CachedMesh> mesh = CachedMesh::Open(arguments.positional.front(), error);
+	if (!mesh) {
+		std::cerr << error << '\n';
+		return kExitError;
+	}
+	std::vector<RayCutsPlace> places;
+	if (arguments.Has("--places")) {
+		std::ifstream file(arguments.Value("--places"));
+		for (RayCutsPlace place; file >> place.x >> place.y >> place.z >> place.turn;) places.push_back(place);
+		if (places.empty()) throw std::runtime_error("--places has no line \"x y z turn\"");
+	}
+	else places.emplace_back();
+	const RayCutsMeasurer measurer(*mesh);
+	for (const std::string& problem : measurer.Problems()) std::cerr << problem << '\n';
+	RayCutsCamera camera;
+	if (arguments.Has("--threshold")) camera.threshold = std::stof(arguments.Value("--threshold"));
+	if (arguments.Has("--size") && std::sscanf(arguments.Value("--size").c_str(), "%fx%f", &camera.width, &camera.height) != 2) throw std::runtime_error("--size needs WxH");
+	bool right = measurer.Problems().empty();
+	for (const std::string& text : arguments.Values("--eye")) {
+		if (std::sscanf(text.c_str(), "%f,%f,%f,%f,%f", &camera.eye.x, &camera.eye.y, &camera.eye.z, &camera.yaw, &camera.pitch) != 5) throw std::runtime_error("--eye needs x,y,z,yaw,pitch");
+		const RayCuts cuts = measurer.Measure(places, camera);
+		std::cout << std::format("{}: copies {} rows {} list {} > {} (copies' own {}, straddling {}) cuts {} with {} clusters; walked for others {} takers {} straddling an error {} the view's edge {} stand-in portals {} differing {} unreached {}; asked: list {} walked {} groups {} most {} spans {} {} {} {} {} differing {}\n",
+			text, places.size(), cuts.rows, cuts.walkedClusters, cuts.sharedClusters, cuts.ownClusters, cuts.straddlingClusters, cuts.distinctCuts, cuts.distinctClusters,
+			cuts.providers, cuts.takers, cuts.straddlingError, cuts.straddlingView, cuts.standInPortals, cuts.differing, cuts.unreached, cuts.askedClusters, cuts.askedWalked, cuts.askedGroups, cuts.askedMost, cuts.spans[0], cuts.spans[1], cuts.spans[2], cuts.spans[3], cuts.spans[4], cuts.askedDiffering);
+		std::cout << std::format("  rows the store writes: {} ({} bytes), parts with wrong ones {}; cuts that share a key and differ {}\n", cuts.storedRows, cuts.storedRows * 20u, cuts.storedWrong, cuts.askedDiffering);
+		right = right && cuts.differing == 0u && cuts.askedDiffering == 0u && cuts.storedWrong == 0u;
+	}
+	return right ? kExitOk : 1;
+}
+
 int CommandInspect(const Arguments& arguments)
 {
 	if (arguments.positional.empty()) {
@@ -2145,6 +2183,7 @@ int Run(int argc, char** argv)
 	if (command == "view-cost") {
 		return CommandViewCost(arguments);
 	}
+	if (command == "ray-cuts") return CommandRayCuts(arguments);
 	if (command == "parts-census") {
 		return CommandPartsCensus(arguments);
 	}

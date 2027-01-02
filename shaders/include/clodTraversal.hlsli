@@ -158,10 +158,19 @@ float ProjectedGeometricError(
 }
 
 #if CLOD_RT_VIEW || CLOD_UNIFIED_RT
+// How far, in radii, a sphere may be behind a side of the view and still count as within: half as far again as the projection's scale, and in
+// wide views, where that is less, as far as a sphere can touch the side.
+float CLodRayViewSlack(float projection)
+{
+    return max(1.5f * projection, sqrt(1.0f + projection * projection));
+}
+
 // The same for rays. Their view has no frustum culling, so it also sees geometry beside and behind the camera. Inside the
 // frustum it is identical to raster's, so the two select the same clusters. Outside, secondary rays are all that sees the
 // geometry and view depth says nothing about its size, so it uses distance and far less detail: this is what keeps the BVH and
 // its streaming requests bounded. Never above raster's.
+// A sphere that holds another is never outside the frustum where the other is within it (CLodRayViewSlack): what is below a node would be
+// lost otherwise, as the node's error would be measured from outside and that of its clusters from inside.
 float CLodRayGeometricError(
     float3 worldCenter,
     float worldRadius,
@@ -185,14 +194,43 @@ float CLodRayGeometricError(
     const float viewX = dot(toCenter, viewInverse[0].xyz);
     const float viewY = dot(toCenter, viewInverse[1].xyz);
     const float depth = -dot(toCenter, viewInverse[2].xyz);
-    const float radiusSlack = worldRadius * 1.5f;
     const bool inFrustum = depth + worldRadius > 0.0f
-        && abs(viewX) * abs(projection[0][0]) <= depth + radiusSlack * abs(projection[0][0])
-        && abs(viewY) * abs(projection[1][1]) <= depth + radiusSlack * abs(projection[1][1]);
+        && abs(viewX) * abs(projection[0][0]) <= depth + worldRadius * CLodRayViewSlack(abs(projection[0][0]))
+        && abs(viewY) * abs(projection[1][1]) <= depth + worldRadius * CLodRayViewSlack(abs(projection[1][1]));
     const float denom = inFrustum
         ? max(-centerViewZ - worldRadius, zNear)
         : max(length(toCenter) - worldRadius, zNear) * CLOD_RT_OFFSCREEN_LOD_SCALE;
     return worldSpaceError / denom;
+}
+
+// The least and the largest distance that CLodRayGeometricError divides by, for any sphere within this one.
+void CLodRayDistances(float3 worldCenter, float worldRadius, float4 worldToViewZ, float zNear, out float least, out float most)
+{
+    ConstantBuffer<ClodFrameConstants> perFrame = ClodFrame();
+    StructuredBuffer<ClodCamera> cameras = ClodHostCameras();
+    const uint cameraIndex = perFrame.mainCameraIndex;
+    const float3 toCenter = worldCenter - cameras[cameraIndex].positionWorldSpace.xyz;
+    const row_major matrix viewInverse = cameras[cameraIndex].viewInverse;
+    const row_major matrix projection = cameras[cameraIndex].projection;
+    const float scaleX = abs(projection[0][0]);
+    const float scaleY = abs(projection[1][1]);
+    const float across = abs(dot(toCenter, viewInverse[0].xyz)) * scaleX;
+    const float up = abs(dot(toCenter, viewInverse[1].xyz)) * scaleY;
+    const float depth = -dot(toCenter, viewInverse[2].xyz);
+    // A point of the sphere is at most this far nearer to a side than its center; outside, the largest sphere is the last one to be.
+    const bool allInside = across <= depth - worldRadius * sqrt(1.0f + scaleX * scaleX) && up <= depth - worldRadius * sqrt(1.0f + scaleY * scaleY);
+    const bool allOutside = depth + worldRadius < 0.0f || across > depth + worldRadius * CLodRayViewSlack(scaleX)
+        || up > depth + worldRadius * CLodRayViewSlack(scaleY);
+    const float viewDepth = -dot(float4(worldCenter, 1.0f), worldToViewZ);
+    const float distance = length(toCenter);
+    least = max(distance - worldRadius, zNear) * CLOD_RT_OFFSCREEN_LOD_SCALE;
+    most = max(distance + worldRadius, zNear) * CLOD_RT_OFFSCREEN_LOD_SCALE;
+    if (!allOutside) {
+        least = min(least, max(viewDepth - worldRadius, zNear));
+    }
+    if (allInside) {
+        most = max(viewDepth + worldRadius, zNear);
+    }
 }
 #endif
 

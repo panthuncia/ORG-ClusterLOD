@@ -294,6 +294,7 @@ ComputeCullingBindings ComputeCullingPass::Declare(org::PassBuilder& builder)
     builder.ShaderResource(
         org::clod::res::MeshTemplates,
         org::clod::res::MeshMetadata,
+        org::clod::res::CutGroups,
         org::clod::res::RootPages,
         org::clod::in::view::Cameras);
     org::clod::DeclareCLodSceneImports(builder);

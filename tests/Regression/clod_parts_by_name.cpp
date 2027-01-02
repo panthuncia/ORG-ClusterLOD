@@ -464,7 +464,7 @@ public:
 		if (row != metadata.end()) m_rootParts[root] = static_cast<uint32_t>(row - metadata.begin());
 		return row != metadata.end();
 	}
-	// A part's name is its bounds and errors: that they differ is a control.
+	// A part's name is its bounds and how many groups it has: that they differ is a control.
 	size_t DistinctParts(size_t& count) {
 		std::set<std::string> names;
 		count = 0;
@@ -489,8 +489,32 @@ public:
 	}
 	static bool Loaded(const CLodMeshMetadata& mesh) { return mesh.meshIdentityLo != 0u || mesh.meshIdentityHi != 0u; }
 	static std::string Name(const CLodMeshMetadata& mesh) {
-		const auto& sphere = mesh.coarseCutSphere;
-		return std::format("part {} {} {} r{} e{} {}", sphere[0], sphere[1], sphere[2], sphere[3], mesh.coarseCutRefineError, mesh.coarseCutMinError);
+		const auto& sphere = mesh.cutSphere;
+		return std::format("part {} {} {} r{} g{}", sphere[0], sphere[1], sphere[2], sphere[3], mesh.cutGroupCount);
+	}
+	// Each part's groups are its own, within its sphere and sorted by error. Says how many parts have some.
+	size_t CheckCutGroups() {
+		const auto groups = Rows<CLodCutGroup>(res::CutGroups);
+		std::map<uint32_t, uint32_t> taken; // first row, count
+		for (const auto& mesh : Rows<CLodMeshMetadata>(res::MeshMetadata)) {
+			const uint32_t count = mesh.cutGroupCount & ~CLOD_CUT_GROUPS_PARTIAL;
+			if (!Loaded(mesh) || count == 0u) continue;
+			Expect(size_t{ mesh.firstCutGroup } + count <= groups.size(), "a part's cut groups within their table");
+			if (!error.empty()) return 0u;
+			Expect(taken.emplace(mesh.firstCutGroup, count).second, "no two parts with the same cut groups");
+			for (uint32_t i = 0; i < count; ++i) {
+				const CLodCutGroup& group = groups[mesh.firstCutGroup + i];
+				const float x = group.sphere[0] - mesh.cutSphere[0], y = group.sphere[1] - mesh.cutSphere[1], z = group.sphere[2] - mesh.cutSphere[2];
+				Expect(std::sqrt(x * x + y * y + z * z) + group.sphere[3] <= mesh.cutSphere[3] * 1.0001f, "a cut group within its part's sphere");
+				Expect(i == 0u || groups[mesh.firstCutGroup + i - 1u].error <= group.error, "a part's cut groups sorted by error");
+			}
+		}
+		uint32_t end = 0;
+		for (const auto& [first, count] : taken) {
+			Expect(first >= end, "no two parts with the same cut groups");
+			end = first + count;
+		}
+		return taken.size();
 	}
 
 private:
@@ -532,6 +556,7 @@ std::map<uint32_t, std::vector<std::string>> Reference(std::string& error) {
 	size_t meshes = 0;
 	const size_t names = run.DistinctParts(meshes);
 	run.Expect(meshes == kParts + kRoots && names == meshes, "a name for each part of its own");
+	run.Expect(run.CheckCutGroups() >= kParts, "cut groups of each part");
 	error = run.error;
 	return described;
 }
