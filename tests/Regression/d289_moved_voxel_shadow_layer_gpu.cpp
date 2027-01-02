@@ -161,15 +161,7 @@ int Run() {
 	text += raster.find(layer) != std::string::npos ? vsm_review::Line(raster, layer) : layer + " = false;\n";
 	text += vsm_review::Block(raster, "bool VoxelRasterWriteVirtualShadow(");
 	text += kKernel;
-	const std::filesystem::path path = std::filesystem::temp_directory_path() / "MovedVoxelShadowLayer.hlsl";
-	{
-		std::ofstream out(path, std::ios::binary);
-		out << text;
-		Require(out.good(), "the shader could not be written");
-	}
-	const auto shader = slab_gpu_test::CompileComputeShader(path.c_str(), std::vector<std::wstring>{ STAGED_SHADERS_DIR }, {}, nullptr, L"cs_6_6");
-	std::error_code ignored;
-	std::filesystem::remove(path, ignored);
+	const auto shader = slab_gpu_test::CompileComputeShaderText("MovedVoxelShadowLayer", text, { STAGED_SHADERS_DIR }, {}, L"cs_6_6");
 
 	// Pairs of static and dynamic layer: a clean page, an admitted page, an empty page.
 	const auto got = Dispatch(shader);

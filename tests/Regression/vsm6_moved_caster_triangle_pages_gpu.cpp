@@ -146,15 +146,7 @@ int Run() {
 	text += vsm_review::Block(ReadText(CLOD_RASTER_TYPES), "struct ClodViewRasterInfo");
 	text += vsm_review::Block(ReadText(CLOD_RASTER_VIRTUAL_SHADOW), "bool CLodTriangleTouchesRenderableVirtualShadowPages(");
 	text += kKernel;
-	const std::filesystem::path path = std::filesystem::temp_directory_path() / "Review6VsmMovedCaster.hlsl";
-	{
-		std::ofstream out(path, std::ios::binary);
-		out << text;
-		Require(out.good(), "the shader could not be written");
-	}
-	const auto shader = slab_gpu_test::CompileComputeShader(path.c_str(), std::vector<std::wstring>{ STAGED_SHADERS_DIR }, {}, nullptr, L"cs_6_6");
-	std::error_code ignored;
-	std::filesystem::remove(path, ignored);
+	const auto shader = slab_gpu_test::CompileComputeShaderText("Review6VsmMovedCaster", text, { STAGED_SHADERS_DIR }, {}, L"cs_6_6");
 
 	const auto got = Dispatch(shader);
 	if (got[0] != 0u || got[2] != 1u || got[3] != 1u || got[4] != 0u || got[5] != 0u) {

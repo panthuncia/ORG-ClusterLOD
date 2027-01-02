@@ -13,7 +13,6 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
-#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -60,18 +59,9 @@ std::vector<uint8_t> CompileArgsShader() {
 	text += "void CLodNoteListWanted(uint list, uint wanted) {}\n";
 	text += Function(source, "void BuildPureComputeDispatchArgsCS", "[numthreads");
 	text += "\n";
-	const std::filesystem::path path = std::filesystem::temp_directory_path() / "clodrt_dispatch_args.hlsl";
-	{
-		std::ofstream out(path, std::ios::binary);
-		out << text;
-		Require(out.good(), "the shader could not be written");
-	}
 	const std::vector<std::wstring> includes = { CLOD_ROOT_CONSTANTS_DIR, ORG_MODULE_SHADERS_DIR };
 	const std::vector<std::wstring> defines = { L"BuildPureComputeDispatchArgsCS=CSMain" };
-	auto shader = slab_gpu_test::CompileComputeShader(path.c_str(), includes, defines, nullptr, L"cs_6_6");
-	std::error_code ignored;
-	std::filesystem::remove(path, ignored);
-	return shader;
+	return slab_gpu_test::CompileComputeShaderText("clodrt_dispatch_args", text, includes, defines, L"cs_6_6");
 }
 
 struct Args {
