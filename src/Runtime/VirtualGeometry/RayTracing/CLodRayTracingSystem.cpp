@@ -1026,7 +1026,12 @@ void CLodRayTracingSystem::BeginFrame(org::clod::CLodGeometryStore& store) {
     m_stats.droppedInstances = counters[CLOD_RT_COUNTER_DROPPED_INSTANCES];
     m_stats.droppedClusters = counters[CLOD_RT_COUNTER_DROPPED_CLUSTERS];
     m_stats.droppedBlases = counters[CLOD_RT_COUNTER_DROPPED_BLASES];
+    const bool listWasFull = m_stats.listClusters >= m_limits.maxClustersInBvh;
     m_stats.listClusters = counters[CLOD_RT_COUNTER_LIST_CLUSTERS];
+    if (!listWasFull && m_stats.listClusters >= m_limits.maxClustersInBvh) {
+        spdlog::warn("CLod RT: the cluster list is full ({}): what culling found after that is missing for rays (ORGCLOD_RT_MAX_LIST_CLUSTERS)",
+            m_limits.maxClustersInBvh);
+    }
     m_stats.coarseConsumers = counters[CLOD_RT_COUNTER_COARSE_CONSUMERS];
     m_stats.alphaInstances = counters[CLOD_RT_COUNTER_ALPHA_INSTANCES];
     m_stats.ommInstances = counters[CLOD_RT_COUNTER_OMM_INSTANCES];
